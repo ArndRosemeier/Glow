@@ -46,6 +46,7 @@ interface PooledShell {
   age: number;
   maxAge: number;
   active: boolean;
+  cosmetic: boolean;
 }
 
 interface PooledShockwave {
@@ -152,6 +153,7 @@ export class SeismicCannonSystem {
         age: 0,
         maxAge: 3.4,
         active: false,
+        cosmetic: false,
       });
 
       const ringMat = createRibbonEffectMaterial({
@@ -202,7 +204,6 @@ export class SeismicCannonSystem {
     if (this.cooldownRemaining > 0) return false;
     if (!this.energyPool.trySpend(this.energyCost, this.lockoutSec)) return false;
 
-    const slot = this.shells.find((s) => !s.active) ?? this.shells[0]!;
     resolveAimWorldPoint(aimOrigin, aimDirection, world, 180, 120, 4.0, this.tmpTarget);
 
     this.tmpDir.subVectors(this.tmpTarget, muzzlePosition);
@@ -217,18 +218,34 @@ export class SeismicCannonSystem {
       this.tmpDir.normalize();
     }
 
-    slot.active = true;
-    slot.age = 0;
-    slot.maxAge = 3.4;
-    slot.position.copy(muzzlePosition);
-    slot.prevPosition.copy(muzzlePosition);
-    slot.velocity.copy(this.tmpDir).multiplyScalar(this.shellSpeed);
-    slot.mesh.position.copy(muzzlePosition);
-    slot.mesh.visible = true;
-
+    this.activateShellSlot(muzzlePosition, this.tmpDir, false);
     this.cooldownRemaining = this.cooldownSec;
     this.onFire?.(muzzlePosition.clone(), this.tmpDir.clone());
     return true;
+  }
+
+  /** Spawns a cosmetic remote-pilot seismic shell + shockwave ring (zero energy drain, zero double-damage). */
+  spawnRemoteShell(origin: THREE.Vector3, direction: THREE.Vector3): void {
+    if (direction.lengthSq() < 1e-6) return;
+    this.tmpDir.copy(direction).normalize();
+    this.activateShellSlot(origin, this.tmpDir, true);
+  }
+
+  private activateShellSlot(
+    origin: THREE.Vector3,
+    unitDir: THREE.Vector3,
+    cosmetic: boolean,
+  ): void {
+    const slot = this.shells.find((s) => !s.active) ?? this.shells[0]!;
+    slot.active = true;
+    slot.cosmetic = cosmetic;
+    slot.age = 0;
+    slot.maxAge = 3.4;
+    slot.position.copy(origin);
+    slot.prevPosition.copy(origin);
+    slot.velocity.copy(unitDir).multiplyScalar(this.shellSpeed);
+    slot.mesh.position.copy(origin);
+    slot.mesh.visible = true;
   }
 
   /** Advances parabolic shells, checks world/terrain impacts, and expands 16m shockwave rings. */
@@ -318,13 +335,15 @@ export class SeismicCannonSystem {
       wave.material.uniforms['uOpacity'].value = 0.95;
     }
 
-    this.onDetonate?.({
-      point: point.clone(),
-      normal: n,
-      radius: this.blastRadius,
-      maxDamage: this.maxDamage,
-      minDamage: this.minDamage,
-    });
+    if (!shell.cosmetic) {
+      this.onDetonate?.({
+        point: point.clone(),
+        normal: n,
+        radius: this.blastRadius,
+        maxDamage: this.maxDamage,
+        minDamage: this.minDamage,
+      });
+    }
   }
 
   reset(): void {

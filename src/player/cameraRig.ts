@@ -86,6 +86,10 @@ export class CameraRig {
     return this.trauma;
   }
 
+  get yawOffset(): number {
+    return this.lookYawOffset;
+  }
+
   get pitchOffset(): number {
     return this.lookPitchOffset;
   }
@@ -124,7 +128,7 @@ export class CameraRig {
   }
 
   /**
-   * Applies relative mouse-look / orbit deltas (from pointer-lock or right/middle mouse drag).
+   * Applies relative free mouse-look / orbit deltas (from Middle Mouse Button drag, pointer-lock, or touch drag).
    * Vertical mouse motion adjusts true camera pitch angle (respecting invertY consistently in 1P & 3P).
    */
   onMouseMove(dx: number, dy: number, active = true): void {
@@ -136,7 +140,17 @@ export class CameraRig {
     this.orbitIdleTimer = 0;
   }
 
-  /** Applies relative look drag deltas (e.g. tablet touch look zone), respecting invertY. */
+  /** Smoothly decays horizontal camera orbit offset toward 0 so the camera follows RMB mouse steering. */
+  decayLookYawOffset(dt: number, rate = 7.5): void {
+    const safeDt = clampScalar(dt, 0, 0.05);
+    if (safeDt <= 0 || Math.abs(this.lookYawOffset) < 1e-4) {
+      if (Math.abs(this.lookYawOffset) < 1e-4) this.lookYawOffset = 0;
+      return;
+    }
+    this.lookYawOffset += (0 - this.lookYawOffset) * expDampFactor(rate, safeDt);
+  }
+
+  /** Applies relative look drag deltas (e.g. MMB drag, tablet touch look zone, or ground RMB pitch), respecting invertY. */
   applyLookDelta(dx: number, dy: number): void {
     if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
     if (dx === 0 && dy === 0) return;

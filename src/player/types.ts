@@ -94,6 +94,12 @@ export interface PlayerInputState {
   jump: boolean;
   descend?: boolean;
   fire: boolean;
+  /** Optional RMB mouse-steering yaw turn delta in radians for this frame (+left, -right). */
+  steerYawDelta?: number;
+  /** Optional RMB mouse-steering pitch/altitude delta in radians for this frame (+up/climb, -down/dive). */
+  steerPitchDelta?: number;
+  /** True while right mouse button steering is held (preserves flyer pitch hold without auto-level fight). */
+  mouseSteerActive?: boolean;
 }
 
 /** Persistent telemetry metrics tracked during an active run. */

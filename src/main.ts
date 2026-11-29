@@ -59,12 +59,28 @@ import {
   type WorldHit,
   type WorldQuery,
 } from './player/index.ts';
+import {
+  GLOW_PROTOCOL_VERSION,
+  GlowNetSession,
+  RemotePlayerManager,
+  applySerializedDeltaLog,
+  applyWorldDeltaToLog,
+  buildInviteUrl,
+  parseGlowRoomMeta,
+  parseRoomCodeFromSearch,
+  serializeDeltaLog,
+  type GlowClientMsg,
+  type GlowWorldDelta,
+  type GlowWorldSnapshot,
+  type NetConnectionStatus,
+} from './net/index.ts';
 import { RendererPipeline } from './render/index.ts';
 import {
   BLOOM_PRESET_MULTIPLIER,
   ChangelogModal,
   FieldGuideModal,
   GlowHud,
+  MultiplayerModal,
   OnboardingGuideOverlay,
   OnboardingStore,
   SettingsModal,
@@ -77,6 +93,7 @@ import {
   applyCanvasTouchLock,
   type FormStripSlotHud,
   type GlowSettings,
+  type HudMultiplayerRoomState,
   type TargetingMode,
   type TouchControlsMode,
 } from './ui/index.ts';
@@ -90,11 +107,14 @@ import {
   evaluateEWHighway,
   evaluateNSHighway,
   isChasmAt,
+  worldToSectorCoord,
 } from './world/index.ts';
 
 const WORLD_SEED = 42019;
 const SPAWN_Z = 36;
 const MAX_FRAME_DT = 0.05;
+const MOUSE_STEER_YAW_SENS = 0.0042;
+const MOUSE_STEER_PITCH_SENS = 0.0036;
 
 export interface GlowDebugStats {
   version: string;
@@ -141,6 +161,9 @@ export interface GlowDebugStats {
   worldMapOpen: boolean;
   fieldGuideOpen: boolean;
   signalModalOpen: boolean;
+  multiplayerModalOpen: boolean;
+  remotePilotCount: number;
+  netStatus: NetConnectionStatus;
   activeSignalKind: string | null;
   activeSignalTitle: string | null;
   completedSignals: number;
@@ -206,6 +229,13 @@ export interface GlowDebugHook {
   setWorldMapOpen(open: boolean): void;
   setFieldGuideOpen(open: boolean): void;
   setSignalModalOpen(open: boolean): void;
+  setMultiplayerModalOpen(open: boolean): void;
+  stageRemotePilotsDemo(): {
+    remotePilotCount: number;
+    forms: PlayerFormId[];
+    visibleLabels: number;
+    mapPilots: number;
+  };
   setTargetingMode(mode: TargetingMode): void;
   setTouchControlsMode(mode: TouchControlsMode): void;
   cycleTargetLock(): string | null;
@@ -461,6 +491,14 @@ function bootstrap(): void {
   });
   scene.add(morphEffect.group);
 
+  // Pre-allocate 7 remote pilot slots x 4 forms + MorphFlashEffect BEFORE pipeline.prewarm() (0 runtime compiles)
+  const remotePlayerManager = new RemotePlayerManager({
+    scene,
+    surfaceMaterial: pipeline.vectorSurfaceMaterial,
+    onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
+    maxSlots: 7,
+  });
+
   const elasticSlingshotFx = new ElasticSlingshotFx({
     onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
   });
@@ -493,6 +531,10 @@ function bootstrap(): void {
   let bootReady = false;
   let debugForcedSpeed: number | null = null;
   let mouseFireHeld = false;
+  let middleDragging = false;
+  let rmbSteeringHeld = false;
+  let pendingSteerYawDelta = 0;
+  let pendingSteerPitchDelta = 0;
   let lastDominantBiomeId = '';
   let smoothFps = 60;
   let smoothFrameMs = 16.67;
@@ -500,6 +542,17 @@ function bootstrap(): void {
   let elapsedPlaySec = 0;
   let cameraZoomChanged = false;
   let latestSyncCandidate: SyncCandidate | null = null;
+  let prevFiringBeam = false;
+
+  // Multiplayer runtime synchronization guards & caches
+  let isApplyingRemoteDelta = false;
+  let snapshotSeqTick = 0;
+  const silencedRelayGateIds = new Set<string>();
+  const pilotNameById = new Map<number, string>();
+  let demoRoomPillState: HudMultiplayerRoomState | null = null;
+  let netSessionRef: GlowNetSession | null = null;
+  let syncMultiplayerModalRef: (() => void) | null = null;
+  let copyCurrentInviteLinkRef: (() => void) | null = null;
 
   const input: PlayerInputState = {
     forward: false,
@@ -520,6 +573,9 @@ function bootstrap(): void {
     jump: false,
     descend: false,
     fire: false,
+    steerYawDelta: 0,
+    steerPitchDelta: 0,
+    mouseSteerActive: false,
   };
 
   let touchControlsRef: TouchControlsOverlay | null = null;
@@ -535,6 +591,10 @@ function bootstrap(): void {
     input.descend = false;
     input.fire = false;
     mouseFireHeld = false;
+    middleDragging = false;
+    rmbSteeringHeld = false;
+    pendingSteerYawDelta = 0;
+    pendingSteerPitchDelta = 0;
     touchControlsRef?.resetInputs();
   };
 
@@ -632,14 +692,75 @@ function bootstrap(): void {
     },
   });
 
+  const multiplayerModal = new MultiplayerModal(appContainer, {
+    onUiInteract: () => playUiChime(0.45, 1.18),
+    onCallsignChange: (callsign) => {
+      netSessionRef?.setCallsign(callsign);
+      syncMultiplayerModalRef?.();
+    },
+    onCreateRoom: ({ name, isPublic, mode }) => {
+      const session = netSessionRef;
+      if (!session) return;
+      void session
+        .createRoom({
+          name,
+          isPublic,
+          mode,
+          worldSeed: WORLD_SEED,
+        })
+        .then((room) => {
+          if (room) {
+            multiplayerModal.close();
+          }
+          syncMultiplayerModalRef?.();
+        });
+    },
+    onJoinRoom: (roomCode) => {
+      const session = netSessionRef;
+      if (!session) return;
+      void session.joinRoom(roomCode).then((room) => {
+        if (room) {
+          multiplayerModal.close();
+        }
+        syncMultiplayerModalRef?.();
+      });
+    },
+    onLeaveRoom: () => {
+      demoRoomPillState = null;
+      void netSessionRef?.leaveRoom().then(() => {
+        syncMultiplayerModalRef?.();
+      });
+    },
+    onRefreshLobby: () => {
+      const session = netSessionRef;
+      if (!session) return;
+      void session.connect().then((ok) => {
+        if (ok) {
+          session.watchLobby(true);
+          void session.listRooms().then(() => syncMultiplayerModalRef?.());
+        } else {
+          syncMultiplayerModalRef?.();
+        }
+      });
+    },
+    onCopyInviteLink: (code) => {
+      hudRef?.notifyWorldEvent(`INVITE LINK COPIED · ROOM ${code}`, '#2cf6ff');
+    },
+    onClose: () => {
+      netSessionRef?.watchLobby(false);
+      resetInputs();
+    },
+  });
+
   const closeOtherModals = (
-    keep?: 'settings' | 'changelog' | 'worldMap' | 'fieldGuide' | 'signals',
+    keep?: 'settings' | 'changelog' | 'worldMap' | 'fieldGuide' | 'signals' | 'multiplayer',
   ): void => {
     if (keep !== 'settings') settingsModal.close();
     if (keep !== 'changelog') changelogModal.close();
     if (keep !== 'worldMap') worldMapModal.close();
     if (keep !== 'fieldGuide') fieldGuideModal.close();
     if (keep !== 'signals') signalModal.close();
+    if (keep !== 'multiplayer') multiplayerModal.close();
   };
 
   const isAnyModalOpen = (): boolean =>
@@ -647,7 +768,8 @@ function bootstrap(): void {
     changelogModal.isOpen ||
     worldMapModal.isOpen ||
     fieldGuideModal.isOpen ||
-    signalModal.isOpen;
+    signalModal.isOpen ||
+    multiplayerModal.isOpen;
 
   const openFieldGuide = (): void => {
     playUiChime(0.5, 1.18);
@@ -665,6 +787,25 @@ function bootstrap(): void {
     closeOtherModals('signals');
     refreshSignalsModalRef?.();
     signalModal.toggle();
+  };
+
+  const openMultiplayerModal = (): void => {
+    playUiChime(0.5, 1.2);
+    resetInputs();
+    closeOtherModals('multiplayer');
+    syncMultiplayerModalRef?.();
+    const nowOpen = multiplayerModal.toggle();
+    if (nowOpen && netSessionRef) {
+      const session = netSessionRef;
+      void session.connect().then((ok) => {
+        if (ok && multiplayerModal.isOpen) {
+          session.watchLobby(true);
+          void session.listRooms().then(() => syncMultiplayerModalRef?.());
+        } else {
+          syncMultiplayerModalRef?.();
+        }
+      });
+    }
   };
 
   const openWorldMap = (): void => {
@@ -754,6 +895,17 @@ function bootstrap(): void {
     onOpenWorldMap: () => openWorldMap(),
     onOpenFieldGuide: () => openFieldGuide(),
     onOpenSignals: () => openSignalModal(),
+    onOpenMultiplayer: () => openMultiplayerModal(),
+    onCopyRoomInvite: () => {
+      playUiChime(0.45, 1.24);
+      copyCurrentInviteLinkRef?.();
+    },
+    onLeaveMultiplayerRoom: () => {
+      playUiChime(0.45, 0.92);
+      demoRoomPillState = null;
+      remotePlayerManager.clearAll();
+      void netSessionRef?.leaveRoom().then(() => syncMultiplayerModalRef?.());
+    },
     onToggleMute: () => {
       audio.toggleMute();
     },
@@ -815,6 +967,7 @@ function bootstrap(): void {
           `MORPHED · ${def.displayName.toUpperCase()} · ${def.weaponLabel}`,
           FORM_ACCENT_CSS[nextForm],
         );
+        netSessionRef?.broadcastMorph(nextForm, [pos.x, pos.y, pos.z]);
       },
       onDamage: (_amount, _remaining) => {
         hud.triggerDamageFlash();
@@ -847,6 +1000,7 @@ function bootstrap(): void {
           `ELASTIC SLINGSHOT · ${Math.round(ev.launchSpeed)} M/S OVERSPEED`,
           '#24ff9e',
         );
+        netSessionRef?.sendBumperHit(ev.bumperId, [ev.position.x, ev.position.y, ev.position.z]);
       },
       onDerezz: (event) => {
         if (event.mode !== 'rogue') {
@@ -992,6 +1146,7 @@ function bootstrap(): void {
     onStructureDestroy: (event) => {
       quantaSystem.spawnShards(event.point, 2, 3.0, sectorManager);
       if (event.kind === 'relay_gate') {
+        silencedRelayGateIds.add(event.structureId);
         actorSystemRef?.notifyGateDestroyed(event.structureId);
         handleSignalCompletion(
           factionSignalSystem.notifyGateDestroyed(event.structureId, worldMapStore),
@@ -1013,6 +1168,28 @@ function bootstrap(): void {
       handleSignalCompletion(
         factionSignalSystem.notifyStructureDestroyed(event.structureId, worldMapStore),
       );
+      if (!isApplyingRemoteDelta && netSessionRef?.isHost()) {
+        const sx = event.sx ?? worldToSectorCoord(event.point.x);
+        const sz = event.sz ?? worldToSectorCoord(event.point.z);
+        const nodeIds = event.destroyedNodeIds?.length ? event.destroyedNodeIds : [event.structureId];
+        const delta: GlowWorldDelta = {
+          destroyedNodes: nodeIds.map((id) => [sx, sz, id] as [number, number, string]),
+        };
+        if (event.destroyedPlateIds?.length) {
+          delta.destroyedPlates = event.destroyedPlateIds.map(
+            (id) => [sx, sz, id] as [number, number, string],
+          );
+        }
+        if (event.clearedParcelIds?.length) {
+          delta.clearedParcels = event.clearedParcelIds.map(
+            (id) => [sx, sz, id] as [number, number, string],
+          );
+        }
+        if (event.kind === 'relay_gate') {
+          delta.relayGatesSilenced = [event.structureId];
+        }
+        netSessionRef.enqueueHostDelta(delta);
+      }
     },
     onStructureCollapse: (event) => {
       const proximity = playSpatialSfx(
@@ -1053,6 +1230,17 @@ function bootstrap(): void {
         def.cssColor,
       );
       audio.playSfx('ui_chime', { volume: 0.48, playbackRate: 1.08 });
+      if (
+        !isApplyingRemoteDelta &&
+        netSessionRef?.isHost() &&
+        event.record &&
+        event.sx !== undefined &&
+        event.sz !== undefined
+      ) {
+        netSessionRef.enqueueHostDelta({
+          builtStructures: [[event.sx, event.sz, event.record]],
+        });
+      }
     },
     onGrandPlanProgress: (event) => {
       const def = FACTION_DEFINITIONS[event.factionId];
@@ -1071,6 +1259,22 @@ function bootstrap(): void {
             worldMapStore,
           ),
         );
+        if (!isApplyingRemoteDelta && netSessionRef?.isHost() && event.stage !== undefined) {
+          netSessionRef.enqueueHostDelta({
+            grandPlans: [[event.megastructureId, event.stage, event.factionId]],
+          });
+        }
+      } else if (
+        event.kind === 'cross_faction_graft' &&
+        !isApplyingRemoteDelta &&
+        netSessionRef?.isHost() &&
+        event.graftRecord &&
+        event.sx !== undefined &&
+        event.sz !== undefined
+      ) {
+        netSessionRef.enqueueHostDelta({
+          grafts: [[event.sx, event.sz, event.graftRecord]],
+        });
       }
     },
     onDataStreamEmit: (kind, from, to) => {
@@ -1204,6 +1408,18 @@ function bootstrap(): void {
       triggerVaultHeistAlarm(found.part.spec.id, ownerFaction);
     }
     const res = destruction.applyHit(hit.structureId, hit.point, direction, damage);
+    if (!isApplyingRemoteDelta && netSessionRef?.isInRoom() && !netSessionRef.isHost()) {
+      const sx = found?.sector.sx ?? worldToSectorCoord(hit.point.x);
+      const sz = found?.sector.sz ?? worldToSectorCoord(hit.point.z);
+      netSessionRef.sendStructureHit(
+        hit.structureId,
+        sx,
+        sz,
+        damage,
+        [hit.point.x, hit.point.y, hit.point.z],
+        [direction.x, direction.y, direction.z],
+      );
+    }
     if (announceBankShot && bounces > 0 && res.handled) {
       hud.notifyWorldEvent(
         `BANK SHOT +25% · ${Math.round(damage)} DMG (${bounces}X RICOCHET)`,
@@ -1218,13 +1434,19 @@ function bootstrap(): void {
   const boltSystem = new EnergyBoltSystem({
     energyPool,
     boltDamage: 38,
-    onBoltFire: (_origin, _dir, count) => {
+    onBoltFire: (origin, dir, count) => {
       controller.recordBoltFired(count ?? 1);
       hud.notifyBoltFired();
       audio.playSfx('bolt_fire', {
         volume: count && count > 1 ? 0.84 : 0.72,
         playbackRate: count && count > 1 ? 1.16 : undefined,
       });
+      netSessionRef?.broadcastWeaponFire(
+        count && count > 1 ? 'salvo' : 'bolt',
+        [origin.x, origin.y, origin.z],
+        [dir.x, dir.y, dir.z],
+        controller.activeFormId,
+      );
     },
     onBoltRicochet: (event) => {
       const dist = controller.getState().position.distanceTo(event.point);
@@ -1261,7 +1483,7 @@ function bootstrap(): void {
 
   const seismicCannonSystem = new SeismicCannonSystem({
     energyPool,
-    onFire: () => {
+    onFire: (origin, dir) => {
       controller.recordBoltFired(1);
       hud.notifyBoltFired();
       const siegeVis = formVisuals.get('siege_monolith');
@@ -1270,6 +1492,12 @@ function bootstrap(): void {
       }
       cameraRig.addTrauma(0.26);
       audio.playSfx('bolt_fire', { volume: 0.92, playbackRate: 0.56 });
+      netSessionRef?.broadcastWeaponFire(
+        'seismic',
+        [origin.x, origin.y, origin.z],
+        [dir.x, dir.y, dir.z],
+        controller.activeFormId,
+      );
     },
     onDetonate: (event) => {
       const dist = controller.getState().position.distanceTo(event.point);
@@ -1299,6 +1527,16 @@ function bootstrap(): void {
           triggerVaultHeistAlarm(item.id, ownerFaction);
         }
         const res = destruction.applyHit(item.id, item.position, blastDir, dmg);
+        if (!isApplyingRemoteDelta && netSessionRef?.isInRoom() && !netSessionRef.isHost()) {
+          netSessionRef.sendStructureHit(
+            item.id,
+            worldToSectorCoord(item.position.x),
+            worldToSectorCoord(item.position.z),
+            dmg,
+            [item.position.x, item.position.y, item.position.z],
+            [blastDir.x, blastDir.y, blastDir.z],
+          );
+        }
         if (res.destroyed) {
           factionSystem.recordStructureDestroyed(ownerFaction);
         }
@@ -1322,6 +1560,309 @@ function bootstrap(): void {
     onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
   });
   scene.add(seismicCannonSystem.group);
+
+  // 5b. Live GameHub Multiplayer Session, World Snapshot/Delta Replay & Cosmetic Remote FX
+  const tmpRemoteOrigin = new THREE.Vector3();
+  const tmpRemoteDir = new THREE.Vector3();
+  const tmpRemoteRight = new THREE.Vector3();
+  const tmpRemoteUp = new THREE.Vector3(0, 1, 0);
+
+  const syncLoadedSectorsWithDeltaLog = (visibleCollapse: boolean): void => {
+    for (const sec of sectorManager.getActiveSectors()) {
+      const entry = deltaLog.getSectorEntry(sec.sx, sec.sz);
+      if (entry) {
+        for (const nodeId of entry.destroyedNodes) {
+          const foundPart = sectorManager.findDestructibleById(nodeId);
+          if (foundPart) {
+            if (visibleCollapse) {
+              destruction.applyHit(nodeId, foundPart.part.mesh.position.clone(), tmpRemoteUp, 9999);
+            } else {
+              sectorManager.detachDestructiblePart(nodeId);
+            }
+            continue;
+          }
+          const foundLm = sectorManager.findLandmarkByNodeId(nodeId);
+          if (foundLm) {
+            if (visibleCollapse) {
+              destruction.applyHit(nodeId, foundLm.item.mesh.position.clone(), tmpRemoteUp, 9999);
+            } else {
+              sectorManager.detachLandmarkByNodeId(nodeId);
+            }
+          }
+        }
+        for (const plateId of entry.destroyedPlates) {
+          const foundPlate = sectorManager.findDestructibleById(plateId);
+          if (foundPlate) {
+            if (visibleCollapse) {
+              destruction.applyHit(plateId, foundPlate.part.mesh.position.clone(), tmpRemoteUp, 9999);
+            } else {
+              sectorManager.detachDestructiblePart(plateId);
+            }
+          }
+        }
+        for (const built of entry.builtStructures) {
+          sectorManager.spawnBuiltStructure(sec.sx, sec.sz, built, false);
+        }
+      }
+      for (const mega of sec.megastructures) {
+        const targetStage = deltaLog.getGrandPlanStage(mega.id);
+        const adopting = deltaLog.getGrandPlanAdoptingFaction(mega.id);
+        while (targetStage !== undefined && mega.currentStage < targetStage) {
+          const adv = sectorManager.advanceMegastructureStage(mega.id, adopting);
+          if (!adv.advanced) break;
+        }
+      }
+      for (const graft of deltaLog.getGraftedAdditions(sec.sx, sec.sz)) {
+        sectorManager.mountGrandPlanAddition(sec.sx, sec.sz, graft, false);
+      }
+    }
+  };
+
+  const applyRemoteSnapshot = (snapshot: GlowWorldSnapshot): void => {
+    isApplyingRemoteDelta = true;
+    try {
+      const res = applySerializedDeltaLog(deltaLog, snapshot.deltas, { clearFirst: true });
+      silencedRelayGateIds.clear();
+      for (const gateId of res.relayGatesSilenced) {
+        silencedRelayGateIds.add(gateId);
+        actorSystem.notifyGateDestroyed(gateId);
+      }
+      syncLoadedSectorsWithDeltaLog(false);
+    } finally {
+      isApplyingRemoteDelta = false;
+    }
+  };
+
+  const applyRemoteDelta = (delta: GlowWorldDelta): void => {
+    isApplyingRemoteDelta = true;
+    try {
+      const res = applyWorldDeltaToLog(deltaLog, delta);
+      for (const gateId of res.relayGatesSilenced) {
+        silencedRelayGateIds.add(gateId);
+        actorSystem.notifyGateDestroyed(gateId);
+      }
+      for (const [, , nodeId] of delta.destroyedNodes ?? []) {
+        const foundPart = sectorManager.findDestructibleById(nodeId);
+        if (foundPart) {
+          destruction.applyHit(nodeId, foundPart.part.mesh.position.clone(), tmpRemoteUp, 9999);
+          continue;
+        }
+        const foundLm = sectorManager.findLandmarkByNodeId(nodeId);
+        if (foundLm) {
+          destruction.applyHit(nodeId, foundLm.item.mesh.position.clone(), tmpRemoteUp, 9999);
+        }
+      }
+      for (const [, , plateId] of delta.destroyedPlates ?? []) {
+        const foundPlate = sectorManager.findDestructibleById(plateId);
+        if (foundPlate) {
+          destruction.applyHit(plateId, foundPlate.part.mesh.position.clone(), tmpRemoteUp, 9999);
+        }
+      }
+      for (const [sx, sz, rec] of delta.builtStructures ?? []) {
+        sectorManager.spawnBuiltStructure(sx, sz, rec, false);
+      }
+      for (const [megaId, stage, adoptingFaction] of delta.grandPlans ?? []) {
+        for (const sec of sectorManager.getActiveSectors()) {
+          const mega = sec.megastructures.find((m) => m.id === megaId);
+          if (!mega) continue;
+          while (mega.currentStage < stage) {
+            const adv = sectorManager.advanceMegastructureStage(megaId, adoptingFaction);
+            if (!adv.advanced) break;
+          }
+        }
+      }
+      for (const [sx, sz, graft] of delta.grafts ?? []) {
+        sectorManager.mountGrandPlanAddition(sx, sz, graft, false);
+      }
+    } finally {
+      isApplyingRemoteDelta = false;
+    }
+  };
+
+  const handleRemoteClientMsg = (from: number, msg: GlowClientMsg): void => {
+    const playerPos = controller.getState().position;
+    switch (msg.type) {
+      case 'morph': {
+        remotePlayerManager.onMorphReceived(from, msg.formId, msg.pos);
+        const dist = Math.hypot(
+          msg.pos[0] - playerPos.x,
+          msg.pos[1] - playerPos.y,
+          msg.pos[2] - playerPos.z,
+        );
+        if (dist < 180) {
+          audio.playSfx('form_morph', { volume: Math.max(0.14, (1 - dist / 180) * 0.55) });
+        }
+        break;
+      }
+      case 'weapon_fire': {
+        tmpRemoteOrigin.set(msg.origin[0], msg.origin[1], msg.origin[2]);
+        tmpRemoteDir.set(msg.dir[0], msg.dir[1], msg.dir[2]);
+        if (tmpRemoteDir.lengthSq() < 1e-6) tmpRemoteDir.set(0, 0, -1);
+        else tmpRemoteDir.normalize();
+
+        const dist = playerPos.distanceTo(tmpRemoteOrigin);
+        const prox = Math.max(0, 1 - dist / 220);
+        if (msg.weapon === 'bolt') {
+          boltSystem.spawnRemoteBolt(tmpRemoteOrigin, tmpRemoteDir);
+          if (prox > 0.05) {
+            audio.playSfx('bolt_fire', { volume: prox * 0.45 });
+          }
+        } else if (msg.weapon === 'salvo') {
+          tmpRemoteRight.crossVectors(tmpRemoteDir, tmpRemoteUp);
+          if (tmpRemoteRight.lengthSq() < 1e-4) tmpRemoteRight.set(1, 0, 0);
+          else tmpRemoteRight.normalize();
+          for (const offset of [-0.04, 0, 0.04]) {
+            const spreadDir = tmpRemoteDir.clone().addScaledVector(tmpRemoteRight, offset).normalize();
+            boltSystem.spawnRemoteBolt(tmpRemoteOrigin, spreadDir);
+          }
+          if (prox > 0.05) {
+            audio.playSfx('bolt_fire', { volume: prox * 0.52, playbackRate: 1.15 });
+          }
+        } else if (msg.weapon === 'seismic') {
+          seismicCannonSystem.spawnRemoteShell(tmpRemoteOrigin, tmpRemoteDir);
+          if (prox > 0.05) {
+            audio.playSfx('bolt_fire', { volume: prox * 0.62, playbackRate: 0.58 });
+          }
+        } else if (msg.weapon === 'beam_start') {
+          syncRingFx.trigger(tmpRemoteOrigin, 'handshake', FORM_ACCENT_HEX[msg.formId]);
+        }
+        break;
+      }
+      case 'structure_hit': {
+        if (!netSession.isHost()) return;
+        tmpRemoteOrigin.set(msg.point[0], msg.point[1], msg.point[2]);
+        tmpRemoteDir.set(msg.dir[0], msg.dir[1], msg.dir[2]);
+        if (tmpRemoteDir.lengthSq() < 1e-6) tmpRemoteDir.set(0, 1, 0);
+        else tmpRemoteDir.normalize();
+        const clampedDmg = Math.max(1, Math.min(250, msg.damage));
+        destruction.applyHit(msg.structureId, tmpRemoteOrigin, tmpRemoteDir, clampedDmg);
+        break;
+      }
+      case 'bumper_hit': {
+        sectorManager.triggerElasticBumperDeform(msg.bumperId);
+        tmpRemoteOrigin.set(msg.pos[0], msg.pos[1], msg.pos[2]);
+        elasticSlingshotFx.triggerBumperBurst(tmpRemoteOrigin, tmpRemoteUp, 0.95);
+        const dist = playerPos.distanceTo(tmpRemoteOrigin);
+        if (dist < 160) {
+          audio.playElasticBounce(Math.max(0.15, (1 - dist / 160) * 0.65), false);
+        }
+        break;
+      }
+    }
+  };
+
+  const netSession = new GlowNetSession({
+    callbacks: {
+      onStatusChange: () => {
+        syncMultiplayerModalRef?.();
+      },
+      onLobbyRooms: () => {
+        syncMultiplayerModalRef?.();
+      },
+      onRoomJoined: (room, meta, isHost) => {
+        demoRoomPillState = null;
+        remotePlayerManager.clearAll();
+        pilotNameById.clear();
+        for (const pilot of netSession.getRoster()) {
+          pilotNameById.set(pilot.id, pilot.name);
+          if (!pilot.isLocal) {
+            remotePlayerManager.onPlayerJoined(pilot.id, pilot.name, pilot.isHost);
+          }
+        }
+        if (!playing) {
+          startMode(meta?.mode ?? 'normal', { preserveNetSession: true });
+        }
+        hud.notifyWorldEvent(
+          `GRID LINKED · ROOM ${room.id} · ${isHost ? 'HOST' : 'SYNCED'}`,
+          '#2cf6ff',
+        );
+        syncMultiplayerModalRef?.();
+      },
+      onRoomLeft: () => {
+        demoRoomPillState = null;
+        remotePlayerManager.clearAll();
+        pilotNameById.clear();
+        hud.notifyWorldEvent('DISCONNECTED FROM CO-OP GRID', '#ff942e');
+        syncMultiplayerModalRef?.();
+      },
+      onRosterChange: (roster) => {
+        pilotNameById.clear();
+        for (const pilot of roster) {
+          pilotNameById.set(pilot.id, pilot.name);
+        }
+        remotePlayerManager.setHostPlayer(netSession.hostId);
+        syncMultiplayerModalRef?.();
+      },
+      onPlayerJoined: (player) => {
+        pilotNameById.set(player.id, player.name);
+        remotePlayerManager.onPlayerJoined(player.id, player.name, player.id === netSession.hostId);
+        hud.notifyWorldEvent(`PILOT ${player.name.toUpperCase()} ENTERED THE GRID`, '#24ff9e');
+      },
+      onPlayerLeft: (playerId) => {
+        const name = pilotNameById.get(playerId) ?? `PILOT-${playerId}`;
+        pilotNameById.delete(playerId);
+        remotePlayerManager.onPlayerLeft(playerId);
+        hud.notifyWorldEvent(`PILOT ${name.toUpperCase()} LEFT THE GRID`, '#ff942e');
+      },
+      onHostMigrated: (isNowHost, hostId) => {
+        remotePlayerManager.setHostPlayer(hostId);
+        if (isNowHost) {
+          hud.notifyWorldEvent('HOST MIGRATED · YOU ARE NOW GRID AUTHORITY', '#ffbe2e');
+        }
+        syncMultiplayerModalRef?.();
+      },
+      onPoseReceived: (playerId, pose) => {
+        remotePlayerManager.onPoseReceived(playerId, pose, performance.now());
+      },
+      onClientMsgReceived: (from, msg) => {
+        handleRemoteClientMsg(from, msg);
+      },
+      onSnapshotReceived: (snapshot) => {
+        applyRemoteSnapshot(snapshot);
+      },
+      onDeltaReceived: (delta) => {
+        applyRemoteDelta(delta);
+      },
+      getSnapshot: () => ({
+        protocolVersion: GLOW_PROTOCOL_VERSION,
+        worldSeed: WORLD_SEED,
+        mode: controller.mode,
+        seqTick: ++snapshotSeqTick,
+        deltas: serializeDeltaLog(deltaLog, Array.from(silencedRelayGateIds)),
+      }),
+    },
+  });
+  netSessionRef = netSession;
+
+  syncMultiplayerModalRef = () => {
+    const room = netSession.room;
+    const roomMeta = room ? parseGlowRoomMeta(room.meta) : null;
+    const roomCode = netSession.roomCode;
+    multiplayerModal.setState({
+      status: netSession.getStatus(),
+      configured: netSession.isConfigured(),
+      callsign: netSession.callsign,
+      roomCode,
+      roomName: room?.name ?? null,
+      roomMode: roomMeta?.mode ?? null,
+      isHost: netSession.isHost(),
+      roster: netSession.getRoster(),
+      lobbyRooms: netSession.lobbyRooms,
+      errorMessage: netSession.getLastError(),
+      inviteUrl: roomCode ? buildInviteUrl(window.location.href, roomCode) : null,
+    });
+  };
+
+  copyCurrentInviteLinkRef = () => {
+    const code = netSession.roomCode ?? demoRoomPillState?.roomCode;
+    if (!code) return;
+    const inviteUrl = buildInviteUrl(window.location.href, code);
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(inviteUrl).catch(() => {});
+    }
+    hud.notifyWorldEvent(`INVITE LINK COPIED · ROOM ${code}`, '#2cf6ff');
+  };
+  syncMultiplayerModalRef();
 
   const requestFormMorph = (
     targetFormId: PlayerFormId,
@@ -1481,6 +2022,7 @@ function bootstrap(): void {
       gateStates: actorSystem.getRelayGateStates(),
       actors: actorSystem.getMapActors(),
       lockedTargetId: targetingSystem.activeTargetId,
+      remotePilots: remotePlayerManager.getRemoteMapPilots(),
     };
     minimap.update(mapPayload);
     if (worldMapModal.isOpen) {
@@ -1524,8 +2066,26 @@ function bootstrap(): void {
     tryExecuteSync();
   };
 
+  const getActiveRoomPillState = (): HudMultiplayerRoomState | null => {
+    if (netSession.isInRoom() && netSession.roomCode) {
+      const room = netSession.room;
+      const rosterCount = Math.max(1, netSession.getRoster().length || room?.players || 1);
+      return {
+        roomCode: netSession.roomCode,
+        isHost: netSession.isHost(),
+        playerCount: rosterCount,
+        maxPlayers: room?.maxPlayers ?? 8,
+      };
+    }
+    return demoRoomPillState;
+  };
+
   const updateHudState = (state: CycleMotionState): void => {
     const m = sampleEngineMetrics(state);
+    const remoteLabels =
+      playing && !isAnyModalOpen()
+        ? remotePlayerManager.getProjectedLabels(camera, window.innerWidth, window.innerHeight)
+        : [];
     hud.update({
       speed: state.speed,
       maxSpeed: state.maxSpeed,
@@ -1543,6 +2103,8 @@ function bootstrap(): void {
       targeting: latestTargetingHud,
       syncCandidate: playing && !isAnyModalOpen() ? latestSyncCandidate : null,
       signalHud: factionSignalSystem.getHudSnapshot(state.position),
+      multiplayerRoom: getActiveRoomPillState(),
+      remotePilotLabels: remoteLabels,
       mode: state.mode,
       isFirstPerson: cameraRig.isFirstPerson,
       muted: audio.isMuted,
@@ -1580,21 +2142,29 @@ function bootstrap(): void {
         builtStructures: m.aStats.builtStructures,
         integrity: state.integrity,
         maxIntegrity: state.maxIntegrity,
+        remotePilots: remotePlayerManager.getActiveCount(),
+        netStatus: netSession.getStatus(),
       },
     });
     renderTacticalMaps(state);
   };
 
-  const startMode = (mode: GameMode): void => {
+  const startMode = (mode: GameMode, options?: { preserveNetSession?: boolean }): void => {
     audio.unlock();
     audio.playSfx('ui_chime', { volume: 0.72 });
     debugForcedSpeed = null;
     elapsedPlaySec = 0;
     cameraZoomChanged = false;
     latestSyncCandidate = null;
+    prevFiringBeam = false;
     resetInputs();
     settingsModal.setGameMode(mode);
     closeOtherModals();
+
+    if (!options?.preserveNetSession && !netSession.isInRoom()) {
+      demoRoomPillState = null;
+      remotePlayerManager.clearAll();
+    }
 
     if (mode === 'rogue') {
       formUnlockStore.resetRogueRun();
@@ -1662,6 +2232,21 @@ function bootstrap(): void {
   );
   updateHudState(bootState);
 
+  // Lazy Multiplayer Auto-Join: ONLY open a WebSocket on boot when `?room=XXXXXX` is explicitly present
+  const initialRoomCode = parseRoomCodeFromSearch(window.location.search);
+  if (initialRoomCode) {
+    void netSession.joinRoom(initialRoomCode).then((joined) => {
+      if (!joined) {
+        const reason = netSession.getLastError() ?? 'UNREACHABLE';
+        hud.notifyWorldEvent(
+          `COULD NOT JOIN ROOM ${initialRoomCode} (${reason}) · SOLO GRID ACTIVE`,
+          '#ff942e',
+        );
+      }
+      syncMultiplayerModalRef?.();
+    });
+  }
+
   // 7. Keyboard & Mouse input listeners
   const setKeyInput = (code: string, pressed: boolean): boolean => {
     switch (code) {
@@ -1713,7 +2298,9 @@ function bootstrap(): void {
       e.preventDefault();
       if (!e.repeat) {
         resetInputs();
-        if (worldMapModal.isOpen) {
+        if (multiplayerModal.isOpen) {
+          multiplayerModal.close();
+        } else if (worldMapModal.isOpen) {
           worldMapModal.close();
         } else if (fieldGuideModal.isOpen) {
           fieldGuideModal.close();
@@ -1724,6 +2311,13 @@ function bootstrap(): void {
         } else {
           settingsModal.toggle();
         }
+      }
+      return;
+    }
+    if (e.code === 'KeyP') {
+      e.preventDefault();
+      if (!e.repeat) {
+        openMultiplayerModal();
       }
       return;
     }
@@ -1825,8 +2419,6 @@ function bootstrap(): void {
     resetInputs();
   });
 
-  let rightDragging = false;
-
   canvas.addEventListener(
     'wheel',
     (e) => {
@@ -1842,22 +2434,36 @@ function bootstrap(): void {
     e.preventDefault();
   });
 
+  canvas.addEventListener('auxclick', (e) => {
+    if (e.button === 1) {
+      e.preventDefault();
+    }
+  });
+
   canvas.addEventListener('mousedown', (e) => {
     if (!playing || isAnyModalOpen()) return;
     audio.unlock();
     if (e.button === 0) {
       mouseFireHeld = true;
       tryFireActiveWeapon();
+    } else if (e.button === 1) {
+      // Middle Mouse Button: pure free camera look / orbit (suppress browser autoscroll)
+      e.preventDefault();
+      middleDragging = true;
     } else if (e.button === 2) {
-      rightDragging = true;
+      // Right Mouse Button: direct vehicle mouse steering (+ flyer vertical pitch / climb)
+      e.preventDefault();
+      rmbSteeringHeld = true;
     }
   });
 
   window.addEventListener('mouseup', (e) => {
     if (e.button === 0) {
       mouseFireHeld = false;
+    } else if (e.button === 1) {
+      middleDragging = false;
     } else if (e.button === 2) {
-      rightDragging = false;
+      rmbSteeringHeld = false;
     }
   });
 
@@ -1871,14 +2477,39 @@ function bootstrap(): void {
     }
 
     const pointerLocked = document.pointerLockElement === canvas;
-    if (pointerLocked || rightDragging) {
+    if (pointerLocked || middleDragging) {
       cameraRig.onMouseMove(e.movementX, e.movementY, true);
+    } else if (rmbSteeringHeld && playing) {
+      debugForcedSpeed = null;
+      pendingSteerYawDelta -= e.movementX * MOUSE_STEER_YAW_SENS;
+      if (controller.activeFormId === 'delta_wing' || controller.activeFormId === 'hover_prism') {
+        const ySign = settingsStore.get().invertLookY ? 1 : -1;
+        pendingSteerPitchDelta += e.movementY * MOUSE_STEER_PITCH_SENS * ySign;
+      } else {
+        cameraRig.applyLookDelta(0, e.movementY);
+      }
     }
   });
 
   window.addEventListener('resize', () => {
     pipeline.resize(window.innerWidth, window.innerHeight);
   });
+
+  const setDebugModalOpen = (
+    except: 'settings' | 'changelog' | 'worldMap' | 'fieldGuide' | 'signals' | 'multiplayer',
+    open: boolean,
+    modal: { open(): void; close(): void },
+    beforeOpen?: () => void,
+  ): void => {
+    if (open) {
+      closeOtherModals(except);
+      beforeOpen?.();
+      modal.open();
+    } else {
+      modal.close();
+    }
+    onboardingGuide.setVisible(!isAnyModalOpen());
+  };
 
   // 8. Debug / Visual Verification Hook (window.__GLOW_DEBUG__)
   window.__GLOW_DEBUG__ = {
@@ -1929,24 +2560,8 @@ function bootstrap(): void {
       settingsStore.update({ showTelemetry: visible });
       updateHudState(controller.getState());
     },
-    setSettingsOpen: (open: boolean) => {
-      if (open) {
-        closeOtherModals('settings');
-        settingsModal.open();
-      } else {
-        settingsModal.close();
-      }
-      onboardingGuide.setVisible(!isAnyModalOpen());
-    },
-    setChangelogOpen: (open: boolean) => {
-      if (open) {
-        closeOtherModals('changelog');
-        changelogModal.open();
-      } else {
-        changelogModal.close();
-      }
-      onboardingGuide.setVisible(!isAnyModalOpen());
-    },
+    setSettingsOpen: (open: boolean) => setDebugModalOpen('settings', open, settingsModal),
+    setChangelogOpen: (open: boolean) => setDebugModalOpen('changelog', open, changelogModal),
     setWorldMapOpen: (open: boolean) => {
       if (open) {
         closeOtherModals('worldMap');
@@ -1962,25 +2577,11 @@ function bootstrap(): void {
       }
       onboardingGuide.setVisible(!isAnyModalOpen());
     },
-    setFieldGuideOpen: (open: boolean) => {
-      if (open) {
-        closeOtherModals('fieldGuide');
-        fieldGuideModal.open();
-      } else {
-        fieldGuideModal.close();
-      }
-      onboardingGuide.setVisible(!isAnyModalOpen());
-    },
-    setSignalModalOpen: (open: boolean) => {
-      if (open) {
-        closeOtherModals('signals');
-        refreshSignalsModalRef?.();
-        signalModal.open();
-      } else {
-        signalModal.close();
-      }
-      onboardingGuide.setVisible(!isAnyModalOpen());
-    },
+    setFieldGuideOpen: (open: boolean) => setDebugModalOpen('fieldGuide', open, fieldGuideModal),
+    setSignalModalOpen: (open: boolean) =>
+      setDebugModalOpen('signals', open, signalModal, () => refreshSignalsModalRef?.()),
+    setMultiplayerModalOpen: (open: boolean) =>
+      setDebugModalOpen('multiplayer', open, multiplayerModal, () => syncMultiplayerModalRef?.()),
     setTargetingMode: (mode: TargetingMode) => {
       settingsStore.update({ targetingMode: mode });
       updateHudState(controller.getState());
@@ -2930,6 +3531,167 @@ function bootstrap(): void {
         syncRingsActive: syncRingFx.activeCount,
       };
     },
+    stageRemotePilotsDemo: () => {
+      debugForcedSpeed = null;
+      resetInputs();
+      closeOtherModals();
+      settingsStore.update({ showTelemetry: false, touchControls: 'off' });
+      touchControls.setMode('off');
+      hud.hideModeSelect();
+      hud.hideGameOver();
+      playing = true;
+
+      requestFormMorph('cycle', { free: true });
+      sectorManager.warmupAround(spawnPos.x, spawnPos.z, 2);
+      const { pos: localPos, surface: localSurf } = resolveSafeSurfacePose(
+        sectorManager,
+        spawnPos.x,
+        spawnPos.z,
+        WORLD_SEED,
+        spawnPos.y,
+      );
+      controller.teleport(localPos, spawnYaw, localSurf);
+      const activeVis = getActiveFormVisual();
+      activeVis.resetTrail();
+      boltSystem.reset();
+      beamCutterSystem.reset();
+      seismicCannonSystem.reset();
+      morphEffect.reset();
+      syncRingFx.reset();
+      cameraRig.reset();
+      cameraRig.setZoomImmediate(0.78);
+
+      demoRoomPillState = {
+        roomCode: 'K7Q2ZP',
+        isHost: false,
+        playerCount: 4,
+        maxPlayers: 8,
+      };
+
+      remotePlayerManager.clearAll();
+      const baseNowMs = performance.now();
+      const p1X = localPos.x - 5.2;
+      const p1Z = localPos.z - 14;
+      const p1Y = sectorManager.sampleSurface(p1X, p1Z).height;
+      const p2X = localPos.x + 1.8;
+      const p2Z = localPos.z - 22;
+      const p2Y = localPos.y + 8.4;
+      const p3X = localPos.x + 6.8;
+      const p3Z = localPos.z - 16;
+      const p3Y = sectorManager.sampleSurface(p3X, p3Z).height;
+
+      const staged = [
+        {
+          id: 101,
+          name: 'NOVA-HOST',
+          isHost: true,
+          formId: 'cycle' as PlayerFormId,
+          x: p1X,
+          y: p1Y,
+          z: p1Z,
+          vx: 0,
+          vy: 0,
+          vz: -36,
+          yaw: 0.04,
+          pitchAngle: 0,
+          bankAngle: -0.14,
+          aimYaw: 0.04,
+          boosting: true,
+          grounded: true,
+        },
+        {
+          id: 102,
+          name: 'AERO-VEX',
+          isHost: false,
+          formId: 'delta_wing' as PlayerFormId,
+          x: p2X,
+          y: p2Y,
+          z: p2Z,
+          vx: -3.2,
+          vy: 1.4,
+          vz: -48,
+          yaw: -0.06,
+          pitchAngle: 0.1,
+          bankAngle: 0.42,
+          aimYaw: -0.06,
+          boosting: true,
+          grounded: false,
+        },
+        {
+          id: 103,
+          name: 'TITAN-9',
+          isHost: false,
+          formId: 'siege_monolith' as PlayerFormId,
+          x: p3X,
+          y: p3Y,
+          z: p3Z,
+          vx: 0,
+          vy: 0,
+          vz: -18,
+          yaw: -0.05,
+          pitchAngle: 0,
+          bankAngle: 0.05,
+          aimYaw: 0.22,
+          boosting: false,
+          grounded: true,
+        },
+      ];
+
+      for (const pilot of staged) {
+        remotePlayerManager.onPlayerJoined(pilot.id, pilot.name, pilot.isHost);
+        for (let step = 0; step < 4; step++) {
+          const dtBack = (3 - step) * 0.05;
+          remotePlayerManager.onPoseReceived(
+            pilot.id,
+            {
+              formId: pilot.formId,
+              boosting: pilot.boosting,
+              grounded: pilot.grounded,
+              firingBeam: false,
+              abyssSlingshotActive: false,
+              isGameOver: false,
+              integrityPct: 100,
+              x: pilot.x - pilot.vx * dtBack,
+              y: pilot.y - pilot.vy * dtBack,
+              z: pilot.z - pilot.vz * dtBack,
+              vx: pilot.vx,
+              vy: pilot.vy,
+              vz: pilot.vz,
+              yaw: pilot.yaw,
+              pitchAngle: pilot.pitchAngle,
+              bankAngle: pilot.bankAngle,
+              aimYaw: pilot.aimYaw,
+            },
+            baseNowMs - (3 - step) * 50,
+          );
+        }
+      }
+
+      // Advance several visual ticks so trails and remote forms settle crisply mid-frame
+      for (let i = 1; i <= 5; i++) {
+        remotePlayerManager.update(0.025, elapsedSec + i * 0.025, baseNowMs + i * 16);
+      }
+
+      const state = controller.getState();
+      activeVis.update(0, state, elapsedSec);
+      cameraRig.update(0, state, sectorManager, activeVis, getActiveFormDef());
+      camera.updateMatrixWorld(true);
+      syncBiomeAndBackdrop(state);
+      updateHudState(state);
+
+      const labels = remotePlayerManager.getProjectedLabels(
+        camera,
+        window.innerWidth || 1280,
+        window.innerHeight || 720,
+      );
+      const mapPilots = remotePlayerManager.getRemoteMapPilots();
+      return {
+        remotePilotCount: remotePlayerManager.getActiveCount(),
+        forms: staged.map((p) => p.formId),
+        visibleLabels: labels.filter((l) => l.visible).length,
+        mapPilots: mapPilots.length,
+      };
+    },
     getActorStats: () => actorSystem.getStats(),
     getFactionStandings: () => factionSystem.getAllStandings(),
     getStats: (): GlowDebugStats => {
@@ -2988,6 +3750,9 @@ function bootstrap(): void {
         worldMapOpen: worldMapModal.isOpen,
         fieldGuideOpen: fieldGuideModal.isOpen,
         signalModalOpen: signalModal.isOpen,
+        multiplayerModalOpen: multiplayerModal.isOpen,
+        remotePilotCount: remotePlayerManager.getActiveCount(),
+        netStatus: netSession.getStatus(),
         activeSignalKind: factionSignalSystem.activeSignal?.kind ?? null,
         activeSignalTitle: factionSignalSystem.activeSignal?.title ?? null,
         completedSignals: factionSignalSystem.completedCount,
@@ -3053,6 +3818,11 @@ function bootstrap(): void {
     mergedInput.jump = input.jump || touch.jump;
     mergedInput.descend = Boolean(input.descend) || touch.descend;
     mergedInput.fire = input.fire || touch.fire;
+    mergedInput.steerYawDelta = activePlay ? pendingSteerYawDelta : 0;
+    mergedInput.steerPitchDelta = activePlay ? pendingSteerPitchDelta : 0;
+    mergedInput.mouseSteerActive = activePlay && rmbSteeringHeld;
+    pendingSteerYawDelta = 0;
+    pendingSteerPitchDelta = 0;
 
     let state: CycleMotionState;
     if (activePlay) {
@@ -3082,6 +3852,9 @@ function bootstrap(): void {
         cameraRig.applyZoomWheel(touch.pinchZoomDelta);
         cameraZoomChanged = true;
       }
+      if (rmbSteeringHeld) {
+        cameraRig.decayLookYawOffset(dt);
+      }
       if (debugForcedSpeed !== null) {
         controller.setForwardSpeed(debugForcedSpeed);
       }
@@ -3101,6 +3874,7 @@ function bootstrap(): void {
       ? { ...state, aimYaw: cameraRig.getAimYaw() }
       : state;
     activeFormVis.update(dt, formState, elapsedSec);
+    remotePlayerManager.update(dt, elapsedSec, nowMs);
     morphEffect.update(dt, elapsedSec);
     elasticSlingshotFx.update(dt, elapsedSec, pipeline.circuitAbyssMaterial);
     syncRingFx.update(dt, elapsedSec);
@@ -3165,6 +3939,19 @@ function bootstrap(): void {
     // Form 2 (Hover Prism) continuous mirror-reflecting Beam Cutter
     const firingBeam =
       activePlay && controller.activeFormId === 'hover_prism' && (mouseFireHeld || mergedInput.fire);
+    if (firingBeam !== prevFiringBeam) {
+      prevFiringBeam = firingBeam;
+      if (netSession.isInRoom()) {
+        activeFormVis.getMuzzleWorldPosition(tmpMuzzle);
+        cameraRig.getAimRay(tmpAimOrigin, tmpAimDir);
+        netSession.broadcastWeaponFire(
+          firingBeam ? 'beam_start' : 'beam_stop',
+          [tmpMuzzle.x, tmpMuzzle.y, tmpMuzzle.z],
+          [tmpAimDir.x, tmpAimDir.y, tmpAimDir.z],
+          controller.activeFormId,
+        );
+      }
+    }
     if (firingBeam) {
       activeFormVis.getMuzzleWorldPosition(tmpMuzzle);
       cameraRig.getAimRay(tmpAimOrigin, tmpAimDir);
@@ -3189,6 +3976,36 @@ function bootstrap(): void {
         camera.position,
         elapsedSec,
       );
+    }
+
+    if (netSession.isInRoom()) {
+      const integrityPct =
+        controller.maxIntegrity > 0
+          ? Math.round((controller.integrity / controller.maxIntegrity) * 100)
+          : 100;
+      netSession.sendLocalPose(
+        {
+          formId: controller.activeFormId,
+          boosting: state.boosting,
+          grounded: state.grounded,
+          firingBeam,
+          abyssSlingshotActive: Boolean(state.abyssSlingshotActive),
+          isGameOver: state.isGameOver,
+          integrityPct,
+          x: state.position.x,
+          y: state.position.y,
+          z: state.position.z,
+          vx: state.velocity.x,
+          vy: state.velocity.y,
+          vz: state.velocity.z,
+          yaw: state.yaw,
+          pitchAngle: state.pitchAngle ?? 0,
+          bankAngle: state.bankAngle,
+          aimYaw: cameraRig.getAimYaw(),
+        },
+        nowMs,
+      );
+      netSession.tick(nowMs);
     }
 
     boltSystem.update(

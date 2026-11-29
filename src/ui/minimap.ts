@@ -1,5 +1,6 @@
 import type { MapActorSnapshot, RelayGateRuntimeState } from '../actors/actorSystem.ts';
 import { FACTION_DEFINITIONS } from '../factions/index.ts';
+import type { RemoteMapPilot } from '../net/remotePlayers.ts';
 import { SECTOR_SIZE, worldToSectorCoord } from '../world/index.ts';
 import { TERRAIN_CELL_SIZE } from '../world/terrainBase.ts';
 import { injectStyleOnce } from './designTokens.ts';
@@ -19,6 +20,7 @@ import {
   drawPlayerArrow,
   drawRelayGateSymbol,
   drawRelicShrineSymbol,
+  drawRemotePilotSymbol,
   drawSectorTopography,
   indexRelayGateStates,
   type WorldMapStore,
@@ -34,6 +36,7 @@ export interface MinimapUpdateState {
   readonly gateStates: readonly RelayGateRuntimeState[];
   readonly actors: readonly MapActorSnapshot[];
   readonly lockedTargetId: string | null;
+  readonly remotePilots?: readonly RemoteMapPilot[];
 }
 
 export interface MinimapCallbacks {
@@ -422,6 +425,16 @@ export class VectorMinimap {
       ctx.stroke();
       ctx.restore();
       drawActiveSignalSymbol(ctx, clampedX, clampedY, activeSignal.accentCss, state.elapsedSec, 0.95);
+    }
+
+    // 5c. Remote multiplayer co-op pilots (directional winged chevrons in active form accent color)
+    if (state.remotePilots && state.remotePilots.length > 0) {
+      for (const pilot of state.remotePilots) {
+        const [rx, ry] = worldToScreen(pilot.x, pilot.z);
+        if (rx < -14 || rx > size + 14 || ry < -14 || ry > size + 14) continue;
+        const relYaw = headingUp ? pilot.yaw - state.playerYaw : pilot.yaw;
+        drawRemotePilotSymbol(ctx, rx, ry, relYaw, pilot.formId, '', pilot.isHost, 0.92);
+      }
     }
 
     // 6. Player chevron + cyan FOV cone

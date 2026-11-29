@@ -66,6 +66,9 @@ export interface StructureBuiltEvent {
   readonly label: string;
   readonly parcelId: string;
   readonly position: THREE.Vector3;
+  readonly sx?: number;
+  readonly sz?: number;
+  readonly record?: BuiltStructureRecord;
 }
 
 export interface GrandPlanProgressEvent {
@@ -76,6 +79,9 @@ export interface GrandPlanProgressEvent {
   readonly graftKind?: GraftKind;
   readonly label: string;
   readonly position: THREE.Vector3;
+  readonly sx?: number;
+  readonly sz?: number;
+  readonly graftRecord?: GraftedAdditionRecord;
 }
 
 export interface ActorDestroyedEvent {
@@ -1377,6 +1383,8 @@ export class ActorSystem {
           stage: res.newStage,
           label: `GRAND PLAN STAGE ${res.newStage}/4`,
           position: actor.parcelGroundPos.clone(),
+          sx: actor.targetSectorSX,
+          sz: actor.targetSectorSZ,
         });
       }
     } else if (taskKind === 'cross_faction_graft' && actor.grandPlanHostNodeId) {
@@ -1409,6 +1417,9 @@ export class ActorSystem {
           graftKind,
           label: `GRAFTED ${GRAFT_KIND_LABELS[graftKind]}`,
           position: actor.parcelGroundPos.clone(),
+          sx: actor.targetSectorSX,
+          sz: actor.targetSectorSZ,
+          graftRecord: record,
         });
       }
     } else {
@@ -1435,6 +1446,9 @@ export class ActorSystem {
         label: bpSpec.label,
         parcelId: record.parcelId,
         position: actor.parcelGroundPos.clone(),
+        sx: actor.targetSectorSX,
+        sz: actor.targetSectorSZ,
+        record,
       });
     }
 

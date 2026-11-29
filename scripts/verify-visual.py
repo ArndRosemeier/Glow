@@ -235,11 +235,11 @@ def main() -> int:
                 }"""
             )
             wait_frames(page, 5)
-            # Gentle right-drag orbit peek so the vertical cyan light-ribbon wake shows full 3D depth
+            # Gentle middle-drag orbit peek so the vertical cyan light-ribbon wake shows full 3D depth
             page.mouse.move(640, 360)
-            page.mouse.down(button="right")
+            page.mouse.down(button="middle")
             page.mouse.move(575, 355, steps=4)
-            page.mouse.up(button="right")
+            page.mouse.up(button="middle")
             wait_frames(page, 2)
             s2_path = OUT_DIR / "02_origami_3p_spawn.png"
             page.screenshot(path=str(s2_path))
@@ -580,11 +580,11 @@ def main() -> int:
                 }"""
             )
             wait_frames(page, 3)
-            # Gentle right-drag orbit & upward pitch peek to frame the overhead Y-portal viaduct arch
+            # Gentle middle-drag orbit & upward pitch peek to frame the overhead Y-portal viaduct arch
             page.mouse.move(640, 360)
-            page.mouse.down(button="right")
+            page.mouse.down(button="middle")
             page.mouse.move(585, 255, steps=5)
-            page.mouse.up(button="right")
+            page.mouse.up(button="middle")
             wait_frames(page, 2)
             s18_path = OUT_DIR / "18_under_viaduct_valley_floor.png"
             page.screenshot(path=str(s18_path))
@@ -801,11 +801,45 @@ def main() -> int:
             wait_frames(page, 4)
             s30_path = OUT_DIR / "30_tablet_touch_controls.png"
             page.screenshot(path=str(s30_path))
-            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            s30_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
                     "shot": "30_tablet_touch_controls",
                     "png": inspect_png(s30_path, expected_size=(1024, 768)),
+                    "stats": s30_stats,
+                }
+            )
+
+            # Restore 1280x720 desktop viewport for Shots 31–32 (Live Co-Op Remote Pilots & Multiplayer Lobby)
+            page.set_viewport_size({"width": 1280, "height": 720})
+            wait_frames(page, 2)
+
+            # Shot 31: Staged 4-Form Co-Op Remote Pilots (Cycle Host, Delta-Wing Flyer, Siege Hover-Tank)
+            # with floating callsign badges, Room Pill, and Corner Minimap winged pilot chevrons
+            s31_demo = page.evaluate("() => window.__GLOW_DEBUG__.stageRemotePilotsDemo()")
+            wait_frames(page, 3)
+            s31_path = OUT_DIR / "31_remote_pilots_coop.png"
+            page.screenshot(path=str(s31_path))
+            s31_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "31_remote_pilots_coop",
+                    "png": inspect_png(s31_path),
+                    "stats": s31_stats,
+                    "demo": s31_demo,
+                }
+            )
+
+            # Shot 32: Glow Vector UI Multiplayer Lobby Modal ([P])
+            page.evaluate("() => window.__GLOW_DEBUG__.setMultiplayerModalOpen(true)")
+            wait_frames(page, 3)
+            s32_path = OUT_DIR / "32_multiplayer_lobby_modal.png"
+            page.screenshot(path=str(s32_path))
+            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "32_multiplayer_lobby_modal",
+                    "png": inspect_png(s32_path),
                     "stats": final_stats,
                 }
             )
@@ -824,8 +858,8 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.010", (
-            f"Expected version === '0.010', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.011", (
+            f"Expected version === '0.011', got {final_stats.get('version')}"
         )
         assert len(s2_stats.get("unlockedForms", [])) == 4, (
             f"Expected Sandbox mode to unlock all 4 forms immediately in Shot 2, got {s2_stats.get('unlockedForms')}"
@@ -958,15 +992,27 @@ def main() -> int:
             and s29_stats.get("worldMapOpen") is False
         ), f"Expected Field Guide modal open exclusively in Shot 29: {s29_stats}"
         assert (
-            final_stats.get("touchControlsActive") is True
-            and final_stats.get("activeFormId") == "hover_prism"
+            s30_stats.get("touchControlsActive") is True
+            and s30_stats.get("activeFormId") == "hover_prism"
+            and s30_stats.get("fieldGuideOpen") is False
+        ), f"Expected Tablet Touch Controls active in Hover-Prism in Shot 30: {s30_stats}"
+        assert (
+            s31_demo.get("remotePilotCount") == 3
+            and s31_demo.get("visibleLabels", 0) >= 3
+            and s31_demo.get("mapPilots") == 3
+            and s31_stats.get("remotePilotCount") == 3
+        ), f"Expected 3 staged remote pilots with visible labels & map chevrons in Shot 31: {s31_demo} / {s31_stats}"
+        assert (
+            final_stats.get("multiplayerModalOpen") is True
+            and final_stats.get("settingsOpen") is False
+            and final_stats.get("worldMapOpen") is False
             and final_stats.get("fieldGuideOpen") is False
-        ), f"Expected Tablet Touch Controls active in Hover-Prism in Shot 30: {final_stats}"
-        assert len(shot_reports) == 30, f"Expected 30 screenshots, got {len(shot_reports)}"
+        ), f"Expected Multiplayer Lobby modal open exclusively in Shot 32: {final_stats}"
+        assert len(shot_reports) == 32, f"Expected 32 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 30/30 screenshots captured, 0 errors, v0.010, 4 shaders, "
-            "0 runtime compiles, 4-Form Pure Web Audio Tron Voices & Full Tablet Touch Controls verified."
+            "\nVISUAL VERIFICATION PASSED: 32/32 screenshots captured, 0 errors, v0.011, 4 shaders, "
+            "0 runtime compiles, Live Co-Op Remote Pilots, Multiplayer Lobby & RMB Mouse Steering verified."
         )
         return 0
     finally:

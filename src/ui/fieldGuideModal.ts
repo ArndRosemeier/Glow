@@ -484,16 +484,16 @@ export class FieldGuideModal {
               <div class="gvec-section-title">Keybinds Quick Reference</div>
               <div class="gvec-fg-keys-grid">
                 <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">WASD</span><span class="gvec-fg-key-label">Drive / Steer / Strafe</span></div>
+                <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">RMB</span><span class="gvec-fg-key-label">Mouse Steer (+Fly Pitch)</span></div>
+                <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">MMB</span><span class="gvec-fg-key-label">Free Mouse Look</span></div>
                 <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">SHIFT</span><span class="gvec-fg-key-label">Overdrive Boost</span></div>
                 <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">SPACE/C</span><span class="gvec-fg-key-label">Ascend / Descend</span></div>
                 <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">LMB</span><span class="gvec-fg-key-label">Fire Active Weapon</span></div>
                 <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">TAB/Q</span><span class="gvec-fg-key-label">Lock / Cycle Target</span></div>
                 <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">1–4</span><span class="gvec-fg-key-label">Morph Active Form</span></div>
-                <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">E</span><span class="gvec-fg-key-label">Sync / Relay / Overcharge</span></div>
-                <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">M</span><span class="gvec-fg-key-label">Tactical World Map</span></div>
-                <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">H</span><span class="gvec-fg-key-label">Toggle Field Guide</span></div>
-                <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">U</span><span class="gvec-fg-key-label">What&apos;s New Changelog</span></div>
-                <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">ESC</span><span class="gvec-fg-key-label">Settings / Close Modal</span></div>
+                <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">E / J</span><span class="gvec-fg-key-label">Sync / Faction Signals</span></div>
+                <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">P / M</span><span class="gvec-fg-key-label">Multiplayer / World Map</span></div>
+                <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">H / ESC</span><span class="gvec-fg-key-label">Field Guide / Settings</span></div>
                 <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">SCROLL</span><span class="gvec-fg-key-label">Camera Zoom 1P&#8596;3P</span></div>
               </div>
             </div>

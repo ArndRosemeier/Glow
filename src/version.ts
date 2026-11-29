@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.010';
+export const APP_VERSION = '0.011';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,17 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.011',
+    title: 'Live GameHub Multiplayer Co-Op, 4-Form Remote Pilots, Shared World Sync & RMB Mouse Steering',
+    date: '2026-11-29',
+    highlights: [
+      'Live GameHub Co-Op Sessions (`[P]` Multiplayer Lobby & `?room=` Invite Links): host or join up to 8-pilot co-op vector grids via GameHub (`https://games.futuremagic.de`) with a chamfered Vector UI Multiplayer Lobby (`[P]`), persistent Pilot Callsign, Public/Private Grid creation, live public room browser, one-click `?room=XXXXXX` invite link sharing, automatic Host Migration, and clean lazy offline fallback.',
+      'Pre-Allocated 4-Form Remote Pilots & Map Chevrons: see up to 7 fellow pilots morphing live across Vector Cycle, Hover-Prism, Delta Wing, and Siege Hover-Tank with Hermite-interpolated 44-byte 20Hz/5Hz binary pose streaming, pooled Morph Flashes, cosmetic remote weapon FX, floating Vector UI callsign/`[HOST]` badges, and form-colored winged pilot chevrons on both the Corner Minimap and Tactical World Map (`M`) — zero new shaders, zero runtime shader compiles.',
+      'Shared Authoritative World Delta Sync: host-batched 10Hz `SectorDeltaLog` replication keeps demolished structures, collapse cascades, silenced Relay Gates, Builder reconstructions, Grand Plan stage expansions, and cross-faction architectural grafts synchronized across all connected pilots.',
+      'RMB Mouse Steering (+ Flyer Pitch) & MMB Free-Look: hold Right Mouse Button (`RMB`) to steer all 4 forms smoothly with the mouse — directly pitching Delta Wing climbs/dives and climbing/descending Hover-Prism altitude while ground vehicles steer and look up/down — with pure free camera orbit/look moved cleanly to Middle Mouse Button (`MMB`).',
+    ],
+  },
   {
     version: '0.010',
     title: '4-Form Pure Web Audio Tron Voice Overhaul & Full Tablet Multi-Touch Controls',

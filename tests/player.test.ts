@@ -451,6 +451,122 @@ describe('CycleController (Normal/Sandbox Recompile, Abyss Trampoline & Rogue Pe
     expect(state.forwardSpeed).toBeLessThan(-6);
     expect(controller.yaw).toBeLessThan(yawBeforeRight - 0.35);
   });
+
+  it('steers Cycle and Siege Hover-Tank smoothly via RMB steerYawDelta with natural bank lean', () => {
+    const world = createFlatWorld({ height: 6.0 });
+    const controller = new CycleController({
+      mode: 'sandbox',
+      spawnPosition: new THREE.Vector3(0, 6.0, 0),
+      spawnYaw: 0,
+    });
+
+    // Cycle turns left (positive steerYawDelta) and leans naturally
+    const cycleStartYaw = controller.yaw;
+    let state = controller.getState();
+    for (let i = 0; i < 10; i++) {
+      state = controller.update(
+        0.02,
+        emptyInput({ forward: true, steerYawDelta: 0.04, mouseSteerActive: true }),
+        world,
+      );
+    }
+    expect(controller.yaw).toBeGreaterThan(cycleStartYaw + 0.3);
+    expect(Math.abs(state.bankAngle)).toBeGreaterThan(0.05);
+
+    // Siege Hover-Tank turns right (negative steerYawDelta)
+    const morphRes = controller.tryMorph('siege_monolith', world, { free: true });
+    expect(morphRes.ok).toBe(true);
+    const siegeStartYaw = controller.yaw;
+    for (let i = 0; i < 10; i++) {
+      state = controller.update(
+        0.02,
+        emptyInput({ forward: true, steerYawDelta: -0.035, mouseSteerActive: true }),
+        world,
+      );
+    }
+    expect(controller.yaw).toBeLessThan(siegeStartYaw - 0.25);
+  });
+
+  it('pitches Delta Wing up/down and climbs/descends Hover-Prism via RMB steerPitchDelta', () => {
+    const world = createFlatWorld({ height: 6.0 });
+    const controller = new CycleController({
+      mode: 'sandbox',
+      spawnPosition: new THREE.Vector3(0, 6.0, 0),
+      spawnYaw: 0,
+    });
+
+    // Delta Wing: positive steerPitchDelta climbs (pitch > 0, y rises), negative dives (pitch < 0, clamped)
+    expect(controller.tryMorph('delta_wing', world, { free: true }).ok).toBe(true);
+    const wingStartY = controller.position.y;
+    let state = controller.getState();
+    for (let i = 0; i < 15; i++) {
+      state = controller.update(
+        0.02,
+        emptyInput({ forward: true, steerPitchDelta: 0.06, mouseSteerActive: true }),
+        world,
+      );
+    }
+    expect(state.pitchAngle).toBeGreaterThan(0.45);
+    expect(state.pitchAngle).toBeLessThanOrEqual(0.85);
+    expect(controller.position.y).toBeGreaterThan(wingStartY + 2.0);
+
+    for (let i = 0; i < 30; i++) {
+      state = controller.update(
+        0.02,
+        emptyInput({ forward: true, steerPitchDelta: -0.09, mouseSteerActive: true }),
+        world,
+      );
+    }
+    expect(state.pitchAngle).toBeLessThan(-0.45);
+    expect(state.pitchAngle).toBeGreaterThanOrEqual(-0.85);
+
+    // Hover-Prism: positive steerPitchDelta climbs altitude, negative descends
+    expect(controller.tryMorph('hover_prism', world, { free: true }).ok).toBe(true);
+    controller.position.y = 14.0;
+    const prismBaseY = controller.position.y;
+    for (let i = 0; i < 12; i++) {
+      controller.update(
+        0.02,
+        emptyInput({ steerPitchDelta: 0.08, mouseSteerActive: true }),
+        world,
+      );
+    }
+    const climbedY = controller.position.y;
+    expect(climbedY).toBeGreaterThan(prismBaseY + 1.0);
+
+    for (let i = 0; i < 16; i++) {
+      controller.update(
+        0.02,
+        emptyInput({ steerPitchDelta: -0.08, mouseSteerActive: true }),
+        world,
+      );
+    }
+    expect(controller.position.y).toBeLessThan(climbedY - 1.0);
+  });
+
+  it('decouples MMB free-look orbit from vehicle heading and decays yawOffset smoothly when RMB steering', () => {
+    const camera = new THREE.PerspectiveCamera(62, 16 / 9, 0.2, 1200);
+    const rig = new CameraRig(camera, { initialZoom: 1.0 });
+    const world = createFlatWorld({ height: 0 });
+    const controller = new CycleController({ spawnPosition: new THREE.Vector3(0, 0, 0) });
+    const form = new VectorCycleForm();
+
+    const startYaw = controller.yaw;
+    rig.onMouseMove(160, -80, true);
+    expect(Math.abs(rig.yawOffset)).toBeGreaterThan(0.3);
+    expect(controller.yaw).toBe(startYaw);
+
+    const state = controller.update(0.02, emptyInput(), world);
+    expect(state.yaw).toBe(startYaw);
+
+    const beforeDecay = Math.abs(rig.yawOffset);
+    for (let i = 0; i < 20; i++) {
+      rig.decayLookYawOffset(0.025);
+    }
+    expect(Math.abs(rig.yawOffset)).toBeLessThan(beforeDecay * 0.15);
+
+    form.dispose();
+  });
 });
 
 describe('EnergyBoltSystem', () => {

@@ -1,5 +1,6 @@
 import type { MapActorSnapshot, RelayGateRuntimeState } from '../actors/actorSystem.ts';
 import { FACTION_DEFINITIONS } from '../factions/index.ts';
+import type { RemoteMapPilot } from '../net/remotePlayers.ts';
 import { SECTOR_SIZE, worldToSectorCoord } from '../world/index.ts';
 import { TERRAIN_CELL_SIZE, evalBaseTerrainHeight } from '../world/terrainBase.ts';
 import { injectStyleOnce } from './designTokens.ts';
@@ -19,6 +20,7 @@ import {
   drawPlayerArrow,
   drawRelayGateSymbol,
   drawRelicShrineSymbol,
+  drawRemotePilotSymbol,
   drawSectorTopography,
   indexRelayGateStates,
   type ExploredSectorSnapshot,
@@ -35,6 +37,7 @@ export interface WorldMapRenderState {
   readonly gateStates: readonly RelayGateRuntimeState[];
   readonly actors: readonly MapActorSnapshot[];
   readonly lockedTargetId: string | null;
+  readonly remotePilots?: readonly RemoteMapPilot[];
 }
 
 export interface WorldMapModalCallbacks {
@@ -203,6 +206,7 @@ export class WorldMapModal {
         <div class="glow-worldmap-legend">
           <div class="glow-worldmap-legend-items">
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#e8fdff;clip-path:polygon(50% 0,100% 100%,50% 72%,0 100%);"></span>Cycle</span>
+            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#24ff9e;clip-path:polygon(50% 0,100% 78%,74% 100%,50% 62%,26% 100%,0 78%);box-shadow:0 0 6px #24ff9e;"></span>Remote Pilot</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="height:2px;background:#2cf6ff;"></span>Highway</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="height:3px;background:#dcfdff;box-shadow:0 0 6px #2cf6ff;"></span>Viaduct</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #2cf6ff;transform:rotate(45deg);"></span>Active Gate</span>
@@ -650,6 +654,15 @@ export class WorldMapModal {
       }
     }
 
+    // 5c. Remote multiplayer co-op pilots (directional winged chevrons + callsign tags)
+    if (state.remotePilots && state.remotePilots.length > 0) {
+      for (const pilot of state.remotePilots) {
+        const [rx, ry] = worldToScreen(pilot.x, pilot.z);
+        if (rx < -24 || rx > cssW + 24 || ry < -24 || ry > cssH + 24) continue;
+        drawRemotePilotSymbol(ctx, rx, ry, pilot.yaw, pilot.formId, pilot.name, pilot.isHost, symbolScale);
+      }
+    }
+
     // 6. Player Cycle chevron + FOV cone
     drawPlayerArrow(ctx, px, py, -state.playerYaw, Math.max(36, 56 * symbolScale), symbolScale);
 
@@ -672,7 +685,7 @@ export class WorldMapModal {
 
     ctx.restore();
 
-    // 8. Hover tooltip for Active Signal, Relic Shrines, Blueprint Vaults, Relay Gates, Grand Plans, Bumpers & Megastructures
+    // 8. Hover tooltip for Remote Pilots, Active Signal, Relic Shrines, Blueprint Vaults, Relay Gates, Grand Plans, Bumpers & Megastructures
     this.updateHoverTooltip(cssW, cssH, screenToWorld, worldToScreen, state, liveGateMap);
   }
 
@@ -698,10 +711,26 @@ export class WorldMapModal {
     const cursorElev = Math.round(evalBaseTerrainHeight(wx, wz, state.seed));
     const elevLabel = cursorElev >= 0 ? `+${cursorElev}M` : `${cursorElev}M`;
 
-    // Check active Faction Signal waypoint first
+    // Check remote co-op pilots first
     let html = '';
+    if (state.remotePilots && state.remotePilots.length > 0) {
+      for (const pilot of state.remotePilots) {
+        const [rx, ry] = worldToScreen(pilot.x, pilot.z);
+        if (Math.hypot(rx - hx, ry - hy) <= 16) {
+          const roleTag = pilot.isHost ? ' [HOST]' : ' [CO-OP]';
+          const formLabel = pilot.formId.replace(/_/g, ' ').toUpperCase();
+          html =
+            `<div style="color:${pilot.accentCss};font-weight:700;">PILOT ${pilot.name}${roleTag}</div>` +
+            `<div>FORM: ${formLabel}${pilot.boosting ? ' &middot; BOOSTING' : ''}</div>` +
+            `<div style="color:var(--gvec-text-dim);">X:${Math.round(pilot.x)} Y:${Math.round(pilot.y)} Z:${Math.round(pilot.z)}</div>`;
+          break;
+        }
+      }
+    }
+
+    // Check active Faction Signal waypoint next
     const activeSig = state.store.getActiveSignalWaypoint();
-    if (activeSig) {
+    if (!html && activeSig) {
       const [sgx, sgy] = worldToScreen(activeSig.x, activeSig.z);
       if (Math.hypot(sgx - hx, sgy - hy) <= 17) {
         const def = FACTION_DEFINITIONS[activeSig.factionId];

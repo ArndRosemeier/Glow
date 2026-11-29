@@ -1045,15 +1045,21 @@ export class CycleController {
       this.callbacks.onBoostStart?.();
     }
 
-    // 2. Non-inverted steering: A always turns left (CCW), D always turns right (CW)
+    // 2. Non-inverted steering: A always turns left (CCW), D always turns right (CW), plus optional RMB mouse steering
     const speedRatio = clampScalar(Math.abs(this._forwardSpeed) / t.boostMax, 0, 1);
     const turnRate =
       (t.baseTurnRate - speedRatio * t.speedTurnDamp) * (this._grounded ? 1.0 : 0.58);
-    this._yaw += steer * turnRate * safeDt;
+    const mouseYaw =
+      typeof input.steerYawDelta === 'number' && Number.isFinite(input.steerYawDelta)
+        ? clampScalar(input.steerYawDelta, -0.45, 0.45)
+        : 0;
+    this._yaw += steer * turnRate * safeDt + mouseYaw * (this._grounded ? 1.0 : 0.65);
     this.forward.set(-Math.sin(this._yaw), 0, -Math.cos(this._yaw));
 
     const bankAuthority = clampScalar(Math.abs(this._forwardSpeed) / 14, 0.2, 1.0);
-    const targetBank = steer * t.maxBank * bankAuthority;
+    const mouseSteerNorm = clampScalar(mouseYaw / Math.max(0.01, turnRate * safeDt), -1, 1);
+    const effectiveSteer = clampScalar(steer + mouseSteerNorm, -1, 1);
+    const targetBank = effectiveSteer * t.maxBank * bankAuthority;
     this._bankAngle += (targetBank - this._bankAngle) * expDampFactor(11, safeDt);
 
     // 3. Longitudinal acceleration, braking, coasting, boost thrust, overspeed & grade response
@@ -1554,7 +1560,15 @@ export class CycleController {
 
     const speedRatio = clampScalar(Math.abs(this._forwardSpeed) / HOVER_BOOST_SPEED, 0, 1);
     const turnRate = 2.65 - speedRatio * 0.55;
-    this._yaw += steer * turnRate * safeDt;
+    const mouseYaw =
+      typeof input.steerYawDelta === 'number' && Number.isFinite(input.steerYawDelta)
+        ? clampScalar(input.steerYawDelta, -0.45, 0.45)
+        : 0;
+    const mousePitch =
+      typeof input.steerPitchDelta === 'number' && Number.isFinite(input.steerPitchDelta)
+        ? clampScalar(input.steerPitchDelta, -0.45, 0.45)
+        : 0;
+    this._yaw += steer * turnRate * safeDt + mouseYaw;
     this.forward.set(-Math.sin(this._yaw), 0, -Math.cos(this._yaw));
 
     const maxFwd = this.resolveOverspeedCap(this._boosting ? HOVER_BOOST_SPEED : HOVER_CRUISE_SPEED);
@@ -1572,15 +1586,30 @@ export class CycleController {
 
     const targetVx = this.forward.x * this._forwardSpeed;
     const targetVz = this.forward.z * this._forwardSpeed;
-    const targetVy = verticalInput * HOVER_VERTICAL_SPEED;
+    const mouseClimbVel = clampScalar(
+      (mousePitch / Math.max(0.008, safeDt)) * 18.0,
+      -HOVER_VERTICAL_SPEED * 1.4,
+      HOVER_VERTICAL_SPEED * 1.4,
+    );
+    const targetVy = clampScalar(
+      verticalInput * HOVER_VERTICAL_SPEED + mouseClimbVel,
+      -HOVER_VERTICAL_SPEED * 1.4,
+      HOVER_VERTICAL_SPEED * 1.4,
+    );
     const moveAlpha = expDampFactor(8.5, safeDt);
     this.velocity.x += (targetVx - this.velocity.x) * moveAlpha;
     this.velocity.z += (targetVz - this.velocity.z) * moveAlpha;
     this.velocity.y += (targetVy - this.velocity.y) * expDampFactor(9.5, safeDt);
 
-    // Subtle visual tilt into motion & turn
-    this._bankAngle += (steer * 0.28 - this._bankAngle) * expDampFactor(10, safeDt);
-    const targetPitch = clampScalar(-throttle * 0.14 + verticalInput * 0.12, -0.24, 0.24);
+    // Subtle visual tilt into motion, vertical climb, and mouse steering turn
+    const mouseSteerNorm = clampScalar(mouseYaw / Math.max(0.01, turnRate * safeDt), -1, 1);
+    const effectiveSteer = clampScalar(steer + mouseSteerNorm, -1, 1);
+    this._bankAngle += (effectiveSteer * 0.28 - this._bankAngle) * expDampFactor(10, safeDt);
+    const targetPitch = clampScalar(
+      -throttle * 0.14 + verticalInput * 0.12 + clampScalar(mousePitch * 4.0, -0.18, 0.18),
+      -0.24,
+      0.24,
+    );
     this._pitchAngle += (targetPitch - this._pitchAngle) * expDampFactor(9, safeDt);
     this.surfaceNormal.lerp(this.tmpTargetNormal.set(0, 1, 0), expDampFactor(8, safeDt)).normalize();
 
@@ -1719,16 +1748,33 @@ export class CycleController {
       deltaMaxCap,
     );
 
-    // Smooth pitch climb/dive (+0.68 / -0.68 rad) with neutral auto-leveling
-    const targetPitch = pitchInput * DELTA_MAX_PITCH;
-    const pitchLambda = pitchInput !== 0 ? 5.8 : 4.0;
-    this._pitchAngle += (targetPitch - this._pitchAngle) * expDampFactor(pitchLambda, safeDt);
-    this._pitchAngle = clampScalar(this._pitchAngle, -DELTA_MAX_PITCH, DELTA_MAX_PITCH);
+    // Smooth pitch climb/dive: direct RMB mouse pitch [-0.85..+0.85] overrides auto-level decay while actively pitching
+    const mouseYaw =
+      typeof input.steerYawDelta === 'number' && Number.isFinite(input.steerYawDelta)
+        ? clampScalar(input.steerYawDelta, -0.45, 0.45)
+        : 0;
+    const mousePitch =
+      typeof input.steerPitchDelta === 'number' && Number.isFinite(input.steerPitchDelta)
+        ? clampScalar(input.steerPitchDelta, -0.45, 0.45)
+        : 0;
 
-    // Banked aerodynamic turn (±0.72 rad roll)
-    const targetBank = steer * DELTA_MAX_BANK;
+    if (Math.abs(mousePitch) > 1e-6) {
+      this._pitchAngle = clampScalar(this._pitchAngle + mousePitch, -0.85, 0.85);
+    } else if (input.mouseSteerActive && pitchInput === 0) {
+      this._pitchAngle = clampScalar(this._pitchAngle, -0.85, 0.85);
+    } else {
+      const targetPitch = pitchInput * DELTA_MAX_PITCH;
+      const pitchLambda = pitchInput !== 0 ? 5.8 : 4.0;
+      this._pitchAngle += (targetPitch - this._pitchAngle) * expDampFactor(pitchLambda, safeDt);
+      this._pitchAngle = clampScalar(this._pitchAngle, -0.85, 0.85);
+    }
+
+    // Banked aerodynamic turn (±0.72 rad roll) combining keyboard + RMB mouse steering
+    const mouseSteerNorm = clampScalar(mouseYaw / Math.max(0.01, 1.9 * safeDt), -1, 1);
+    const effectiveSteer = clampScalar(steer + mouseSteerNorm, -1, 1);
+    const targetBank = effectiveSteer * DELTA_MAX_BANK;
     this._bankAngle += (targetBank - this._bankAngle) * expDampFactor(7.2, safeDt);
-    this._yaw += steer * 1.9 * safeDt;
+    this._yaw += steer * 1.9 * safeDt + mouseYaw;
 
     const cosP = Math.cos(this._pitchAngle);
     const sinP = Math.sin(this._pitchAngle);

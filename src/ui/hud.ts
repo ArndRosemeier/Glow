@@ -13,8 +13,19 @@ import {
   type RunTelemetrySummary,
   type SurfaceSample,
 } from '../player/types.ts';
+import {
+  MAX_REMOTE_SLOTS,
+  type ProjectedRemoteLabel,
+} from '../net/remotePlayers.ts';
 import { GLOW_DESIGN_SYSTEM_CSS, GLOW_DESIGN_SYSTEM_STYLE_ID } from './designTokens.ts';
 import { APP_VERSION } from '../version.ts';
+
+export interface HudMultiplayerRoomState {
+  readonly roomCode: string;
+  readonly isHost: boolean;
+  readonly playerCount: number;
+  readonly maxPlayers: number;
+}
 
 export interface FormStripSlotHud {
   readonly id: PlayerFormId;
@@ -57,6 +68,8 @@ export interface HudTelemetrySnapshot {
   activeDispatches?: number;
   integrity?: number;
   maxIntegrity?: number;
+  remotePilots?: number;
+  netStatus?: string;
 }
 
 export interface HudUpdateState {
@@ -77,6 +90,8 @@ export interface HudUpdateState {
   targeting?: TargetingHudSnapshot;
   syncCandidate?: SyncCandidate | null;
   signalHud?: FactionSignalHudSnapshot;
+  multiplayerRoom?: HudMultiplayerRoomState | null;
+  remotePilotLabels?: readonly ProjectedRemoteLabel[];
   mode: GameMode;
   isFirstPerson: boolean;
   muted: boolean;
@@ -96,6 +111,9 @@ export interface GlowHudCallbacks {
   onOpenWorldMap?: () => void;
   onOpenFieldGuide?: () => void;
   onOpenSignals?: () => void;
+  onOpenMultiplayer?: () => void;
+  onCopyRoomInvite?: () => void;
+  onLeaveMultiplayerRoom?: () => void;
   onToggleMute?: () => void;
 }
 
@@ -1024,6 +1042,157 @@ const HUD_CSS = /* css */ `
   margin-top: -9px;
   filter: drop-shadow(0 0 8px rgba(255, 58, 92, 0.9));
 }
+
+.glow-hud-mp-pill {
+  width: 100%;
+  padding: 6px 9px;
+  border: 1px solid rgba(44, 246, 255, 0.44);
+  border-left: 3px solid var(--gvec-cyan, #2cf6ff);
+  background: linear-gradient(120deg, rgba(44, 246, 255, 0.12), rgba(3, 8, 18, 0.86) 52%);
+  clip-path: var(--gvec-chamfer-sm);
+  backdrop-filter: blur(8px);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.48), 0 0 14px rgba(44, 246, 255, 0.14);
+  pointer-events: auto;
+  display: none;
+  flex-direction: column;
+  gap: 5px;
+}
+.glow-hud-mp-pill.visible {
+  display: flex;
+}
+.glow-hud-mp-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.glow-hud-mp-code-btn {
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: #2cf6ff;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  cursor: pointer;
+  text-shadow: 0 0 8px rgba(44, 246, 255, 0.55);
+}
+.glow-hud-mp-code-btn:hover {
+  color: #ffffff;
+}
+.glow-hud-mp-role {
+  padding: 1px 5px;
+  border: 1px solid rgba(44, 246, 255, 0.45);
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #aef9ff;
+}
+.glow-hud-mp-role.is-host {
+  border-color: rgba(255, 190, 46, 0.72);
+  color: #ffd978;
+}
+.glow-hud-mp-count {
+  color: rgba(196, 232, 248, 0.86);
+  font-size: 8.5px;
+  letter-spacing: 0.12em;
+}
+.glow-hud-mp-leave-btn {
+  appearance: none;
+  -webkit-appearance: none;
+  padding: 2px 7px;
+  background: rgba(255, 58, 92, 0.14);
+  border: 1px solid rgba(255, 58, 92, 0.52);
+  clip-path: var(--gvec-chamfer-sm);
+  color: #ff9eb0;
+  font-family: var(--font-mono);
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.glow-hud-mp-leave-btn:hover {
+  background: rgba(255, 58, 92, 0.28);
+  color: #ffffff;
+}
+
+.glow-remote-labels {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+}
+.glow-remote-label {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: none;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  background: rgba(3, 8, 18, 0.84);
+  border: 1px solid var(--pilot-accent, #2cf6ff);
+  border-left: 3px solid var(--pilot-accent, #2cf6ff);
+  clip-path: var(--gvec-chamfer-sm);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: #eefcff;
+  white-space: nowrap;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.55), 0 0 12px rgba(44, 246, 255, 0.16);
+  transform: translate(-50%, -100%);
+  will-change: transform;
+}
+.glow-remote-label.visible {
+  display: inline-flex;
+}
+.glow-remote-label-host {
+  color: #ffd978;
+  font-size: 8.5px;
+  letter-spacing: 0.12em;
+}
+.glow-remote-label-host.hidden {
+  display: none;
+}
+.glow-remote-label-name {
+  color: #f2fdff;
+}
+.glow-remote-label-dist {
+  color: var(--pilot-accent, #2cf6ff);
+  font-size: 8.5px;
+}
+
+@media (max-width: 1160px) {
+  .glow-hud-top-actions {
+    gap: 4px;
+    right: 12px;
+  }
+  .glow-hud-top-actions .gvec-icon-btn {
+    padding: 4px 7px;
+    font-size: 9px;
+    letter-spacing: 0.08em;
+  }
+  .glow-hud-status-wrap {
+    left: 12px;
+  }
+  .glow-hud-status {
+    padding: 4px 9px;
+    font-size: 10px;
+    gap: 6px;
+  }
+  .glow-hud-toast {
+    top: 94px;
+  }
+}
 `;
 
 function ensureStylesInjected(): void {
@@ -1057,6 +1226,17 @@ export class GlowHud {
   private statusCamEl: HTMLSpanElement | null = null;
   private statusAudioEl: HTMLSpanElement | null = null;
   private statusTargetEl: HTMLSpanElement | null = null;
+
+  private mpPillEl: HTMLDivElement | null = null;
+  private mpCodeBtnEl: HTMLButtonElement | null = null;
+  private mpRoleEl: HTMLSpanElement | null = null;
+  private mpCountEl: HTMLSpanElement | null = null;
+  private remoteLabelPool: Array<{
+    root: HTMLDivElement;
+    hostEl: HTMLSpanElement;
+    nameEl: HTMLSpanElement;
+    distEl: HTMLSpanElement;
+  }> = [];
 
   private integrityBoxEl: HTMLDivElement | null = null;
   private integrityValEl: HTMLSpanElement | null = null;
@@ -1115,6 +1295,7 @@ export class GlowHud {
   private lastFormStripSignature = '';
   private lastSyncPromptText = '';
   private lastSignalCardSignature = '';
+  private lastMpPillSignature = '';
 
   constructor(container?: HTMLElement | null, callbacks: GlowHudCallbacks = {}) {
     this.callbacks = callbacks;
@@ -1160,6 +1341,7 @@ export class GlowHud {
       </div>
 
       <div class="glow-hud-top-actions">
+        <button type="button" class="gvec-icon-btn" data-ref="multiplayerBtn" title="Multiplayer Grid (P)">&#9672; MP [P]</button>
         <button type="button" class="gvec-icon-btn" data-ref="worldMapBtn" title="Tactical World Map (M)">&#9672; MAP [M]</button>
         <button type="button" class="gvec-icon-btn" data-ref="fieldGuideBtn" title="Field Guide (H)">? GUIDE [H]</button>
         <button type="button" class="gvec-icon-btn" data-ref="whatsNewBtn" title="Release Changelog">&#10022; WHAT&apos;S NEW</button>
@@ -1167,6 +1349,17 @@ export class GlowHud {
       </div>
 
       <div class="glow-hud-left-stack">
+        <div class="glow-hud-mp-pill" data-ref="mpPill">
+          <div class="glow-hud-mp-row">
+            <button type="button" class="glow-hud-mp-code-btn" data-ref="mpCodeBtn" title="Copy Invite Link">&#9672; ------</button>
+            <span class="glow-hud-mp-role" data-ref="mpRole">SYNCED</span>
+          </div>
+          <div class="glow-hud-mp-row">
+            <span class="glow-hud-mp-count" data-ref="mpCount">1/8 PILOTS</span>
+            <button type="button" class="glow-hud-mp-leave-btn" data-ref="mpLeaveBtn">LEAVE</button>
+          </div>
+        </div>
+
         <div class="glow-hud-factions" data-ref="factionsPanel">
           <div class="glow-hud-integrity" data-ref="integrityBox">
             <div class="glow-hud-integrity-head">
@@ -1206,6 +1399,8 @@ export class GlowHud {
       <div class="glow-hud-toast" data-ref="toast"></div>
 
       <div class="glow-target-layer">
+        <div class="glow-remote-labels" data-ref="remoteLabels"></div>
+
         <div class="glow-target-bracket" data-ref="targetBracket">
           <div class="glow-target-meta">
             <span data-ref="targetLabel">TARGET</span>
@@ -1263,7 +1458,7 @@ export class GlowHud {
       <div class="glow-hud-sync-prompt" data-ref="syncPrompt"></div>
 
       <div class="glow-hud-hints" data-ref="hints">
-        1-4 Morph &middot; E Sync &middot; J Signals &middot; M Map &middot; H Guide &middot; TAB Lock &middot; ESC Settings
+        1-4 Morph &middot; RMB Steer (+Fly) &middot; MMB Look &middot; E Sync &middot; P MP &middot; M Map &middot; H Guide &middot; ESC Settings
       </div>
 
       <div class="glow-hud-form-strip" data-ref="formStrip">
@@ -1305,8 +1500,9 @@ export class GlowHud {
             </button>
           </div>
           <div style="margin-top:12px;display:flex;justify-content:center;gap:10px;flex-wrap:wrap;">
-            <button type="button" class="gvec-btn gvec-btn-ghost" data-ref="modeSettingsBtn" style="min-width:176px;padding:8px 14px;">&#9881; SYSTEM SETTINGS</button>
-            <button type="button" class="gvec-btn gvec-btn-ghost" data-ref="modeWhatsNewBtn" style="min-width:176px;padding:8px 14px;">&#10022; WHAT&apos;S NEW</button>
+            <button type="button" class="gvec-btn gvec-btn-ghost" data-ref="modeMultiplayerBtn" style="min-width:168px;padding:8px 14px;">&#9672; MP [P]</button>
+            <button type="button" class="gvec-btn gvec-btn-ghost" data-ref="modeSettingsBtn" style="min-width:168px;padding:8px 14px;">&#9881; SYSTEM SETTINGS</button>
+            <button type="button" class="gvec-btn gvec-btn-ghost" data-ref="modeWhatsNewBtn" style="min-width:168px;padding:8px 14px;">&#10022; WHAT&apos;S NEW</button>
           </div>
         </div>
       </div>
@@ -1342,6 +1538,10 @@ export class GlowHud {
     this.statusCamEl = q<HTMLSpanElement>('statusCam');
     this.statusAudioEl = q<HTMLSpanElement>('statusAudio');
     this.statusTargetEl = q<HTMLSpanElement>('statusTarget');
+    this.mpPillEl = q<HTMLDivElement>('mpPill');
+    this.mpCodeBtnEl = q<HTMLButtonElement>('mpCodeBtn');
+    this.mpRoleEl = q<HTMLSpanElement>('mpRole');
+    this.mpCountEl = q<HTMLSpanElement>('mpCount');
     this.integrityBoxEl = q<HTMLDivElement>('integrityBox');
     this.integrityValEl = q<HTMLSpanElement>('integrityVal');
     this.integrityFillEl = q<HTMLDivElement>('integrityFill');
@@ -1363,6 +1563,24 @@ export class GlowHud {
     this.leadPipEl = q<HTMLDivElement>('leadPip');
     this.secondaryLocksEl = q<HTMLDivElement>('secondaryLocks');
     this.threatRingEl = q<HTMLDivElement>('threatRing');
+
+    const remoteLabelsContainer = q<HTMLDivElement>('remoteLabels');
+    if (remoteLabelsContainer) {
+      for (let i = 0; i < MAX_REMOTE_SLOTS; i++) {
+        const badge = document.createElement('div');
+        badge.className = 'glow-remote-label';
+        const hostEl = document.createElement('span');
+        hostEl.className = 'glow-remote-label-host hidden';
+        hostEl.textContent = '[HOST]';
+        const nameEl = document.createElement('span');
+        nameEl.className = 'glow-remote-label-name';
+        const distEl = document.createElement('span');
+        distEl.className = 'glow-remote-label-dist';
+        badge.append(hostEl, nameEl, distEl);
+        remoteLabelsContainer.appendChild(badge);
+        this.remoteLabelPool.push({ root: badge, hostEl, nameEl, distEl });
+      }
+    }
 
     this.biomeBannerEl = q<HTMLDivElement>('biomeBanner');
     this.biomeTitleEl = q<HTMLDivElement>('biomeTitle');
@@ -1411,6 +1629,22 @@ export class GlowHud {
     this.rogueBtnEl?.addEventListener('click', () => {
       this.hideModeSelect();
       this.callbacks.onSelectMode?.('rogue');
+    });
+    q<HTMLButtonElement>('multiplayerBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onOpenMultiplayer?.();
+    });
+    q<HTMLButtonElement>('modeMultiplayerBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onOpenMultiplayer?.();
+    });
+    this.mpCodeBtnEl?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onCopyRoomInvite?.();
+    });
+    q<HTMLButtonElement>('mpLeaveBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onLeaveMultiplayerRoom?.();
     });
     q<HTMLButtonElement>('worldMapBtn')?.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1850,6 +2084,54 @@ export class GlowHud {
       }
     }
 
+    if (this.mpPillEl) {
+      const mp = state.multiplayerRoom ?? null;
+      if (mp) {
+        const sig = `${mp.roomCode}|${mp.isHost ? 1 : 0}|${mp.playerCount}|${mp.maxPlayers}`;
+        if (sig !== this.lastMpPillSignature) {
+          this.lastMpPillSignature = sig;
+          if (this.mpCodeBtnEl) {
+            this.mpCodeBtnEl.textContent = `\u25c8 ${mp.roomCode}`;
+          }
+          if (this.mpRoleEl) {
+            this.mpRoleEl.textContent = mp.isHost ? 'HOST' : 'SYNCED';
+            this.mpRoleEl.classList.toggle('is-host', mp.isHost);
+          }
+          if (this.mpCountEl) {
+            this.mpCountEl.textContent = `${mp.playerCount}/${mp.maxPlayers} PILOTS`;
+          }
+        }
+        this.mpPillEl.classList.add('visible');
+      } else {
+        this.lastMpPillSignature = '';
+        this.mpPillEl.classList.remove('visible');
+      }
+    }
+
+    if (this.remoteLabelPool.length > 0) {
+      const labels = state.remotePilotLabels ?? [];
+      let slotIdx = 0;
+      for (let i = 0; i < labels.length && slotIdx < this.remoteLabelPool.length; i++) {
+        const lbl = labels[i]!;
+        if (!lbl.visible) continue;
+        const el = this.remoteLabelPool[slotIdx++]!;
+        el.root.classList.add('visible');
+        el.root.style.setProperty('--pilot-accent', lbl.accentCss);
+        el.root.style.transform = `translate(${lbl.screenX.toFixed(1)}px, ${lbl.screenY.toFixed(1)}px) translate(-50%, -100%)`;
+        el.hostEl.classList.toggle('hidden', !lbl.isHost);
+        if (el.nameEl.textContent !== lbl.name) {
+          el.nameEl.textContent = lbl.name;
+        }
+        const distText = `${Math.round(lbl.distanceMeters)}M`;
+        if (el.distEl.textContent !== distText) {
+          el.distEl.textContent = distText;
+        }
+      }
+      for (let i = slotIdx; i < this.remoteLabelPool.length; i++) {
+        this.remoteLabelPool[i]!.root.classList.remove('visible');
+      }
+    }
+
     if (state.biomeLabel) {
       this.notifyBiome(state.biomeLabel);
     }
@@ -1884,6 +2166,7 @@ export class GlowHud {
       <div class="glow-hud-telemetry-row"><span class="k">Actors (H/B/E)</span><span>${h} / ${b} / ${e} (${h + b + e} live)</span></div>
       <div class="glow-hud-telemetry-row"><span class="k">Relay Gates</span><span>${t.liveRelayGates ?? 0} live (${t.activeDispatches ?? 0} disp)</span></div>
       <div class="glow-hud-telemetry-row"><span class="k">Quanta / Built</span><span>${t.quantaCollected ?? 0} / ${t.builtStructures ?? 0} (${t.clearedParcels ?? 0} clr)</span></div>
+      <div class="glow-hud-telemetry-row"><span class="k">Co-Op Net</span><span>${(t.netStatus ?? 'offline').toUpperCase()} (${t.remotePilots ?? 0} remote)</span></div>
       <div class="glow-hud-telemetry-row"><span class="k">Biome</span><span>${formatBiomeTitle(t.biomeId)}</span></div>
     `;
   }

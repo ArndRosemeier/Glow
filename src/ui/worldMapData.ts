@@ -1,5 +1,7 @@
 import type { MapActorSnapshot, RelayGateRuntimeState } from '../actors/actorSystem.ts';
 import { FACTION_DEFINITIONS, biomeToOwnerFaction, type FactionId } from '../factions/index.ts';
+import { FORM_ACCENT_CSS } from '../player/formShared.ts';
+import type { PlayerFormId } from '../player/types.ts';
 import {
   CENTERPIECE_KIND_LABELS,
   CIRCULATION_LABELS,
@@ -1463,6 +1465,70 @@ export function drawPlayerArrow(
   ctx.strokeStyle = '#2cf6ff';
   ctx.lineWidth = 1.4 * scale;
   ctx.stroke();
+  ctx.restore();
+}
+
+/**
+ * Shared vector renderer for remote multiplayer co-op pilots: crisp directional winged
+ * pilot chevron in their active form accent color, subtle gold host halo, and optional callsign.
+ */
+export function drawRemotePilotSymbol(
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  yaw: number,
+  formId: PlayerFormId,
+  label: string,
+  isHost: boolean,
+  scale = 1,
+): void {
+  const accent = FORM_ACCENT_CSS[formId] ?? '#2cf6ff';
+  const r = 6.2 * scale;
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  if (isHost) {
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 1.48, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(255, 190, 46, 0.8)';
+    ctx.lineWidth = 1.25 * scale;
+    ctx.stroke();
+  }
+
+  ctx.save();
+  ctx.rotate(-yaw);
+  ctx.beginPath();
+  ctx.moveTo(0, -r * 1.2);
+  ctx.lineTo(r * 1.05, r * 0.65);
+  ctx.lineTo(r * 0.48, r * 0.92);
+  ctx.lineTo(0, r * 0.34);
+  ctx.lineTo(-r * 0.48, r * 0.92);
+  ctx.lineTo(-r * 1.05, r * 0.65);
+  ctx.closePath();
+  ctx.fillStyle = accent;
+  ctx.fill();
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 1.15 * scale;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(0, -r * 0.32, 1.35 * scale, 0, Math.PI * 2);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+  ctx.restore();
+
+  if (label) {
+    ctx.font = `700 ${Math.max(8, Math.round(9 * scale))}px monospace`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    const textY = -r * 1.6;
+    const width = ctx.measureText(label).width + 6;
+    ctx.fillStyle = 'rgba(2, 6, 14, 0.85)';
+    ctx.fillRect(-width * 0.5, textY - 10, width, 11);
+    ctx.fillStyle = isHost ? '#ffe39a' : accent;
+    ctx.fillText(label, 0, textY);
+  }
+
   ctx.restore();
 }
 

@@ -27,6 +27,11 @@ export interface StructureDestroyEvent {
   kind: StructuralKind;
   point: THREE.Vector3;
   cascadedCount: number;
+  sx?: number;
+  sz?: number;
+  destroyedNodeIds?: string[];
+  destroyedPlateIds?: string[];
+  clearedParcelIds?: string[];
 }
 
 export interface StructureCollapseEvent {
@@ -347,6 +352,12 @@ export class DestructionSystem {
       this.onParcelCleared?.(detached.clearedParcel);
     }
 
+    const destroyedNodeIds: string[] = [nodeId];
+    const destroyedPlateIds: string[] = [];
+    if (detached.part.spec.plateId) {
+      destroyedPlateIds.push(detached.part.spec.plateId);
+    }
+
     const spec = detached.part.spec;
     spec.bounds.getCenter(this.tmpCenter);
     spec.bounds.getSize(this.tmpSize);
@@ -393,6 +404,11 @@ export class DestructionSystem {
         const detachedChild = this.sectorManager.detachDestructiblePart(childId);
         if (!detachedChild) continue;
 
+        destroyedNodeIds.push(childId);
+        if (detachedChild.part.spec.plateId) {
+          destroyedPlateIds.push(detachedChild.part.spec.plateId);
+        }
+
         if (detachedChild.clearedParcel) {
           clearedParcelIds.push(detachedChild.clearedParcel.id);
           this.onParcelCleared?.(detachedChild.clearedParcel);
@@ -427,6 +443,11 @@ export class DestructionSystem {
       kind: spec.kind,
       point: burstOrigin.clone(),
       cascadedCount,
+      sx: detached.sector.sx,
+      sz: detached.sector.sz,
+      destroyedNodeIds,
+      destroyedPlateIds,
+      clearedParcelIds,
     });
 
     if (
@@ -519,7 +540,15 @@ export class DestructionSystem {
       false,
     );
 
-    this.onStructureDestroy?.({ structureId: nodeId, kind: 'monolith', point: center.clone(), cascadedCount: 0 });
+    this.onStructureDestroy?.({
+      structureId: nodeId,
+      kind: 'monolith',
+      point: center.clone(),
+      cascadedCount: 0,
+      sx: found.sector.sx,
+      sz: found.sector.sz,
+      destroyedNodeIds: [nodeId],
+    });
     this.onStructureCollapse?.({
       structureId: nodeId,
       kind: 'monolith',

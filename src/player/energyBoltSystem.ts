@@ -50,6 +50,7 @@ interface ActiveBolt {
   age: number;
   maxAge: number;
   active: boolean;
+  cosmetic: boolean;
 }
 
 interface ActiveSpark {
@@ -230,6 +231,7 @@ export class EnergyBoltSystem {
         age: 0,
         maxAge: 2.2,
         active: false,
+        cosmetic: false,
       });
     }
 
@@ -325,9 +327,11 @@ export class EnergyBoltSystem {
     origin: THREE.Vector3,
     direction: THREE.Vector3,
     homingTargetId: string | null,
+    cosmetic = false,
   ): void {
     const slot = this.bolts.find((b) => !b.active) ?? this.bolts[0]!;
     slot.active = true;
+    slot.cosmetic = cosmetic;
     slot.age = 0;
     slot.maxAge = 2.4;
     slot.bounces = 0;
@@ -337,6 +341,15 @@ export class EnergyBoltSystem {
     slot.homingTargetId = homingTargetId;
     this.orientBoltMesh(slot);
     slot.mesh.visible = true;
+  }
+
+  /**
+   * Spawns a cosmetic remote-pilot Energy Bolt from the existing pre-allocated pool.
+   * Zero local energy drain, zero cooldown impact, zero double-damage on impact.
+   */
+  spawnRemoteBolt(origin: THREE.Vector3, direction: THREE.Vector3): void {
+    if (direction.lengthSq() < 1e-6) return;
+    this.spawnBolt(origin, direction, null, true);
   }
 
   private triggerMuzzleFlash(muzzlePosition: THREE.Vector3, aimOrigin: THREE.Vector3): void {
@@ -576,25 +589,30 @@ export class EnergyBoltSystem {
           bolt.position.copy(hit.point).addScaledVector(this.tmpNormal, RICOCHET_NORMAL_OFFSET);
           bolt.bounces += 1;
           bolt.maxAge = Math.min(RICOCHET_MAX_AGE_SEC, bolt.maxAge + RICOCHET_LIFE_BONUS_SEC);
-          this._totalRicochets += 1;
+          if (!bolt.cosmetic) {
+            this._totalRicochets += 1;
+          }
 
           // Bright cyan-white prism spark burst at bounce apex
           this.spawnSparkBurst(hit.point, this.tmpNormal, true);
 
           // Re-acquire homing target inside the reflected cone if available
-          bolt.homingTargetId = findRicochetTarget
-            ? findRicochetTarget(bolt.position, bolt.direction)
-            : null;
+          bolt.homingTargetId =
+            !bolt.cosmetic && findRicochetTarget
+              ? findRicochetTarget(bolt.position, bolt.direction)
+              : null;
 
-          this.onBoltRicochet?.({
-            point: hit.point.clone(),
-            normal: this.tmpNormal.clone(),
-            incomingDir: this.tmpIncoming.clone(),
-            reflectedDir: bolt.direction.clone(),
-            bounceIndex: bolt.bounces,
-            surfaceClass,
-            structureId: hit.structureId,
-          });
+          if (!bolt.cosmetic) {
+            this.onBoltRicochet?.({
+              point: hit.point.clone(),
+              normal: this.tmpNormal.clone(),
+              incomingDir: this.tmpIncoming.clone(),
+              reflectedDir: bolt.direction.clone(),
+              bounceIndex: bolt.bounces,
+              surfaceClass,
+              structureId: hit.structureId,
+            });
+          }
 
           remainingDist = Math.max(0, remainingDist - Math.max(0.05, hit.distance));
           continue;
@@ -665,7 +683,9 @@ export class EnergyBoltSystem {
 
     this.spawnSparkBurst(hit.point, hit.normal, false);
     this.spawnScorchDecal(hit.point, hit.normal);
-    this.onBoltImpact?.(hit, bolt.direction.clone(), damage, bounces);
+    if (!bolt.cosmetic) {
+      this.onBoltImpact?.(hit, bolt.direction.clone(), damage, bounces);
+    }
   }
 
   private nextRand(): number {
