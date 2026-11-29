@@ -27,7 +27,7 @@ export interface HorizontalCollisionResult {
 }
 
 export interface WorldQuery {
-  sampleSurface(x: number, z: number): SurfaceSample;
+  sampleSurface(x: number, z: number, referenceY?: number): SurfaceSample;
   raycast(origin: THREE.Vector3, direction: THREE.Vector3, maxDistance: number): WorldHit | null;
   resolveHorizontalCollision?(
     x: number,

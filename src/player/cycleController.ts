@@ -374,32 +374,41 @@ export class CycleController {
       this.velocity.y -= GRAVITY * safeDt;
     }
 
-    this.position.x += this.velocity.x * safeDt;
-    this.position.y += this.velocity.y * safeDt;
-    this.position.z += this.velocity.z * safeDt;
+    // 5b. Sub-stepped horizontal integration & smooth sliding deflection against live visual wall geometry
+    const stepX = this.velocity.x * safeDt;
+    const stepZ = this.velocity.z * safeDt;
+    const horizDist = Math.hypot(stepX, stepZ);
+    const subSteps = horizDist > 0.75 ? Math.min(6, Math.ceil(horizDist / 0.75)) : 1;
+    const invSub = 1 / subSteps;
+    const subDy = (this.velocity.y * safeDt) * invSub;
 
-    // 5b. Smooth sliding deflection against solid vertical structures (towers, monoliths, pylons)
-    const wallHit = world.resolveHorizontalCollision?.(
-      this.position.x,
-      this.position.y,
-      this.position.z,
-      1.75,
-    );
-    if (wallHit) {
-      this.position.x += wallHit.pushX;
-      this.position.z += wallHit.pushZ;
-      const inward = this.velocity.x * wallHit.normalX + this.velocity.z * wallHit.normalZ;
-      if (inward < 0) {
-        // Strip inward velocity component so the cycle slides cleanly along the obsidian wall
-        this.velocity.x -= wallHit.normalX * inward * 1.15;
-        this.velocity.z -= wallHit.normalZ * inward * 1.15;
-        this._forwardSpeed =
-          this.velocity.x * this.forward.x + this.velocity.z * this.forward.z;
+    for (let s = 0; s < subSteps; s++) {
+      this.position.x += this.velocity.x * safeDt * invSub;
+      this.position.y += subDy;
+      this.position.z += this.velocity.z * safeDt * invSub;
+
+      const wallHit = world.resolveHorizontalCollision?.(
+        this.position.x,
+        this.position.y,
+        this.position.z,
+        1.45,
+      );
+      if (wallHit) {
+        this.position.x += wallHit.pushX;
+        this.position.z += wallHit.pushZ;
+        const inward = this.velocity.x * wallHit.normalX + this.velocity.z * wallHit.normalZ;
+        if (inward < 0) {
+          // Strip inward velocity component so the cycle slides cleanly along the visual wall
+          this.velocity.x -= wallHit.normalX * inward * 1.1;
+          this.velocity.z -= wallHit.normalZ * inward * 1.1;
+          this._forwardSpeed =
+            this.velocity.x * this.forward.x + this.velocity.z * this.forward.z;
+        }
       }
     }
 
-    // 6. Surface sampling, grounding, slope alignment & air pitch
-    const surface = world.sampleSurface(this.position.x, this.position.z);
+    // 6. Height-aware surface sampling, grounding, slope alignment & air pitch
+    const surface = world.sampleSurface(this.position.x, this.position.z, this.position.y);
     this._surfaceType = surface.surfaceType;
     this.trackBiome(surface.biomeId);
 

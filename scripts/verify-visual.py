@@ -244,22 +244,25 @@ def main() -> int:
             s2_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append({"shot": "02_origami_3p_spawn", "png": inspect_png(s2_path), "stats": s2_stats})
 
-            # Shot 3: 1st-person cockpit view (zoom=0.0) dead-center on the Origami Reach highway
+            # Shot 3: Wide off-road open-horizon vista in Origami Reach (verifies 360-deg open ground,
+            # zero invisible walls, zero abyss sea ocean, and sculpted faceted terrain fading to horizon mist)
             page.evaluate(
                 """() => {
                     const d = window.__GLOW_DEBUG__;
-                    d.teleportTo(0, 28, 0.0);
-                    d.setZoom(0.0);
+                    d.teleportTo(44, 24, -1.18);
+                    d.setZoom(0.86);
                     d.setForwardSpeed(38);
                 }"""
             )
-            wait_frames(page, 4)
-            s3_path = OUT_DIR / "03_origami_1p_cockpit.png"
+            wait_frames(page, 10)
+            s3_path = OUT_DIR / "03_origami_offroad_horizon.png"
             page.screenshot(path=str(s3_path))
             s3_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
-            shot_reports.append({"shot": "03_origami_1p_cockpit", "png": inspect_png(s3_path), "stats": s3_stats})
+            shot_reports.append(
+                {"shot": "03_origami_offroad_horizon", "png": inspect_png(s3_path), "stats": s3_stats}
+            )
 
-            # Shot 4: The Lattice megacity (0, -140), facing north/northeast toward towers,
+            # Shot 4: The Lattice megacity (0, -140), facing north/northeast toward grounded towers,
             # truss sky-bridges, and the colossal geodesic polyhedron
             page.evaluate(
                 """() => {
@@ -275,8 +278,8 @@ def main() -> int:
             s4_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append({"shot": "04_lattice_megacity", "png": inspect_png(s4_path), "stats": s4_stats})
 
-            # Shot 5: Alabaster Archive (300, 10), facing east/southeast toward white-gold
-            # monoliths, reflective plaza plates, and interlocking golden sky rings
+            # Shot 5: Alabaster Archive (300, 10), facing east/southeast toward sunlit ceramic ground,
+            # grounded white-gold monoliths, and interlocking golden sky rings
             page.evaluate(
                 """() => {
                     const d = window.__GLOW_DEBUG__;
@@ -317,9 +320,6 @@ def main() -> int:
             )
 
             # Shot 7: Milestone 2 Vector Destruction & Rigid-Body Collapse in Origami Reach
-            # Teleport facing the hero 3-tier obsidian crystal spire & adjacent cantilevered plate,
-            # shear the spire's base & nearby plate, fire a live bolt, and advance ~0.55s of live physics
-            # so the upper spire topples mid-air surrounded by blazing hot-orange-edged vector shards!
             destruction_setup = page.evaluate(
                 """() => {
                     const d = window.__GLOW_DEBUG__;
@@ -329,15 +329,12 @@ def main() -> int:
                     d.setTelemetryVisible(true);
                     const spire = d.getNearbyDestructible(110, true);
                     if (!spire) return { ok: false, reason: 'no spire found' };
-                    // Aim yaw cleanly toward the hero multi-tier spire so it sits center-frame
                     const st = d.getStats();
                     const dx = spire.position.x - st.playerPos.x;
                     const dz = spire.position.z - st.playerPos.z;
                     const aimYaw = Math.atan2(-dx, -dz);
                     d.teleportTo(st.playerPos.x, st.playerPos.z, aimYaw);
-                    // Shear the base sideways-back so upper mid+crown sections dramatically topple across the vista
                     const baseRes = d.damageStructure(spire.id, 85, [0.58, 0.16, -0.8]);
-                    // Also crack a nearby cantilevered plate if available
                     const nextTarget = d.getNearbyDestructible(75, false);
                     let plateRes = null;
                     if (nextTarget && nextTarget.kind === 'plate') {
@@ -349,7 +346,6 @@ def main() -> int:
             if not destruction_setup.get("ok"):
                 raise AssertionError(f"Shot 7 destruction setup failed: {destruction_setup}")
 
-            # Advance ~11 animation frames (~0.55s at MAX_FRAME_DT=0.05s) so rigid-body collapse & shards fan out
             wait_frames(page, 11)
             page.mouse.move(640, 310)
             page.evaluate("() => window.__GLOW_DEBUG__.fireBolt()")
@@ -366,8 +362,7 @@ def main() -> int:
                 }
             )
 
-            # Shot 8: Living Faction Ecosystem — Harvester cutting beam, Weaver Builder wireframe scaffold,
-            # Architect Relay Dome, hostile Reclaimer Enforcer, spinning Quanta Shards & Faction Standing HUD
+            # Shot 8: Living Faction Ecosystem — Harvester, Weaver Builder, Enforcer, Quanta & Standing HUD
             faction_demo = page.evaluate(
                 """() => {
                     const d = window.__GLOW_DEBUG__;
@@ -381,14 +376,40 @@ def main() -> int:
             wait_frames(page, 4)
             s8_path = OUT_DIR / "08_factions_builders_harvesters.png"
             page.screenshot(path=str(s8_path))
-            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            s8_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
                     "shot": "08_factions_builders_harvesters",
                     "png": inspect_png(s8_path),
-                    "stats": final_stats,
+                    "stats": s8_stats,
                     "factionDemo": faction_demo,
                 }
+            )
+
+            # Shot 9: What's New Changelog Modal (Vector UI)
+            page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.setTelemetryVisible(false);
+                    d.setChangelogOpen(true);
+                }"""
+            )
+            wait_frames(page, 2)
+            s9_path = OUT_DIR / "09_whats_new_modal.png"
+            page.screenshot(path=str(s9_path))
+            s9_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {"shot": "09_whats_new_modal", "png": inspect_png(s9_path), "stats": s9_stats}
+            )
+
+            # Shot 10: System Settings Modal (Vector UI, mutually exclusive with What's New)
+            page.evaluate("() => window.__GLOW_DEBUG__.setSettingsOpen(true)")
+            wait_frames(page, 2)
+            s10_path = OUT_DIR / "10_settings_modal.png"
+            page.screenshot(path=str(s10_path))
+            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {"shot": "10_settings_modal", "png": inspect_png(s10_path), "stats": final_stats}
             )
 
             context.close()
@@ -405,6 +426,9 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
+        assert final_stats.get("version") == "0.001", (
+            f"Expected version === '0.001', got {final_stats.get('version')}"
+        )
         assert final_stats.get("registeredShaders") == 4, (
             f"Expected registeredShaders === 4, got {final_stats.get('registeredShaders')}"
         )
@@ -423,6 +447,9 @@ def main() -> int:
         assert final_stats.get("triangles", 0) > 1000, (
             f"Expected real scene triangles > 1000, got {final_stats.get('triangles')}"
         )
+        assert s3_stats.get("surfaceType") != "abyss", (
+            f"Expected solid ground off-road in Shot 3, got {s3_stats.get('surfaceType')}"
+        )
         assert s7_stats.get("destroyedStructures", 0) >= 3, (
             f"Expected destroyedStructures >= 3 in Shot 7, got {s7_stats.get('destroyedStructures')}"
         )
@@ -432,23 +459,29 @@ def main() -> int:
         assert s7_stats.get("activeShards", 0) >= 10, (
             f"Expected activeShards >= 10 mid-collapse in Shot 7, got {s7_stats.get('activeShards')}"
         )
-        assert final_stats.get("actorsHarvesters", 0) >= 1, (
-            f"Expected actorsHarvesters >= 1 in Shot 8, got {final_stats.get('actorsHarvesters')}"
+        assert s8_stats.get("actorsHarvesters", 0) >= 1, (
+            f"Expected actorsHarvesters >= 1 in Shot 8, got {s8_stats.get('actorsHarvesters')}"
         )
-        assert final_stats.get("actorsBuilders", 0) >= 1, (
-            f"Expected actorsBuilders >= 1 in Shot 8, got {final_stats.get('actorsBuilders')}"
+        assert s8_stats.get("actorsBuilders", 0) >= 1, (
+            f"Expected actorsBuilders >= 1 in Shot 8, got {s8_stats.get('actorsBuilders')}"
         )
-        assert final_stats.get("actorsEnforcers", 0) >= 1, (
-            f"Expected actorsEnforcers >= 1 in Shot 8, got {final_stats.get('actorsEnforcers')}"
+        assert s8_stats.get("actorsEnforcers", 0) >= 1, (
+            f"Expected actorsEnforcers >= 1 in Shot 8, got {s8_stats.get('actorsEnforcers')}"
         )
-        assert final_stats.get("activeQuanta", 0) >= 1, (
-            f"Expected activeQuanta >= 1 in Shot 8, got {final_stats.get('activeQuanta')}"
+        assert s8_stats.get("activeQuanta", 0) >= 1, (
+            f"Expected activeQuanta >= 1 in Shot 8, got {s8_stats.get('activeQuanta')}"
         )
-        assert len(shot_reports) == 8, f"Expected 8 screenshots, got {len(shot_reports)}"
+        assert s9_stats.get("changelogOpen") is True and s9_stats.get("settingsOpen") is False, (
+            f"Expected What's New modal open exclusively in Shot 9: {s9_stats}"
+        )
+        assert final_stats.get("settingsOpen") is True and final_stats.get("changelogOpen") is False, (
+            f"Expected Settings modal open exclusively in Shot 10: {final_stats}"
+        )
+        assert len(shot_reports) == 10, f"Expected 10 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 8/8 screenshots captured, 0 errors, 4 shaders, "
-            "0 runtime compiles, collapse physics & living faction ecosystem verified."
+            "\nVISUAL VERIFICATION PASSED: 10/10 screenshots captured, 0 errors, v0.001, 4 shaders, "
+            "0 runtime compiles, grounded open world, collapse physics, factions, What's New & Settings verified."
         )
         return 0
     finally:

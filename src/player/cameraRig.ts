@@ -238,8 +238,8 @@ export class CameraRig {
       this.smoothLook.lerp(this.tmpBlendedLook, expDampFactor(lookLambda, safeDt));
     }
 
-    // 6. Terrain clearance floor clamp so camera never clips underground
-    const groundSample = world.sampleSurface(this.smoothPos.x, this.smoothPos.z);
+    // 6. Terrain clearance floor clamp so camera never clips underground (height-aware under bridges/plazas)
+    const groundSample = world.sampleSurface(this.smoothPos.x, this.smoothPos.z, state.position.y);
     if (groundSample.surfaceType !== 'abyss') {
       const minY = groundSample.height + this.terrainClearance;
       if (this.smoothPos.y < minY) {

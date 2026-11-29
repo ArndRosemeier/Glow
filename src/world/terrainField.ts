@@ -2,17 +2,13 @@ import * as THREE from 'three';
 import {
   EDGE_ALL_TRI,
   PALETTE_BASE,
-  PALETTE_GLOW,
+  VectorMeshBuilder,
   createSurfaceStyle,
-  fbm2D,
   hash2D,
-  ridged2D,
-  type RgbTuple,
   type SurfaceStyle,
   type Vec3,
-  type VectorMeshBuilder,
 } from '../geometry/index.ts';
-import { getDominantBiome, sampleBiomeWeights } from './biomeField.ts';
+import { getDominantBiome } from './biomeField.ts';
 import {
   BASE_HIGHWAY_Y,
   HIGHWAY_HALF_WIDTH,
@@ -22,9 +18,23 @@ import {
   evaluateNSHighway,
 } from './highwayNetwork.ts';
 import { ABYSS_Y, SECTOR_SIZE, smoothstep, type BiomeId } from './sectorTypes.ts';
+import {
+  TERRAIN_CELL_SIZE,
+  evalBaseTerrainHeight,
+  evaluateChasmSignedDistance,
+  isCellChasm,
+  isChasmAt,
+  terrainPaletteForBiome,
+} from './terrainBase.ts';
 
-/** Coarse triangular facet spacing in meters (divides SECTOR_SIZE = 160m cleanly into 10x10 cells). */
-export const TERRAIN_CELL_SIZE = 16;
+export {
+  TERRAIN_CELL_SIZE,
+  evalBaseTerrainHeight,
+  evaluateChasmSignedDistance,
+  isChasmAt,
+  terrainPaletteForBiome,
+};
+
 const CELLS_PER_SECTOR = SECTOR_SIZE / TERRAIN_CELL_SIZE; // 10
 
 export interface TerrainSurfaceSample {
@@ -34,43 +44,7 @@ export interface TerrainSurfaceSample {
   biomeId: BiomeId;
 }
 
-/**
- * Evaluates a meandering, domain-warped chasm/circuit-river field at world (x, z).
- * Returns a positive signed value where values < 0 denote deep glowing circuit-river chasms
- * (~12-14% of the world), leaving ~86-88% of the world as continuous drivable faceted vector ground.
- */
-export function evaluateChasmSignedDistance(x: number, z: number, seed: number): number {
-  // Keep spawn hub (0, 0..44) solid drivable ground so the player can immediately peel off-road in any direction
-  const spawnDist = Math.hypot(x, z - 24);
-  const spawnSafeMask = smoothstep(32, 62, spawnDist);
-
-  // Primary dramatic canyon rift crossing under the northern highway bridge around z ≈ -76m
-  const riftWarpA = fbm2D(x * 0.0045 + 11.3, z * 0.0045 - 7.1, { seed: seed + 131, octaves: 3 }) * 38.0;
-  const riftA = Math.abs(z + 78.0 + Math.sin(x * 0.009) * 26.0 + riftWarpA) - 21.0;
-
-  // Periodic meandering macro circuit-river network across the infinite world
-  const warpX = fbm2D(x * 0.0038 + 3.1, z * 0.0038 + 8.7, { seed: seed + 409, octaves: 3 }) * 72.0;
-  const warpZ = fbm2D(x * 0.0038 - 17.4, z * 0.0038 + 2.3, { seed: seed + 613, octaves: 3 }) * 72.0;
-  const wx = x + warpX;
-  const wz = z + warpZ;
-
-  // Wide ~460m river spacing with ~20m half-width yields ~10-13% dramatic canyon coverage
-  const period = 460.0;
-  const phaseX = Math.abs(((wx + period * 0.5) % period + period) % period - period * 0.5);
-  const phaseZ = Math.abs(((wz + period * 0.5) % period + period) % period - period * 0.5);
-  const macroRiver = Math.min(phaseX, phaseZ) - 18.5;
-
-  const rawSigned = Math.min(riftA, macroRiver);
-  // Push spawn zone strictly positive (solid terrain)
-  return rawSigned * spawnSafeMask + (1.0 - spawnSafeMask) * 24.0;
-}
-
-/** Returns true if world position (x, z) lies inside an intentional glowing circuit-river chasm. */
-export function isChasmAt(x: number, z: number, seed: number): boolean {
-  return evaluateChasmSignedDistance(x, z, seed) < 0;
-}
-
-/** Computes nearest highway height & lateral distance so terrain gently meets highways as drive-off aprons. */
+/** Computes nearest highway height & lateral distance so terrain smoothly hugs grounded road edges. */
 function sampleNearestHighwayApron(
   x: number,
   z: number,
@@ -107,61 +81,31 @@ export function evalTerrainVertexHeight(gx: number, gz: number, seed: number): n
   const x = gx * TERRAIN_CELL_SIZE;
   const z = gz * TERRAIN_CELL_SIZE;
 
-  const weights = sampleBiomeWeights(x, z, seed);
-
-  // Origami Reach: sharp folded geometric ridges & broad drivable mesas (1.5m .. 12.5m)
-  const ridge = ridged2D(x * 0.0095, z * 0.0095, { seed: seed + 17, octaves: 3 });
-  const fold = Math.abs(fbm2D(x * 0.0055 + 4.2, z * 0.0055 - 2.8, { seed: seed + 53, octaves: 3 }));
-  const origamiY = 2.0 + ridge * 7.8 + Math.floor(fold * 4.0) * 1.1;
-
-  // The Lattice: wide stepped megacity decks & sunken undercity plazas (2.0m .. 6.2m)
-  const latticeMacro = fbm2D(x * 0.0065, z * 0.0065, { seed: seed + 109, octaves: 2 }) * 0.5 + 0.5;
-  const latticeStep = Math.floor(latticeMacro * 3.0) * 1.65;
-  const latticeY = 2.4 + latticeStep;
-
-  // Alabaster Archive: expansive mirror-dark reflective plains with broad serene terraces (3.4m .. 6.0m)
-  const alabMacro = fbm2D(x * 0.005, z * 0.005, { seed: seed + 223, octaves: 2 }) * 0.5 + 0.5;
-  const alabY = 3.5 + (alabMacro > 0.62 ? 2.2 : alabMacro > 0.35 ? 0.9 : 0.0);
-
-  // Overclock Forge: stepped volcanic basalt salvage basins & fractured ridges (1.8m .. 9.8m)
-  const forgeRidge = ridged2D(x * 0.011 - 3.0, z * 0.011 + 6.0, { seed: seed + 337, octaves: 3 });
-  const forgeY = 2.2 + forgeRidge * 6.8;
-
-  let h =
-    origamiY * weights.origamiReach +
-    latticeY * weights.lattice +
-    alabY * weights.alabasterArchive +
-    forgeY * weights.overclockForge;
+  let h = evalBaseTerrainHeight(x, z, seed);
 
   // Subtle deterministic facet micro-tilt so every triangle catches crisp specular reflections
-  const facetJitter = (hash2D(gx, gz, seed + 997) - 0.5) * 0.72;
+  const facetJitter = (hash2D(gx, gz, seed + 997) - 0.5) * 0.62;
   h += facetJitter;
 
-  // Gentle downward lip right along chasm rims for dramatic canyon cliff drops
+  // Sculpted downward canyon rim lip right along rare localized fault rifts
   const chasmSd = evaluateChasmSignedDistance(x, z, seed);
-  if (chasmSd < 14.0) {
-    const lipT = 1.0 - smoothstep(0.0, 14.0, Math.max(0, chasmSd));
-    h -= lipT * 2.2;
+  if (chasmSd < 18.0) {
+    const lipT = 1.0 - smoothstep(0.0, 18.0, Math.max(0, chasmSd));
+    h -= lipT * 2.1;
   }
 
-  // Smooth drive-off apron blending near arterial highways (outside chasms!) so you can leave & rejoin roads effortlessly
+  // Smooth flush apron blending near grounded highways so driving off-road & rejoining is seamless
   if (chasmSd > 6.0) {
     const hw = sampleNearestHighwayApron(x, z, seed);
-    if (hw.dist < 34.0) {
-      const apronBlend = 1.0 - smoothstep(4.0, 34.0, hw.dist);
-      // Tuck slightly below deck lip (-0.28m) so highway edges stay razor crisp with zero Z-fighting
-      const targetApronY = hw.height - 0.28;
+    if (hw.dist < 24.0) {
+      const apronBlend = 1.0 - smoothstep(2.0, 24.0, hw.dist);
+      // Tuck slightly below road crown (-0.18m) so highway lanes stay razor crisp with zero Z-fighting
+      const targetApronY = hw.height - 0.18;
       h = h * (1.0 - apronBlend) + targetApronY * apronBlend;
     }
   }
 
-  return Number.isFinite(h) ? h : BASE_HIGHWAY_Y - 0.3;
-}
-
-function isCellChasm(gx: number, gz: number, seed: number): boolean {
-  const cx = (gx + 0.5) * TERRAIN_CELL_SIZE;
-  const cz = (gz + 0.5) * TERRAIN_CELL_SIZE;
-  return evaluateChasmSignedDistance(cx, cz, seed) < 0;
+  return Number.isFinite(h) ? h : BASE_HIGHWAY_Y - 0.22;
 }
 
 /**
@@ -199,30 +143,24 @@ export function sampleTerrainSurface(x: number, z: number, seed: number): Terrai
   let height: number;
 
   if (!flipDiag) {
-    // Diagonal from (0,0) to (1,1)
     if (u >= v) {
-      // Tri A: (0,0), (1,1), (1,0)
       height = h00 + u * (h10 - h00) + v * (h11 - h10);
       ax = 0; ay = h00; az = 0;
       bx = TERRAIN_CELL_SIZE; by = h11; bz = TERRAIN_CELL_SIZE;
       cx = TERRAIN_CELL_SIZE; cy = h10; cz = 0;
     } else {
-      // Tri B: (0,0), (0,1), (1,1)
       height = h00 + v * (h01 - h00) + u * (h11 - h01);
       ax = 0; ay = h00; az = 0;
       bx = 0; by = h01; bz = TERRAIN_CELL_SIZE;
       cx = TERRAIN_CELL_SIZE; cy = h11; cz = TERRAIN_CELL_SIZE;
     }
   } else {
-    // Diagonal from (1,0) to (0,1)
     if (u + v <= 1.0) {
-      // Tri A: (0,0), (0,1), (1,0)
       height = h00 + u * (h10 - h00) + v * (h01 - h00);
       ax = 0; ay = h00; az = 0;
       bx = 0; by = h01; bz = TERRAIN_CELL_SIZE;
       cx = TERRAIN_CELL_SIZE; cy = h10; cz = 0;
     } else {
-      // Tri B: (1,0), (0,1), (1,1)
       height = h11 + (1 - u) * (h01 - h11) + (1 - v) * (h10 - h11);
       ax = TERRAIN_CELL_SIZE; ay = h10; az = 0;
       bx = 0; by = h01; bz = TERRAIN_CELL_SIZE;
@@ -230,7 +168,6 @@ export function sampleTerrainSurface(x: number, z: number, seed: number): Terrai
     }
   }
 
-  // Exact flat-facet normal (oriented +Y upward)
   const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
   const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
   let nx = e1y * e2z - e1z * e2y;
@@ -250,70 +187,42 @@ export function sampleTerrainSurface(x: number, z: number, seed: number): Terrai
   };
 }
 
-function terrainPaletteForBiome(biomeId: BiomeId): {
-  base: RgbTuple;
-  glow: RgbTuple;
-  rimGlow: RgbTuple;
-  roughness: number;
-  circuitDensity: number;
-  emissiveStrength: number;
-} {
-  switch (biomeId) {
-    case 'origamiReach':
-      return {
-        base: PALETTE_BASE.slate,
-        glow: PALETTE_GLOW.violet,
-        rimGlow: PALETTE_GLOW.magenta,
-        roughness: 0.16,
-        circuitDensity: 0.42,
-        emissiveStrength: 0.56,
-      };
-    case 'lattice':
-      return {
-        base: PALETTE_BASE.obsidian,
-        glow: PALETTE_GLOW.cyan,
-        rimGlow: PALETTE_GLOW.cyan,
-        roughness: 0.12,
-        circuitDensity: 0.52,
-        emissiveStrength: 0.58,
-      };
-    case 'alabasterArchive':
-      return {
-        base: PALETTE_BASE.deepVoid,
-        glow: PALETTE_GLOW.gold,
-        rimGlow: PALETTE_GLOW.violet,
-        roughness: 0.08,
-        circuitDensity: 0.36,
-        emissiveStrength: 0.55,
-      };
-    case 'overclockForge':
-      return {
-        base: PALETTE_BASE.charcoal,
-        glow: PALETTE_GLOW.amber,
-        rimGlow: PALETTE_GLOW.hotOrange,
-        roughness: 0.18,
-        circuitDensity: 0.48,
-        emissiveStrength: 0.62,
-      };
-  }
-}
-
-function addChasmWallQuad(
+/**
+ * Emits a 2-tier stepped canyon cliff wall descending from rim edge (a, b) down to the rare
+ * rift floor `ABYSS_Y`. Reversed top edge (b -> a) ensures outward normal points strictly INTO
+ * the adjacent chasm cell (never backface-culled from inside the canyon).
+ */
+function addSteppedChasmWall(
   builder: VectorMeshBuilder,
   a: Vec3,
   b: Vec3,
-  wallStyle: SurfaceStyle,
-  dropY: number,
+  outNx: number,
+  outNz: number,
+  upperStyle: SurfaceStyle,
+  lowerStyle: SurfaceStyle,
+  floorY: number,
 ): void {
-  const c: Vec3 = [b[0], dropY, b[2]];
-  const d: Vec3 = [a[0], dropY, a[2]];
-  builder.addQuad(a, b, c, d, wallStyle);
+  const midY = (Math.min(a[1], b[1]) + floorY) * 0.5;
+  const ledgeInset = 1.4;
+  const aMidTop: Vec3 = [a[0], midY, a[2]];
+  const bMidTop: Vec3 = [b[0], midY, b[2]];
+  const aLedge: Vec3 = [a[0] + outNx * ledgeInset, midY - 0.5, a[2] + outNz * ledgeInset];
+  const bLedge: Vec3 = [b[0] + outNx * ledgeInset, midY - 0.5, b[2] + outNz * ledgeInset];
+  const aBot: Vec3 = [aLedge[0], floorY, aLedge[2]];
+  const bBot: Vec3 = [bLedge[0], floorY, bLedge[2]];
+
+  // Upper cliff face (normal points outward into chasm)
+  builder.addQuad(b, a, aMidTop, bMidTop, upperStyle);
+  // Faceted canyon mid-ledge terrace (sloping slightly down into chasm, facing up & out)
+  builder.addQuad(bMidTop, aMidTop, aLedge, bLedge, upperStyle);
+  // Lower abyssal fault wall descending cleanly to ABYSS_Y
+  builder.addQuad(bLedge, aLedge, aBot, bBot, lowerStyle);
 }
 
 /**
  * Emits the continuous, razor-faceted drivable vector terrain for sector (sx, sz)
- * into `builder`, omitting intentional chasm cells and adding glowing chasm rim cliffs
- * where solid ground drops into the luminous circuit abyss.
+ * into `builder`, omitting rare localized fault-rift cells and carving stepped outward-facing
+ * canyon rim cliffs where solid ground drops into a rift.
  */
 export function buildSectorTerrainGeometry(
   builder: VectorMeshBuilder,
@@ -324,7 +233,6 @@ export function buildSectorTerrainGeometry(
   const startGx = sx * CELLS_PER_SECTOR - Math.floor(CELLS_PER_SECTOR * 0.5);
   const startGz = sz * CELLS_PER_SECTOR - Math.floor(CELLS_PER_SECTOR * 0.5);
 
-  // Cache 11x11 vertex heights for this sector
   const heights: number[][] = [];
   for (let ix = 0; ix <= CELLS_PER_SECTOR; ix++) {
     const col: number[] = [];
@@ -360,15 +268,14 @@ export function buildSectorTerrainGeometry(
       const p01: Vec3 = [x0, h01, z1];
       const p11: Vec3 = [x1, h11, z1];
 
-      // Subtle per-cell specular/glow variation for faceted origami richness
-      const accentMix = hash2D(gx * 3 + 7, gz * 5 - 11, seed + 503) > 0.72;
+      const accentMix = hash2D(gx * 3 + 7, gz * 5 - 11, seed + 503) > 0.64;
       const groundStyle = createSurfaceStyle({
-        baseColor: pal.base,
+        baseColor: accentMix ? pal.altBase : pal.base,
         glowColor: accentMix ? pal.rimGlow : pal.glow,
         circuitDensity: pal.circuitDensity,
         emissiveStrength: pal.emissiveStrength,
         roughness: pal.roughness,
-        edgeWidth: 0.72,
+        edgeWidth: 0.78,
       });
 
       const flipDiag = ((gx + gz) & 1) === 1;
@@ -380,29 +287,175 @@ export function buildSectorTerrainGeometry(
         builder.addTri(p10, p01, p11, groundStyle, EDGE_ALL_TRI);
       }
 
-      // Emit glowing chasm rim cliffs wherever an adjacent cell drops into an intentional circuit canyon
-      const cliffStyle = createSurfaceStyle({
+      // Stepped outward-facing canyon cliffs wherever an adjacent cell is a rare fault rift
+      const upperCliffStyle = createSurfaceStyle({
+        baseColor: pal.base,
+        glowColor: pal.rimGlow,
+        circuitDensity: 0.6,
+        emissiveStrength: 1.05,
+        roughness: 0.24,
+        edgeWidth: 1.05,
+      });
+      const lowerCliffStyle = createSurfaceStyle({
         baseColor: PALETTE_BASE.deepVoid,
         glowColor: pal.rimGlow,
-        circuitDensity: 0.75,
-        emissiveStrength: 1.25,
-        roughness: 0.22,
-        edgeWidth: 1.15,
+        circuitDensity: 0.78,
+        emissiveStrength: 1.35,
+        roughness: 0.2,
+        edgeWidth: 1.2,
       });
-      const wallDropY = ABYSS_Y + 2.0;
 
       if (isCellChasm(gx - 1, gz, seed)) {
-        addChasmWallQuad(builder, p00, p01, cliffStyle, wallDropY);
+        addSteppedChasmWall(builder, p00, p01, -1, 0, upperCliffStyle, lowerCliffStyle, ABYSS_Y);
       }
       if (isCellChasm(gx + 1, gz, seed)) {
-        addChasmWallQuad(builder, p11, p10, cliffStyle, wallDropY);
+        addSteppedChasmWall(builder, p11, p10, 1, 0, upperCliffStyle, lowerCliffStyle, ABYSS_Y);
       }
       if (isCellChasm(gx, gz - 1, seed)) {
-        addChasmWallQuad(builder, p10, p00, cliffStyle, wallDropY);
+        addSteppedChasmWall(builder, p10, p00, 0, -1, upperCliffStyle, lowerCliffStyle, ABYSS_Y);
       }
       if (isCellChasm(gx, gz + 1, seed)) {
-        addChasmWallQuad(builder, p01, p11, cliffStyle, wallDropY);
+        addSteppedChasmWall(builder, p01, p11, 0, 1, upperCliffStyle, lowerCliffStyle, ABYSS_Y);
       }
     }
   }
+}
+
+/**
+ * Emits a localized `tronCircuitAbyss` BufferGeometry containing floor quads ONLY inside
+ * rare chasm cells of sector `(sx, sz)`. Returns `null` when the sector has zero chasm cells
+ * (eliminating the omnipresent global neon abyss ocean completely).
+ */
+export function buildSectorAbyssGeometry(
+  sx: number,
+  sz: number,
+  seed: number,
+): THREE.BufferGeometry | null {
+  const startGx = sx * CELLS_PER_SECTOR - Math.floor(CELLS_PER_SECTOR * 0.5);
+  const startGz = sz * CELLS_PER_SECTOR - Math.floor(CELLS_PER_SECTOR * 0.5);
+
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  let vertOffset = 0;
+
+  for (let ix = 0; ix < CELLS_PER_SECTOR; ix++) {
+    const gx = startGx + ix;
+    for (let iz = 0; iz < CELLS_PER_SECTOR; iz++) {
+      const gz = startGz + iz;
+      if (!isCellChasm(gx, gz, seed)) continue;
+
+      // Expand 2m slightly under stepped cliff bases to guarantee zero crack seams at ABYSS_Y
+      const pad = 2.0;
+      const x0 = gx * TERRAIN_CELL_SIZE - pad;
+      const x1 = (gx + 1) * TERRAIN_CELL_SIZE + pad;
+      const z0 = gz * TERRAIN_CELL_SIZE - pad;
+      const z1 = (gz + 1) * TERRAIN_CELL_SIZE + pad;
+
+      positions.push(
+        x0, ABYSS_Y, z0,
+        x0, ABYSS_Y, z1,
+        x1, ABYSS_Y, z1,
+        x1, ABYSS_Y, z0,
+      );
+      uvs.push(0, 0, 0, 1, 1, 1, 1, 0);
+      indices.push(
+        vertOffset, vertOffset + 1, vertOffset + 2,
+        vertOffset, vertOffset + 2, vertOffset + 3,
+      );
+      vertOffset += 4;
+    }
+  }
+
+  if (vertOffset === 0) return null;
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geom.setIndex(indices);
+  geom.computeBoundingSphere();
+  return geom;
+}
+
+/**
+ * Builds a seamless solid faceted vector far-horizon terrain skirt extending from the outer
+ * boundary of the active sector ring (`streamRadius`) out to ~1680m in all 360 degrees.
+ * Uses the shared canonical `tronVectorSurface` material (0 new shaders) so solid landforms
+ * fade smoothly into atmospheric horizon mist with zero floating-island cutoff.
+ */
+export function buildFarHorizonTerrainGeometry(
+  centerSX: number,
+  centerSZ: number,
+  streamRadius: number,
+  seed: number,
+): THREE.BufferGeometry {
+  const builder = new VectorMeshBuilder();
+  const centerX = centerSX * SECTOR_SIZE;
+  const centerZ = centerSZ * SECTOR_SIZE;
+
+  const innerHalf = (streamRadius + 0.5) * SECTOR_SIZE - 16.0;
+  const outerHalf = innerHalf + 1280.0;
+  const cellStep = 80.0; // divides 160m cleanly and produces crisp far landforms (~1400 tris)
+  const cols = Math.round((outerHalf * 2) / cellStep);
+  const originX = centerX - outerHalf;
+  const originZ = centerZ - outerHalf;
+
+  const evalSkirtY = (wx: number, wz: number): number => {
+    const dx = Math.abs(wx - centerX);
+    const dz = Math.abs(wz - centerZ);
+    const cheb = Math.max(dx, dz);
+    const baseY = evalBaseTerrainHeight(wx, wz, seed);
+    // Tuck slightly (-0.45m) along the overlap seam with active sectors to avoid Z-fighting,
+    // and gently add distant horizon ridge presence beyond 600m
+    const overlapTuck = cheb <= innerHalf + 64 ? -0.45 : 0;
+    const farDist = Math.max(0, cheb - innerHalf - 80);
+    const farRise = Math.min(26, farDist * 0.018) * (0.5 + 0.5 * Math.sin(wx * 0.0045 + wz * 0.0038));
+    return baseY + overlapTuck + farRise;
+  };
+
+  for (let ix = 0; ix < cols; ix++) {
+    const x0 = originX + ix * cellStep;
+    const x1 = x0 + cellStep;
+    const cx = (x0 + x1) * 0.5;
+    for (let iz = 0; iz < cols; iz++) {
+      const z0 = originZ + iz * cellStep;
+      const z1 = z0 + cellStep;
+      const cz = (z0 + z1) * 0.5;
+
+      // Skip cells strictly inside the active high-detail streamed sector square
+      if (
+        Math.abs(cx - centerX) < innerHalf &&
+        Math.abs(cz - centerZ) < innerHalf
+      ) {
+        continue;
+      }
+
+      const biomeId = getDominantBiome(cx, cz, seed);
+      const pal = terrainPaletteForBiome(biomeId);
+      const style = createSurfaceStyle({
+        baseColor: pal.base,
+        glowColor: pal.glow,
+        circuitDensity: pal.circuitDensity * 0.65,
+        emissiveStrength: pal.emissiveStrength * 0.72,
+        roughness: Math.min(0.45, pal.roughness + 0.08),
+        edgeWidth: 0.68,
+      });
+
+      const p00: Vec3 = [x0, evalSkirtY(x0, z0), z0];
+      const p10: Vec3 = [x1, evalSkirtY(x1, z0), z0];
+      const p01: Vec3 = [x0, evalSkirtY(x0, z1), z1];
+      const p11: Vec3 = [x1, evalSkirtY(x1, z1), z1];
+
+      const flipDiag = ((ix + iz) & 1) === 1;
+      if (!flipDiag) {
+        builder.addTri(p00, p11, p10, style, EDGE_ALL_TRI);
+        builder.addTri(p00, p01, p11, style, EDGE_ALL_TRI);
+      } else {
+        builder.addTri(p00, p01, p10, style, EDGE_ALL_TRI);
+        builder.addTri(p10, p01, p11, style, EDGE_ALL_TRI);
+      }
+    }
+  }
+
+  return builder.toBufferGeometry();
 }

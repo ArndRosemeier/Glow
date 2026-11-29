@@ -392,4 +392,110 @@ export const GLOW_DESIGN_SYSTEM_CSS = /* css */ `
   min-width: 36px;
   text-align: right;
 }
+
+/* Version Badges & Changelog Feed */
+.gvec-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  background: rgba(8, 22, 38, 0.85);
+  border: 1px solid rgba(44, 246, 255, 0.42);
+  clip-path: var(--gvec-chamfer-sm);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--gvec-cyan);
+  text-transform: uppercase;
+}
+
+.gvec-badge-latest {
+  background: rgba(255, 190, 46, 0.18);
+  border-color: rgba(255, 190, 46, 0.78);
+  color: #ffd978;
+  box-shadow: 0 0 10px rgba(255, 190, 46, 0.25);
+}
+
+.gvec-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(44, 246, 255, 0.45) rgba(6, 14, 26, 0.55);
+}
+
+.gvec-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.gvec-scroll::-webkit-scrollbar-track {
+  background: rgba(6, 14, 26, 0.55);
+}
+
+.gvec-scroll::-webkit-scrollbar-thumb {
+  background: rgba(44, 246, 255, 0.42);
+}
+
+.gvec-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(44, 246, 255, 0.72);
+}
+
+.gvec-changelog-entry {
+  padding: 12px 14px;
+  margin-bottom: 10px;
+  background: rgba(6, 14, 28, 0.72);
+  border: 1px solid rgba(44, 246, 255, 0.2);
+  clip-path: var(--gvec-chamfer-sm);
+}
+
+.gvec-changelog-entry.latest {
+  border-color: rgba(44, 246, 255, 0.48);
+  box-shadow: inset 0 0 18px rgba(44, 246, 255, 0.08);
+}
+
+.gvec-changelog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(148, 200, 232, 0.14);
+}
+
+.gvec-changelog-ver-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gvec-changelog-title {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--gvec-text);
+}
+
+.gvec-changelog-date {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.12em;
+  color: var(--gvec-text-dim);
+  flex-shrink: 0;
+}
+
+.gvec-changelog-list {
+  margin: 0;
+  padding: 0 0 0 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  line-height: 1.42;
+  color: rgba(218, 238, 252, 0.9);
+}
+
+.gvec-changelog-list li::marker {
+  color: var(--gvec-cyan);
+}
 `;

@@ -6,33 +6,33 @@ import {
 } from '../../geometry/index.ts';
 import type { BiomeAtmosphereParams } from '../../render/index.ts';
 import { getHighwayClearance } from '../highwayNetwork.ts';
-import { ABYSS_Y, SECTOR_SIZE, type BiomeGenerator, type SectorGenContext } from '../sectorTypes.ts';
+import { SECTOR_SIZE, type BiomeGenerator, type SectorGenContext } from '../sectorTypes.ts';
 import {
   addDestructibleArch,
   addDestructibleTieredSpire,
   addFracturedTriPlate,
-  addOrigamiWallRidge,
   boxFromCenter,
   buildCenteredLandmarkGeometry,
+  sampleGroundedElevation,
 } from './biomeHelpers.ts';
 
 export const ORIGAMI_REACH_ATMOSPHERE: BiomeAtmosphereParams = {
   keyDir: [0.42, 0.76, 0.48],
   keyColor: 0xd6ecff,
-  keyIntensity: 1.48,
-  skyColor: 0x221644,
-  hemiIntensity: 0.36,
-  zenithColor: 0x040310,
-  midSkyColor: 0x120a2c,
-  horizonColor: 0x311852,
-  fogColor: 0x0b0618,
-  fogDensity: 0.0029,
-  fogHeightFalloff: 0.014,
+  keyIntensity: 1.52,
+  skyColor: 0x261a4c,
+  hemiIntensity: 0.42,
+  zenithColor: 0x050412,
+  midSkyColor: 0x150d34,
+  horizonColor: 0x351c5c,
+  fogColor: 0x110924,
+  fogDensity: 0.0022,
+  fogHeightFalloff: 0.011,
   abyssColor: 0xff2894,
   abyssPrimaryColor: 0x9b30ff,
   abyssSecondaryColor: 0xff2894,
-  abyssY: -32,
-  abyssGlowIntensity: 0.95,
+  abyssY: -34,
+  abyssGlowIntensity: 0.85,
   auroraColor: 0xb64cff,
   auroraIntensity: 0.56,
   bloomStrength: 0.36,
@@ -71,18 +71,18 @@ const PLATE_UNDER_HOT_STYLE = createSurfaceStyle({
   baseColor: PALETTE_BASE.deepVoid,
   glowColor: PALETTE_GLOW.hotOrange,
   circuitDensity: 0.42,
-  emissiveStrength: 1.95,
+  emissiveStrength: 1.85,
   roughness: 0.24,
-  edgeWidth: 1.25,
+  edgeWidth: 1.2,
 });
 
 const PLATE_UNDER_CYAN_STYLE = createSurfaceStyle({
   baseColor: PALETTE_BASE.deepVoid,
   glowColor: PALETTE_GLOW.cyan,
   circuitDensity: 0.45,
-  emissiveStrength: 1.85,
+  emissiveStrength: 1.75,
   roughness: 0.22,
-  edgeWidth: 1.2,
+  edgeWidth: 1.15,
 });
 
 const ARCH_OUTER_STYLE = createSurfaceStyle({
@@ -130,70 +130,69 @@ const MENGER_INNER_STYLE = createSurfaceStyle({
   edgeWidth: 1.3,
 });
 
-function emitCanyonWallsAndSpires(ctx: SectorGenContext): void {
-  const { originX, originZ, minZ, maxZ, rng, seed, sz } = ctx;
-  const hasEWCorridor = Math.abs(sz) % 2 === 0;
-  const zBands: Array<[number, number]> = hasEWCorridor
-    ? [
-        [minZ, originZ - 26],
-        [originZ + 26, maxZ],
-      ]
-    : [[minZ, maxZ]];
+/**
+ * Emits open-world grounded obsidian crystal outcrops & sculpted origami fin formations
+ * scattered organically across the sector (zero rigid ±46m tunnel walls).
+ */
+function emitGroundedOrigamiOutcrops(ctx: SectorGenContext): void {
+  const { originX, originZ, rng, seed } = ctx;
+  const clusterCount = 7;
 
-  for (const side of [-1, 1] as const) {
-    const baseWallX = originX + side * 46;
-    for (let bIdx = 0; bIdx < zBands.length; bIdx++) {
-      const [z0, z1] = zBands[bIdx]!;
-      const wallSteps = Math.max(3, Math.round((z1 - z0) / 15));
-      addOrigamiWallRidge(ctx, {
-        side,
-        baseX: baseWallX,
-        zStart: z0,
-        zEnd: z1,
-        baseY: ABYSS_Y - 2,
-        crestY: 28 + rng.range(0, 12),
-        wallDepth: 24,
-        zSteps: wallSteps,
-        ySteps: 4,
-        seed: seed + side * 31 + bIdx * 101,
-        wallStyle: WALL_STYLE,
-        accentStyle: WALL_ACCENT_STYLE,
-        rng,
-      });
+  for (let i = 0; i < clusterCount; i++) {
+    const angle = (i / clusterCount) * Math.PI * 2 + rng.range(-0.3, 0.3);
+    const dist = rng.range(34, 70);
+    const ox = originX + Math.cos(angle) * dist;
+    const oz = originZ + Math.sin(angle) * dist;
+    if (getHighwayClearance(ox, oz, seed) < 12) continue;
 
-      // Sharp faceted obsidian crystal spires along canyon crests
-      const spireCount = hasEWCorridor ? 3 : 5;
-      for (let i = 0; i < spireCount; i++) {
-        const t = (i + 0.5) / spireCount;
-        const szPos = z0 + (z1 - z0) * t + rng.range(-5, 5);
-        const sxPos = originX + side * (56 + rng.range(2, 16));
-        if (getHighwayClearance(sxPos, szPos, seed) < 12) continue;
+    const groundY = sampleGroundedElevation(ox, oz, seed);
+    if (groundY === null) continue;
 
-        const baseY = 18 + rng.range(-3, 8);
-        const height = 22 + rng.range(8, 28);
-        const rad = 2.6 + rng.range(0.6, 2.2);
-        const leanX = -side * rng.range(1.5, 5.5);
-        const leanZ = rng.range(-3.0, 3.0);
+    const baseY = groundY - 4.5;
+    const height = 22 + rng.range(8, 28);
+    const rad = 3.2 + rng.range(0.8, 2.8);
+    const leanX = rng.range(-5.0, 5.0);
+    const leanZ = rng.range(-5.0, 5.0);
+    const sides = rng.chance(0.5) ? 4 : 5;
 
-        ctx.builder.addTaperedPrism({
-          baseCenter: [sxPos, baseY, szPos],
-          height,
-          bottomRadius: [rad, rad * 0.78],
-          topRadius: 0,
-          sides: rng.chance(0.5) ? 4 : 5,
-          phaseAngle: rng.range(0, Math.PI),
-          topOffset: [leanX, 0, leanZ],
-          capBottom: true,
-          style: SPIRE_STYLE,
-        });
+    ctx.builder.addTaperedPrism({
+      baseCenter: [ox, baseY, oz],
+      height,
+      bottomRadius: [rad, rad * 0.72],
+      topRadius: 0,
+      sides,
+      phaseAngle: rng.range(0, Math.PI),
+      topOffset: [leanX, 0, leanZ],
+      capBottom: true,
+      style: i % 2 === 0 ? SPIRE_STYLE : WALL_ACCENT_STYLE,
+    });
 
-        ctx.addStructuralNode(
-          `spire_${side > 0 ? 'e' : 'w'}_${bIdx}_${i}`,
-          'pylon',
-          boxFromCenter([sxPos + leanX * 0.4, baseY + height * 0.5, szPos], [rad + 1.5, height * 0.5, rad + 1.5]),
-        );
-      }
-    }
+    // Companion folded shoulder crystal embedded into the same solid ground outcrop
+    const subAngle = angle + rng.range(0.7, 1.8);
+    const subX = ox + Math.cos(subAngle) * (rad * 1.15);
+    const subZ = oz + Math.sin(subAngle) * (rad * 1.15);
+    const subH = height * rng.range(0.45, 0.68);
+    const subRad = rad * rng.range(0.55, 0.78);
+    ctx.builder.addTaperedPrism({
+      baseCenter: [subX, baseY, subZ],
+      height: subH,
+      bottomRadius: [subRad, subRad * 0.8],
+      topRadius: 0,
+      sides: 4,
+      phaseAngle: rng.range(0, Math.PI),
+      topOffset: [leanX * 0.5, 0, leanZ * 0.5],
+      capBottom: true,
+      style: WALL_STYLE,
+    });
+
+    ctx.addStructuralNode(
+      `origami_outcrop_${i}`,
+      'pylon',
+      boxFromCenter(
+        [ox + leanX * 0.4, baseY + height * 0.5, oz + leanZ * 0.4],
+        [rad + 2.0, height * 0.5, rad + 2.0],
+      ),
+    );
   }
 }
 
@@ -202,30 +201,33 @@ function emitHeroObsidianSpires(ctx: SectorGenContext): void {
   const isSpawn = sx === 0 && sz === 0;
   const spots: ReadonlyArray<readonly [number, number]> = isSpawn
     ? [
-        [-24, -22],
-        [25, -16],
-        [-26, 28],
+        [-28, -24],
+        [29, -18],
+        [-30, 30],
       ]
     : [
-        [-27 + rng.range(-4, 4), -28 + rng.range(-8, 8)],
-        [27 + rng.range(-4, 4), 24 + rng.range(-8, 8)],
+        [-32 + rng.range(-6, 6), -30 + rng.range(-10, 10)],
+        [32 + rng.range(-6, 6), 26 + rng.range(-10, 10)],
       ];
 
   for (let i = 0; i < spots.length; i++) {
     const [ox, oz] = spots[i]!;
     const px = originX + ox;
     const pz = originZ + oz;
-    if (getHighwayClearance(px, pz, seed) < 8.5) continue;
+    if (getHighwayClearance(px, pz, seed) < 10.5) continue;
 
-    const baseY = -12;
+    const groundY = sampleGroundedElevation(px, pz, seed);
+    if (groundY === null) continue;
+
+    const baseY = groundY - 5.0;
     const baseR = 4.6 + rng.range(0, 1.4);
-    const baseH = 22 + rng.range(0, 4);
+    const baseH = 20 + rng.range(0, 4);
     const midH = 18 + rng.range(0, 5);
     const crownH = 15 + rng.range(0, 6);
     const sideSign = ox >= 0 ? 1 : -1;
     const parcel = ctx.addParcel(
       `hero_spire_lot_${i}`,
-      [px, 6, pz],
+      [px, groundY, pz],
       [baseR + 2, 3, baseR + 2],
       'occupied',
       'origamiReach',
@@ -273,36 +275,53 @@ function emitHeroObsidianSpires(ctx: SectorGenContext): void {
   }
 }
 
-function emitCantileveredPlates(ctx: SectorGenContext): void {
+function emitGroundedTerracePlates(ctx: SectorGenContext): void {
   const { originX, originZ, rng, seed } = ctx;
-  const plateCount = 8;
+  const plateCount = 6;
 
   for (let i = 0; i < plateCount; i++) {
     const side: 1 | -1 = i % 2 === 0 ? 1 : -1;
-    const zBand = -SECTOR_SIZE * 0.42 + (i / (plateCount - 1)) * SECTOR_SIZE * 0.84;
-    const pz = originZ + zBand + rng.range(-4, 4);
-    const rootX = originX + side * (44 + rng.range(-3, 4));
-    const tipX = originX + side * (16 + rng.range(2, 9));
+    const zBand = -SECTOR_SIZE * 0.4 + (i / (plateCount - 1)) * SECTOR_SIZE * 0.8;
+    const pz = originZ + zBand + rng.range(-5, 5);
+    const rootX = originX + side * (46 + rng.range(-4, 6));
+    const tipX = originX + side * (20 + rng.range(2, 9));
 
     if (
-      getHighwayClearance(tipX, pz, seed) < 4.5 ||
-      getHighwayClearance((rootX + tipX) * 0.5, pz, seed) < 5.0
+      getHighwayClearance(tipX, pz, seed) < 6.5 ||
+      getHighwayClearance((rootX + tipX) * 0.5, pz, seed) < 7.0
     ) {
       continue;
     }
 
-    const baseElev = 4.2 + rng.range(-1.2, 4.8);
-    const tiltDrop = rng.range(-1.8, 2.4); // subtle cantilevered tilt over chasm
-    const halfSpanZ = 9.5 + rng.range(2.5, 7.5);
-    const thickness = 1.6 + rng.range(0.4, 1.3);
+    const halfSpanZ = 9.0 + rng.range(2.0, 6.0);
+    const x0 = rootX;
+    const z0 = pz - halfSpanZ;
+    const x1 = rootX + side * rng.range(-2, 4);
+    const z1 = pz + halfSpanZ;
+    const x2 = tipX;
+    const z2 = pz + rng.range(-halfSpanZ * 0.45, halfSpanZ * 0.45);
 
-    const p0: Vec3 = [rootX, baseElev, pz - halfSpanZ];
-    const p1: Vec3 = [rootX + side * rng.range(-2, 4), baseElev + rng.range(-0.9, 0.9), pz + halfSpanZ];
-    const p2: Vec3 = [tipX, baseElev + tiltDrop, pz + rng.range(-halfSpanZ * 0.45, halfSpanZ * 0.45)];
+    const g0 = sampleGroundedElevation(x0, z0, seed);
+    const g1 = sampleGroundedElevation(x1, z1, seed);
+    const g2 = sampleGroundedElevation(x2, z2, seed);
+    const cx = (x0 + x1 + x2) / 3;
+    const cz = (z0 + z1 + z2) / 3;
+    const gc = sampleGroundedElevation(cx, cz, seed);
 
-    const cx = (p0[0] + p1[0] + p2[0]) / 3;
+    const validGrounds = [g0, g1, g2, gc].filter((v): v is number => v !== null);
+    if (validGrounds.length === 0) continue;
+
+    // Seat each sculpted obsidian terrace slab cleanly above the underlying ground contour
+    const lift = 0.72 + rng.range(0, 0.55);
+    const maxGround = Math.max(...validGrounds);
+    const topY = maxGround + lift;
+    const thickness = 1.45 + rng.range(0.25, 0.6);
+
+    const p0: Vec3 = [x0, topY + rng.range(-0.18, 0.22), z0];
+    const p1: Vec3 = [x1, topY + rng.range(-0.18, 0.22), z1];
+    const p2: Vec3 = [x2, topY + rng.range(-0.22, 0.22), z2];
     const cy = (p0[1] + p1[1] + p2[1]) / 3;
-    const cz = (p0[2] + p1[2] + p2[2]) / 3;
+
     const parcel = ctx.addParcel(
       `plate_parcel_${i}`,
       [cx, cy, cz],
@@ -330,16 +349,21 @@ function emitCantileveredPlates(ctx: SectorGenContext): void {
 }
 
 function emitCanyonArches(ctx: SectorGenContext): void {
-  const { originX, originZ, sx, sz, rng } = ctx;
+  const { originX, originZ, sx, sz, rng, seed } = ctx;
   const isSpawn = sx === 0 && sz === 0;
   const archOffsetsZ = isSpawn ? [-46, 48] : [-38 + rng.range(-12, 12), 40 + rng.range(-12, 12)];
 
   for (let i = 0; i < archOffsetsZ.length; i++) {
     const az = originZ + archOffsetsZ[i]!;
-    const span = isSpawn ? 58 + i * 6 : 52 + rng.range(0, 14);
-    const height = isSpawn ? 36 + i * 5 : 30 + rng.range(2, 14);
+    const span = isSpawn ? 54 + i * 6 : 48 + rng.range(0, 14);
+    const height = isSpawn ? 32 + i * 4 : 28 + rng.range(2, 12);
     const yaw = isSpawn ? (i === 0 ? 0.08 : -0.1) : rng.range(-0.22, 0.22);
-    const archBaseY = -8;
+
+    const gLeft = sampleGroundedElevation(originX - span * 0.5, az, seed);
+    const gRight = sampleGroundedElevation(originX + span * 0.5, az, seed);
+    const gMid = sampleGroundedElevation(originX, az, seed);
+    const anchorY = Math.min(gLeft ?? 4, gRight ?? 4, gMid ?? 4);
+    const archBaseY = anchorY - 4.0;
 
     addDestructibleArch(ctx, {
       localId: `canyon_arch_${i}`,
@@ -424,12 +448,12 @@ function emitFloatingMengerMonoliths(ctx: SectorGenContext): void {
 export const origamiReachBiome: BiomeGenerator = {
   id: 'origamiReach',
   displayName: 'Origami & Fractal Reach',
-  subtitle: 'Razor-Folded Obsidian Canyons & Recursive Monoliths',
+  subtitle: 'Sculpted Obsidian Ridges, Crystal Outcrops & Recursive Monoliths',
   atmosphere: ORIGAMI_REACH_ATMOSPHERE,
   generateSector(ctx: SectorGenContext): void {
-    emitCanyonWallsAndSpires(ctx);
+    emitGroundedOrigamiOutcrops(ctx);
     emitHeroObsidianSpires(ctx);
-    emitCantileveredPlates(ctx);
+    emitGroundedTerracePlates(ctx);
     emitCanyonArches(ctx);
     emitFloatingMengerMonoliths(ctx);
   },

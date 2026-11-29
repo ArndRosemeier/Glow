@@ -1,0 +1,733 @@
+import * as THREE from 'three';
+
+/**
+ * Maximum absolute normal.y for a triangle to be classified as a vertical/steep solid wall.
+ * Drivable faceted terrain (normal.y >= 0.84) and flat/gently-sloped decks are excluded.
+ */
+export const WALL_NORMAL_Y_MAX = 0.58;
+
+/**
+ * Default vertical step-up clearance in meters above the cycle's wheels.
+ * Allows smooth traversal over low highway curbs (0.56-0.64m), road aprons, and terrain rims,
+ * while solidly colliding with any rendered wall rising above step height.
+ */
+export const DEFAULT_STEP_UP_CLEARANCE = 0.95;
+
+/** Default vertical body height of the player cycle in meters for overhead clearance checks. */
+export const DEFAULT_PLAYER_HEIGHT = 2.0;
+
+/** Floats stored per extracted wall triangle: v0(3), v1(3), v2(3), n(3), bounds(6). */
+const TRI_STRIDE = 18;
+
+/** Maximum penetration behind a front-facing wall plane still resolved outward along its normal. */
+const BACKFACE_TOLERANCE = 0.55;
+
+/** Spatial grid configuration for dense meshes (such as full-sector static geometry). */
+const GRID_MIN_TRIS = 24;
+const GRID_TARGET_CELL = 12;
+const GRID_MAX_DIM = 24;
+
+export interface WallCollisionAccumulator {
+  pushX: number;
+  pushZ: number;
+  normalX: number;
+  normalZ: number;
+  maxPen: number;
+  hitSourceId: string | null;
+}
+
+export function createWallCollisionAccumulator(): WallCollisionAccumulator {
+  return {
+    pushX: 0,
+    pushZ: 0,
+    normalX: 0,
+    normalZ: 0,
+    maxPen: 0,
+    hitSourceId: null,
+  };
+}
+
+// Reusable scratch buffers for zero-allocation Sutherland-Hodgman Y-slab clipping (max 5 verts).
+const triInX = new Float64Array(3);
+const triInY = new Float64Array(3);
+const triInZ = new Float64Array(3);
+const clipAx = new Float64Array(6);
+const clipAy = new Float64Array(6);
+const clipAz = new Float64Array(6);
+const clipBx = new Float64Array(6);
+const clipBy = new Float64Array(6);
+const clipBz = new Float64Array(6);
+
+const scratchV0 = new THREE.Vector3();
+const scratchV1 = new THREE.Vector3();
+const scratchV2 = new THREE.Vector3();
+const scratchE1 = new THREE.Vector3();
+const scratchE2 = new THREE.Vector3();
+const scratchN = new THREE.Vector3();
+
+/**
+ * Computes the exact tight world-space bounding box directly from a live THREE.Mesh's
+ * rendered vertex buffer and world transform matrix.
+ */
+export function computeMeshWorldBounds(mesh: THREE.Mesh, out?: THREE.Box3): THREE.Box3 {
+  const target = out ?? new THREE.Box3();
+  target.makeEmpty();
+  const posAttr = mesh.geometry.getAttribute('position');
+  if (!posAttr || posAttr.count === 0) return target;
+
+  mesh.updateMatrixWorld(true);
+  const mat = mesh.matrixWorld;
+  for (let i = 0; i < posAttr.count; i++) {
+    scratchV0.fromBufferAttribute(posAttr, i).applyMatrix4(mat);
+    target.expandByPoint(scratchV0);
+  }
+  return target;
+}
+
+/**
+ * Computes the exact tight world-space bounding box of a BufferGeometry given local
+ * translation, Euler XYZ rotation, and optional scale (matching THREE.Mesh transforms).
+ */
+export function computeTransformedGeometryBounds(
+  geometry: THREE.BufferGeometry,
+  position: readonly [number, number, number],
+  rotation: readonly [number, number, number] = [0, 0, 0],
+  scale: readonly [number, number, number] = [1, 1, 1],
+): THREE.Box3 {
+  const box = new THREE.Box3();
+  const posAttr = geometry.getAttribute('position');
+  if (!posAttr || posAttr.count === 0) return box;
+
+  const quat = new THREE.Quaternion().setFromEuler(
+    new THREE.Euler(rotation[0], rotation[1], rotation[2], 'XYZ'),
+  );
+  const mat = new THREE.Matrix4().compose(
+    new THREE.Vector3(position[0], position[1], position[2]),
+    quat,
+    new THREE.Vector3(scale[0], scale[1], scale[2]),
+  );
+
+  for (let i = 0; i < posAttr.count; i++) {
+    scratchV0.fromBufferAttribute(posAttr, i).applyMatrix4(mat);
+    box.expandByPoint(scratchV0);
+  }
+  return box;
+}
+
+/**
+ * Clips a 3D triangle (v0, v1, v2) to the horizontal slab [yLo, yHi].
+ * Writes resulting 0..5 vertices into clipBx/clipBy/clipBz and returns the vertex count.
+ */
+function clipTriangleToYSlab(
+  x0: number,
+  y0: number,
+  z0: number,
+  x1: number,
+  y1: number,
+  z1: number,
+  x2: number,
+  y2: number,
+  z2: number,
+  yLo: number,
+  yHi: number,
+): number {
+  // Pass 1: clip against y >= yLo into clipA
+  triInX[0] = x0;
+  triInX[1] = x1;
+  triInX[2] = x2;
+  triInY[0] = y0;
+  triInY[1] = y1;
+  triInY[2] = y2;
+  triInZ[0] = z0;
+  triInZ[1] = z1;
+  triInZ[2] = z2;
+  let countA = 0;
+
+  for (let i = 0; i < 3; i++) {
+    const j = (i + 1) % 3;
+    const ax = triInX[i]!;
+    const ay = triInY[i]!;
+    const az = triInZ[i]!;
+    const bx = triInX[j]!;
+    const by = triInY[j]!;
+    const bz = triInZ[j]!;
+    const aIn = ay >= yLo;
+    const bIn = by >= yLo;
+
+    if (aIn && bIn) {
+      clipAx[countA] = bx;
+      clipAy[countA] = by;
+      clipAz[countA] = bz;
+      countA++;
+    } else if (aIn && !bIn) {
+      const t = (yLo - ay) / (by - ay);
+      clipAx[countA] = ax + (bx - ax) * t;
+      clipAy[countA] = yLo;
+      clipAz[countA] = az + (bz - az) * t;
+      countA++;
+    } else if (!aIn && bIn) {
+      const t = (yLo - ay) / (by - ay);
+      clipAx[countA] = ax + (bx - ax) * t;
+      clipAy[countA] = yLo;
+      clipAz[countA] = az + (bz - az) * t;
+      countA++;
+      clipAx[countA] = bx;
+      clipAy[countA] = by;
+      clipAz[countA] = bz;
+      countA++;
+    }
+  }
+  if (countA < 2) return 0;
+
+  // Pass 2: clip clipA against y <= yHi into clipB
+  let countB = 0;
+  for (let i = 0; i < countA; i++) {
+    const j = (i + 1) % countA;
+    const ax = clipAx[i]!;
+    const ay = clipAy[i]!;
+    const az = clipAz[i]!;
+    const bx = clipAx[j]!;
+    const by = clipAy[j]!;
+    const bz = clipAz[j]!;
+    const aIn = ay <= yHi;
+    const bIn = by <= yHi;
+
+    if (aIn && bIn) {
+      clipBx[countB] = bx;
+      clipBy[countB] = by;
+      clipBz[countB] = bz;
+      countB++;
+    } else if (aIn && !bIn) {
+      const t = (yHi - ay) / (by - ay);
+      clipBx[countB] = ax + (bx - ax) * t;
+      clipBy[countB] = yHi;
+      clipBz[countB] = az + (bz - az) * t;
+      countB++;
+    } else if (!aIn && bIn) {
+      const t = (yHi - ay) / (by - ay);
+      clipBx[countB] = ax + (bx - ax) * t;
+      clipBy[countB] = yHi;
+      clipBz[countB] = az + (bz - az) * t;
+      countB++;
+      clipBx[countB] = bx;
+      clipBy[countB] = by;
+      clipBz[countB] = bz;
+      countB++;
+    }
+  }
+  return countB;
+}
+
+interface ClosestClipResult {
+  nearX: number;
+  nearY: number;
+  nearZ: number;
+  distSq: number;
+}
+
+const closestScratch: ClosestClipResult = { nearX: 0, nearY: 0, nearZ: 0, distSq: Infinity };
+
+/**
+ * Finds the closest point in XZ on the clipped convex polygon clipB[0..count-1] to (qx, qz).
+ * Returns shared `closestScratch` for zero allocations.
+ */
+function closestPointOnClippedXZ(qx: number, qz: number, count: number): ClosestClipResult {
+  // Check interior containment when polygon has non-zero projected XZ area
+  if (count >= 3) {
+    let sign = 0;
+    let inside = true;
+    let area2 = 0;
+    const p0x = clipBx[0]!;
+    const p0z = clipBz[0]!;
+    for (let i = 0; i < count; i++) {
+      const j = (i + 1) % count;
+      const ax = clipBx[i]!;
+      const az = clipBz[i]!;
+      const bx = clipBx[j]!;
+      const bz = clipBz[j]!;
+      if (i > 0 && j > 0) {
+        area2 += (ax - p0x) * (bz - p0z) - (az - p0z) * (bx - p0x);
+      }
+      const cross = (bx - ax) * (qz - az) - (bz - az) * (qx - ax);
+      if (Math.abs(cross) > 1e-7) {
+        const s = cross > 0 ? 1 : -1;
+        if (sign === 0) sign = s;
+        else if (sign !== s) {
+          inside = false;
+        }
+      }
+    }
+    if (inside && Math.abs(area2) > 1e-6) {
+      let avgY = 0;
+      for (let i = 0; i < count; i++) avgY += clipBy[i]!;
+      closestScratch.nearX = qx;
+      closestScratch.nearY = avgY / count;
+      closestScratch.nearZ = qz;
+      closestScratch.distSq = 0;
+      return closestScratch;
+    }
+  }
+
+  let bestDistSq = Infinity;
+  let nearX = clipBx[0]!;
+  let nearY = clipBy[0]!;
+  let nearZ = clipBz[0]!;
+
+  for (let i = 0; i < count; i++) {
+    const j = (i + 1) % count;
+    const ax = clipBx[i]!;
+    const ay = clipBy[i]!;
+    const az = clipBz[i]!;
+    const bx = clipBx[j]!;
+    const by = clipBy[j]!;
+    const bz = clipBz[j]!;
+
+    const abx = bx - ax;
+    const abz = bz - az;
+    const abLenSq = abx * abx + abz * abz;
+    let t = 0;
+    if (abLenSq > 1e-10) {
+      t = ((qx - ax) * abx + (qz - az) * abz) / abLenSq;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+    }
+
+    const px = ax + abx * t;
+    const pz = az + abz * t;
+    const dx = qx - px;
+    const dz = qz - pz;
+    const dSq = dx * dx + dz * dz;
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      nearX = px;
+      nearY = ay + (by - ay) * t;
+      nearZ = pz;
+    }
+  }
+
+  closestScratch.nearX = nearX;
+  closestScratch.nearY = nearY;
+  closestScratch.nearZ = nearZ;
+  closestScratch.distSq = bestDistSq;
+  return closestScratch;
+}
+
+/**
+ * Single-source-of-truth horizontal solid collider derived exclusively from the live rendered
+ * triangles of a THREE.Mesh. Guarantees by design that physical walls align 1:1 with visible
+ * geometry in X, Y, and Z, and automatically ceases colliding when its mesh is hidden or removed.
+ */
+export class MeshWallCollider {
+  readonly mesh: THREE.Mesh;
+  readonly sourceId: string;
+  readonly worldBounds: THREE.Box3;
+  readonly wallBounds: THREE.Box3;
+  readonly wallTriangleCount: number;
+
+  private readonly tris: Float32Array;
+  private readonly originX: number;
+  private readonly originY: number;
+  private readonly originZ: number;
+
+  // Optional 2D XZ uniform grid spatial index for dense meshes
+  private readonly gridCols: number;
+  private readonly gridRows: number;
+  private readonly gridMinX: number;
+  private readonly gridMinZ: number;
+  private readonly gridInvCellX: number;
+  private readonly gridInvCellZ: number;
+  private readonly gridCells: Int32Array[] | null;
+  private readonly triStamps: Int32Array | null;
+  private queryStamp = 0;
+
+  private constructor(
+    mesh: THREE.Mesh,
+    sourceId: string,
+    worldBounds: THREE.Box3,
+    wallBounds: THREE.Box3,
+    tris: Float32Array,
+    wallTriangleCount: number,
+  ) {
+    this.mesh = mesh;
+    this.sourceId = sourceId;
+    this.worldBounds = worldBounds;
+    this.wallBounds = wallBounds;
+    this.tris = tris;
+    this.wallTriangleCount = wallTriangleCount;
+    this.originX = mesh.position.x;
+    this.originY = mesh.position.y;
+    this.originZ = mesh.position.z;
+
+    if (wallTriangleCount >= GRID_MIN_TRIS && !wallBounds.isEmpty()) {
+      const spanX = Math.max(1, wallBounds.max.x - wallBounds.min.x);
+      const spanZ = Math.max(1, wallBounds.max.z - wallBounds.min.z);
+      const cols = Math.max(1, Math.min(GRID_MAX_DIM, Math.ceil(spanX / GRID_TARGET_CELL)));
+      const rows = Math.max(1, Math.min(GRID_MAX_DIM, Math.ceil(spanZ / GRID_TARGET_CELL)));
+      const invCellX = cols / spanX;
+      const invCellZ = rows / spanZ;
+      const buckets: number[][] = Array.from({ length: cols * rows }, () => []);
+
+      for (let ti = 0; ti < wallTriangleCount; ti++) {
+        const off = ti * TRI_STRIDE;
+        const minX = tris[off + 12]!;
+        const maxX = tris[off + 13]!;
+        const minZ = tris[off + 16]!;
+        const maxZ = tris[off + 17]!;
+
+        const c0 = Math.max(0, Math.min(cols - 1, Math.floor((minX - wallBounds.min.x) * invCellX)));
+        const c1 = Math.max(0, Math.min(cols - 1, Math.floor((maxX - wallBounds.min.x) * invCellX)));
+        const r0 = Math.max(0, Math.min(rows - 1, Math.floor((minZ - wallBounds.min.z) * invCellZ)));
+        const r1 = Math.max(0, Math.min(rows - 1, Math.floor((maxZ - wallBounds.min.z) * invCellZ)));
+
+        for (let r = r0; r <= r1; r++) {
+          const rowBase = r * cols;
+          for (let c = c0; c <= c1; c++) {
+            buckets[rowBase + c]!.push(ti);
+          }
+        }
+      }
+
+      this.gridCols = cols;
+      this.gridRows = rows;
+      this.gridMinX = wallBounds.min.x;
+      this.gridMinZ = wallBounds.min.z;
+      this.gridInvCellX = invCellX;
+      this.gridInvCellZ = invCellZ;
+      this.gridCells = buckets.map((b) => Int32Array.from(b));
+      this.triStamps = new Int32Array(wallTriangleCount);
+    } else {
+      this.gridCols = 0;
+      this.gridRows = 0;
+      this.gridMinX = 0;
+      this.gridMinZ = 0;
+      this.gridInvCellX = 0;
+      this.gridInvCellZ = 0;
+      this.gridCells = null;
+      this.triStamps = null;
+    }
+  }
+
+  /** Builds a MeshWallCollider directly from a live rendered THREE.Mesh in world space. */
+  static fromMesh(mesh: THREE.Mesh, sourceId: string): MeshWallCollider {
+    const worldBounds = new THREE.Box3();
+    const wallBounds = new THREE.Box3();
+    const geometry = mesh.geometry;
+    const posAttr = geometry.getAttribute('position');
+
+    if (!posAttr || posAttr.count < 3) {
+      return new MeshWallCollider(mesh, sourceId, worldBounds, wallBounds, new Float32Array(0), 0);
+    }
+
+    mesh.updateMatrixWorld(true);
+    const mat = mesh.matrixWorld;
+    const indexAttr = geometry.getIndex();
+    const triCount = indexAttr ? Math.floor(indexAttr.count / 3) : Math.floor(posAttr.count / 3);
+    const extracted: number[] = [];
+
+    for (let i = 0; i < triCount; i++) {
+      const i0 = indexAttr ? indexAttr.getX(i * 3) : i * 3;
+      const i1 = indexAttr ? indexAttr.getX(i * 3 + 1) : i * 3 + 1;
+      const i2 = indexAttr ? indexAttr.getX(i * 3 + 2) : i * 3 + 2;
+
+      scratchV0.fromBufferAttribute(posAttr, i0).applyMatrix4(mat);
+      scratchV1.fromBufferAttribute(posAttr, i1).applyMatrix4(mat);
+      scratchV2.fromBufferAttribute(posAttr, i2).applyMatrix4(mat);
+
+      worldBounds.expandByPoint(scratchV0);
+      worldBounds.expandByPoint(scratchV1);
+      worldBounds.expandByPoint(scratchV2);
+
+      scratchE1.subVectors(scratchV1, scratchV0);
+      scratchE2.subVectors(scratchV2, scratchV0);
+      scratchN.crossVectors(scratchE1, scratchE2);
+      const area2 = scratchN.length();
+      if (!Number.isFinite(area2) || area2 < 1e-6) continue;
+      scratchN.divideScalar(area2);
+
+      // Keep only vertical/steep wall faces (drivable floors & ceilings are excluded)
+      if (Math.abs(scratchN.y) >= WALL_NORMAL_Y_MAX) continue;
+
+      const minX = Math.min(scratchV0.x, scratchV1.x, scratchV2.x);
+      const maxX = Math.max(scratchV0.x, scratchV1.x, scratchV2.x);
+      const minY = Math.min(scratchV0.y, scratchV1.y, scratchV2.y);
+      const maxY = Math.max(scratchV0.y, scratchV1.y, scratchV2.y);
+      const minZ = Math.min(scratchV0.z, scratchV1.z, scratchV2.z);
+      const maxZ = Math.max(scratchV0.z, scratchV1.z, scratchV2.z);
+
+      wallBounds.min.x = Math.min(wallBounds.min.x, minX);
+      wallBounds.max.x = Math.max(wallBounds.max.x, maxX);
+      wallBounds.min.y = Math.min(wallBounds.min.y, minY);
+      wallBounds.max.y = Math.max(wallBounds.max.y, maxY);
+      wallBounds.min.z = Math.min(wallBounds.min.z, minZ);
+      wallBounds.max.z = Math.max(wallBounds.max.z, maxZ);
+
+      extracted.push(
+        scratchV0.x,
+        scratchV0.y,
+        scratchV0.z,
+        scratchV1.x,
+        scratchV1.y,
+        scratchV1.z,
+        scratchV2.x,
+        scratchV2.y,
+        scratchV2.z,
+        scratchN.x,
+        scratchN.y,
+        scratchN.z,
+        minX,
+        maxX,
+        minY,
+        maxY,
+        minZ,
+        maxZ,
+      );
+    }
+
+    const wallTriCount = extracted.length / TRI_STRIDE;
+    return new MeshWallCollider(
+      mesh,
+      sourceId,
+      worldBounds,
+      wallBounds,
+      Float32Array.from(extracted),
+      wallTriCount,
+    );
+  }
+
+  /** True if and only if the backing visual mesh is currently mounted, visible, and has wall faces. */
+  isLive(): boolean {
+    return this.wallTriangleCount > 0 && this.mesh.visible && this.mesh.parent !== null;
+  }
+
+  private resolveTriangle(
+    ti: number,
+    baseX: number,
+    baseZ: number,
+    yLo: number,
+    yHi: number,
+    radius: number,
+    radiusSq: number,
+    accum: WallCollisionAccumulator,
+  ): void {
+    const off = ti * TRI_STRIDE;
+    const t = this.tris;
+    const minY = t[off + 14]!;
+    const maxY = t[off + 15]!;
+    if (maxY <= yLo || minY >= yHi) return;
+
+    const qx = baseX + accum.pushX;
+    const qz = baseZ + accum.pushZ;
+    if (
+      qx + radius < t[off + 12]! ||
+      qx - radius > t[off + 13]! ||
+      qz + radius < t[off + 16]! ||
+      qz - radius > t[off + 17]!
+    ) {
+      return;
+    }
+
+    const x0 = t[off]!;
+    const y0 = t[off + 1]!;
+    const z0 = t[off + 2]!;
+    const count = clipTriangleToYSlab(
+      x0,
+      y0,
+      z0,
+      t[off + 3]!,
+      t[off + 4]!,
+      t[off + 5]!,
+      t[off + 6]!,
+      t[off + 7]!,
+      t[off + 8]!,
+      yLo,
+      yHi,
+    );
+    if (count < 2) return;
+
+    const closest = closestPointOnClippedXZ(qx, qz, count);
+    if (closest.distSq >= radiusSq) return;
+
+    const nx = t[off + 9]!;
+    const ny = t[off + 10]!;
+    const nz = t[off + 11]!;
+    const signedDist =
+      (qx - x0) * nx + (closest.nearY - y0) * ny + (qz - z0) * nz;
+    if (signedDist < -BACKFACE_TOLERANCE) return;
+
+    const hLen = Math.hypot(nx, nz);
+    if (hLen < 1e-5) return;
+    const hnx = nx / hLen;
+    const hnz = nz / hLen;
+
+    let pushDirX: number;
+    let pushDirZ: number;
+    let pen: number;
+
+    if (closest.distSq > 1e-8) {
+      const dist = Math.sqrt(closest.distSq);
+      const vx = qx - closest.nearX;
+      const vz = qz - closest.nearZ;
+      const dotOut = vx * hnx + vz * hnz;
+      if (dotOut >= -1e-4) {
+        pushDirX = vx / dist;
+        pushDirZ = vz / dist;
+        pen = radius - dist;
+      } else if (dotOut / dist < -0.85 && signedDist < 0) {
+        // Slightly behind the interior of a front-facing wall within substep tolerance: push outward
+        pushDirX = hnx;
+        pushDirZ = hnz;
+        pen = radius + dist;
+      } else {
+        // Off to the side past a corner of this face; adjacent face handles contact cleanly
+        return;
+      }
+    } else {
+      pushDirX = hnx;
+      pushDirZ = hnz;
+      pen = radius + Math.max(0, -signedDist / hLen);
+    }
+
+    if (pen <= 1e-5) return;
+
+    accum.pushX += pushDirX * pen;
+    accum.pushZ += pushDirZ * pen;
+    if (pen > accum.maxPen) {
+      accum.maxPen = pen;
+      accum.normalX = pushDirX;
+      accum.normalZ = pushDirZ;
+      accum.hitSourceId = this.sourceId;
+    }
+  }
+
+  /**
+   * Resolves horizontal circle collision against this mesh's live wall triangles intersecting
+   * the vertical band `[playerY + stepUpClearance, playerY + playerHeight]`.
+   */
+  resolveCircle(
+    x: number,
+    playerY: number,
+    z: number,
+    radius: number,
+    accum: WallCollisionAccumulator,
+    stepUpClearance = DEFAULT_STEP_UP_CLEARANCE,
+    playerHeight = DEFAULT_PLAYER_HEIGHT,
+  ): void {
+    if (!this.isLive()) return;
+
+    // Account for any live mesh translation relative to bake origin (e.g., hit recoil)
+    const shiftX = this.mesh.position.x - this.originX;
+    const shiftY = this.mesh.position.y - this.originY;
+    const shiftZ = this.mesh.position.z - this.originZ;
+
+    const baseX = x - shiftX;
+    const baseZ = z - shiftZ;
+    const yLo = playerY - shiftY + stepUpClearance;
+    const yHi = playerY - shiftY + playerHeight;
+
+    const wb = this.wallBounds;
+    if (yHi <= wb.min.y || yLo >= wb.max.y) return;
+
+    const curX = baseX + accum.pushX;
+    const curZ = baseZ + accum.pushZ;
+    if (
+      curX + radius < wb.min.x ||
+      curX - radius > wb.max.x ||
+      curZ + radius < wb.min.z ||
+      curZ - radius > wb.max.z
+    ) {
+      return;
+    }
+
+    const radiusSq = radius * radius;
+
+    if (this.gridCells && this.triStamps) {
+      const stamp = ++this.queryStamp;
+      const c0 = Math.max(
+        0,
+        Math.min(this.gridCols - 1, Math.floor((curX - radius - this.gridMinX) * this.gridInvCellX)),
+      );
+      const c1 = Math.max(
+        0,
+        Math.min(this.gridCols - 1, Math.floor((curX + radius - this.gridMinX) * this.gridInvCellX)),
+      );
+      const r0 = Math.max(
+        0,
+        Math.min(this.gridRows - 1, Math.floor((curZ - radius - this.gridMinZ) * this.gridInvCellZ)),
+      );
+      const r1 = Math.max(
+        0,
+        Math.min(this.gridRows - 1, Math.floor((curZ + radius - this.gridMinZ) * this.gridInvCellZ)),
+      );
+
+      for (let r = r0; r <= r1; r++) {
+        const rowBase = r * this.gridCols;
+        for (let c = c0; c <= c1; c++) {
+          const bucket: Int32Array = this.gridCells[rowBase + c]!;
+          for (let k = 0; k < bucket.length; k++) {
+            const ti = bucket[k]!;
+            if (this.triStamps[ti] === stamp) continue;
+            this.triStamps[ti] = stamp;
+            this.resolveTriangle(ti, baseX, baseZ, yLo, yHi, radius, radiusSq, accum);
+          }
+        }
+      }
+      return;
+    }
+
+    for (let ti = 0; ti < this.wallTriangleCount; ti++) {
+      this.resolveTriangle(ti, baseX, baseZ, yLo, yHi, radius, radiusSq, accum);
+    }
+  }
+
+  /**
+   * Computes the exact minimum horizontal Euclidean distance from (x, z) to any rendered wall
+   * triangle of this mesh intersecting `[playerY + stepUpClearance, playerY + playerHeight]`.
+   * Returns Infinity if the mesh is hidden/removed or has no wall triangles in that height band.
+   */
+  distanceToWallAtHeight(
+    x: number,
+    playerY: number,
+    z: number,
+    stepUpClearance = DEFAULT_STEP_UP_CLEARANCE,
+    playerHeight = DEFAULT_PLAYER_HEIGHT,
+  ): number {
+    if (!this.isLive()) return Infinity;
+    const shiftX = this.mesh.position.x - this.originX;
+    const shiftY = this.mesh.position.y - this.originY;
+    const shiftZ = this.mesh.position.z - this.originZ;
+    const qx = x - shiftX;
+    const qz = z - shiftZ;
+    const yLo = playerY - shiftY + stepUpClearance;
+    const yHi = playerY - shiftY + playerHeight;
+
+    const wb = this.wallBounds;
+    if (yHi <= wb.min.y || yLo >= wb.max.y) return Infinity;
+
+    let minDistSq = Infinity;
+    const t = this.tris;
+    for (let ti = 0; ti < this.wallTriangleCount; ti++) {
+      const off = ti * TRI_STRIDE;
+      if (t[off + 15]! <= yLo || t[off + 14]! >= yHi) continue;
+      const count = clipTriangleToYSlab(
+        t[off]!,
+        t[off + 1]!,
+        t[off + 2]!,
+        t[off + 3]!,
+        t[off + 4]!,
+        t[off + 5]!,
+        t[off + 6]!,
+        t[off + 7]!,
+        t[off + 8]!,
+        yLo,
+        yHi,
+      );
+      if (count < 2) continue;
+      const closest = closestPointOnClippedXZ(qx, qz, count);
+      if (closest.distSq < minDistSq) {
+        minDistSq = closest.distSq;
+      }
+    }
+
+    return Number.isFinite(minDistSq) ? Math.sqrt(minDistSq) : Infinity;
+  }
+}

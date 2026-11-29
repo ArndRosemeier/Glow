@@ -37,14 +37,15 @@ import {
 import { RendererPipeline } from './render/index.ts';
 import {
   BLOOM_PRESET_MULTIPLIER,
+  ChangelogModal,
   GlowHud,
   SettingsModal,
   SettingsStore,
   type GlowSettings,
   type TargetingMode,
 } from './ui/index.ts';
+import { APP_VERSION } from './version.ts';
 import {
-  ABYSS_Y,
   HIGHWAY_SPACING,
   SectorManager,
   evaluateEWHighway,
@@ -56,6 +57,7 @@ const SPAWN_Z = 36;
 const MAX_FRAME_DT = 0.05;
 
 export interface GlowDebugStats {
+  version: string;
   bootReady: boolean;
   mode: GameMode;
   playing: boolean;
@@ -94,6 +96,7 @@ export interface GlowDebugStats {
   targetingMode: TargetingMode;
   lockedTargetId: string | null;
   settingsOpen: boolean;
+  changelogOpen: boolean;
 }
 
 export interface DebugDestructibleTarget {
@@ -112,6 +115,7 @@ export interface GlowDebugHook {
   fireBolt(): boolean;
   setTelemetryVisible(visible: boolean): void;
   setSettingsOpen(open: boolean): void;
+  setChangelogOpen(open: boolean): void;
   setTargetingMode(mode: TargetingMode): void;
   cycleTargetLock(): string | null;
   getNearbyDestructible(maxDist?: number, preferWithChildren?: boolean): DebugDestructibleTarget | null;
@@ -201,20 +205,19 @@ function bootstrap(): void {
     62,
     Math.max(1, window.innerWidth) / Math.max(1, window.innerHeight),
     0.2,
-    1800,
+    2400,
   );
 
   const pipeline = new RendererPipeline({ canvas, scene, camera });
-  const skyDomeMesh = pipeline.createSkyDomeMesh(900);
-  const abyssMesh = pipeline.createAbyssPlaneMesh(1800, 2600, ABYSS_Y);
+  const skyDomeMesh = pipeline.createSkyDomeMesh(1950);
   scene.add(skyDomeMesh);
-  scene.add(abyssMesh);
 
-  // 2. Persistent delta log & streaming multi-biome world (reuses canonical tronVectorSurface + tronRibbonEffect)
+  // 2. Persistent delta log & streaming multi-biome world (reuses canonical tronVectorSurface + tronCircuitAbyss + tronRibbonEffect)
   const deltaLog = new SectorDeltaLog();
   const sectorManager = new SectorManager({
     scene,
     surfaceMaterial: pipeline.vectorSurfaceMaterial,
+    abyssMaterial: pipeline.circuitAbyssMaterial,
     deltaLog,
     seed: WORLD_SEED,
     streamRadius: 2,
@@ -231,7 +234,7 @@ function bootstrap(): void {
   });
   cycleForm.mount(scene);
 
-  // 4. Spawn precisely on the elevated Origami Reach spline highway facing north (-Z)
+  // 4. Spawn precisely on the grounded Origami Reach spline highway facing north (-Z)
   const spawnHw = evaluateNSHighway(SPAWN_Z, 0, WORLD_SEED);
   const spawnPos = new THREE.Vector3(spawnHw.offset, spawnHw.height, SPAWN_Z);
   const spawnYaw = Math.atan2(spawnHw.dOffset, 1);
@@ -279,25 +282,42 @@ function bootstrap(): void {
     offscreenThreats: [],
   };
 
+  const playUiChime = (volume = 0.48, playbackRate = 1.14): void => {
+    audio.unlock();
+    audio.playSfx('ui_chime', { volume, playbackRate });
+  };
+
   const settingsModal = new SettingsModal(appContainer, settingsStore, {
-    onUiInteract: () => {
-      audio.unlock();
-      audio.playSfx('ui_chime', { volume: 0.45, playbackRate: 1.18 });
-    },
+    onUiInteract: () => playUiChime(0.45, 1.18),
     onClose: () => {
       resetInputs();
     },
   });
+
+  const changelogModal = new ChangelogModal(appContainer, {
+    onUiInteract: () => playUiChime(0.45, 1.18),
+    onClose: () => {
+      resetInputs();
+    },
+  });
+
+  const isAnyModalOpen = (): boolean => settingsModal.isOpen || changelogModal.isOpen;
 
   const hud = new GlowHud(appContainer, {
     onSelectMode: (mode) => startMode(mode),
     onRebootRogue: () => startMode('rogue'),
     onSwitchToSandbox: () => startMode('sandbox'),
     onOpenSettings: () => {
-      audio.unlock();
-      audio.playSfx('ui_chime', { volume: 0.5, playbackRate: 1.1 });
+      playUiChime(0.5, 1.1);
       resetInputs();
+      changelogModal.close();
       settingsModal.toggle();
+    },
+    onOpenChangelog: () => {
+      playUiChime(0.5, 1.16);
+      resetInputs();
+      settingsModal.close();
+      changelogModal.toggle();
     },
   });
   hud.setBootStatus(false, 'WARMING SECTORS & CANONICAL SHADERS...');
@@ -446,7 +466,7 @@ function bootstrap(): void {
 
   const ACTOR_HIT_PREFIX = 'actor:';
   const combatWorldQuery: WorldQuery = {
-    sampleSurface: (x, z) => sectorManager.sampleSurface(x, z),
+    sampleSurface: (x, z, referenceY) => sectorManager.sampleSurface(x, z, referenceY),
     resolveHorizontalCollision: (x, y, z, radius) =>
       sectorManager.resolveHorizontalCollision(x, y, z, radius),
     raycast: (origin, direction, maxDistance): WorldHit | null => {
@@ -529,7 +549,6 @@ function bootstrap(): void {
   const syncBiomeAndBackdrop = (state: CycleMotionState): void => {
     const pos = state.position;
     pipeline.updateBiomeAtmosphere(sectorManager.getBlendedAtmosphere(pos.x, pos.z));
-    abyssMesh.position.set(pos.x, ABYSS_Y, pos.z);
     skyDomeMesh.position.copy(camera.position);
 
     const biomeInfo = sectorManager.getBiomeInfoAt(pos.x, pos.z);
@@ -615,6 +634,7 @@ function bootstrap(): void {
     debugForcedSpeed = null;
     resetInputs();
     settingsModal.close();
+    changelogModal.close();
 
     sectorManager.warmupAround(spawnPos.x, spawnPos.z, 2);
     const spawnSurface = sectorManager.sampleSurface(spawnPos.x, spawnPos.z);
@@ -700,7 +720,11 @@ function bootstrap(): void {
       e.preventDefault();
       if (!e.repeat) {
         resetInputs();
-        settingsModal.toggle();
+        if (changelogModal.isOpen) {
+          changelogModal.close();
+        } else {
+          settingsModal.toggle();
+        }
       }
       return;
     }
@@ -711,7 +735,7 @@ function bootstrap(): void {
     }
     if (e.code === 'Tab') {
       e.preventDefault();
-      if (!e.repeat && playing && !settingsModal.isOpen) {
+      if (!e.repeat && playing && !isAnyModalOpen()) {
         const picked = targetingSystem.cycleTabLock(
           camera,
           controller.getState().position,
@@ -723,7 +747,7 @@ function bootstrap(): void {
       }
       return;
     }
-    if (settingsModal.isOpen || e.repeat) return;
+    if (isAnyModalOpen() || e.repeat) return;
 
     if (e.code === 'KeyQ' && playing) {
       targetingSystem.clearLock();
@@ -775,7 +799,7 @@ function bootstrap(): void {
   canvas.addEventListener(
     'wheel',
     (e) => {
-      if (settingsModal.isOpen) return;
+      if (isAnyModalOpen()) return;
       e.preventDefault();
       cameraRig.onWheel(e.deltaY);
     },
@@ -787,7 +811,7 @@ function bootstrap(): void {
   });
 
   canvas.addEventListener('mousedown', (e) => {
-    if (!playing || settingsModal.isOpen) return;
+    if (!playing || isAnyModalOpen()) return;
     audio.unlock();
     if (e.button === 0) {
       tryFireEnergyBolt();
@@ -803,7 +827,7 @@ function bootstrap(): void {
   });
 
   window.addEventListener('mousemove', (e) => {
-    if (settingsModal.isOpen) return;
+    if (isAnyModalOpen()) return;
     const rect = canvas.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
       const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -859,8 +883,20 @@ function bootstrap(): void {
       updateHudState(controller.getState());
     },
     setSettingsOpen: (open: boolean) => {
-      if (open) settingsModal.open();
-      else settingsModal.close();
+      if (open) {
+        changelogModal.close();
+        settingsModal.open();
+      } else {
+        settingsModal.close();
+      }
+    },
+    setChangelogOpen: (open: boolean) => {
+      if (open) {
+        settingsModal.close();
+        changelogModal.open();
+      } else {
+        changelogModal.close();
+      }
     },
     setTargetingMode: (mode: TargetingMode) => {
       settingsStore.update({ targetingMode: mode });
@@ -916,6 +952,7 @@ function bootstrap(): void {
       const state = controller.getState();
       const m = sampleEngineMetrics(state);
       return {
+        version: APP_VERSION,
         bootReady,
         mode: state.mode,
         playing,
@@ -958,6 +995,7 @@ function bootstrap(): void {
         targetingMode: targetingSystem.mode,
         lockedTargetId: targetingSystem.activeTargetId,
         settingsOpen: settingsModal.isOpen,
+        changelogOpen: changelogModal.isOpen,
       };
     },
   };
@@ -975,7 +1013,7 @@ function bootstrap(): void {
     smoothFrameMs += (rawDtMs - smoothFrameMs) * 0.12;
     smoothFps = 1000 / Math.max(1, smoothFrameMs);
 
-    const activePlay = playing && !controller.isGameOver && !settingsModal.isOpen;
+    const activePlay = playing && !controller.isGameOver && !isAnyModalOpen();
     let state: CycleMotionState;
     if (activePlay) {
       if (debugForcedSpeed !== null) {

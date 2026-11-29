@@ -15,25 +15,26 @@ import {
   addFracturedPlaza,
   boxFromCenter,
   buildCenteredLandmarkGeometry,
+  sampleGroundedElevation,
 } from './biomeHelpers.ts';
 
 export const LATTICE_ATMOSPHERE: BiomeAtmosphereParams = {
   keyDir: [0.35, 0.82, 0.44],
   keyColor: 0xcaf4ff,
-  keyIntensity: 1.5,
-  skyColor: 0x103258,
-  hemiIntensity: 0.34,
+  keyIntensity: 1.54,
+  skyColor: 0x133862,
+  hemiIntensity: 0.4,
   zenithColor: 0x020611,
-  midSkyColor: 0x071a36,
-  horizonColor: 0x12426e,
-  fogColor: 0x040b18,
-  fogDensity: 0.0026,
-  fogHeightFalloff: 0.013,
+  midSkyColor: 0x081e3d,
+  horizonColor: 0x164a7a,
+  fogColor: 0x061224,
+  fogDensity: 0.0021,
+  fogHeightFalloff: 0.011,
   abyssColor: 0x18eeff,
   abyssPrimaryColor: 0x18eeff,
   abyssSecondaryColor: 0x2a7fff,
   abyssY: ABYSS_Y,
-  abyssGlowIntensity: 0.9,
+  abyssGlowIntensity: 0.82,
   auroraColor: 0x2cf6ff,
   auroraIntensity: 0.52,
   bloomStrength: 0.35,
@@ -99,7 +100,7 @@ const PLAZA_UNDER_STYLE = createSurfaceStyle({
   baseColor: PALETTE_BASE.deepVoid,
   glowColor: PALETTE_GLOW.iceWhite,
   circuitDensity: 0.42,
-  emissiveStrength: 1.55,
+  emissiveStrength: 1.45,
   roughness: 0.2,
   edgeWidth: 1.15,
 });
@@ -135,7 +136,6 @@ function emitSkyscrapersAndTrusses(ctx: SectorGenContext): void {
   const { originX, originZ, rng, seed } = ctx;
   const towers: PlacedTower[] = [];
 
-  // 4x3 macro skyscraper blocks distributed around highway corridors
   const gridCols = [-58, -24, 24, 58];
   const gridRows = [-54, 0, 54];
 
@@ -143,37 +143,39 @@ function emitSkyscrapersAndTrusses(ctx: SectorGenContext): void {
     for (let gz = 0; gz < gridRows.length; gz++) {
       const tx = originX + gridCols[gx]! + rng.range(-7, 7);
       const tz = originZ + gridRows[gz]! + rng.range(-8, 8);
-      const radius = rng.range(7.0, 12.5);
+      const radius = rng.range(7.0, 12.0);
 
-      if (getHighwayClearance(tx, tz, seed) < radius + 5.5) {
+      if (getHighwayClearance(tx, tz, seed) < radius + 6.0) {
         continue;
       }
 
-      const baseY = ABYSS_Y - 2;
-      const height = rng.range(78, 148);
+      const groundY = sampleGroundedElevation(tx, tz, seed);
+      if (groundY === null) continue;
+
+      const baseY = groundY - 6.0;
+      const height = rng.range(48, 108);
       const topY = baseY + height;
       const isTitanium = rng.chance(0.42);
       const bodyStyle = isTitanium ? TOWER_TITANIUM_STYLE : TOWER_OBSIDIAN_STYLE;
       const sides = rng.pick([4, 6, 8] as const);
       const topScale = rng.range(0.55, 0.85);
-      const leanX = rng.range(-4.5, 4.5);
-      const leanZ = rng.range(-4.5, 4.5);
-      const crownH = rng.range(6, 16);
+      const leanX = rng.range(-4.0, 4.0);
+      const leanZ = rng.range(-4.0, 4.0);
+      const crownH = rng.range(6, 15);
       const crownW = radius * topScale * 0.95;
       const isHeroInner = gx === 1 || gx === 2;
 
       const parcel = ctx.addParcel(
         `tower_lot_${gx}_${gz}`,
-        [tx, topY, tz],
+        [tx, groundY, tz],
         [radius, 3.0, radius],
         'occupied',
         'lattice',
       );
 
       if (isHeroInner) {
-        // Hero inner megacity skyscraper: 3 detachable structural tiers (base -> mid -> crown)
-        const hBase = Math.max(40, 16 - baseY);
-        const remH = Math.max(30, height - hBase);
+        const hBase = Math.max(20, height * 0.34);
+        const remH = Math.max(22, height - hBase);
         const hMid = remH * 0.56;
         const hCrown = remH - hMid;
         const rMid = radius * (0.82 + topScale * 0.14);
@@ -280,7 +282,7 @@ function emitSkyscrapersAndTrusses(ctx: SectorGenContext): void {
     }
   }
 
-  // Link neighboring towers with hollow triangular truss sky-bridges above the cyan abyss
+  // Link neighboring towers with hollow triangular truss sky-bridges
   const linked = new Set<string>();
   let bridgeCount = 0;
 
@@ -305,9 +307,9 @@ function emitSkyscrapersAndTrusses(ctx: SectorGenContext): void {
 
     const b = towers[bestJ]!;
     const maxBridgeY = Math.min(a.topY, b.topY) - 10;
-    if (maxBridgeY < 22) continue;
+    if (maxBridgeY < 24) continue;
 
-    const bridgeY = rng.range(22, Math.min(62, maxBridgeY));
+    const bridgeY = rng.range(24, Math.min(62, maxBridgeY));
     const segments = Math.max(4, Math.min(10, Math.round(bestDist / 8)));
     const midX = (a.x + b.x) * 0.5;
     const midZ = (a.z + b.z) * 0.5;
@@ -378,16 +380,19 @@ function emitElevatedPlazas(ctx: SectorGenContext): void {
     const pz = originZ + oz + rng.range(-4, 4);
     const radius = 15 + rng.range(0, 5);
 
-    if (getHighwayClearance(px, pz, seed) < radius + 3.0) continue;
+    if (getHighwayClearance(px, pz, seed) < radius + 3.5) continue;
 
-    const py = 7.5 + rng.range(-1.0, 4.0);
+    const groundY = sampleGroundedElevation(px, pz, seed);
+    if (groundY === null) continue;
+
+    const py = groundY + 0.72 + rng.range(0, 0.55);
     addFracturedPlaza(ctx, {
       center: [px, py, pz],
       radius,
       segments: 6,
-      thickness: 2.2,
-      fractureGap: 0.42,
-      tiltMax: 0.25,
+      thickness: 1.9,
+      fractureGap: 0.36,
+      tiltMax: 0.16,
       topStyle: PLAZA_TOP_STYLE,
       underStyle: PLAZA_UNDER_STYLE,
       biomeId: 'lattice',
@@ -395,12 +400,12 @@ function emitElevatedPlazas(ctx: SectorGenContext): void {
       parcelState: i === 0 ? 'anchor' : 'cleared',
     });
 
-    // Support column anchoring the plaza down into the cyan circuit abyss
+    // Grounded architectural plinth anchoring the plaza seamlessly into solid terrain
     ctx.builder.addTaperedPrism({
-      baseCenter: [px, ABYSS_Y - 2, pz],
-      height: py - 2.2 - (ABYSS_Y - 2),
-      bottomRadius: 5.5,
-      topRadius: 3.0,
+      baseCenter: [px, groundY - 5.0, pz],
+      height: py - 1.5 - (groundY - 5.0),
+      bottomRadius: radius * 0.72,
+      topRadius: radius * 0.62,
       sides: 6,
       capTop: false,
       capBottom: false,

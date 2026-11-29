@@ -16,25 +16,26 @@ import {
   addFracturedTriPlate,
   boxFromCenter,
   buildCenteredLandmarkGeometry,
+  sampleGroundedElevation,
 } from './biomeHelpers.ts';
 
 export const OVERCLOCK_FORGE_ATMOSPHERE: BiomeAtmosphereParams = {
   keyDir: [-0.52, 0.7, 0.48],
   keyColor: 0xffb368,
-  keyIntensity: 1.52,
-  skyColor: 0x421610,
-  hemiIntensity: 0.36,
+  keyIntensity: 1.56,
+  skyColor: 0x4a1a12,
+  hemiIntensity: 0.42,
   zenithColor: 0x0c0406,
-  midSkyColor: 0x260b0a,
-  horizonColor: 0x621e0f,
-  fogColor: 0x1e0906,
-  fogDensity: 0.0031,
-  fogHeightFalloff: 0.015,
+  midSkyColor: 0x2a0c0a,
+  horizonColor: 0x6b2212,
+  fogColor: 0x240b07,
+  fogDensity: 0.0023,
+  fogHeightFalloff: 0.011,
   abyssColor: 0xff4508,
   abyssPrimaryColor: 0xff620a,
   abyssSecondaryColor: 0xd9142a,
   abyssY: ABYSS_Y,
-  abyssGlowIntensity: 1.05,
+  abyssGlowIntensity: 0.92,
   auroraColor: 0xff5a18,
   auroraIntensity: 0.56,
   bloomStrength: 0.38,
@@ -106,8 +107,11 @@ function emitSplitSpiresAndMonoliths(ctx: SectorGenContext): void {
     const cz = originZ + oz + rng.range(-8, 8);
     if (getHighwayClearance(cx, cz, seed) < 15) continue;
 
-    const baseY = ABYSS_Y - 2;
-    const mainH = rng.range(72, 124);
+    const groundY = sampleGroundedElevation(cx, cz, seed);
+    if (groundY === null) continue;
+
+    const baseY = groundY - 6.0;
+    const mainH = rng.range(46, 86);
     const rad = rng.range(5.5, 9.0);
     const splitAngle = rng.range(0, Math.PI * 2);
     const sx = Math.cos(splitAngle);
@@ -115,16 +119,15 @@ function emitSplitSpiresAndMonoliths(ctx: SectorGenContext): void {
 
     const parcel = ctx.addParcel(
       `forge_zone_${i}`,
-      [cx, 8, cz],
+      [cx, groundY, cz],
       [11, 4, 11],
       'occupied',
       'overclockForge',
     );
 
     if (i >= 4) {
-      // Hero inner 3-tier destructible molten forge spire
-      const hBase = Math.max(40, 14 - baseY);
-      const remH = Math.max(26, mainH - hBase);
+      const hBase = Math.max(18, mainH * 0.34);
+      const remH = Math.max(22, mainH - hBase);
       const hMid = remH * 0.55;
       const hCrown = remH - hMid;
       addDestructibleTieredSpire(ctx, {
@@ -168,7 +171,6 @@ function emitSplitSpiresAndMonoliths(ctx: SectorGenContext): void {
         ],
       });
     } else {
-      // Twin jagged split spires splaying outward from a blazing molten core seam
       for (const dir of [-1, 1] as const) {
         const spX = cx + sx * dir * 3.8;
         const spZ = cz + sz * dir * 3.8;
@@ -217,8 +219,9 @@ function emitSuspendedSlabsAndConduits(ctx: SectorGenContext): void {
     [58, 16],
   ];
 
-  // Molten-orange structural energy conduits crisscrossing below the suspended slabs
-  const conduitY = -14;
+  // Overhead industrial molten-orange power conduits spanning high above the forge valley
+  const centerGround = sampleGroundedElevation(originX, originZ, seed) ?? 6.0;
+  const conduitY = centerGround + 24.0;
   ctx.builder.addTrussSpan({
     start: [originX - 68, conduitY, originZ - 32],
     end: [originX + 68, conduitY, originZ - 32],
@@ -231,8 +234,8 @@ function emitSuspendedSlabsAndConduits(ctx: SectorGenContext): void {
     style: CONDUIT_STYLE,
   });
   ctx.builder.addTrussSpan({
-    start: [originX - 68, conduitY - 2, originZ + 32],
-    end: [originX + 68, conduitY - 2, originZ + 32],
+    start: [originX - 68, conduitY + 3.0, originZ + 32],
+    end: [originX + 68, conduitY + 3.0, originZ + 32],
     width: 4.5,
     height: 3.6,
     segments: 8,
@@ -245,7 +248,7 @@ function emitSuspendedSlabsAndConduits(ctx: SectorGenContext): void {
   const conduitNode = ctx.addStructuralNode(
     'molten_conduits',
     'truss',
-    boxFromCenter([originX, conduitY, originZ], [68, 4.5, 36]),
+    boxFromCenter([originX, conduitY + 1.5, originZ], [68, 4.5, 36]),
   );
 
   for (let i = 0; i < slabPositions.length; i++) {
@@ -255,23 +258,26 @@ function emitSuspendedSlabsAndConduits(ctx: SectorGenContext): void {
 
     if (getHighwayClearance(cx, cz, seed) < 14.5) continue;
 
-    const cy = 5.5 + rng.range(-2.0, 5.0);
-    const radius = rng.range(12, 17);
+    const radius = rng.range(11, 15);
     const angle = rng.range(0, Math.PI * 2);
-    const tiltA = rng.range(-2.2, 2.2);
-    const tiltB = rng.range(-2.0, 2.0);
+    const x0 = cx + Math.cos(angle) * radius;
+    const z0 = cz - Math.sin(angle) * radius;
+    const x1 = cx + Math.cos(angle + 2.15) * radius;
+    const z1 = cz - Math.sin(angle + 2.15) * radius;
+    const x2 = cx + Math.cos(angle + 4.25) * radius;
+    const z2 = cz - Math.sin(angle + 4.25) * radius;
 
-    const p0: Vec3 = [cx + Math.cos(angle) * radius, cy + tiltA, cz - Math.sin(angle) * radius];
-    const p1: Vec3 = [
-      cx + Math.cos(angle + 2.15) * radius,
-      cy + tiltB,
-      cz - Math.sin(angle + 2.15) * radius,
-    ];
-    const p2: Vec3 = [
-      cx + Math.cos(angle + 4.25) * radius,
-      cy - (tiltA + tiltB) * 0.4,
-      cz - Math.sin(angle + 4.25) * radius,
-    ];
+    const gC = sampleGroundedElevation(cx, cz, seed);
+    const g0 = sampleGroundedElevation(x0, z0, seed);
+    const g1 = sampleGroundedElevation(x1, z1, seed);
+    const g2 = sampleGroundedElevation(x2, z2, seed);
+    const grounds = [gC, g0, g1, g2].filter((v): v is number => v !== null);
+    if (grounds.length === 0) continue;
+
+    const cy = Math.max(...grounds) + 0.72 + rng.range(0, 0.55);
+    const p0: Vec3 = [x0, cy + rng.range(-0.2, 0.25), z0];
+    const p1: Vec3 = [x1, cy + rng.range(-0.2, 0.25), z1];
+    const p2: Vec3 = [x2, cy + rng.range(-0.2, 0.25), z2];
 
     const parcel = ctx.addParcel(
       `forge_pad_${i}`,
@@ -285,7 +291,7 @@ function emitSuspendedSlabsAndConduits(ctx: SectorGenContext): void {
       p0,
       p1,
       p2,
-      thickness: 2.3,
+      thickness: 1.9,
       topStyle: SLAB_TOP_STYLE,
       underStyle: FORGE_MOLTEN_STYLE,
       biomeId: 'overclockForge',

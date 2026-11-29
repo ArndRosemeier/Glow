@@ -15,19 +15,21 @@ import { SettingsStore } from '../src/ui/index.ts';
 import {
   ABYSS_Y,
   SectorManager,
+  buildFarHorizonTerrainGeometry,
+  buildSectorAbyssGeometry,
   buildSectorTerrainGeometry,
   isChasmAt,
   sampleTerrainSurface,
 } from '../src/world/index.ts';
 
 describe('Continuous Faceted Vector Terrain & Solid Structure Collisions', () => {
-  it('makes the vast majority of off-road world drivable faceted ground while preserving intentional chasms', () => {
+  it('keeps the open world overwhelmingly solid grounded terrain with rare localized fault rifts and a 200m+ solid spawn sanctuary', () => {
     const seed = 42019;
     let solidCount = 0;
     let chasmCount = 0;
 
-    for (let x = -480; x <= 480; x += 24) {
-      for (let z = -480; z <= 480; z += 24) {
+    for (let x = -1200; x <= 1200; x += 48) {
+      for (let z = -1200; z <= 1200; z += 48) {
         const sample = sampleTerrainSurface(x, z, seed);
         if (sample.isChasm) {
           chasmCount++;
@@ -42,18 +44,24 @@ describe('Continuous Faceted Vector Terrain & Solid Structure Collisions', () =>
     }
 
     const total = solidCount + chasmCount;
-    const solidRatio = solidCount / total;
-    // ~80-94% drivable solid ground, ~6-20% intentional glowing circuit chasms
-    expect(solidRatio).toBeGreaterThan(0.75);
-    expect(solidRatio).toBeLessThan(0.97);
-    expect(chasmCount).toBeGreaterThan(15);
+    const chasmRatio = chasmCount / total;
+    // Rare dramatic localized fault rifts (~1.5-4.5% of world), >95% solid grounded vector earth
+    expect(chasmRatio).toBeGreaterThanOrEqual(0.01);
+    expect(chasmRatio).toBeLessThanOrEqual(0.05);
+    expect(chasmCount).toBeGreaterThan(20);
 
-    // Spawn area right beside the highway is guaranteed solid drivable ground
-    expect(isChasmAt(20, 28, seed)).toBe(false);
-    expect(isChasmAt(-20, 28, seed)).toBe(false);
+    // >= 200m solid grounded sanctuary around spawn (0, 24) — zero chasms beneath spawn highways
+    for (let r = 0; r <= 200; r += 16) {
+      for (let a = 0; a < 16; a++) {
+        const ang = (a / 16) * Math.PI * 2;
+        const sx = Math.cos(ang) * r;
+        const sz = 24 + Math.sin(ang) * r;
+        expect(isChasmAt(sx, sz, seed)).toBe(false);
+      }
+    }
   });
 
-  it('emits clean audited faceted terrain geometry across sectors', () => {
+  it('emits clean audited faceted terrain, far-horizon skirt, and chasm-only abyss floor geometry', () => {
     const builder = new VectorMeshBuilder();
     buildSectorTerrainGeometry(builder, 0, 0, 42019);
     const geom = builder.toBufferGeometry();
@@ -61,6 +69,48 @@ describe('Continuous Faceted Vector Terrain & Solid Structure Collisions', () =>
     expect(audit.ok, audit.issues.join(', ')).toBe(true);
     expect(audit.triangleCount).toBeGreaterThan(120);
     geom.dispose();
+
+    // Solid spawn sector (0, 0) has zero chasm cells -> buildSectorAbyssGeometry returns null (no hidden abyss ocean)
+    expect(buildSectorAbyssGeometry(0, 0, 42019)).toBeNull();
+
+    // At least one nearby sector contains a rare rift -> emits clean localized abyss floor quads only inside chasm cells
+    let foundRiftAbyss = false;
+    for (let sx = -4; sx <= 4 && !foundRiftAbyss; sx++) {
+      for (let sz = -4; sz <= 4 && !foundRiftAbyss; sz++) {
+        const abyssGeom = buildSectorAbyssGeometry(sx, sz, 42019);
+        if (abyssGeom) {
+          const pos = abyssGeom.getAttribute('position');
+          const uv = abyssGeom.getAttribute('uv');
+          const idx = abyssGeom.getIndex();
+          expect(pos).toBeDefined();
+          expect(uv).toBeDefined();
+          expect(idx).not.toBeNull();
+          expect(idx!.count).toBeGreaterThan(0);
+          expect(idx!.count % 3).toBe(0);
+          for (let i = 0; i < idx!.count; i += 3) {
+            const a = idx!.getX(i);
+            const b = idx!.getX(i + 1);
+            const c = idx!.getX(i + 2);
+            const cx = (pos.getX(a) + pos.getX(b) + pos.getX(c)) / 3;
+            const cy = (pos.getY(a) + pos.getY(b) + pos.getY(c)) / 3;
+            const cz = (pos.getZ(a) + pos.getZ(b) + pos.getZ(c)) / 3;
+            expect(Number.isFinite(cx) && Number.isFinite(cy) && Number.isFinite(cz)).toBe(true);
+            expect(cy).toBeCloseTo(ABYSS_Y, 4);
+            expect(isChasmAt(cx, cz, 42019)).toBe(true);
+          }
+          abyssGeom.dispose();
+          foundRiftAbyss = true;
+        }
+      }
+    }
+    expect(foundRiftAbyss).toBe(true);
+
+    // Far-horizon terrain skirt audits cleanly with zero NaNs or degenerate triangles
+    const horizonGeom = buildFarHorizonTerrainGeometry(0, 0, 2, 42019);
+    const horizonAudit = auditGeometry(horizonGeom, { maxTriangles: 12000 });
+    expect(horizonAudit.ok, horizonAudit.issues.join(', ')).toBe(true);
+    expect(horizonAudit.triangleCount).toBeGreaterThan(200);
+    horizonGeom.dispose();
   });
 
   it('resolves horizontal collisions against live tower bases and clears collider immediately on demolition', () => {

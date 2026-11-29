@@ -793,7 +793,7 @@ export class DestructionSystem {
       }
 
       const pos = body.mesh.position;
-      const surface = world.sampleSurface(pos.x, pos.z);
+      const surface = world.sampleSurface(pos.x, pos.z, pos.y);
       const impactY = surface.height + body.halfHeight * 0.45;
 
       if (surface.surfaceType !== 'abyss' && pos.y <= impactY && body.velocity.y < 0) {

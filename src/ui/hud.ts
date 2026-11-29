@@ -8,6 +8,7 @@ import {
   type SurfaceSample,
 } from '../player/types.ts';
 import { GLOW_DESIGN_SYSTEM_CSS, GLOW_DESIGN_SYSTEM_STYLE_ID } from './designTokens.ts';
+import { APP_VERSION } from '../version.ts';
 
 export interface HudTelemetrySnapshot {
   fps: number;
@@ -66,6 +67,7 @@ export interface GlowHudCallbacks {
   onRebootRogue?: () => void;
   onSwitchToSandbox?: () => void;
   onOpenSettings?: () => void;
+  onOpenChangelog?: () => void;
 }
 
 const STYLE_ELEMENT_ID = 'glow-diegetic-hud-styles';
@@ -423,7 +425,7 @@ const HUD_CSS = /* css */ `
 
 .glow-hud-telemetry {
   position: absolute;
-  top: 16px;
+  top: 52px;
   right: 18px;
   width: 312px;
   padding: 10px 12px;
@@ -594,6 +596,15 @@ const HUD_CSS = /* css */ `
   display: flex;
   align-items: center;
   gap: 8px;
+}
+.glow-hud-top-actions {
+  position: absolute;
+  top: 16px;
+  right: 18px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: auto;
 }
 .glow-hud-status-wrap .glow-hud-status {
   position: static;
@@ -831,7 +842,13 @@ export class GlowHud {
           <span data-ref="statusTarget">HOMING</span>
           <span class="sep">|</span>
           <span data-ref="statusAudio">AUDIO ON</span>
+          <span class="sep">|</span>
+          <span style="color:#ffd978;font-weight:700;">v${APP_VERSION}</span>
         </div>
+      </div>
+
+      <div class="glow-hud-top-actions">
+        <button type="button" class="gvec-icon-btn" data-ref="whatsNewBtn" title="Release Changelog">&#10022; WHAT&apos;S NEW</button>
         <button type="button" class="gvec-icon-btn" data-ref="settingsBtn" title="System Settings (ESC)">&#9881; SETTINGS</button>
       </div>
 
@@ -920,7 +937,7 @@ export class GlowHud {
       <div class="glow-hud-telemetry" data-ref="telemetry">
         <div class="glow-hud-telemetry-head">
           <span>F3 TELEMETRY</span>
-          <span>GLOW ENGINE</span>
+          <span>GLOW v${APP_VERSION}</span>
         </div>
         <div data-ref="telemetryBody"></div>
       </div>
@@ -928,7 +945,10 @@ export class GlowHud {
       <div class="glow-hud-modal" data-ref="modeModal">
         <div class="glow-hud-card">
           <div class="glow-hud-logo">GLOW</div>
-          <div class="glow-hud-subtitle">AUTONOMOUS VECTOR WORLD</div>
+          <div class="glow-hud-subtitle" style="display:flex;align-items:center;justify-content:center;gap:10px;">
+            <span>AUTONOMOUS VECTOR WORLD</span>
+            <span class="gvec-badge gvec-badge-latest">v${APP_VERSION}</span>
+          </div>
           <div class="glow-hud-prewarm" data-ref="prewarmStatus">PRE-WARMING CANONICAL SHADERS...</div>
           <div class="glow-hud-actions">
             <button type="button" class="glow-hud-btn" data-ref="sandboxBtn">
@@ -940,8 +960,9 @@ export class GlowHud {
               <span class="glow-hud-btn-desc">Permadeath on derezz or zero integrity</span>
             </button>
           </div>
-          <div style="margin-top:12px;display:flex;justify-content:center;">
-            <button type="button" class="gvec-btn gvec-btn-ghost" data-ref="modeSettingsBtn" style="min-width:190px;padding:8px 16px;">&#9881; SYSTEM SETTINGS</button>
+          <div style="margin-top:12px;display:flex;justify-content:center;gap:10px;flex-wrap:wrap;">
+            <button type="button" class="gvec-btn gvec-btn-ghost" data-ref="modeSettingsBtn" style="min-width:176px;padding:8px 14px;">&#9881; SYSTEM SETTINGS</button>
+            <button type="button" class="gvec-btn gvec-btn-ghost" data-ref="modeWhatsNewBtn" style="min-width:176px;padding:8px 14px;">&#10022; WHAT&apos;S NEW</button>
           </div>
         </div>
       </div>
@@ -1029,6 +1050,14 @@ export class GlowHud {
     q<HTMLButtonElement>('modeSettingsBtn')?.addEventListener('click', (e) => {
       e.stopPropagation();
       this.callbacks.onOpenSettings?.();
+    });
+    q<HTMLButtonElement>('whatsNewBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onOpenChangelog?.();
+    });
+    q<HTMLButtonElement>('modeWhatsNewBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onOpenChangelog?.();
     });
 
     q<HTMLButtonElement>('rebootBtn')?.addEventListener('click', () => {

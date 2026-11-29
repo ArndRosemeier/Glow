@@ -352,12 +352,12 @@ void main() {
   float bevelBoost = 1.0 + circuitData.z * 0.55;
   vec3 reflection = envSpec * Fenv * mix(1.18, 0.26, effRough) * bevelBoost;
 
-  // Height-dependent luminous abyss under-glow bounce (concentrated on downward overhangs)
+  // Localized luminous chasm under-glow bounce (strictly near deep rare rift walls, zero sea glow on grounded terrain)
   float abyssHeight = max(vWorldPos.y - uAbyssY, 0.0);
-  float abyssAtten = exp(-abyssHeight * 0.046);
-  float downWeight = smoothstep(0.32, -0.88, N.y) * 0.9 + 0.1;
+  float abyssAtten = exp(-abyssHeight * 0.115) * smoothstep(26.0, 2.0, abyssHeight);
+  float downWeight = smoothstep(0.28, -0.88, N.y) * 0.85 + 0.15;
   vec3 abyssBounce =
-    uAbyssColor * uAbyssGlowIntensity * abyssAtten * downWeight * (0.14 + albedo * 0.68);
+    uAbyssColor * uAbyssGlowIntensity * abyssAtten * downWeight * (0.14 + albedo * 0.65);
 
   // Razor-thin anti-aliased vector edge trim (~0.85-1.35px) with selective HDR boost on hero accents
   vec3 edgeFw = clamp(fwidth(vEdgeDist), vec3(1e-5), vec3(1e3));
@@ -399,6 +399,7 @@ void main() {
   float heightFogScale = exp(-max(vWorldPos.y - uAbyssY * 0.25, 0.0) * uFogHeightFalloff);
   float fogInput = max(camDist * uFogDensity * mix(0.55, 1.05, heightFogScale), 1e-6);
   float fogFactor = clamp(1.0 - exp(-pow(fogInput, 1.52)), 0.0, 1.0);
+  fogFactor = max(fogFactor, smoothstep(1050.0, 1620.0, camDist));
   float horizonMix = smoothstep(-0.18, 0.22, -V.y);
   vec3 fogTarget = mix(uHorizonColor, uFogColor, horizonMix * 0.65);
 

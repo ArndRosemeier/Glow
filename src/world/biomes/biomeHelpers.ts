@@ -16,6 +16,16 @@ import type {
   StructuralKind,
   StructuralNode,
 } from '../sectorTypes.ts';
+import { sampleTerrainSurface } from '../terrainField.ts';
+
+/**
+ * Samples the solid terrain elevation at (x, z), returning null if (x, z) lies inside a rare chasm.
+ * Keeps every biome structure, monolith, arch, and plaza firmly grounded in solid vector earth.
+ */
+export function sampleGroundedElevation(x: number, z: number, seed: number): number | null {
+  const sample = sampleTerrainSurface(x, z, seed);
+  return sample.isChasm ? null : sample.height;
+}
 
 /** Creates a THREE.Box3 from center coordinates and half-extents. */
 export function boxFromCenter(
@@ -294,6 +304,29 @@ export function addOrigamiWallRidge(ctx: SectorGenContext, opts: OrigamiWallOpti
     grid.push(col);
   }
 
+  // Build outward-facing back slope (foot -> mid -> crest) so the ridge is a closed 3D solid
+  // visible from ALL 360 degrees (zero backface-culled invisible walls from outside the canyon).
+  const backGrid: Vec3[][] = [];
+  for (let iz = 0; iz <= zSteps; iz++) {
+    const frontCol = grid[iz]!;
+    const crest = frontCol[ySteps]!;
+    let maxOut = -Infinity;
+    for (let iy = 0; iy <= ySteps; iy++) {
+      const outProj = side * frontCol[iy]![0];
+      if (outProj > maxOut) maxOut = outProj;
+    }
+    const z = crest[2];
+    const backRidge = ridged2D(z * 0.02 + side * 7.3, 1.1, { octaves: 2, seed: seed + 79 });
+    const midX = side * (maxOut + 8.5 + backRidge * 5.0);
+    const midY = baseY + (crest[1] - baseY) * 0.48;
+    const footX = side * (maxOut + 16.5 + backRidge * 4.0);
+    backGrid.push([
+      [footX, baseY, z],
+      [midX, midY, z],
+      crest,
+    ]);
+  }
+
   for (let iz = 0; iz < zSteps; iz++) {
     for (let iy = 0; iy < ySteps; iy++) {
       const p00 = grid[iz]![iy]!;
@@ -328,6 +361,49 @@ export function addOrigamiWallRidge(ctx: SectorGenContext, opts: OrigamiWallOpti
         }
       }
     }
+
+    // Back slope outward faces (normal points +side along X)
+    for (let by = 0; by < 2; by++) {
+      const b00 = backGrid[iz]![by]!;
+      const b10 = backGrid[iz + 1]![by]!;
+      const b11 = backGrid[iz + 1]![by + 1]!;
+      const b01 = backGrid[iz]![by + 1]!;
+      const backStyle = (iz + by) % 4 === 0 ? opts.accentStyle : opts.wallStyle;
+      if (side === -1) {
+        // West ridge outer slope faces -X ((+Z) x (+Y) = -X)
+        ctx.builder.addTri(b00, b11, b01, backStyle, EDGE_ALL_TRI);
+        ctx.builder.addTri(b00, b10, b11, opts.wallStyle, EDGE_ALL_TRI);
+      } else {
+        // East ridge outer slope faces +X ((+Y) x (+Z) = +X)
+        ctx.builder.addTri(b00, b01, b11, backStyle, EDGE_ALL_TRI);
+        ctx.builder.addTri(b00, b11, b10, opts.wallStyle, EDGE_ALL_TRI);
+      }
+    }
+  }
+
+  // Close ridge end caps at zStart (normal -Z) and zEnd (normal +Z)
+  for (const endIdx of [0, zSteps] as const) {
+    const isStart = endIdx === 0;
+    const fCol = grid[endIdx]!;
+    const bCol = backGrid[endIdx]!;
+    const crest = fCol[ySteps]!;
+    const bMid = bCol[1]!;
+    const bFoot = bCol[0]!;
+    const flipWinding = (side === -1) !== isStart;
+
+    const emitCap = (a: Vec3, b: Vec3, c: Vec3): void => {
+      if (flipWinding) {
+        ctx.builder.addTri(a, c, b, opts.wallStyle, EDGE_ALL_TRI);
+      } else {
+        ctx.builder.addTri(a, b, c, opts.wallStyle, EDGE_ALL_TRI);
+      }
+    };
+
+    for (let iy = 0; iy < ySteps - 1; iy++) {
+      emitCap(fCol[iy]!, bFoot, fCol[iy + 1]!);
+    }
+    emitCap(fCol[ySteps - 1]!, bFoot, crest);
+    emitCap(bFoot, bMid, crest);
   }
 }
 

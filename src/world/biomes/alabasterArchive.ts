@@ -16,25 +16,26 @@ import {
   addFracturedPlaza,
   boxFromCenter,
   buildCenteredLandmarkGeometry,
+  sampleGroundedElevation,
 } from './biomeHelpers.ts';
 
 export const ALABASTER_ARCHIVE_ATMOSPHERE: BiomeAtmosphereParams = {
   keyDir: [0.55, 0.72, -0.42],
   keyColor: 0xfff0d4,
-  keyIntensity: 1.38,
-  skyColor: 0x8e9ec0,
-  hemiIntensity: 0.54,
-  zenithColor: 0x161d34,
-  midSkyColor: 0x3b486b,
-  horizonColor: 0x9aa6c4,
-  fogColor: 0x8995b4,
-  fogDensity: 0.0023,
-  fogHeightFalloff: 0.011,
+  keyIntensity: 1.44,
+  skyColor: 0x9aaad0,
+  hemiIntensity: 0.58,
+  zenithColor: 0x18223d,
+  midSkyColor: 0x415278,
+  horizonColor: 0xa6b2d0,
+  fogColor: 0x919ebe,
+  fogDensity: 0.0019,
+  fogHeightFalloff: 0.009,
   abyssColor: 0xe69f24,
   abyssPrimaryColor: 0xffbe3b,
   abyssSecondaryColor: 0x7a38f0,
   abyssY: ABYSS_Y,
-  abyssGlowIntensity: 0.72,
+  abyssGlowIntensity: 0.65,
   auroraColor: 0xc298ff,
   auroraIntensity: 0.34,
   bloomStrength: 0.3,
@@ -73,7 +74,7 @@ const PLAZA_UNDER_VIOLET_STYLE = createSurfaceStyle({
   baseColor: PALETTE_BASE.deepVoid,
   glowColor: PALETTE_GLOW.violet,
   circuitDensity: 0.45,
-  emissiveStrength: 1.55,
+  emissiveStrength: 1.45,
   roughness: 0.2,
   edgeWidth: 1.15,
 });
@@ -113,34 +114,36 @@ function emitTieredAlabasterMonoliths(ctx: SectorGenContext): void {
     const [ox, oz] = slots[i]!;
     const mx = originX + ox + rng.range(-7, 7);
     const mz = originZ + oz + rng.range(-7, 7);
-    const baseRad = rng.range(9.0, 14.0);
+    const baseRad = rng.range(8.5, 13.5);
 
-    if (getHighwayClearance(mx, mz, seed) < baseRad + 5.0) continue;
+    if (getHighwayClearance(mx, mz, seed) < baseRad + 5.5) continue;
+
+    const groundY = sampleGroundedElevation(mx, mz, seed);
+    if (groundY === null) continue;
 
     const sides = rng.chance(0.5) ? 6 : 8;
-    const h0 = rng.range(42, 54);
-    const h1 = rng.range(18, 30);
-    const h2 = rng.range(18, 30);
+    const baseY = groundY - 5.0;
+    const h0 = rng.range(18, 28);
+    const h1 = rng.range(16, 26);
+    const h2 = rng.range(16, 26);
     const r0Top = baseRad * 0.76;
     const r1Bot = r0Top * 0.88;
     const r1Top = r1Bot * 0.76;
     const r2Bot = r1Top * 0.88;
     const r2Top = r2Bot * 0.58;
-    const totalTopY = ABYSS_Y - 2 + h0 + h1 + h2;
 
     const parcel = ctx.addParcel(
       `archive_terrace_${i}`,
-      [mx, totalTopY, mz],
+      [mx, groundY, mz],
       [baseRad * 0.7, 2.5, baseRad * 0.7],
       'occupied',
       'alabasterArchive',
     );
 
     if (i >= 4) {
-      // Hero inner 3-tier destructible alabaster & silver ziggurat monoliths
       addDestructibleTieredSpire(ctx, {
         localIdPrefix: `alabaster_monolith_${i}`,
-        baseCenter: [mx, ABYSS_Y - 2, mz],
+        baseCenter: [mx, baseY, mz],
         sides,
         parcelId: parcel.id,
         tiers: [
@@ -185,7 +188,7 @@ function emitTieredAlabasterMonoliths(ctx: SectorGenContext): void {
       const heights = [h0, h1, h2];
       const botRads = [baseRad, r1Bot, r2Bot];
       const topRads = [r0Top, r1Top, r2Top];
-      let currentY = ABYSS_Y - 2;
+      let currentY = baseY;
       let parentId: string | null = null;
 
       for (let t = 0; t < 3; t++) {
@@ -243,14 +246,17 @@ function emitReflectiveSanctuaryPlazas(ctx: SectorGenContext): void {
 
     if (getHighwayClearance(px, pz, seed) < radius + 3.5) continue;
 
-    const py = 6.2 + rng.range(-0.6, 2.5);
+    const groundY = sampleGroundedElevation(px, pz, seed);
+    if (groundY === null) continue;
+
+    const py = groundY + 0.65 + rng.range(0, 0.45);
     const plazaNode = addFracturedPlaza(ctx, {
       center: [px, py, pz],
       radius,
       segments: 6,
-      thickness: 2.0,
+      thickness: 1.8,
       fractureGap: 0.34,
-      tiltMax: 0.12, // nearly mirror-flat reflection courts
+      tiltMax: 0.12,
       topStyle: MIRROR_PLAZA_STYLE,
       underStyle: PLAZA_UNDER_VIOLET_STYLE,
       biomeId: 'alabasterArchive',
@@ -258,11 +264,10 @@ function emitReflectiveSanctuaryPlazas(ctx: SectorGenContext): void {
       parcelState: i === 0 ? 'anchor' : 'cleared',
     });
 
-    // Ceremonial destructible alabaster arch framing every second reflection court
     if (i % 2 === 0) {
       addDestructibleArch(ctx, {
         localId: `archive_arch_${i}`,
-        center: [px, py, pz],
+        center: [px, py - 0.5, pz],
         span: radius * 1.45,
         height: 22 + rng.range(0, 8),
         depth: 3.2,
@@ -277,12 +282,12 @@ function emitReflectiveSanctuaryPlazas(ctx: SectorGenContext): void {
       });
     }
 
-    // Tapered alabaster pedestal anchoring the reflection plaza to the abyss
+    // Grounded ceramic plinth seating the mirror court firmly into solid terrain
     ctx.builder.addTaperedPrism({
-      baseCenter: [px, ABYSS_Y - 2, pz],
-      height: py - 2.0 - (ABYSS_Y - 2),
-      bottomRadius: 6.0,
-      topRadius: 3.8,
+      baseCenter: [px, groundY - 5.0, pz],
+      height: py - 1.4 - (groundY - 5.0),
+      bottomRadius: radius * 0.72,
+      topRadius: radius * 0.64,
       sides: 6,
       capTop: false,
       capBottom: false,

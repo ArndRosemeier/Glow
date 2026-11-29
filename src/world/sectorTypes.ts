@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { RgbTuple, SeededRandom, Vec3, VectorMeshBuilder } from '../geometry/index.ts';
 import type { BiomeAtmosphereParams } from '../render/index.ts';
+import type { MeshWallCollider } from './meshWallCollider.ts';
 
 export type BiomeId = 'origamiReach' | 'lattice' | 'alabasterArchive' | 'overclockForge';
 
@@ -91,6 +92,7 @@ export interface DestructiblePartInput {
 export interface MountedDestructiblePart {
   readonly spec: DestructiblePartSpec;
   readonly mesh: THREE.Mesh;
+  readonly wallCollider: MeshWallCollider;
   readonly sx: number;
   readonly sz: number;
   destroyed: boolean;
@@ -187,6 +189,8 @@ export interface SectorRecord {
   biomeId: BiomeId;
   group: THREE.Group;
   staticMesh: THREE.Mesh;
+  staticWallCollider: MeshWallCollider;
+  abyssMesh: THREE.Mesh | null;
   landmarkMeshes: Array<{ landmark: AnimatedLandmark; mesh: THREE.Mesh }>;
   destructibleParts: Map<string, MountedDestructiblePart>;
   parcels: SpatialParcel[];

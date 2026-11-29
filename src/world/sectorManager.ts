@@ -17,6 +17,7 @@ import {
   type Vec3,
 } from '../geometry/index.ts';
 import {
+  createCircuitAbyssMaterial,
   createRibbonEffectMaterial,
   createVectorSurfaceMaterial,
   type BiomeAtmosphereParams,
@@ -28,7 +29,20 @@ import {
 } from './biomeField.ts';
 import { getBiomeGenerator } from './biomes/registry.ts';
 import { buildSectorHighwayGeometry, sampleHighwayAt } from './highwayNetwork.ts';
-import { buildSectorTerrainGeometry, sampleTerrainSurface } from './terrainField.ts';
+import {
+  DEFAULT_PLAYER_HEIGHT,
+  DEFAULT_STEP_UP_CLEARANCE,
+  MeshWallCollider,
+  computeMeshWorldBounds,
+  computeTransformedGeometryBounds,
+  createWallCollisionAccumulator,
+} from './meshWallCollider.ts';
+import {
+  buildFarHorizonTerrainGeometry,
+  buildSectorAbyssGeometry,
+  buildSectorTerrainGeometry,
+  sampleTerrainSurface,
+} from './terrainField.ts';
 import {
   ABYSS_Y,
   SECTOR_SIZE,
@@ -56,6 +70,7 @@ export interface GeneratedSectorData {
   sz: number;
   biomeId: BiomeId;
   staticGeometry: THREE.BufferGeometry;
+  abyssGeometry: THREE.BufferGeometry | null;
   animatedLandmarks: AnimatedLandmark[];
   destructibleParts: DestructiblePartSpec[];
   parcels: SpatialParcel[];
@@ -67,6 +82,8 @@ export interface SectorManagerOptions {
   scene: THREE.Scene;
   /** Shared canonical tronVectorSurface ShaderMaterial (zero new shaders). */
   surfaceMaterial?: THREE.ShaderMaterial;
+  /** Shared canonical tronCircuitAbyss ShaderMaterial for localized rare rift floors. */
+  abyssMaterial?: THREE.ShaderMaterial;
   /** Optional shared tronRibbonEffect ('mote') ShaderMaterial. */
   moteMaterial?: THREE.ShaderMaterial;
   /** Optional persistent sector mutation log (creates internal log when omitted). */
@@ -243,13 +260,20 @@ export function generateSectorData(
     addDestructiblePart(input: DestructiblePartInput): DestructiblePartSpec {
       const id = `${prefix}_n_${input.localId}`;
       const supportParentId = input.supportParentId ?? null;
+      const rotation: [number, number, number] = input.rotation ?? [0, 0, 0];
+      const exactBounds = computeTransformedGeometryBounds(
+        input.geometry,
+        input.position,
+        rotation,
+      );
+      const bounds = exactBounds.isEmpty() ? input.bounds : exactBounds;
       const spec: DestructiblePartSpec = {
         id,
         kind: input.kind,
         geometry: input.geometry,
         position: input.position,
-        rotation: input.rotation ?? [0, 0, 0],
-        bounds: input.bounds,
+        rotation,
+        bounds,
         maxHp: input.maxHp,
         supportParentId,
         parcelId: input.parcelId ?? null,
@@ -261,7 +285,7 @@ export function generateSectorData(
       structuralNodes.push({
         id,
         kind: input.kind,
-        bounds: input.bounds,
+        bounds,
         supportParentId,
       });
       return spec;
@@ -272,13 +296,14 @@ export function generateSectorData(
     },
   };
 
-  // 1. Continuous drivable faceted vector terrain (solid ~87% of world, intentional glowing chasms ~13%)
+  // 1. Continuous drivable faceted vector terrain (solid ~97.5% of world, rare localized rifts ~2.5%)
   buildSectorTerrainGeometry(builder, sx, sz, seed);
+  const abyssGeometry = buildSectorAbyssGeometry(sx, sz, seed);
 
-  // 2. Elevated optional spline expressways & interchanges
+  // 2. Grounded arterial spline highways & viaduct bridges over rare rifts
   buildSectorHighwayGeometry(builder, sx, sz, seed, biomeId);
 
-  // 3. Dominant biome monumental architecture, fractured plates & sky landmarks
+  // 3. Dominant biome grounded architecture, terraces & sky landmarks
   getBiomeGenerator(biomeId).generateSector(ctx);
 
   return {
@@ -286,6 +311,7 @@ export function generateSectorData(
     sz,
     biomeId,
     staticGeometry: builder.toBufferGeometry(),
+    abyssGeometry,
     animatedLandmarks,
     destructibleParts,
     parcels,
@@ -392,6 +418,7 @@ const MOTE_VOLUME_Y = 56;
 export class SectorManager {
   readonly scene: THREE.Scene;
   readonly surfaceMaterial: THREE.ShaderMaterial;
+  readonly abyssMaterial: THREE.ShaderMaterial;
   readonly moteMaterial: THREE.ShaderMaterial;
   readonly deltaLog: SectorDeltaLog;
   readonly seed: number;
@@ -399,11 +426,14 @@ export class SectorManager {
   readonly maxBuildsPerFrame: number;
 
   private readonly ownsSurfaceMaterial: boolean;
+  private readonly ownsAbyssMaterial: boolean;
   private readonly ownsMoteMaterial: boolean;
   private readonly worldRoot = new THREE.Group();
   private readonly activeSectors = new Map<string, SectorRecord>();
   private readonly buildQueue: Array<{ sx: number; sz: number; key: string }> = [];
   private readonly queuedKeys = new Set<string>();
+  private horizonMesh: THREE.Mesh | null = null;
+  private readonly abyssPrewarmMesh: THREE.Mesh;
 
   private lastCenterSX: number | null = null;
   private lastCenterSZ: number | null = null;
@@ -426,6 +456,9 @@ export class SectorManager {
     this.ownsSurfaceMaterial = !options.surfaceMaterial;
     this.surfaceMaterial = options.surfaceMaterial ?? createVectorSurfaceMaterial();
 
+    this.ownsAbyssMaterial = !options.abyssMaterial;
+    this.abyssMaterial = options.abyssMaterial ?? createCircuitAbyssMaterial();
+
     this.ownsMoteMaterial = !options.moteMaterial;
     this.moteMaterial =
       options.moteMaterial ??
@@ -440,6 +473,15 @@ export class SectorManager {
 
     this.worldRoot.name = 'GlowStreamingWorld';
     this.scene.add(this.worldRoot);
+
+    // Tiny underground shader-prewarm anchor for tronCircuitAbyss so boot prewarm compiles it
+    // upfront (0 runtime compiles) even when no spawn sector contains a rare chasm cell.
+    const prewarmGeom = new THREE.PlaneGeometry(0.5, 0.5);
+    prewarmGeom.rotateX(-Math.PI * 0.5);
+    this.abyssPrewarmMesh = new THREE.Mesh(prewarmGeom, this.abyssMaterial);
+    this.abyssPrewarmMesh.name = 'CircuitAbyssPrewarmAnchor';
+    this.abyssPrewarmMesh.position.set(0, ABYSS_Y - 12, 0);
+    this.worldRoot.add(this.abyssPrewarmMesh);
 
     // Build shared single-draw-call atmospheric data-mote field
     const moteCount = Math.max(0, Math.floor(options.moteCount ?? 220));
@@ -461,6 +503,20 @@ export class SectorManager {
       });
     }
     this.scene.add(this.moteMesh);
+  }
+
+  /** Rebuilds the seamless solid far-horizon faceted terrain skirt snapped to sector (cx, cz). */
+  private refreshHorizonSkirt(cx: number, cz: number, radius: number): void {
+    const geom = buildFarHorizonTerrainGeometry(cx, cz, radius, this.seed);
+    if (!this.horizonMesh) {
+      this.horizonMesh = new THREE.Mesh(geom, this.surfaceMaterial);
+      this.horizonMesh.name = 'GlowFarHorizonTerrain';
+      this.horizonMesh.frustumCulled = false;
+      this.worldRoot.add(this.horizonMesh);
+    } else {
+      this.horizonMesh.geometry.dispose();
+      this.horizonMesh.geometry = geom;
+    }
   }
 
   /** Synchronously builds all sectors within `radius` around (x, z) — ideal at boot before fade-in. */
@@ -489,6 +545,7 @@ export class SectorManager {
 
     this.lastCenterSX = cx;
     this.lastCenterSZ = cz;
+    this.refreshHorizonSkirt(cx, cz, Math.max(r, this.streamRadius));
     this.updateMotes(0, new THREE.Vector3(x, 6, z));
   }
 
@@ -502,6 +559,7 @@ export class SectorManager {
 
     if (cx !== this.lastCenterSX || cz !== this.lastCenterSZ) {
       this.refreshStreamingRing(cx, cz);
+      this.refreshHorizonSkirt(cx, cz, this.streamRadius);
       this.lastCenterSX = cx;
       this.lastCenterSZ = cz;
     }
@@ -585,6 +643,16 @@ export class SectorManager {
     staticMesh.name = `SectorStatic_${sx}_${sz}`;
     group.add(staticMesh);
 
+    let abyssMesh: THREE.Mesh | null = null;
+    if (data.abyssGeometry) {
+      abyssMesh = new THREE.Mesh(data.abyssGeometry, this.abyssMaterial);
+      abyssMesh.name = `SectorAbyss_${sx}_${sz}`;
+      group.add(abyssMesh);
+    }
+
+    this.worldRoot.add(group);
+    const staticWallCollider = MeshWallCollider.fromMesh(staticMesh, staticMesh.name);
+
     // Synchronize persistent parcel states from SectorDeltaLog
     for (const parcel of data.parcels) {
       if (this.deltaLog.isParcelCleared(sx, sz, parcel.id)) {
@@ -619,9 +687,14 @@ export class SectorManager {
       mesh.position.set(part.position[0], part.position[1], part.position[2]);
       mesh.rotation.set(part.rotation[0], part.rotation[1], part.rotation[2]);
       group.add(mesh);
+      const wallCollider = MeshWallCollider.fromMesh(mesh, part.id);
+      if (!wallCollider.worldBounds.isEmpty()) {
+        part.bounds.copy(wallCollider.worldBounds);
+      }
       destructibleParts.set(part.id, {
         spec: part,
         mesh,
+        wallCollider,
         sx,
         sz,
         destroyed: false,
@@ -642,8 +715,6 @@ export class SectorManager {
       landmarkMeshes.push({ landmark: lm, mesh });
     }
 
-    this.worldRoot.add(group);
-
     const record: SectorRecord = {
       key,
       sx,
@@ -651,6 +722,8 @@ export class SectorManager {
       biomeId: data.biomeId,
       group,
       staticMesh,
+      staticWallCollider,
+      abyssMesh,
       landmarkMeshes,
       destructibleParts,
       parcels: data.parcels,
@@ -718,13 +791,17 @@ export class SectorManager {
     const szScale = Math.max(0.25, built.scale[2] || 1);
 
     const geometry = buildFactionStructureGeometry(blueprintId);
-    const hx = bpSpec.halfExtents[0] * sxScale;
-    const hy = bpSpec.height * syScale;
-    const hz = bpSpec.halfExtents[2] * szScale;
-    const bounds = new THREE.Box3(
-      new THREE.Vector3(px - hx, py, pz - hz),
-      new THREE.Vector3(px + hx, py + hy, pz + hz),
-    );
+    const mesh = new THREE.Mesh(geometry, this.surfaceMaterial);
+    mesh.name = built.id;
+    mesh.position.set(px, py, pz);
+    mesh.rotation.set(built.rotation[0], built.rotation[1], built.rotation[2]);
+    mesh.scale.set(sxScale, syScale, szScale);
+    sector.group.add(mesh);
+
+    const wallCollider = MeshWallCollider.fromMesh(mesh, built.id);
+    const bounds = !wallCollider.worldBounds.isEmpty()
+      ? wallCollider.worldBounds.clone()
+      : computeMeshWorldBounds(mesh);
 
     const partSpec: DestructiblePartSpec = {
       id: built.id,
@@ -742,16 +819,10 @@ export class SectorManager {
       glowColor: bpSpec.glowColor,
     };
 
-    const mesh = new THREE.Mesh(geometry, this.surfaceMaterial);
-    mesh.name = built.id;
-    mesh.position.set(px, py, pz);
-    mesh.rotation.set(built.rotation[0], built.rotation[1], built.rotation[2]);
-    mesh.scale.set(sxScale, syScale, szScale);
-    sector.group.add(mesh);
-
     const mounted: MountedDestructiblePart = {
       spec: partSpec,
       mesh,
+      wallCollider,
       sx: sector.sx,
       sz: sector.sz,
       destroyed: false,
@@ -794,6 +865,7 @@ export class SectorManager {
   private disposeSectorRecord(record: SectorRecord): void {
     this.worldRoot.remove(record.group);
     record.staticMesh.geometry.dispose();
+    record.abyssMesh?.geometry.dispose();
     for (const item of record.landmarkMeshes) {
       item.mesh.geometry.dispose();
     }
@@ -854,25 +926,28 @@ export class SectorManager {
   /**
    * Samples the drivable surface height, facet normal, surface classification, slope,
    * and dominant biome at world coordinates (x, z).
-   * Priority: elevated highway network -> drivable sector plates/plazas -> circuit abyss.
+   * When `referenceY` is provided, selects the highest drivable surface reachable from
+   * `referenceY` (preventing overhead highways/plazas from pulling ground vehicles into the
+   * abyss and preventing buried plates from pulling vehicles below visible terrain).
    */
-  sampleSurface(x: number, z: number): SurfaceSample {
+  sampleSurface(x: number, z: number, referenceY?: number): SurfaceSample {
     const biomeId = getDominantBiome(x, z, this.seed);
+    const candidates: SurfaceSample[] = [];
 
     // 1. Elevated spline highway network & octagonal interchanges
     const hw = sampleHighwayAt(x, z, this.seed);
     if (hw) {
       const slope = Math.acos(Math.max(-1, Math.min(1, hw.normal.y)));
-      return {
+      candidates.push({
         height: hw.height,
         normal: hw.normal,
         surfaceType: 'highway',
         slope,
         biomeId,
-      };
+      });
     }
 
-    // 2. Drivable cantilevered plates, fractured plazas & canyon terraces
+    // 2. Live drivable cantilevered plates, fractured plazas & canyon terraces
     const sx = worldToSectorCoord(x);
     const sz = worldToSectorCoord(z);
     const localX = x - sx * SECTOR_SIZE;
@@ -887,9 +962,6 @@ export class SectorManager {
     if (localZ > SECTOR_SIZE * 0.5 - edgeMargin) candidateSZ.push(sz + 1);
     else if (localZ < -SECTOR_SIZE * 0.5 + edgeMargin) candidateSZ.push(sz - 1);
 
-    let bestPlate: PlateCollider | null = null;
-    let bestY = -Infinity;
-
     for (const csx of candidateSX) {
       for (const csz of candidateSZ) {
         const record = this.activeSectors.get(sectorKey(csx, csz));
@@ -898,41 +970,68 @@ export class SectorManager {
           if (x < plate.minX || x > plate.maxX || z < plate.minZ || z > plate.maxZ) continue;
           if (!pointInConvexXZ(x, z, plate.vertices)) continue;
           const y = (plate.planeD - plate.normal[0] * x - plate.normal[2] * z) / plate.normal[1];
-          if (y > bestY) {
-            bestY = y;
-            bestPlate = plate;
-          }
+          const normal = new THREE.Vector3(
+            plate.normal[0],
+            plate.normal[1],
+            plate.normal[2],
+          );
+          const slope = Math.acos(Math.max(-1, Math.min(1, normal.y)));
+          candidates.push({
+            height: y,
+            normal,
+            surfaceType: plate.surfaceType,
+            slope,
+            biomeId,
+          });
         }
       }
-    }
-
-    if (bestPlate) {
-      const normal = new THREE.Vector3(
-        bestPlate.normal[0],
-        bestPlate.normal[1],
-        bestPlate.normal[2],
-      );
-      const slope = Math.acos(Math.max(-1, Math.min(1, normal.y)));
-      return {
-        height: bestY,
-        normal,
-        surfaceType: bestPlate.surfaceType,
-        slope,
-        biomeId,
-      };
     }
 
     // 3. Continuous drivable faceted vector terrain (solid ground everywhere outside intentional chasms)
     const terrain = sampleTerrainSurface(x, z, this.seed);
     if (!terrain.isChasm) {
       const slope = Math.acos(Math.max(-1, Math.min(1, terrain.normal.y)));
-      return {
+      candidates.push({
         height: terrain.height,
         normal: terrain.normal,
         surfaceType: 'canyon',
         slope,
         biomeId: terrain.biomeId,
+      });
+    }
+
+    if (candidates.length > 0) {
+      const pickHighest = (pool: readonly SurfaceSample[]): SurfaceSample => {
+        let best = pool[0]!;
+        let bestScore = best.height + (best.surfaceType === 'highway' ? 0.35 : 0);
+        for (let i = 1; i < pool.length; i++) {
+          const cand = pool[i]!;
+          const score = cand.height + (cand.surfaceType === 'highway' ? 0.35 : 0);
+          if (score > bestScore) {
+            best = cand;
+            bestScore = score;
+          }
+        }
+        return best;
       };
+
+      if (referenceY !== undefined && Number.isFinite(referenceY)) {
+        const maxReachY = referenceY + 2.2;
+        const reachable = candidates.filter((c) => c.height <= maxReachY);
+        if (reachable.length > 0) {
+          return pickHighest(reachable);
+        }
+        // Below all surfaces: return the lowest drivable surface so gravity stays consistent
+        let lowest = candidates[0]!;
+        for (let i = 1; i < candidates.length; i++) {
+          if (candidates[i]!.height < lowest.height) {
+            lowest = candidates[i]!;
+          }
+        }
+        return lowest;
+      }
+
+      return pickHighest(candidates);
     }
 
     // 4. Intentional glowing circuit-river chasm abyss floor
@@ -946,94 +1045,90 @@ export class SectorManager {
   }
 
   /**
-   * Resolves horizontal circle-vs-AABB collisions against live solid vertical structures
-   * (towers, monoliths, pylons) so the player slides cleanly along walls instead of clipping through them.
-   * Once a tower is demolished, its collider is immediately removed.
+   * Resolves horizontal circle collisions directly against live rendered solid wall geometry
+   * (`staticMesh` and live visible `destructibleParts` meshes) within the player's vertical
+   * span `[y + stepUpClearance, y + playerHeight]`.
+   * By design, every solid wall aligns 1:1 with its live rendered triangles and disappears
+   * immediately when its backing mesh is hidden or destroyed.
    */
   resolveHorizontalCollision(
     x: number,
     y: number,
     z: number,
     radius: number,
+    stepUpClearance = DEFAULT_STEP_UP_CLEARANCE,
+    playerHeight = DEFAULT_PLAYER_HEIGHT,
   ): { pushX: number; pushZ: number; normalX: number; normalZ: number } | null {
     const sx = worldToSectorCoord(x);
     const sz = worldToSectorCoord(z);
-    let totalPushX = 0;
-    let totalPushZ = 0;
-    let bestNormalX = 0;
-    let bestNormalZ = 0;
-    let maxPen = 0;
+    const accum = createWallCollisionAccumulator();
 
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dz = -1; dz <= 1; dz++) {
-        const record = this.activeSectors.get(sectorKey(sx + dx, sz + dz));
-        if (!record) continue;
-        for (const part of record.destructibleParts.values()) {
-          const kind = part.spec.kind;
-          // Keep plates drivable and arches/sky-trusses open to ride under
-          if (kind === 'plate' || kind === 'truss' || kind === 'arch') continue;
+    // Two relaxation passes cleanly settle multi-face corners without snagging or overshoot
+    for (let iter = 0; iter < 2; iter++) {
+      const prevPushX = accum.pushX;
+      const prevPushZ = accum.pushZ;
 
-          const b = part.spec.bounds;
-          // Player vertical clearance check (cycle height ~2.2m)
-          if (y + 2.2 < b.min.y || y > b.max.y - 0.35) continue;
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const record = this.activeSectors.get(sectorKey(sx + dx, sz + dz));
+          if (!record) continue;
 
-          const clampedX = Math.max(b.min.x, Math.min(x + totalPushX, b.max.x));
-          const clampedZ = Math.max(b.min.z, Math.min(z + totalPushZ, b.max.z));
-          const diffX = x + totalPushX - clampedX;
-          const diffZ = z + totalPushZ - clampedZ;
-          const distSq = diffX * diffX + diffZ * diffZ;
+          record.staticWallCollider.resolveCircle(
+            x,
+            y,
+            z,
+            radius,
+            accum,
+            stepUpClearance,
+            playerHeight,
+          );
 
-          if (distSq >= radius * radius) continue;
-
-          let nx: number;
-          let nz: number;
-          let pen: number;
-          if (distSq > 1e-6) {
-            const dist = Math.sqrt(distSq);
-            nx = diffX / dist;
-            nz = diffZ / dist;
-            pen = radius - dist;
-          } else {
-            // Center inside AABB: push out along shallowest axis
-            const toMinX = Math.abs(x + totalPushX - b.min.x);
-            const toMaxX = Math.abs(b.max.x - (x + totalPushX));
-            const toMinZ = Math.abs(z + totalPushZ - b.min.z);
-            const toMaxZ = Math.abs(b.max.z - (z + totalPushZ));
-            const minSide = Math.min(toMinX, toMaxX, toMinZ, toMaxZ);
-            if (minSide === toMinX) {
-              nx = -1;
-              nz = 0;
-            } else if (minSide === toMaxX) {
-              nx = 1;
-              nz = 0;
-            } else if (minSide === toMinZ) {
-              nx = 0;
-              nz = -1;
-            } else {
-              nx = 0;
-              nz = 1;
-            }
-            pen = minSide + radius;
-          }
-
-          totalPushX += nx * pen;
-          totalPushZ += nz * pen;
-          if (pen > maxPen) {
-            maxPen = pen;
-            bestNormalX = nx;
-            bestNormalZ = nz;
+          for (const part of record.destructibleParts.values()) {
+            if (part.destroyed) continue;
+            part.wallCollider.resolveCircle(
+              x,
+              y,
+              z,
+              radius,
+              accum,
+              stepUpClearance,
+              playerHeight,
+            );
           }
         }
       }
+
+      if (
+        Math.abs(accum.pushX - prevPushX) < 1e-4 &&
+        Math.abs(accum.pushZ - prevPushZ) < 1e-4
+      ) {
+        break;
+      }
     }
 
-    if (maxPen <= 1e-5) return null;
+    if (accum.maxPen <= 1e-5) return null;
     return {
-      pushX: totalPushX,
-      pushZ: totalPushZ,
-      normalX: bestNormalX,
-      normalZ: bestNormalZ,
+      pushX: accum.pushX,
+      pushZ: accum.pushZ,
+      normalX: accum.normalX,
+      normalZ: accum.normalZ,
     };
+  }
+
+  /** Lists all live mesh-derived solid wall colliders across active sectors for auditing/testing. */
+  getActiveSolidColliders(): MeshWallCollider[] {
+    const out: MeshWallCollider[] = [];
+    for (const sector of this.activeSectors.values()) {
+      if (sector.staticWallCollider.isLive()) {
+        out.push(sector.staticWallCollider);
+      }
+      for (const part of sector.destructibleParts.values()) {
+        if (!part.destroyed && part.wallCollider.isLive()) {
+          out.push(part.wallCollider);
+        }
+      }
+    }
+    return out;
   }
 
   /**
@@ -1449,12 +1544,23 @@ export class SectorManager {
     this.buildQueue.length = 0;
     this.queuedKeys.clear();
 
+    if (this.horizonMesh) {
+      this.worldRoot.remove(this.horizonMesh);
+      this.horizonMesh.geometry.dispose();
+      this.horizonMesh = null;
+    }
+    this.worldRoot.remove(this.abyssPrewarmMesh);
+    this.abyssPrewarmMesh.geometry.dispose();
+
     this.scene.remove(this.worldRoot);
     this.scene.remove(this.moteMesh);
     this.moteMesh.geometry.dispose();
 
     if (this.ownsMoteMaterial) {
       this.moteMaterial.dispose();
+    }
+    if (this.ownsAbyssMaterial) {
+      this.abyssMaterial.dispose();
     }
     if (this.ownsSurfaceMaterial) {
       this.surfaceMaterial.dispose();
