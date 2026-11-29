@@ -695,6 +695,105 @@ function buildAmberCollectorPylon(): THREE.BufferGeometry {
   return builder.toBufferGeometry();
 }
 
+/**
+ * Physical Faction Relay Gate — the unmistakable local spawn origin for each sector:
+ * octagonal obsidian anchor plinth (y=0..2.4, r=5.8->4.8), 3 splayed triangular truss
+ * buttress pylons (y=2..16), elevated glowing ring-truss portal cradle (y=14.5, r=4.2),
+ * and a floating central octahedron dispatch core (y=17.5) in faction HDR glow.
+ */
+export function buildRelayGateGeometry(faction: FactionId): THREE.BufferGeometry {
+  const def = FACTION_DEFINITIONS[faction];
+  const builder = new VectorMeshBuilder();
+
+  const plinthStyle = makeHullStyle(PALETTE_BASE.obsidian, def.glowColor, 1.15, 0.13);
+  const pylonStyle = makeHullStyle(PALETTE_BASE.charcoal, def.glowColor, 1.35, 0.12);
+  const glowStyle = makeGlowStyle(def.glowColor, PALETTE_BASE.deepVoid, 2.65);
+
+  // 1. Octagonal obsidian anchor plinth (y = 0..2.4, radius 5.8 -> 4.8)
+  builder.addTaperedPrism({
+    baseCenter: [0, 0, 0],
+    height: 2.4,
+    bottomRadius: 5.8,
+    topRadius: 4.8,
+    sides: 8,
+    style: plinthStyle,
+    capStyle: glowStyle,
+  });
+
+  // Inner conduit pedestal collar
+  builder.addTaperedPrism({
+    baseCenter: [0, 2.4, 0],
+    height: 1.4,
+    bottomRadius: 2.7,
+    topRadius: 1.9,
+    sides: 6,
+    style: pylonStyle,
+    capStyle: glowStyle,
+  });
+
+  // 2. Three splayed triangular truss buttress pylons (y = 2..16)
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI * 2 + Math.PI / 6;
+    const cosA = Math.cos(a);
+    const sinA = Math.sin(a);
+    builder.addTrussSpan({
+      start: [cosA * 4.55, 2.0, sinA * 4.55],
+      end: [cosA * 3.85, 16.0, sinA * 3.85],
+      width: 1.05,
+      height: 1.05,
+      segments: 4,
+      crossSection: 'triangle',
+      strutThickness: 0.18,
+      style: pylonStyle,
+    });
+    // Crown pylon spire tip
+    builder.addTaperedPrism({
+      baseCenter: [cosA * 3.85, 16.0, sinA * 3.85],
+      height: 2.6,
+      bottomRadius: 0.56,
+      topRadius: 0.0,
+      sides: 3,
+      phaseAngle: a,
+      style: glowStyle,
+    });
+  }
+
+  // 3. Elevated glowing ring-truss portal cradle (y = 14.5, radius = 4.2)
+  builder.addRingTruss({
+    center: [0, 14.5, 0],
+    radius: 4.2,
+    tubeWidth: 0.44,
+    tubeDepth: 0.36,
+    segments: 16,
+    rotation: [Math.PI * 0.5, 0, 0],
+    style: plinthStyle,
+    accentStyle: glowStyle,
+  });
+
+  // Secondary vertical focus halo framing the dispatch core
+  builder.addRingTruss({
+    center: [0, 17.5, 0],
+    radius: 3.15,
+    tubeWidth: 0.28,
+    tubeDepth: 0.24,
+    segments: 12,
+    rotation: [0, Math.PI / 6, 0],
+    style: glowStyle,
+    accentStyle: glowStyle,
+  });
+
+  // 4. Floating central octahedron dispatch core (y = 17.5)
+  builder.addPolyhedron({
+    center: [0, 17.5, 0],
+    radius: 1.65,
+    kind: 'octahedron',
+    scale: [1.0, 1.38, 1.0],
+    style: glowStyle,
+  });
+
+  return builder.toBufferGeometry();
+}
+
 /** Builds one of the 4 distinct faction built-structure blueprints (base at y = 0). */
 export function buildFactionStructureGeometry(
   blueprintId: FactionStructureBlueprintId,

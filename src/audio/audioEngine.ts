@@ -555,6 +555,95 @@ export class AudioEngine {
   }
 
   /**
+   * Pure Web Audio rising-pitch crystalline mirror ricochet chime:
+   * bounce 1 -> A5 (880 Hz), bounce 2 -> D6 (1174.66 Hz), bounce 3+ -> G6 (1567.98 Hz),
+   * layered with glass bell overtone harmonics for unmistakable bank-shot audio feedback.
+   */
+  playRicochetChime(bounceIndex: number, proximity = 1.0): void {
+    if (this._muted || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    if (!Number.isFinite(now)) return;
+
+    const prox = clampFinite(proximity, 0.15, 1.0, 0.8);
+    const baseFreq = bounceIndex <= 1 ? 880 : bounceIndex === 2 ? 1174.66 : 1567.98;
+    const partials: ReadonlyArray<readonly [number, number, number]> = [
+      [1.0, 0.24, 0.3],
+      [2.0, 0.12, 0.22],
+      [2.997, 0.06, 0.16],
+    ];
+
+    try {
+      for (const [ratio, amp, decay] of partials) {
+        const osc = this.ctx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(baseFreq * ratio, now);
+        osc.frequency.exponentialRampToValueAtTime(baseFreq * ratio * 1.025, now + decay);
+
+        const gain = this.ctx.createGain();
+        const peak = Math.max(0.001, amp * prox);
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.linearRampToValueAtTime(peak, now + 0.005);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + decay);
+
+        osc.connect(gain);
+        gain.connect(this.masterGain);
+        osc.start(now);
+        osc.stop(now + decay + 0.02);
+      }
+    } catch {
+      // Never throw on Web Audio synthesis errors.
+    }
+  }
+
+  /**
+   * Pure Web Audio dual rising resonant relay alert sweep announcing an active
+   * Faction Relay Gate dispatch telegraph before an Enforcer emerges.
+   */
+  playRelayWarning(proximity = 1.0): void {
+    if (this._muted || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    if (!Number.isFinite(now)) return;
+
+    const prox = clampFinite(proximity, 0.2, 1.0, 0.85);
+    const pulses: ReadonlyArray<readonly [number, number, number]> = [
+      [0.0, 260, 540],
+      [0.18, 360, 760],
+    ];
+
+    try {
+      for (const [offset, startHz, endHz] of pulses) {
+        const t0 = now + offset;
+        const dur = 0.26;
+
+        const osc = this.ctx.createOscillator();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(startHz, t0);
+        osc.frequency.exponentialRampToValueAtTime(endHz, t0 + dur);
+
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.setValueAtTime(startHz * 1.6, t0);
+        filter.frequency.exponentialRampToValueAtTime(endHz * 1.6, t0 + dur);
+        filter.Q.value = 3.8;
+
+        const gain = this.ctx.createGain();
+        const peak = Math.max(0.001, 0.22 * prox);
+        gain.gain.setValueAtTime(0.0001, t0);
+        gain.gain.linearRampToValueAtTime(peak, t0 + 0.025);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+        osc.connect(filter);
+        filter.connect(gain);
+        gain.connect(this.masterGain);
+        osc.start(t0);
+        osc.stop(t0 + dur + 0.02);
+      }
+    } catch {
+      // Never throw on Web Audio synthesis errors.
+    }
+  }
+
+  /**
    * Updates the synthesized Tron Light Cycle electromagnetic turbine & smooth ambient fade-in
    * from live vehicle speed, boost intensity, and airtime state.
    */

@@ -3,6 +3,16 @@ import { createRibbonEffectMaterial } from '../render/index.ts';
 import type { EnergyPool } from './energyPool.ts';
 import type { WorldHit, WorldQuery } from './types.ts';
 
+export interface RicochetEvent {
+  readonly point: THREE.Vector3;
+  readonly normal: THREE.Vector3;
+  readonly incomingDir: THREE.Vector3;
+  readonly reflectedDir: THREE.Vector3;
+  readonly bounceIndex: number;
+  readonly surfaceClass: 'mirror' | 'indestructible';
+  readonly structureId?: string;
+}
+
 export interface EnergyBoltSystemOptions {
   energyPool: EnergyPool;
   /** Energy cost per shot (default 8). */
@@ -15,10 +25,16 @@ export interface EnergyBoltSystemOptions {
   boltSpeed?: number;
   /** Structural damage dealt per Energy Bolt impact (default 38). */
   boltDamage?: number;
+  /** Maximum mirror/indestructible ricochet bounces per bolt (default 3). */
+  maxBounces?: number;
+  /** Bank-shot bonus damage multiplier after >= 1 ricochet (default 1.25 -> +25%). */
+  ricochetBonusMultiplier?: number;
   /** Optional callback invoked when a bolt fires. */
   onBoltFire?: (origin: THREE.Vector3, direction: THREE.Vector3) => void;
+  /** Optional callback invoked when a bolt ricochets off a mirror or indestructible surface. */
+  onBoltRicochet?: (event: RicochetEvent) => void;
   /** Optional callback invoked when a bolt impacts world geometry or a destructible structure. */
-  onBoltImpact?: (hit: WorldHit, direction: THREE.Vector3, damage: number) => void;
+  onBoltImpact?: (hit: WorldHit, direction: THREE.Vector3, damage: number, bounces: number) => void;
   /** Optional callback to register canonical ShaderMaterials with RendererPipeline. */
   onMaterialCreated?: (material: THREE.ShaderMaterial) => void;
 }
@@ -29,6 +45,7 @@ interface ActiveBolt {
   prevPosition: THREE.Vector3;
   direction: THREE.Vector3;
   homingTargetId: string | null;
+  bounces: number;
   age: number;
   maxAge: number;
   active: boolean;
@@ -37,6 +54,7 @@ interface ActiveBolt {
 interface ActiveSpark {
   mesh: THREE.Mesh;
   material: THREE.ShaderMaterial;
+  defaultColor: number;
   velocity: THREE.Vector3;
   age: number;
   maxAge: number;
@@ -55,6 +73,12 @@ const MAX_ACTIVE_BOLTS = 24;
 const MAX_ACTIVE_SPARKS = 96;
 const MAX_ACTIVE_SCORCHES = 16;
 const SPARKS_PER_IMPACT = 20;
+const SPARKS_PER_RICOCHET = 16;
+const DEFAULT_MAX_BOUNCES = 3;
+const DEFAULT_RICOCHET_BONUS = 1.25;
+const RICOCHET_NORMAL_OFFSET = 0.14;
+const RICOCHET_LIFE_BONUS_SEC = 0.45;
+const RICOCHET_MAX_AGE_SEC = 3.6;
 
 /** Creates crossed dual-quad elongated plasma bolt geometry aligned along local -Z. */
 function createBoltGeometry(length = 4.6, width = 0.28): THREE.BufferGeometry {
@@ -86,8 +110,8 @@ function createBoltGeometry(length = 4.6, width = 0.28): THREE.BufferGeometry {
 }
 
 /**
- * Pooled Energy Bolt projectile, muzzle flash, crystalline impact spark burst,
- * and glowing laser scorch decal system.
+ * Pooled Energy Bolt projectile, muzzle flash, mirror ricochet reflection physics,
+ * crystalline impact/prism spark burst, and glowing laser scorch decal system.
  * Uses strictly the canonical `tronRibbonEffect` shader with zero runtime compiles.
  */
 export class EnergyBoltSystem {
@@ -99,8 +123,16 @@ export class EnergyBoltSystem {
   private readonly cooldownSec: number;
   private readonly boltSpeed: number;
   private readonly boltDamage: number;
+  private readonly maxBounces: number;
+  private readonly ricochetBonusMultiplier: number;
   private readonly onBoltFire?: (origin: THREE.Vector3, direction: THREE.Vector3) => void;
-  private readonly onBoltImpact?: (hit: WorldHit, direction: THREE.Vector3, damage: number) => void;
+  private readonly onBoltRicochet?: (event: RicochetEvent) => void;
+  private readonly onBoltImpact?: (
+    hit: WorldHit,
+    direction: THREE.Vector3,
+    damage: number,
+    bounces: number,
+  ) => void;
 
   private readonly boltGeometry: THREE.BufferGeometry;
   private readonly sparkGeometry: THREE.BufferGeometry;
@@ -118,6 +150,7 @@ export class EnergyBoltSystem {
   private sparkCursor = 0;
   private scorchCursor = 0;
   private sparkSeed = 1337;
+  private _totalRicochets = 0;
 
   private readonly tmpDir = new THREE.Vector3();
   private readonly tmpTarget = new THREE.Vector3();
@@ -126,6 +159,8 @@ export class EnergyBoltSystem {
   private readonly tmpUp = new THREE.Vector3(0, 1, 0);
   private readonly tmpQuat = new THREE.Quaternion();
   private readonly tmpLookTarget = new THREE.Vector3();
+  private readonly tmpNormal = new THREE.Vector3();
+  private readonly tmpIncoming = new THREE.Vector3();
 
   constructor(options: EnergyBoltSystemOptions) {
     this.group.name = 'EnergyBoltSystem';
@@ -135,7 +170,13 @@ export class EnergyBoltSystem {
     this.cooldownSec = options.cooldownSec ?? 0.18;
     this.boltSpeed = options.boltSpeed ?? 165;
     this.boltDamage = options.boltDamage ?? 38;
+    this.maxBounces = Math.max(0, Math.floor(options.maxBounces ?? DEFAULT_MAX_BOUNCES));
+    this.ricochetBonusMultiplier = Math.max(
+      1.0,
+      options.ricochetBonusMultiplier ?? DEFAULT_RICOCHET_BONUS,
+    );
     this.onBoltFire = options.onBoltFire;
+    this.onBoltRicochet = options.onBoltRicochet;
     this.onBoltImpact = options.onBoltImpact;
 
     this.boltGeometry = createBoltGeometry(4.6, 0.3);
@@ -181,6 +222,7 @@ export class EnergyBoltSystem {
         prevPosition: new THREE.Vector3(),
         direction: new THREE.Vector3(0, 0, -1),
         homingTargetId: null,
+        bounces: 0,
         age: 0,
         maxAge: 2.2,
         active: false,
@@ -189,9 +231,10 @@ export class EnergyBoltSystem {
 
     // Pre-allocate spark shard pool (reusing the same canonical shader program)
     for (let i = 0; i < MAX_ACTIVE_SPARKS; i++) {
+      const defaultColor = i % 3 === 0 ? 0xff9b30 : 0x2cf6ff;
       const mat = createRibbonEffectMaterial({
         mode: 'mote',
-        color: i % 3 === 0 ? 0xff9b30 : 0x2cf6ff,
+        color: defaultColor,
         coreColor: 0xffffff,
         intensity: 3.4,
         opacity: 0.0,
@@ -206,6 +249,7 @@ export class EnergyBoltSystem {
       this.sparks.push({
         mesh,
         material: mat,
+        defaultColor,
         velocity: new THREE.Vector3(),
         age: 0,
         maxAge: 0.42,
@@ -259,8 +303,18 @@ export class EnergyBoltSystem {
     return this.countActive(this.scorches);
   }
 
+  get totalRicochets(): number {
+    return this._totalRicochets;
+  }
+
   get speed(): number {
     return this.boltSpeed;
+  }
+
+  private orientBoltMesh(bolt: ActiveBolt): void {
+    bolt.mesh.position.copy(bolt.position);
+    this.tmpLookTarget.copy(bolt.position).add(bolt.direction);
+    bolt.mesh.lookAt(this.tmpLookTarget);
   }
 
   /**
@@ -305,14 +359,13 @@ export class EnergyBoltSystem {
     slot.active = true;
     slot.age = 0;
     slot.maxAge = 2.4;
+    slot.bounces = 0;
     slot.position.copy(muzzlePosition);
     slot.prevPosition.copy(muzzlePosition);
     slot.direction.copy(this.tmpDir);
     slot.homingTargetId = options?.homingTargetId ?? null;
 
-    slot.mesh.position.copy(muzzlePosition);
-    this.tmpLookTarget.copy(muzzlePosition).add(this.tmpDir);
-    slot.mesh.lookAt(this.tmpLookTarget);
+    this.orientBoltMesh(slot);
     slot.mesh.visible = true;
 
     this.cooldownRemaining = this.cooldownSec;
@@ -330,12 +383,17 @@ export class EnergyBoltSystem {
     return true;
   }
 
-  /** Advances active projectiles, applies optional homing arcs, performs swept raycasts, and animates impacts. */
+  /**
+   * Advances active projectiles, applies smooth Tron homing arcs, performs substepped
+   * mirror/indestructible ricochet reflections with post-bounce homing re-acquisition,
+   * and animates prism/impact sparks and scorch decals.
+   */
   update(
     dt: number,
     world: WorldQuery,
     cameraPosition?: THREE.Vector3,
     resolveTargetPos?: (id: string, out: THREE.Vector3) => boolean,
+    findRicochetTarget?: (origin: THREE.Vector3, reflectedDir: THREE.Vector3) => string | null,
   ): void {
     const safeDt = Math.max(0, Math.min(dt, 0.05));
     if (this.cooldownRemaining > 0) {
@@ -358,9 +416,11 @@ export class EnergyBoltSystem {
       }
     }
 
-    // Swept bolt motion + optional smooth Tron homing arc + collision
+    // Swept bolt motion + optional smooth Tron homing arc + substepped mirror ricochet
     const stepLen = this.boltSpeed * safeDt;
     const homingTurnRate = 11.5;
+    const maxSubsteps = this.maxBounces + 1;
+
     for (const bolt of this.bolts) {
       if (!bolt.active) continue;
       bolt.age += safeDt;
@@ -385,30 +445,87 @@ export class EnergyBoltSystem {
         }
       }
 
-      bolt.prevPosition.copy(bolt.position);
-      const hit = world.raycast(bolt.prevPosition, bolt.direction, stepLen + 0.45);
-      if (hit) {
+      let remainingDist = stepLen;
+      for (let sub = 0; sub < maxSubsteps && bolt.active && remainingDist > 1e-4; sub++) {
+        bolt.prevPosition.copy(bolt.position);
+        let hit = world.raycast(bolt.prevPosition, bolt.direction, remainingDist + 0.45);
+
+        if (!hit) {
+          bolt.position.addScaledVector(bolt.direction, remainingDist);
+          const surface = world.sampleSurface(bolt.position.x, bolt.position.z);
+          if (surface.surfaceType !== 'abyss' && bolt.position.y <= surface.height) {
+            hit = {
+              point: new THREE.Vector3(bolt.position.x, surface.height, bolt.position.z),
+              normal: surface.normal.clone().normalize(),
+              distance: Math.min(remainingDist, bolt.prevPosition.distanceTo(bolt.position)),
+              surfaceClass: 'indestructible',
+            };
+          } else {
+            remainingDist = 0;
+            break;
+          }
+        }
+
+        // Backward-compatible default: omitted surfaceClass is treated as 'destructible'
+        const surfaceClass = hit.surfaceClass ?? 'destructible';
+        const canRicochet =
+          (surfaceClass === 'mirror' || surfaceClass === 'indestructible') &&
+          bolt.bounces < this.maxBounces;
+
+        if (canRicochet) {
+          this.tmpNormal.copy(hit.normal);
+          if (this.tmpNormal.lengthSq() < 1e-6) {
+            this.tmpNormal.copy(this.tmpUp);
+          } else {
+            this.tmpNormal.normalize();
+          }
+          if (bolt.direction.dot(this.tmpNormal) > 0) {
+            this.tmpNormal.negate();
+          }
+
+          this.tmpIncoming.copy(bolt.direction);
+          const dotVN = bolt.direction.dot(this.tmpNormal);
+          bolt.direction.addScaledVector(this.tmpNormal, -2 * dotVN).normalize();
+          bolt.position.copy(hit.point).addScaledVector(this.tmpNormal, RICOCHET_NORMAL_OFFSET);
+          bolt.bounces += 1;
+          bolt.maxAge = Math.min(RICOCHET_MAX_AGE_SEC, bolt.maxAge + RICOCHET_LIFE_BONUS_SEC);
+          this._totalRicochets += 1;
+
+          // Bright cyan-white prism spark burst at bounce apex
+          this.spawnSparkBurst(hit.point, this.tmpNormal, true);
+
+          // Re-acquire homing target inside the reflected cone if available
+          bolt.homingTargetId = findRicochetTarget
+            ? findRicochetTarget(bolt.position, bolt.direction)
+            : null;
+
+          this.onBoltRicochet?.({
+            point: hit.point.clone(),
+            normal: this.tmpNormal.clone(),
+            incomingDir: this.tmpIncoming.clone(),
+            reflectedDir: bolt.direction.clone(),
+            bounceIndex: bolt.bounces,
+            surfaceClass,
+            structureId: hit.structureId,
+          });
+
+          remainingDist = Math.max(0, remainingDist - Math.max(0.05, hit.distance));
+          continue;
+        }
+
+        // Final impact on destructible, actor, or after max bounces
         bolt.homingTargetId = null;
-        this.handleImpact(bolt, hit);
-        continue;
+        const finalDamage =
+          bolt.bounces > 0
+            ? Math.round(this.boltDamage * this.ricochetBonusMultiplier)
+            : this.boltDamage;
+        this.handleImpact(bolt, hit, finalDamage, bolt.bounces);
+        break;
       }
 
-      bolt.position.addScaledVector(bolt.direction, stepLen);
-
-      // Catch impacts against drivable terrain plates if structure raycast did not cover ground
-      const surface = world.sampleSurface(bolt.position.x, bolt.position.z);
-      if (surface.surfaceType !== 'abyss' && bolt.position.y <= surface.height) {
-        bolt.homingTargetId = null;
-        const groundHit: WorldHit = {
-          point: new THREE.Vector3(bolt.position.x, surface.height, bolt.position.z),
-          normal: surface.normal.clone().normalize(),
-          distance: bolt.prevPosition.distanceTo(bolt.position),
-        };
-        this.handleImpact(bolt, groundHit);
-        continue;
+      if (bolt.active) {
+        this.orientBoltMesh(bolt);
       }
-
-      bolt.mesh.position.copy(bolt.position);
     }
 
     // Crystalline spark burst animation
@@ -450,13 +567,18 @@ export class EnergyBoltSystem {
     }
   }
 
-  private handleImpact(bolt: ActiveBolt, hit: WorldHit): void {
+  private handleImpact(
+    bolt: ActiveBolt,
+    hit: WorldHit,
+    damage: number,
+    bounces: number,
+  ): void {
     bolt.active = false;
     bolt.mesh.visible = false;
 
-    this.spawnSparkBurst(hit.point, hit.normal);
+    this.spawnSparkBurst(hit.point, hit.normal, false);
     this.spawnScorchDecal(hit.point, hit.normal);
-    this.onBoltImpact?.(hit, bolt.direction.clone(), this.boltDamage);
+    this.onBoltImpact?.(hit, bolt.direction.clone(), damage, bounces);
   }
 
   private nextRand(): number {
@@ -465,24 +587,29 @@ export class EnergyBoltSystem {
     return this.sparkSeed / 4294967296;
   }
 
-  private spawnSparkBurst(point: THREE.Vector3, normal: THREE.Vector3): void {
+  private spawnSparkBurst(
+    point: THREE.Vector3,
+    normal: THREE.Vector3,
+    prismRicochet = false,
+  ): void {
     const n = normal.lengthSq() > 1e-6 ? normal.clone().normalize() : this.tmpUp.clone();
     const ref = Math.abs(n.y) > 0.9 ? new THREE.Vector3(1, 0, 0) : this.tmpUp;
     this.tmpTangentA.crossVectors(ref, n).normalize();
     this.tmpTangentB.crossVectors(n, this.tmpTangentA).normalize();
 
-    for (let i = 0; i < SPARKS_PER_IMPACT; i++) {
+    const count = prismRicochet ? SPARKS_PER_RICOCHET : SPARKS_PER_IMPACT;
+    for (let i = 0; i < count; i++) {
       const spark = this.sparks[this.sparkCursor]!;
       this.sparkCursor = (this.sparkCursor + 1) % this.sparks.length;
 
       const angle = this.nextRand() * Math.PI * 2;
-      const spread = 0.28 + this.nextRand() * 0.82;
-      const speed = 10 + this.nextRand() * 20;
+      const spread = prismRicochet ? 0.35 + this.nextRand() * 0.95 : 0.28 + this.nextRand() * 0.82;
+      const speed = prismRicochet ? 14 + this.nextRand() * 22 : 10 + this.nextRand() * 20;
       const lift = 0.35 + this.nextRand() * 0.95;
 
       spark.active = true;
       spark.age = 0;
-      spark.maxAge = 0.26 + this.nextRand() * 0.24;
+      spark.maxAge = (prismRicochet ? 0.22 : 0.26) + this.nextRand() * 0.22;
       spark.mesh.position.copy(point).addScaledVector(n, 0.08);
       spark.velocity
         .copy(n)
@@ -492,6 +619,11 @@ export class EnergyBoltSystem {
         .normalize()
         .multiplyScalar(speed);
       spark.mesh.visible = true;
+
+      const uColor = spark.material.uniforms['uColor'];
+      if (uColor && uColor.value instanceof THREE.Color) {
+        uColor.value.setHex(prismRicochet ? (i % 2 === 0 ? 0xe6fbff : 0x56f7ff) : spark.defaultColor);
+      }
       if (spark.material.uniforms['uOpacity']) {
         spark.material.uniforms['uOpacity'].value = 1.0;
       }
@@ -525,6 +657,8 @@ export class EnergyBoltSystem {
     this.muzzleMesh.visible = false;
     for (const b of this.bolts) {
       b.active = false;
+      b.bounces = 0;
+      b.homingTargetId = null;
       b.mesh.visible = false;
     }
     for (const s of this.sparks) {

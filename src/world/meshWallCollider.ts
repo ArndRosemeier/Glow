@@ -27,6 +27,13 @@ const GRID_MIN_TRIS = 24;
 const GRID_TARGET_CELL = 12;
 const GRID_MAX_DIM = 24;
 
+export interface MeshRaycastHit {
+  readonly point: THREE.Vector3;
+  readonly normal: THREE.Vector3;
+  readonly distance: number;
+  readonly triangleIndex: number;
+}
+
 export interface WallCollisionAccumulator {
   pushX: number;
   pushZ: number;
@@ -729,5 +736,175 @@ export class MeshWallCollider {
     }
 
     return Number.isFinite(minDistSq) ? Math.sqrt(minDistSq) : Infinity;
+  }
+
+  /**
+   * Grid-accelerated Möller–Trumbore raycast against this mesh's live wall triangles.
+   * Returns exact world-space hit point and outward unit triangle facet normal (oriented
+   * opposing the incoming ray so mirror reflections always bounce cleanly outward).
+   */
+  raycast(
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxDist: number,
+  ): MeshRaycastHit | null {
+    if (!this.isLive() || maxDist <= 1e-4) return null;
+
+    const dirLen = dir.length();
+    if (dirLen < 1e-6) return null;
+    const invLen = 1 / dirLen;
+    const dx = dir.x * invLen;
+    const dy = dir.y * invLen;
+    const dz = dir.z * invLen;
+
+    const shiftX = this.mesh.position.x - this.originX;
+    const shiftY = this.mesh.position.y - this.originY;
+    const shiftZ = this.mesh.position.z - this.originZ;
+    const ox = origin.x - shiftX;
+    const oy = origin.y - shiftY;
+    const oz = origin.z - shiftZ;
+
+    // Fast slab ray-AABB test against wallBounds
+    const wb = this.wallBounds;
+    let tEnter = 0;
+    let tExit = maxDist;
+
+    const axes: ReadonlyArray<[number, number, number, number]> = [
+      [ox, dx, wb.min.x, wb.max.x],
+      [oy, dy, wb.min.y, wb.max.y],
+      [oz, dz, wb.min.z, wb.max.z],
+    ];
+    for (let a = 0; a < 3; a++) {
+      const [o, d, bMin, bMax] = axes[a]!;
+      if (Math.abs(d) < 1e-8) {
+        if (o < bMin || o > bMax) return null;
+      } else {
+        const invD = 1 / d;
+        let t1 = (bMin - o) * invD;
+        let t2 = (bMax - o) * invD;
+        if (t1 > t2) {
+          const tmp = t1;
+          t1 = t2;
+          t2 = tmp;
+        }
+        if (t1 > tEnter) tEnter = t1;
+        if (t2 < tExit) tExit = t2;
+        if (tEnter > tExit) return null;
+      }
+    }
+    if (tExit < 1e-4) return null;
+
+    let bestT = maxDist;
+    let bestTri = -1;
+    const tArr = this.tris;
+
+    const testTriangle = (ti: number): void => {
+      const off = ti * TRI_STRIDE;
+      const x0 = tArr[off]!;
+      const y0 = tArr[off + 1]!;
+      const z0 = tArr[off + 2]!;
+      const e1x = tArr[off + 3]! - x0;
+      const e1y = tArr[off + 4]! - y0;
+      const e1z = tArr[off + 5]! - z0;
+      const e2x = tArr[off + 6]! - x0;
+      const e2y = tArr[off + 7]! - y0;
+      const e2z = tArr[off + 8]! - z0;
+
+      const px = dy * e2z - dz * e2y;
+      const py = dz * e2x - dx * e2z;
+      const pz = dx * e2y - dy * e2x;
+      const det = e1x * px + e1y * py + e1z * pz;
+      if (Math.abs(det) < 1e-7) return;
+      const invDet = 1 / det;
+
+      const tx = ox - x0;
+      const ty = oy - y0;
+      const tz = oz - z0;
+      const u = (tx * px + ty * py + tz * pz) * invDet;
+      if (u < 0 || u > 1) return;
+
+      const qx = ty * e1z - tz * e1y;
+      const qy = tz * e1x - tx * e1z;
+      const qz = tx * e1y - ty * e1x;
+      const v = (dx * qx + dy * qy + dz * qz) * invDet;
+      if (v < 0 || u + v > 1) return;
+
+      const hitT = (e2x * qx + e2y * qy + e2z * qz) * invDet;
+      if (hitT > 1e-4 && hitT < bestT) {
+        bestT = hitT;
+        bestTri = ti;
+      }
+    };
+
+    if (this.gridCells && this.triStamps) {
+      const stamp = ++this.queryStamp;
+      const segStartX = ox + dx * tEnter;
+      const segStartZ = oz + dz * tEnter;
+      const segEndX = ox + dx * tExit;
+      const segEndZ = oz + dz * tExit;
+
+      const minSegX = Math.min(segStartX, segEndX);
+      const maxSegX = Math.max(segStartX, segEndX);
+      const minSegZ = Math.min(segStartZ, segEndZ);
+      const maxSegZ = Math.max(segStartZ, segEndZ);
+
+      const c0 = Math.max(
+        0,
+        Math.min(this.gridCols - 1, Math.floor((minSegX - this.gridMinX) * this.gridInvCellX)),
+      );
+      const c1 = Math.max(
+        0,
+        Math.min(this.gridCols - 1, Math.floor((maxSegX - this.gridMinX) * this.gridInvCellX)),
+      );
+      const r0 = Math.max(
+        0,
+        Math.min(this.gridRows - 1, Math.floor((minSegZ - this.gridMinZ) * this.gridInvCellZ)),
+      );
+      const r1 = Math.max(
+        0,
+        Math.min(this.gridRows - 1, Math.floor((maxSegZ - this.gridMinZ) * this.gridInvCellZ)),
+      );
+
+      for (let r = r0; r <= r1; r++) {
+        const rowBase = r * this.gridCols;
+        for (let c = c0; c <= c1; c++) {
+          const bucket: Int32Array = this.gridCells[rowBase + c]!;
+          for (let k = 0; k < bucket.length; k++) {
+            const ti = bucket[k]!;
+            if (this.triStamps[ti] === stamp) continue;
+            this.triStamps[ti] = stamp;
+            testTriangle(ti);
+          }
+        }
+      }
+    } else {
+      for (let ti = 0; ti < this.wallTriangleCount; ti++) {
+        testTriangle(ti);
+      }
+    }
+
+    if (bestTri < 0) return null;
+
+    const off = bestTri * TRI_STRIDE;
+    let nx = tArr[off + 9]!;
+    let ny = tArr[off + 10]!;
+    let nz = tArr[off + 11]!;
+    // Ensure facet normal opposes the incoming ray direction
+    if (nx * dx + ny * dy + nz * dz > 0) {
+      nx = -nx;
+      ny = -ny;
+      nz = -nz;
+    }
+
+    return {
+      point: new THREE.Vector3(
+        origin.x + dx * bestT,
+        origin.y + dy * bestT,
+        origin.z + dz * bestT,
+      ),
+      normal: new THREE.Vector3(nx, ny, nz).normalize(),
+      distance: bestT,
+      triangleIndex: bestTri,
+    };
   }
 }

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { AutoLockMode, TargetingMode } from '../ui/settingsStore.ts';
 
-export type TargetKind = 'enforcer' | 'harvester' | 'builder' | 'structure';
+export type TargetKind = 'enforcer' | 'harvester' | 'builder' | 'relay_gate' | 'structure';
 
 export interface TargetableEntity {
   readonly id: string;
@@ -222,6 +222,47 @@ export class TargetingSystem {
     if (!entity) return false;
     out.copy(entity.position);
     return true;
+  }
+
+  /**
+   * Re-acquires a live target inside the reflected cone after a mirror/indestructible ricochet
+   * so Homing Arc bank shots cleanly curve into enemies or Relay Gates around corners.
+   */
+  findRicochetTarget(
+    origin: THREE.Vector3,
+    reflectedDir: THREE.Vector3,
+    maxRange = 120,
+    maxConeDeg = 32,
+    targets: readonly TargetableEntity[] = this.latestTargets,
+  ): string | null {
+    const dirLen = reflectedDir.length();
+    if (dirLen < 1e-6 || targets.length === 0) return null;
+
+    this.tmpCamDir.copy(reflectedDir).divideScalar(dirLen);
+    const minCos = Math.cos((maxConeDeg * Math.PI) / 180);
+
+    let bestId: string | null = null;
+    let bestScore = Infinity;
+
+    for (const t of targets) {
+      this.tmpToTarget.subVectors(t.position, origin);
+      const dist = this.tmpToTarget.length();
+      if (dist < 1.5 || dist > maxRange) continue;
+      this.tmpToTarget.divideScalar(dist);
+
+      const cosAng = this.tmpCamDir.dot(this.tmpToTarget);
+      if (cosAng < minCos) continue;
+
+      const anglePenalty = (1 - cosAng) * 320;
+      const roleBonus = t.hostile ? -60 : t.kind === 'relay_gate' ? -25 : 0;
+      const score = anglePenalty + dist * 0.55 + roleBonus;
+      if (score < bestScore) {
+        bestScore = score;
+        bestId = t.id;
+      }
+    }
+
+    return bestId;
   }
 
   /** Computes the firing aim point & optional homing ID based on the selected targeting mode. */

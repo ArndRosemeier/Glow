@@ -66,6 +66,47 @@ export interface ActorDestroyedEvent {
   readonly position: THREE.Vector3;
 }
 
+export interface GateDispatchEvent {
+  readonly gateId: string;
+  readonly factionId: FactionId;
+  readonly role: ActorRole;
+  readonly position: THREE.Vector3;
+  readonly telegraphSec: number;
+}
+
+export interface RelayGateRuntimeState {
+  readonly gateId: string;
+  readonly parcelId: string;
+  readonly factionId: FactionId;
+  readonly position: readonly [number, number, number];
+  readonly spawnPoint: readonly [number, number, number];
+  readonly sx: number;
+  readonly sz: number;
+  live: boolean;
+  waveRemaining: number;
+  activeEnforcerIds: string[];
+  cooldownRemaining: number;
+  dispatching: boolean;
+  dispatchRole: ActorRole | null;
+  dispatchFactionId: FactionId | null;
+  dispatchTimer: number;
+  dispatchDuration: number;
+  beamSlot: number;
+  demoHoldTimer: number;
+}
+
+export interface MapActorSnapshot {
+  readonly id: string;
+  readonly role: ActorRole;
+  readonly factionId: FactionId;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly headingRad: number;
+  readonly hostile: boolean;
+  readonly returning: boolean;
+}
+
 export interface ActorSystemStats {
   readonly total: number;
   readonly harvesters: number;
@@ -74,6 +115,9 @@ export interface ActorSystemStats {
   readonly builtStructures: number;
   readonly distantTransforms: number;
   readonly activeHostileBolts: number;
+  readonly liveRelayGates: number;
+  readonly destroyedRelayGates: number;
+  readonly activeDispatches: number;
 }
 
 export interface ActorSystemOptions {
@@ -89,6 +133,7 @@ export interface ActorSystemOptions {
   onStructureBuilt?: (event: StructureBuiltEvent) => void;
   onActorDestroyed?: (event: ActorDestroyedEvent) => void;
   onPlayerHit?: (damage: number, factionId: FactionId, point: THREE.Vector3) => void;
+  onGateDispatchStart?: (event: GateDispatchEvent) => void;
   maxHarvesters?: number;
   maxBuilders?: number;
   maxEnforcers?: number;
@@ -107,9 +152,11 @@ interface ActorEntity {
   hp: number;
   maxHp: number;
   hitRadius: number;
-  state: 'patrol' | 'approach' | 'working' | 'pursue';
+  state: 'patrol' | 'approach' | 'working' | 'pursue' | 'return';
   phase: number;
   orbitSide: number;
+  homeGateId: string | null;
+  homePos: THREE.Vector3;
   // Harvester fields
   targetStructureId: string | null;
   beamMesh: THREE.Mesh | null;
@@ -142,6 +189,21 @@ interface HostileBolt {
   active: boolean;
 }
 
+interface DispatchBeamSlot {
+  mesh: THREE.Mesh;
+  gateId: string | null;
+}
+
+export const GATE_AGGRO_RADIUS = 135;
+export const DISPATCH_TELEGRAPH_SEC = 2.5;
+export const UTILITY_TELEGRAPH_SEC = 0.85;
+export const ENFORCER_WAVE_BUDGET = 2;
+export const GATE_SUPPRESSION_COOLDOWN_SEC = 50;
+export const ENFORCER_DISENGAGE_RADIUS = 175;
+export const ENFORCER_SELF_DISENGAGE_RADIUS = 185;
+const MAX_DISPATCH_BEAMS = 4;
+const DISPATCH_BEAM_HEIGHT = 65;
+
 const DEFAULT_MAX_HARVESTERS = 3;
 const DEFAULT_MAX_BUILDERS = 3;
 const DEFAULT_MAX_ENFORCERS = 3;
@@ -156,10 +218,10 @@ const ACTOR_DESPAWN_RADIUS = 235;
 
 /**
  * Living Autonomous Faction & Actor Ecosystem:
- * - Harvesters fly to destructible structures and slice them down with visible hot-amber laser beams.
- * - Builders claim cleared parcels for competing factions, projecting glowing wireframe truss scaffolds
- *   + downward projection beams before materializing brand-new destructible faction architecture.
- * - Enforcers hunt players who provoke a faction to Hostile stance, firing hostile energy bolts.
+ * - Physical Faction Relay Gates anchor every local spawn with finite Enforcer wave budgets,
+ *   2.5s vertical sky-beacon dispatch telegraphs, 50s suppression cooldowns, and clean return-to-gate disengagement.
+ * - Harvesters and Builders emerge physically from live Relay Gates (0.85s emergence telegraph);
+ *   silencing all local Relay Gates halts local spawning completely.
  * - Distant abstract reuse transforms unloaded cleared parcels over time.
  *
  * Strictly zero new shaders: all solid meshes share `tronVectorSurface`, all beams/bolts share `tronRibbonEffect`.
@@ -176,6 +238,7 @@ export class ActorSystem {
   private readonly onStructureBuilt?: (event: StructureBuiltEvent) => void;
   private readonly onActorDestroyed?: (event: ActorDestroyedEvent) => void;
   private readonly onPlayerHit?: (damage: number, factionId: FactionId, point: THREE.Vector3) => void;
+  private readonly onGateDispatchStart?: (event: GateDispatchEvent) => void;
 
   private readonly maxHarvesters: number;
   private readonly maxBuilders: number;
@@ -193,14 +256,17 @@ export class ActorSystem {
   private readonly harvesterBeamMat: THREE.ShaderMaterial;
   private readonly builderBeamMats = new Map<FactionId, THREE.ShaderMaterial>();
   private readonly hostileBoltMat: THREE.ShaderMaterial;
+  private readonly dispatchBeamMat: THREE.ShaderMaterial;
 
   private readonly actors: ActorEntity[] = [];
   private readonly hostileBolts: HostileBolt[] = [];
+  private readonly dispatchBeams: DispatchBeamSlot[] = [];
+  private readonly relayGates = new Map<string, RelayGateRuntimeState>();
   private readonly rng = new SeededRandom(0x4b1d9e3f);
 
   private nextActorSeq = 1;
   private nextBuiltSeq = 1;
-  private spawnCheckTimer = 0.8;
+  private spawnCheckTimer = 0.4;
   private abstractReuseTimer = 0;
   private distantTransforms = 0;
 
@@ -219,6 +285,7 @@ export class ActorSystem {
     this.onStructureBuilt = options.onStructureBuilt;
     this.onActorDestroyed = options.onActorDestroyed;
     this.onPlayerHit = options.onPlayerHit;
+    this.onGateDispatchStart = options.onGateDispatchStart;
 
     this.maxHarvesters = Math.max(0, Math.floor(options.maxHarvesters ?? DEFAULT_MAX_HARVESTERS));
     this.maxBuilders = Math.max(0, Math.floor(options.maxBuilders ?? DEFAULT_MAX_BUILDERS));
@@ -279,6 +346,18 @@ export class ActorSystem {
     });
     options.onMaterialCreated?.(this.hostileBoltMat);
 
+    this.dispatchBeamMat = createRibbonEffectMaterial({
+      mode: 'bolt',
+      color: 0xff2c58,
+      coreColor: 0xffffff,
+      intensity: 4.3,
+      opacity: 0.94,
+      pulseSpeed: 6.2,
+      tailFade: 0.14,
+      additive: true,
+    });
+    options.onMaterialCreated?.(this.dispatchBeamMat);
+
     // Pre-allocate hostile bolt pool (all sharing hostileBoltMat -> 0 runtime compiles)
     for (let i = 0; i < MAX_HOSTILE_BOLTS; i++) {
       const mesh = new THREE.Mesh(this.unitBeamGeom, this.hostileBoltMat);
@@ -294,6 +373,16 @@ export class ActorSystem {
         maxAge: 2.6,
         active: false,
       });
+    }
+
+    // Pre-allocate 4 vertical Relay Gate telegraph beams (65m tall, canonical tronRibbonEffect)
+    for (let i = 0; i < MAX_DISPATCH_BEAMS; i++) {
+      const mesh = new THREE.Mesh(this.unitBeamGeom, this.dispatchBeamMat);
+      mesh.name = `RelayDispatchBeam_${i}`;
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      this.group.add(mesh);
+      this.dispatchBeams.push({ mesh, gateId: null });
     }
   }
 
@@ -369,6 +458,8 @@ export class ActorSystem {
       state: 'patrol',
       phase: this.rng.range(0, Math.PI * 2),
       orbitSide: this.nextActorSeq % 2 === 0 ? 1 : -1,
+      homeGateId: null,
+      homePos: pos.clone(),
       targetStructureId: null,
       beamMesh,
       beamEnd: new THREE.Vector3(),
@@ -422,6 +513,229 @@ export class ActorSystem {
     return n;
   }
 
+  private countPendingByRole(role: ActorRole): number {
+    let n = 0;
+    for (const gate of this.relayGates.values()) {
+      if (gate.live && gate.dispatching && gate.dispatchRole === role) n++;
+    }
+    return n;
+  }
+
+  private acquireDispatchBeam(gateId: string, role: ActorRole, factionId: FactionId): number {
+    for (let i = 0; i < this.dispatchBeams.length; i++) {
+      const slot = this.dispatchBeams[i]!;
+      if (slot.gateId === null) {
+        slot.gateId = gateId;
+        slot.mesh.material =
+          role === 'enforcer'
+            ? this.dispatchBeamMat
+            : (this.builderBeamMats.get(factionId) ?? this.dispatchBeamMat);
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  private releaseDispatchBeam(gate: RelayGateRuntimeState): void {
+    if (gate.beamSlot >= 0 && gate.beamSlot < this.dispatchBeams.length) {
+      const slot = this.dispatchBeams[gate.beamSlot]!;
+      slot.gateId = null;
+      slot.mesh.visible = false;
+    }
+    gate.beamSlot = -1;
+  }
+
+  /** Synchronizes runtime Relay Gate map with live & silenced gates in loaded sectors. */
+  private syncRelayGates(): void {
+    const snapshots = this.sectorManager.getRelayGatesInActiveSectors();
+    const seen = new Set<string>();
+
+    for (const snap of snapshots) {
+      seen.add(snap.gateId);
+      const existing = this.relayGates.get(snap.gateId);
+      if (existing) {
+        if (existing.live && !snap.live) {
+          this.silenceGateState(existing);
+        } else if (!existing.live && snap.live) {
+          // Gate reconstructed by a Builder Drone -> restores spawning capability!
+          existing.live = true;
+          existing.waveRemaining = ENFORCER_WAVE_BUDGET;
+          existing.cooldownRemaining = 0;
+        }
+      } else {
+        this.relayGates.set(snap.gateId, {
+          gateId: snap.gateId,
+          parcelId: snap.parcelId,
+          factionId: snap.factionId,
+          position: snap.position,
+          spawnPoint: snap.spawnPoint,
+          sx: snap.sx,
+          sz: snap.sz,
+          live: snap.live,
+          waveRemaining: snap.live ? ENFORCER_WAVE_BUDGET : 0,
+          activeEnforcerIds: [],
+          cooldownRemaining: 0,
+          dispatching: false,
+          dispatchRole: null,
+          dispatchFactionId: null,
+          dispatchTimer: 0,
+          dispatchDuration: DISPATCH_TELEGRAPH_SEC,
+          beamSlot: -1,
+          demoHoldTimer: 0,
+        });
+      }
+    }
+
+    for (const [gateId, state] of this.relayGates) {
+      if (!seen.has(gateId)) {
+        this.releaseDispatchBeam(state);
+        this.relayGates.delete(gateId);
+      }
+    }
+  }
+
+  private silenceGateState(gate: RelayGateRuntimeState): void {
+    gate.live = false;
+    gate.dispatching = false;
+    gate.dispatchRole = null;
+    gate.dispatchFactionId = null;
+    gate.dispatchTimer = 0;
+    gate.waveRemaining = 0;
+    gate.demoHoldTimer = 0;
+    this.releaseDispatchBeam(gate);
+  }
+
+  /**
+   * Immediately silences a destroyed Faction Relay Gate, aborting any active dispatch
+   * telegraph beam and halting all future spawns from that gate until rebuilt.
+   */
+  notifyGateDestroyed(gateId: string): boolean {
+    const gate = this.relayGates.get(gateId);
+    if (!gate) return false;
+    this.silenceGateState(gate);
+    return true;
+  }
+
+  private beginGateDispatch(
+    gate: RelayGateRuntimeState,
+    role: ActorRole,
+    factionId: FactionId,
+    durationSec: number,
+  ): void {
+    gate.dispatching = true;
+    gate.dispatchRole = role;
+    gate.dispatchFactionId = factionId;
+    gate.dispatchDuration = durationSec;
+    gate.dispatchTimer = durationSec;
+    gate.beamSlot = this.acquireDispatchBeam(gate.gateId, role, factionId);
+
+    this.onGateDispatchStart?.({
+      gateId: gate.gateId,
+      factionId,
+      role,
+      position: new THREE.Vector3(gate.spawnPoint[0], gate.spawnPoint[1], gate.spawnPoint[2]),
+      telegraphSec: durationSec,
+    });
+  }
+
+  private updateRelayGates(dt: number, elapsedSec: number, playerPos: THREE.Vector3): void {
+    this.syncRelayGates();
+
+    const liveActorIds = new Set<string>();
+    for (const a of this.actors) liveActorIds.add(a.id);
+
+    for (const gate of this.relayGates.values()) {
+      // Prune destroyed or docked enforcers from this gate's active wave tracker
+      if (gate.activeEnforcerIds.length > 0) {
+        gate.activeEnforcerIds = gate.activeEnforcerIds.filter((id) => liveActorIds.has(id));
+      }
+
+      if (!gate.live) {
+        if (gate.beamSlot >= 0) this.releaseDispatchBeam(gate);
+        continue;
+      }
+
+      // Suppression cooldown countdown -> refreshes wave budget once elapsed
+      if (gate.cooldownRemaining > 0) {
+        gate.cooldownRemaining = Math.max(0, gate.cooldownRemaining - dt);
+        if (gate.cooldownRemaining === 0) {
+          gate.waveRemaining = ENFORCER_WAVE_BUDGET;
+        }
+      }
+
+      if (gate.dispatching) {
+        if (gate.demoHoldTimer > 0) {
+          gate.demoHoldTimer = Math.max(0, gate.demoHoldTimer - dt);
+        } else {
+          gate.dispatchTimer -= dt;
+        }
+
+        // Orient & pulse vertical 65m sky telegraph beacon
+        if (gate.beamSlot >= 0) {
+          const slot = this.dispatchBeams[gate.beamSlot]!;
+          const progress =
+            gate.dispatchDuration > 0
+              ? Math.max(0, Math.min(1, 1 - gate.dispatchTimer / gate.dispatchDuration))
+              : 1;
+          const pulse = 0.85 + Math.sin(elapsedSec * 14) * 0.25;
+          const width = (gate.dispatchRole === 'enforcer' ? 1.55 + progress * 1.35 : 0.95) * pulse;
+          this.tmpVecA.set(gate.spawnPoint[0], gate.position[1] + 2.2, gate.spawnPoint[2]);
+          this.tmpVecB.set(
+            gate.spawnPoint[0],
+            gate.position[1] + 2.2 + DISPATCH_BEAM_HEIGHT,
+            gate.spawnPoint[2],
+          );
+          this.orientBeam(slot.mesh, this.tmpVecA, this.tmpVecB, width);
+        }
+
+        if (gate.dispatchTimer <= 0 && gate.demoHoldTimer <= 0) {
+          const role = gate.dispatchRole;
+          const fid = gate.dispatchFactionId ?? gate.factionId;
+          gate.dispatching = false;
+          gate.dispatchRole = null;
+          gate.dispatchFactionId = null;
+          gate.dispatchTimer = 0;
+          this.releaseDispatchBeam(gate);
+
+          if (role && gate.live) {
+            const stillHostile =
+              role !== 'enforcer' || this.factionSystem.getStance(fid) === 'hostile';
+            if (stillHostile) {
+              const spawnVec = new THREE.Vector3(
+                gate.spawnPoint[0],
+                gate.spawnPoint[1],
+                gate.spawnPoint[2],
+              );
+              const spawned = this.createActor(role, fid, spawnVec);
+              spawned.homeGateId = gate.gateId;
+              spawned.homePos.copy(spawnVec);
+              if (role === 'enforcer') {
+                spawned.state = 'pursue';
+                gate.waveRemaining = Math.max(0, gate.waveRemaining - 1);
+                gate.activeEnforcerIds.push(spawned.id);
+              } else if (role === 'builder') {
+                this.pickBuilderParcel(spawned, playerPos);
+              } else {
+                this.pickHarvesterTarget(spawned, playerPos);
+              }
+            }
+          }
+        }
+      }
+
+      // Enter 50s suppression cooldown once a gate's finite wave budget is exhausted & cleared
+      if (
+        gate.live &&
+        !gate.dispatching &&
+        gate.waveRemaining === 0 &&
+        gate.activeEnforcerIds.length === 0 &&
+        gate.cooldownRemaining <= 0
+      ) {
+        gate.cooldownRemaining = GATE_SUPPRESSION_COOLDOWN_SEC;
+      }
+    }
+  }
+
   /** Spawns a Builder immediately assigned to a specific cleared parcel (useful in tests & demos). */
   spawnBuilderForParcel(
     sx: number,
@@ -453,53 +767,76 @@ export class ActorSystem {
     return Math.max(ABYSS_Y + 8, parcel.center[1] - parcel.halfExtents[1]);
   }
 
+  private pickNearestLiveUtilityGate(playerPos: THREE.Vector3): RelayGateRuntimeState | null {
+    let best: RelayGateRuntimeState | null = null;
+    let bestDist = Infinity;
+    for (const gate of this.relayGates.values()) {
+      if (!gate.live || gate.dispatching) continue;
+      const d = Math.hypot(gate.position[0] - playerPos.x, gate.position[2] - playerPos.z);
+      if (d < bestDist) {
+        bestDist = d;
+        best = gate;
+      }
+    }
+    return best;
+  }
+
   private maintainPopulation(playerPos: THREE.Vector3): void {
-    // Prune distant non-working actors to stay focused around the player
+    // Prune distant non-working utility actors to stay focused around the player
     for (let i = this.actors.length - 1; i >= 0; i--) {
       const a = this.actors[i]!;
       if (a.demoLockTimer > 0) continue;
+      if (a.role === 'enforcer') continue; // Enforcers disengage & fly back to home gate
       if (a.position.distanceTo(playerPos) > ACTOR_DESPAWN_RADIUS) {
         this.removeActorAt(i);
       }
     }
 
-    const spawnRingPos = (minR: number, maxR: number, alt: number): THREE.Vector3 => {
-      const ang = this.rng.range(0, Math.PI * 2);
-      const r = this.rng.range(minR, maxR);
-      return new THREE.Vector3(
-        playerPos.x + Math.cos(ang) * r,
-        Math.max(playerPos.y + alt, 14),
-        playerPos.z + Math.sin(ang) * r,
-      );
-    };
-
-    // 1. Reclaimer Harvesters roaming & slicing down structures
-    while (this.countByRole('harvester') < this.maxHarvesters) {
-      this.createActor('harvester', 'reclaimers', spawnRingPos(55, 130, 18));
-    }
-
-    // 2. Competing-faction Builders seeking cleared parcels
-    while (this.countByRole('builder') < this.maxBuilders) {
-      const biome = this.sectorManager.getBiomeInfoAt(playerPos.x, playerPos.z).id;
-      const fid = pickCompetingFaction(biome, this.nextActorSeq);
-      this.createActor('builder', fid, spawnRingPos(50, 125, 16));
-    }
-
-    // 3. Territorial Enforcers whenever any faction is Hostile
-    const hostileFactions = this.factionSystem.getHostileFactions();
-    if (hostileFactions.length === 0) {
-      for (let i = this.actors.length - 1; i >= 0; i--) {
-        const a = this.actors[i]!;
-        if (a.role === 'enforcer' && a.demoLockTimer <= 0) {
-          this.removeActorAt(i);
+    // 1. Hostile Relay Gate Enforcer Dispatches (finite wave budget, 135m aggro, 2.5s sky beam)
+    const hostileSet = new Set(this.factionSystem.getHostileFactions());
+    if (hostileSet.size > 0) {
+      let enforcerSlots =
+        this.maxEnforcers - (this.countByRole('enforcer') + this.countPendingByRole('enforcer'));
+      if (enforcerSlots > 0) {
+        const eligible: Array<{ gate: RelayGateRuntimeState; dist: number }> = [];
+        for (const gate of this.relayGates.values()) {
+          if (!gate.live || gate.dispatching) continue;
+          if (!hostileSet.has(gate.factionId)) continue;
+          if (gate.cooldownRemaining > 0 || gate.waveRemaining <= 0) continue;
+          const dist = Math.hypot(gate.position[0] - playerPos.x, gate.position[2] - playerPos.z);
+          if (dist <= GATE_AGGRO_RADIUS) {
+            eligible.push({ gate, dist });
+          }
+        }
+        eligible.sort((a, b) => a.dist - b.dist);
+        for (const item of eligible) {
+          if (enforcerSlots <= 0) break;
+          this.beginGateDispatch(
+            item.gate,
+            'enforcer',
+            item.gate.factionId,
+            DISPATCH_TELEGRAPH_SEC,
+          );
+          enforcerSlots--;
         }
       }
-    } else {
-      const desiredEnforcers = Math.min(this.maxEnforcers, Math.max(1, hostileFactions.length));
-      while (this.countByRole('enforcer') < desiredEnforcers) {
-        const fid = hostileFactions[this.nextActorSeq % hostileFactions.length]!;
-        const enforcer = this.createActor('enforcer', fid, spawnRingPos(48, 85, 12));
-        enforcer.state = 'pursue';
+    }
+
+    // 2. Utility Harvesters & Builders emerge physically from the nearest live Relay Gate (0.85s)
+    //    If all local Relay Gates in loaded sectors are destroyed, zero new actors spawn locally.
+    if (this.countByRole('harvester') + this.countPendingByRole('harvester') < this.maxHarvesters) {
+      const gate = this.pickNearestLiveUtilityGate(playerPos);
+      if (gate) {
+        this.beginGateDispatch(gate, 'harvester', 'reclaimers', UTILITY_TELEGRAPH_SEC);
+      }
+    }
+
+    if (this.countByRole('builder') + this.countPendingByRole('builder') < this.maxBuilders) {
+      const gate = this.pickNearestLiveUtilityGate(playerPos);
+      if (gate) {
+        const biome = this.sectorManager.getBiomeInfoAt(playerPos.x, playerPos.z).id;
+        const fid = pickCompetingFaction(biome, this.nextActorSeq);
+        this.beginGateDispatch(gate, 'builder', fid, UTILITY_TELEGRAPH_SEC);
       }
     }
   }
@@ -838,13 +1175,40 @@ export class ActorSystem {
     elapsedSec: number,
     playerPos: THREE.Vector3,
     allowCombatFire: boolean,
-  ): void {
+  ): boolean {
     if (actor.demoLockTimer > 0) {
       const hoverY = actor.targetPos.y + Math.sin(elapsedSec * 2.2 + actor.phase) * 0.4;
       actor.position.set(actor.targetPos.x, hoverY, actor.targetPos.z);
       actor.mesh.position.copy(actor.position);
       actor.mesh.lookAt(playerPos.x, playerPos.y + 1.5, playerPos.z);
-      return;
+      return false;
+    }
+
+    const stillHostile = this.factionSystem.getStance(actor.factionId) === 'hostile';
+    const playerDistFromHome = playerPos.distanceTo(actor.homePos);
+    const playerDistFromSelf = actor.position.distanceTo(playerPos);
+
+    if (
+      actor.state !== 'return' &&
+      (!stillHostile ||
+        playerDistFromHome > ENFORCER_DISENGAGE_RADIUS ||
+        playerDistFromSelf > ENFORCER_SELF_DISENGAGE_RADIUS)
+    ) {
+      actor.state = 'return';
+    }
+
+    if (actor.state === 'return') {
+      const homeGate = actor.homeGateId ? this.relayGates.get(actor.homeGateId) : undefined;
+      if (!homeGate || !homeGate.live) {
+        // Home gate was destroyed or unloaded: retreat smoothly and despawn once clear
+        this.steerToward(actor, actor.homePos, 32, dt, elapsedSec);
+        actor.mesh.lookAt(actor.homePos.x, actor.homePos.y, actor.homePos.z);
+        return actor.position.distanceTo(actor.homePos) < 8.5 || playerDistFromSelf > 165;
+      }
+      this.steerToward(actor, actor.homePos, 32, dt, elapsedSec);
+      actor.mesh.lookAt(actor.homePos.x, actor.homePos.y, actor.homePos.z);
+      // Dock cleanly inside the Relay Gate portal cradle and despawn
+      return actor.position.distanceTo(actor.homePos) < 7.5;
     }
 
     // Smooth readable swooping strafe passes at reachable elevation (8.5m-13m above cycle)
@@ -858,18 +1222,19 @@ export class ActorSystem {
     this.steerToward(actor, actor.targetPos, 28, dt, elapsedSec);
     actor.mesh.lookAt(playerPos.x, playerPos.y + 1.2, playerPos.z);
 
-    if (!allowCombatFire) return;
+    if (!allowCombatFire) return false;
 
     actor.fireCooldown -= dt;
-    if (actor.fireCooldown <= 0 && actor.position.distanceTo(playerPos) < 92) {
+    if (actor.fireCooldown <= 0 && playerDistFromSelf < 92) {
       actor.fireCooldown = this.rng.range(1.65, 2.45);
       this.fireHostileBolt(actor, playerPos);
     }
+    return false;
   }
 
-  /** Returns live targetable actor descriptors (with velocity & HP) for the onboard TargetingSystem. */
+  /** Returns live targetable actors AND live Faction Relay Gates for the onboard TargetingSystem. */
   getTargetableActors(): TargetableEntity[] {
-    return this.actors.map((actor) => {
+    const out: TargetableEntity[] = this.actors.map((actor) => {
       const def = FACTION_DEFINITIONS[actor.factionId];
       const hostile =
         actor.role === 'enforcer' || this.factionSystem.getStance(actor.factionId) === 'hostile';
@@ -886,6 +1251,56 @@ export class ActorSystem {
         hitRadius: actor.hitRadius,
       };
     });
+
+    for (const gate of this.relayGates.values()) {
+      if (!gate.live) continue;
+      const def = FACTION_DEFINITIONS[gate.factionId];
+      const hostile = this.factionSystem.getStance(gate.factionId) === 'hostile';
+      const remainingHp = this.destructionSystem.getRemainingHp(gate.gateId, 110);
+      out.push({
+        id: gate.gateId,
+        label: `${def.shortCode} RELAY GATE`,
+        kind: 'relay_gate',
+        accentColor: hostile ? '#ff3a5c' : def.cssColor,
+        position: new THREE.Vector3(gate.spawnPoint[0], gate.position[1] + 11.5, gate.spawnPoint[2]),
+        velocity: new THREE.Vector3(),
+        hp: remainingHp,
+        maxHp: 110,
+        hostile,
+        hitRadius: 6.2,
+      });
+    }
+
+    return out;
+  }
+
+  /** Returns compact live actor snapshots for the Minimap & Tactical World Map. */
+  getMapActors(): MapActorSnapshot[] {
+    return this.actors.map((actor) => {
+      const hostile =
+        actor.role === 'enforcer' || this.factionSystem.getStance(actor.factionId) === 'hostile';
+      const headingRad =
+        actor.velocity.x * actor.velocity.x + actor.velocity.z * actor.velocity.z > 0.25
+          ? Math.atan2(-actor.velocity.x, -actor.velocity.z)
+          : actor.mesh.rotation.y;
+      return {
+        id: actor.id,
+        role: actor.role,
+        factionId: actor.factionId,
+        x: actor.position.x,
+        y: actor.position.y,
+        z: actor.position.z,
+        headingRad,
+        hostile,
+        returning: actor.state === 'return',
+      };
+    });
+  }
+
+  /** Returns runtime states for all Relay Gates (live, dispatching, suppressed, or silenced) in loaded sectors. */
+  getRelayGateStates(): RelayGateRuntimeState[] {
+    this.syncRelayGates();
+    return Array.from(this.relayGates.values());
   }
 
   private updateHostileBolts(dt: number, playerPos: THREE.Vector3, allowPlayerDamage: boolean): void {
@@ -1059,7 +1474,7 @@ export class ActorSystem {
     };
   }
 
-  /** Advances Harvesters, Builders, Enforcers, hostile bolts, and distant space reuse. */
+  /** Advances Relay Gates, Harvesters, Builders, Enforcers, hostile bolts, and distant space reuse. */
   update(
     dt: number,
     elapsedSec: number,
@@ -1069,9 +1484,11 @@ export class ActorSystem {
     const safeDt = Math.max(0, Math.min(dt, 0.05));
     if (safeDt <= 0) return;
 
+    this.updateRelayGates(safeDt, elapsedSec, playerPos);
+
     this.spawnCheckTimer -= safeDt;
     if (this.spawnCheckTimer <= 0) {
-      this.spawnCheckTimer = 1.6;
+      this.spawnCheckTimer = 1.4;
       this.maintainPopulation(playerPos);
     }
 
@@ -1081,7 +1498,8 @@ export class ActorSystem {
       this.tickAbstractSpaceReuse(false);
     }
 
-    for (const actor of this.actors) {
+    for (let i = this.actors.length - 1; i >= 0; i--) {
+      const actor = this.actors[i]!;
       if (actor.demoLockTimer > 0) {
         actor.demoLockTimer = Math.max(0, actor.demoLockTimer - safeDt);
       }
@@ -1090,11 +1508,70 @@ export class ActorSystem {
       } else if (actor.role === 'builder') {
         this.updateBuilder(actor, safeDt, elapsedSec, playerPos);
       } else {
-        this.updateEnforcer(actor, safeDt, elapsedSec, playerPos, allowCombatFire);
+        const shouldDespawn = this.updateEnforcer(actor, safeDt, elapsedSec, playerPos, allowCombatFire);
+        if (shouldDespawn) {
+          this.removeActorAt(i);
+        }
       }
     }
 
     this.updateHostileBolts(safeDt, playerPos, allowCombatFire);
+  }
+
+  /**
+   * Forces a live Relay Gate into an active Enforcer dispatch telegraph beacon (held briefly
+   * for crisp visual verification of the 65m sky beam, portal cradle, and emerging Enforcer).
+   */
+  stageRelayGateDispatchDemo(gateId?: string): {
+    gateId: string;
+    factionId: FactionId;
+    position: [number, number, number];
+    spawnPoint: [number, number, number];
+  } | null {
+    this.syncRelayGates();
+    let gate: RelayGateRuntimeState | undefined = gateId ? this.relayGates.get(gateId) : undefined;
+    if (!gate || !gate.live) {
+      for (const candidate of this.relayGates.values()) {
+        if (candidate.live) {
+          gate = candidate;
+          break;
+        }
+      }
+    }
+    if (!gate || !gate.live) return null;
+
+    // Make owning faction hostile so targeting bracket & HUD reflect active relay threat
+    if (this.factionSystem.getStance(gate.factionId) !== 'hostile') {
+      this.factionSystem.adjustStanding(gate.factionId, -40);
+    }
+    if (gate.beamSlot >= 0) {
+      this.releaseDispatchBeam(gate);
+    }
+    gate.cooldownRemaining = 0;
+    gate.waveRemaining = ENFORCER_WAVE_BUDGET;
+    this.beginGateDispatch(gate, 'enforcer', gate.factionId, DISPATCH_TELEGRAPH_SEC);
+    gate.demoHoldTimer = 8.0;
+
+    // Place an emerging Enforcer just above the portal cradle so the dispatch source reads at a glance
+    const emergePos = new THREE.Vector3(
+      gate.spawnPoint[0] + 4.5,
+      gate.spawnPoint[1] + 5.5,
+      gate.spawnPoint[2] - 3.5,
+    );
+    const enf = this.createActor('enforcer', gate.factionId, emergePos);
+    enf.homeGateId = gate.gateId;
+    enf.homePos.set(gate.spawnPoint[0], gate.spawnPoint[1], gate.spawnPoint[2]);
+    enf.targetPos.copy(emergePos);
+    enf.state = 'pursue';
+    enf.demoLockTimer = 8.0;
+
+    this.updateRelayGates(0.016, 1.0, emergePos);
+    return {
+      gateId: gate.gateId,
+      factionId: gate.factionId,
+      position: [gate.position[0], gate.position[1], gate.position[2]],
+      spawnPoint: [gate.spawnPoint[0], gate.spawnPoint[1], gate.spawnPoint[2]],
+    };
   }
 
   /**
@@ -1268,6 +1745,17 @@ export class ActorSystem {
     for (const b of this.hostileBolts) {
       if (b.active) activeHostileBolts++;
     }
+    let liveRelayGates = 0;
+    let destroyedRelayGates = 0;
+    let activeDispatches = 0;
+    for (const gate of this.relayGates.values()) {
+      if (gate.live) {
+        liveRelayGates++;
+        if (gate.dispatching) activeDispatches++;
+      } else {
+        destroyedRelayGates++;
+      }
+    }
     return {
       total: this.actors.length,
       harvesters,
@@ -1276,10 +1764,13 @@ export class ActorSystem {
       builtStructures: this.sectorManager.deltaLog.getTotalBuiltStructureCount(),
       distantTransforms: this.distantTransforms,
       activeHostileBolts,
+      liveRelayGates,
+      destroyedRelayGates,
+      activeDispatches,
     };
   }
 
-  /** Clears all live actors and hostile bolts (optionally resetting distant transform counter). */
+  /** Clears all live actors, hostile bolts, and active dispatch telegraphs. */
   reset(resetCounters = true): void {
     for (let i = this.actors.length - 1; i >= 0; i--) {
       this.removeActorAt(i);
@@ -1288,7 +1779,12 @@ export class ActorSystem {
       bolt.active = false;
       bolt.mesh.visible = false;
     }
-    this.spawnCheckTimer = 0.8;
+    for (const slot of this.dispatchBeams) {
+      slot.gateId = null;
+      slot.mesh.visible = false;
+    }
+    this.relayGates.clear();
+    this.spawnCheckTimer = 0.4;
     this.abstractReuseTimer = 0;
     if (resetCounters) {
       this.distantTransforms = 0;
@@ -1306,5 +1802,6 @@ export class ActorSystem {
     this.harvesterBeamMat.dispose();
     for (const m of this.builderBeamMats.values()) m.dispose();
     this.hostileBoltMat.dispose();
+    this.dispatchBeamMat.dispose();
   }
 }

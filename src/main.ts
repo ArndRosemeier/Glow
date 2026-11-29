@@ -41,6 +41,9 @@ import {
   GlowHud,
   SettingsModal,
   SettingsStore,
+  VectorMinimap,
+  WorldMapModal,
+  WorldMapStore,
   type GlowSettings,
   type TargetingMode,
 } from './ui/index.ts';
@@ -97,6 +100,12 @@ export interface GlowDebugStats {
   lockedTargetId: string | null;
   settingsOpen: boolean;
   changelogOpen: boolean;
+  worldMapOpen: boolean;
+  liveRelayGates: number;
+  destroyedRelayGates: number;
+  activeDispatches: number;
+  exploredSectors: number;
+  totalRicochets: number;
 }
 
 export interface DebugDestructibleTarget {
@@ -116,6 +125,7 @@ export interface GlowDebugHook {
   setTelemetryVisible(visible: boolean): void;
   setSettingsOpen(open: boolean): void;
   setChangelogOpen(open: boolean): void;
+  setWorldMapOpen(open: boolean): void;
   setTargetingMode(mode: TargetingMode): void;
   cycleTargetLock(): string | null;
   getNearbyDestructible(maxDist?: number, preferWithChildren?: boolean): DebugDestructibleTarget | null;
@@ -128,6 +138,16 @@ export interface GlowDebugHook {
     targetSpireId: string | null;
     builtStructureId: string;
   };
+  stageRelayGateDispatchDemo(): {
+    gateId: string;
+    factionId: string;
+    position: { x: number; y: number; z: number };
+  } | null;
+  stageMirrorRicochetDemo(): {
+    mirrorId: string;
+    mirrorPos: { x: number; y: number; z: number };
+    fired: boolean;
+  } | null;
   getActorStats(): ActorSystemStats;
   getFactionStandings(): FactionStandingEntry[];
   getStats(): GlowDebugStats;
@@ -287,6 +307,8 @@ function bootstrap(): void {
     audio.playSfx('ui_chime', { volume, playbackRate });
   };
 
+  const worldMapStore = new WorldMapStore();
+
   const settingsModal = new SettingsModal(appContainer, settingsStore, {
     onUiInteract: () => playUiChime(0.45, 1.18),
     onClose: () => {
@@ -301,7 +323,29 @@ function bootstrap(): void {
     },
   });
 
-  const isAnyModalOpen = (): boolean => settingsModal.isOpen || changelogModal.isOpen;
+  const worldMapModal = new WorldMapModal(appContainer, {
+    onUiInteract: () => playUiChime(0.45, 1.18),
+    onClose: () => {
+      resetInputs();
+    },
+  });
+
+  const isAnyModalOpen = (): boolean =>
+    settingsModal.isOpen || changelogModal.isOpen || worldMapModal.isOpen;
+
+  const openWorldMap = (): void => {
+    playUiChime(0.5, 1.22);
+    resetInputs();
+    settingsModal.close();
+    changelogModal.close();
+    const pos = controller.getState().position;
+    worldMapStore.syncFromSectorManager(sectorManager);
+    worldMapModal.toggle(pos.x, pos.z);
+  };
+
+  const minimap = new VectorMinimap(appContainer, {
+    onOpenWorldMap: () => openWorldMap(),
+  });
 
   const hud = new GlowHud(appContainer, {
     onSelectMode: (mode) => startMode(mode),
@@ -311,13 +355,19 @@ function bootstrap(): void {
       playUiChime(0.5, 1.1);
       resetInputs();
       changelogModal.close();
+      worldMapModal.close();
       settingsModal.toggle();
     },
     onOpenChangelog: () => {
       playUiChime(0.5, 1.16);
       resetInputs();
       settingsModal.close();
+      worldMapModal.close();
       changelogModal.toggle();
+    },
+    onOpenWorldMap: () => openWorldMap(),
+    onToggleMute: () => {
+      audio.toggleMute();
     },
   });
   hud.setBootStatus(false, 'WARMING SECTORS & CANONICAL SHADERS...');
@@ -332,6 +382,8 @@ function bootstrap(): void {
     cameraRig.setInvertY(s.invertLookY);
     hud.setHintsVisible(s.showHints);
     hud.setTelemetryVisible(s.showTelemetry);
+    minimap.setVisible(s.showMinimap);
+    minimap.setOrientation(s.minimapOrientation);
   };
   applySettings(settingsStore.get());
   settingsStore.subscribe(applySettings);
@@ -391,7 +443,7 @@ function bootstrap(): void {
       const def = FACTION_DEFINITIONS[event.factionId];
       const suffix =
         event.stance === 'hostile'
-          ? 'HOSTILE · ENFORCERS DISPATCHED'
+          ? 'HOSTILE · RELAY GATES ARMED'
           : event.stance === 'allied'
             ? 'ALLIED · TERRITORY OPEN'
             : 'NEUTRAL STANDING';
@@ -412,12 +464,18 @@ function bootstrap(): void {
     },
   });
 
+  let actorSystemRef: ActorSystem | null = null;
+
   const destruction = new DestructionSystem({
     scene,
     sectorManager,
     surfaceMaterial: pipeline.vectorSurfaceMaterial,
     onStructureDestroy: (event) => {
       quantaSystem.spawnShards(event.point, 2, 3.0, sectorManager);
+      if (event.kind === 'relay_gate') {
+        actorSystemRef?.notifyGateDestroyed(event.structureId);
+        hud.notifyWorldEvent('RELAY GATE SILENCED · LOCAL SPAWNS HALTED', '#2cf6ff');
+      }
     },
     onStructureCollapse: (event) => {
       const proximity = playSpatialSfx(
@@ -459,10 +517,22 @@ function bootstrap(): void {
         def.cssColor,
       );
     },
+    onGateDispatchStart: (event) => {
+      if (event.role !== 'enforcer') return;
+      const def = FACTION_DEFINITIONS[event.factionId];
+      const dist = controller.getState().position.distanceTo(event.position);
+      const proximity = Math.max(0.25, 1 - dist / 180);
+      audio.playRelayWarning(proximity);
+      hud.notifyWorldEvent(
+        `${def.shortCode} RELAY GATE DISPATCHING ENFORCER`,
+        '#ff3a5c',
+      );
+    },
     onPlayerHit: (damage) => {
       controller.applyDamage(damage);
     },
   });
+  actorSystemRef = actorSystem;
 
   const ACTOR_HIT_PREFIX = 'actor:';
   const combatWorldQuery: WorldQuery = {
@@ -479,6 +549,8 @@ function bootstrap(): void {
           normal: actorHit.normal,
           distance: actorHit.distance,
           structureId: `${ACTOR_HIT_PREFIX}${actorHit.actorId}`,
+          actorId: actorHit.actorId,
+          surfaceClass: 'actor',
         };
       }
       return worldHit;
@@ -493,7 +565,12 @@ function bootstrap(): void {
       hud.notifyBoltFired();
       audio.playSfx('bolt_fire', { volume: 0.72 });
     },
-    onBoltImpact: (hit, direction, damage) => {
+    onBoltRicochet: (event) => {
+      const dist = controller.getState().position.distanceTo(event.point);
+      const proximity = Math.max(0.25, 1 - dist / 150);
+      audio.playRicochetChime(event.bounceIndex, proximity);
+    },
+    onBoltImpact: (hit, direction, damage, bounces) => {
       audio.playSfx('bolt_impact', { volume: 0.65 });
       const dist = controller.getState().position.distanceTo(hit.point);
       if (dist < 48) {
@@ -503,7 +580,10 @@ function bootstrap(): void {
 
       if (hit.structureId.startsWith(ACTOR_HIT_PREFIX)) {
         const actorId = hit.structureId.slice(ACTOR_HIT_PREFIX.length);
-        actorSystem.damageActor(actorId, damage, hit.point, direction);
+        const actorRes = actorSystem.damageActor(actorId, damage, hit.point, direction);
+        if (bounces > 0 && actorRes.handled) {
+          hud.notifyWorldEvent(`BANK SHOT +25% · ${damage} DMG (${bounces}X RICOCHET)`, '#7efaff');
+        }
         return;
       }
 
@@ -512,6 +592,9 @@ function bootstrap(): void {
         found?.part.spec.factionId ??
         biomeToOwnerFaction(sectorManager.getBiomeInfoAt(hit.point.x, hit.point.z).id);
       const res = destruction.applyHit(hit.structureId, hit.point, direction, damage);
+      if (bounces > 0 && res.handled) {
+        hud.notifyWorldEvent(`BANK SHOT +25% · ${damage} DMG (${bounces}X RICOCHET)`, '#7efaff');
+      }
       if (res.destroyed) {
         factionSystem.recordStructureDestroyed(ownerFaction);
       }
@@ -575,6 +658,25 @@ function bootstrap(): void {
     };
   };
 
+  const renderTacticalMaps = (state: CycleMotionState): void => {
+    worldMapStore.syncFromSectorManager(sectorManager);
+    const mapPayload = {
+      playerX: state.position.x,
+      playerZ: state.position.z,
+      playerYaw: state.yaw,
+      seed: WORLD_SEED,
+      elapsedSec,
+      store: worldMapStore,
+      gateStates: actorSystem.getRelayGateStates(),
+      actors: actorSystem.getMapActors(),
+      lockedTargetId: targetingSystem.activeTargetId,
+    };
+    minimap.update(mapPayload);
+    if (worldMapModal.isOpen) {
+      worldMapModal.render(mapPayload);
+    }
+  };
+
   const updateHudState = (state: CycleMotionState): void => {
     const m = sampleEngineMetrics(state);
     hud.update({
@@ -620,12 +722,15 @@ function bootstrap(): void {
         actorsHarvesters: m.aStats.harvesters,
         actorsBuilders: m.aStats.builders,
         actorsEnforcers: m.aStats.enforcers,
+        liveRelayGates: m.aStats.liveRelayGates,
+        activeDispatches: m.aStats.activeDispatches,
         quantaCollected: quantaSystem.collectedCount,
         builtStructures: m.aStats.builtStructures,
         integrity: state.integrity,
         maxIntegrity: state.maxIntegrity,
       },
     });
+    renderTacticalMaps(state);
   };
 
   const startMode = (mode: GameMode): void => {
@@ -635,6 +740,7 @@ function bootstrap(): void {
     resetInputs();
     settingsModal.close();
     changelogModal.close();
+    worldMapModal.close();
 
     sectorManager.warmupAround(spawnPos.x, spawnPos.z, 2);
     const spawnSurface = sectorManager.sampleSurface(spawnPos.x, spawnPos.z);
@@ -720,11 +826,20 @@ function bootstrap(): void {
       e.preventDefault();
       if (!e.repeat) {
         resetInputs();
-        if (changelogModal.isOpen) {
+        if (worldMapModal.isOpen) {
+          worldMapModal.close();
+        } else if (changelogModal.isOpen) {
           changelogModal.close();
         } else {
           settingsModal.toggle();
         }
+      }
+      return;
+    }
+    if (e.code === 'KeyM') {
+      e.preventDefault();
+      if (!e.repeat) {
+        openWorldMap();
       }
       return;
     }
@@ -753,7 +868,7 @@ function bootstrap(): void {
       targetingSystem.clearLock();
       return;
     }
-    if (e.code === 'KeyM') {
+    if (e.code === 'KeyU') {
       audio.toggleMute();
       return;
     }
@@ -885,6 +1000,7 @@ function bootstrap(): void {
     setSettingsOpen: (open: boolean) => {
       if (open) {
         changelogModal.close();
+        worldMapModal.close();
         settingsModal.open();
       } else {
         settingsModal.close();
@@ -893,9 +1009,22 @@ function bootstrap(): void {
     setChangelogOpen: (open: boolean) => {
       if (open) {
         settingsModal.close();
+        worldMapModal.close();
         changelogModal.open();
       } else {
         changelogModal.close();
+      }
+    },
+    setWorldMapOpen: (open: boolean) => {
+      if (open) {
+        settingsModal.close();
+        changelogModal.close();
+        const pos = controller.getState().position;
+        worldMapStore.syncFromSectorManager(sectorManager);
+        worldMapModal.open(pos.x, pos.z);
+        renderTacticalMaps(controller.getState());
+      } else {
+        worldMapModal.close();
       }
     },
     setTargetingMode: (mode: TargetingMode) => {
@@ -945,6 +1074,94 @@ function bootstrap(): void {
       const result = actorSystem.stageFactionDemo(state.position, state.yaw);
       updateHudState(state);
       return result;
+    },
+    stageRelayGateDispatchDemo: () => {
+      const gates = sectorManager.getRelayGatesInActiveSectors().filter((g) => g.live);
+      const playerPos = controller.getState().position;
+      gates.sort(
+        (a, b) =>
+          Math.hypot(a.position[0] - playerPos.x, a.position[2] - playerPos.z) -
+          Math.hypot(b.position[0] - playerPos.x, b.position[2] - playerPos.z),
+      );
+      const targetGate = gates[0];
+      if (!targetGate) return null;
+
+      // Position player at a scenic grounded 46m vantage looking cleanly at the Relay Gate & its 65m sky beam
+      const gx = targetGate.position[0];
+      const gz = targetGate.position[2];
+      const vantageX = gx + 28;
+      const vantageZ = gz + 38;
+      const aimYaw = Math.atan2(-(gx - vantageX), -(gz - vantageZ));
+      window.__GLOW_DEBUG__?.teleportTo(vantageX, vantageZ, aimYaw);
+      cameraRig.setZoomImmediate(0.78);
+
+      const staged = actorSystem.stageRelayGateDispatchDemo(targetGate.gateId);
+      if (!staged) return null;
+
+      // Tab-lock onto the Relay Gate so its target bracket & HP bar appear crisply
+      const state = controller.getState();
+      cameraRig.update(0, state, sectorManager, cycleForm);
+      const targets = actorSystem.getTargetableActors();
+      targetingSystem.update(camera, state.position, boltSystem.speed, targets);
+      for (let i = 0; i < targets.length; i++) {
+        const locked = targetingSystem.cycleTabLock(camera, state.position, targets);
+        if (locked?.id === staged.gateId) break;
+      }
+      latestTargetingHud = targetingSystem.update(camera, state.position, boltSystem.speed, targets);
+      updateHudState(state);
+      return {
+        gateId: staged.gateId,
+        factionId: staged.factionId,
+        position: { x: staged.position[0], y: staged.position[1], z: staged.position[2] },
+      };
+    },
+    stageMirrorRicochetDemo: () => {
+      const mirrors = sectorManager.getMirrorMonolithsInActiveSectors();
+      if (mirrors.length === 0) return null;
+      const playerPos = controller.getState().position;
+      mirrors.sort((a, b) => {
+        const ca = a.node.bounds.getCenter(new THREE.Vector3());
+        const cb = b.node.bounds.getCenter(new THREE.Vector3());
+        return ca.distanceTo(playerPos) - cb.distanceTo(playerPos);
+      });
+      const chosen = mirrors[0]!;
+      const center = chosen.node.bounds.getCenter(new THREE.Vector3());
+
+      // Stand ~28m away at an oblique angle so the reflected bolt & prism sparks flash across the frame!
+      const vantageX = center.x + 19;
+      const vantageZ = center.z + 21;
+      const aimYaw = Math.atan2(-(center.x - vantageX), -(center.z - vantageZ));
+      window.__GLOW_DEBUG__?.teleportTo(vantageX, vantageZ, aimYaw);
+      cameraRig.setZoomImmediate(0.76);
+      settingsStore.update({ targetingMode: 'manual' });
+
+      const state = controller.getState();
+      cycleForm.update(0, state, elapsedSec);
+      cameraRig.update(0, state, sectorManager, cycleForm);
+      cycleForm.getMuzzleWorldPosition(tmpMuzzle);
+
+      // Aim slightly off-center onto an angled 6-sided prism facet for a dramatic grazing ricochet
+      const facetAim = new THREE.Vector3(
+        center.x - 0.85,
+        Math.max(tmpMuzzle.y + 1.8, chosen.node.bounds.min.y + 6.5),
+        center.z + 0.55,
+      );
+      const aimDir = facetAim.clone().sub(tmpMuzzle).normalize();
+      const fired = boltSystem.tryFire(tmpMuzzle, tmpMuzzle, aimDir, combatWorldQuery, {
+        overrideAimPoint: facetAim,
+      });
+
+      // Step simulation forward briefly until the bolt bounces off the Mirror Monolith & prism sparks bloom
+      for (let i = 0; i < 14; i++) {
+        boltSystem.update(0.018, combatWorldQuery, camera.position);
+      }
+      updateHudState(state);
+
+      return {
+        mirrorId: chosen.node.id,
+        mirrorPos: { x: center.x, y: center.y, z: center.z },
+        fired,
+      };
     },
     getActorStats: () => actorSystem.getStats(),
     getFactionStandings: () => factionSystem.getAllStandings(),
@@ -996,6 +1213,12 @@ function bootstrap(): void {
         lockedTargetId: targetingSystem.activeTargetId,
         settingsOpen: settingsModal.isOpen,
         changelogOpen: changelogModal.isOpen,
+        worldMapOpen: worldMapModal.isOpen,
+        liveRelayGates: m.aStats.liveRelayGates,
+        destroyedRelayGates: m.aStats.destroyedRelayGates,
+        activeDispatches: m.aStats.activeDispatches,
+        exploredSectors: worldMapStore.exploredCount,
+        totalRicochets: boltSystem.totalRicochets,
       };
     },
   };
@@ -1049,8 +1272,14 @@ function bootstrap(): void {
       );
     }
 
-    boltSystem.update(dt, combatWorldQuery, camera.position, (id, out) =>
-      targetingSystem.resolveTargetPosition(id, out),
+    boltSystem.update(
+      dt,
+      combatWorldQuery,
+      camera.position,
+      (id, out) => targetingSystem.resolveTargetPosition(id, out),
+      targetingSystem.mode === 'homing'
+        ? (origin, reflectedDir) => targetingSystem.findRicochetTarget(origin, reflectedDir, 120, 32)
+        : undefined,
     );
     destruction.update(dt, sectorManager);
     actorSystem.update(dt, elapsedSec, state.position, activePlay);

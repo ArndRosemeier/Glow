@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.001';
+export const APP_VERSION = '0.002';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,17 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.002',
+    title: 'Faction Relay Gates, Tactical World Map & Mirror Ricochet Physics',
+    date: '2026-11-29',
+    highlights: [
+      'Readable, Finite Physical Spawns (Faction Relay Gates): eliminated mid-air spawning. Every sector hosts a destructible octagonal Faction Relay Gate with a 2.5s 65m vertical telegraph beacon, dual resonant alert sweep, finite 2-Enforcer wave budget, 50s suppression cooldown, and clean return-to-gate disengagement when you outrun pursuit.',
+      'Tactical Counterplay & Persistence: Tab-lock Relay Gates to see live HP bars and demolish them to silence local spawns permanently across sector reloads — until an autonomous Builder Drone physically reconstructs the gate.',
+      'Vector Corner Minimap & Full-Screen Tactical World Map (M Key): added a chamfered obsidian-glass bottom-right radar (Heading-Up with orbiting N pip or North-Up in Settings) plus an interactive drag-pan / wheel-zoom World Map atlas displaying explored biomes, rare fault rifts, arterial highways, live/dispatching/silenced Relay Gates, and actors. Audio mute moved to U (plus clickable status pill).',
+      'Mirror Ricochet Physics & High-Sheen Mirror Monoliths: Energy Bolts now reflect cleanly up to 3 times off angled 6-sided high-sheen Mirror Monoliths and indestructible surfaces with exact triangle facet normals, cyan-white prism spark bursts, rising crystalline chime harmonics (A5 → D6 → G6), post-bounce Homing re-acquisition, and a +25% bank-shot damage bonus (38 → 48 DMG).',
+    ],
+  },
   {
     version: '0.001',
     title: 'Grounded Open World, Visual==Collider Physics & Vector UI',

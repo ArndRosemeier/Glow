@@ -2,6 +2,7 @@ import type {
   AutoLockMode,
   BloomPreset,
   GlowSettings,
+  MinimapOrientation,
   SettingsStore,
   TargetingMode,
 } from './settingsStore.ts';
@@ -80,8 +81,8 @@ export class SettingsModal {
 
   private buildMarkup(): string {
     return /* html */ `
-      <div class="gvec-panel" style="width:min(600px,92vw);max-height:92vh;overflow-y:auto;padding:18px 26px;">
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
+      <div class="gvec-panel" style="width:min(620px,92vw);max-height:90vh;display:flex;flex-direction:column;padding:16px 24px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;flex-shrink:0;">
           <div>
             <div style="font-family:var(--font-sans);font-size:18px;font-weight:700;letter-spacing:0.26em;text-shadow:0 0 18px rgba(44,246,255,0.45);">SYSTEM SETTINGS</div>
             <div style="font-family:var(--font-mono);font-size:9.5px;letter-spacing:0.18em;color:var(--gvec-text-dim);margin-top:1px;">VECTOR FIRE-CONTROL · AUDIO · DISPLAY</div>
@@ -89,6 +90,7 @@ export class SettingsModal {
           <button type="button" class="gvec-icon-btn" data-action="close">ESC ✕</button>
         </div>
 
+        <div style="flex:1;min-height:0;overflow-y:auto;padding-right:6px;">
         <div class="gvec-section-title">Targeting &amp; Fire Control</div>
         <div class="gvec-row">
           <div class="gvec-row-meta">
@@ -183,6 +185,25 @@ export class SettingsModal {
         </div>
         <div class="gvec-row">
           <div class="gvec-row-meta">
+            <div class="gvec-row-label">Tactical Minimap</div>
+            <div class="gvec-row-desc">Show bottom-right radar (click or press M for full World Map).</div>
+          </div>
+          <button type="button" class="gvec-toggle" data-toggle="showMinimap">
+            <span data-label>ON</span><span class="gvec-toggle-pip"></span>
+          </button>
+        </div>
+        <div class="gvec-row">
+          <div class="gvec-row-meta">
+            <div class="gvec-row-label">Minimap Orientation</div>
+            <div class="gvec-row-desc">Rotate radar with Cycle heading or lock North at top.</div>
+          </div>
+          <div class="gvec-seg-group" data-seg="minimapOrientation">
+            <button type="button" class="gvec-seg-btn" data-val="headingUp">Heading-Up</button>
+            <button type="button" class="gvec-seg-btn" data-val="northUp">North-Up</button>
+          </div>
+        </div>
+        <div class="gvec-row">
+          <div class="gvec-row-meta">
             <div class="gvec-row-label">Keybind Hints</div>
             <div class="gvec-row-desc">Show compact control strip at bottom-left (hotkey H).</div>
           </div>
@@ -200,7 +221,9 @@ export class SettingsModal {
           </button>
         </div>
 
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:14px;gap:12px;">
+        </div>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;padding-top:10px;border-top:1px solid rgba(44,246,255,0.16);gap:12px;flex-shrink:0;">
           <button type="button" class="gvec-btn gvec-btn-ghost" data-action="reset">Reset Defaults</button>
           <button type="button" class="gvec-btn" data-action="close" style="min-width:168px;">Resume [ESC]</button>
         </div>
@@ -240,7 +263,11 @@ export class SettingsModal {
     });
 
     root.querySelectorAll<HTMLElement>('[data-seg]').forEach((group) => {
-      const key = group.dataset['seg'] as 'targetingMode' | 'autoLockMode' | 'bloomPreset';
+      const key = group.dataset['seg'] as
+        | 'targetingMode'
+        | 'autoLockMode'
+        | 'bloomPreset'
+        | 'minimapOrientation';
       group.querySelectorAll<HTMLButtonElement>('[data-val]').forEach((btn) => {
         btn.addEventListener('click', () => {
           this.callbacks.onUiInteract?.();
@@ -251,6 +278,8 @@ export class SettingsModal {
             this.store.update({ autoLockMode: val as AutoLockMode });
           } else if (key === 'bloomPreset' && val) {
             this.store.update({ bloomPreset: val as BloomPreset });
+          } else if (key === 'minimapOrientation' && val) {
+            this.store.update({ minimapOrientation: val as MinimapOrientation });
           }
         });
       });
@@ -261,6 +290,7 @@ export class SettingsModal {
         | 'musicEnabled'
         | 'engineHumEnabled'
         | 'invertLookY'
+        | 'showMinimap'
         | 'showHints'
         | 'showTelemetry';
       btn.addEventListener('click', () => {
@@ -299,6 +329,7 @@ export class SettingsModal {
     syncSeg('targetingMode', s.targetingMode);
     syncSeg('autoLockMode', s.autoLockMode);
     syncSeg('bloomPreset', s.bloomPreset);
+    syncSeg('minimapOrientation', s.minimapOrientation);
 
     const syncToggle = (key: keyof GlowSettings, on: boolean): void => {
       const btn = root.querySelector<HTMLButtonElement>(`[data-toggle="${key}"]`);
@@ -310,6 +341,7 @@ export class SettingsModal {
     syncToggle('musicEnabled', s.musicEnabled);
     syncToggle('engineHumEnabled', s.engineHumEnabled);
     syncToggle('invertLookY', s.invertLookY);
+    syncToggle('showMinimap', s.showMinimap);
     syncToggle('showHints', s.showHints);
     syncToggle('showTelemetry', s.showTelemetry);
 

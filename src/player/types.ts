@@ -9,6 +9,8 @@ export interface SurfaceSample {
   biomeId: string;
 }
 
+export type HitSurfaceClass = 'destructible' | 'actor' | 'mirror' | 'indestructible';
+
 /** Shared world raycast hit result against solid world geometry, structures, and actors. */
 export interface WorldHit {
   point: THREE.Vector3;
@@ -16,6 +18,7 @@ export interface WorldHit {
   distance: number;
   structureId?: string;
   actorId?: string;
+  surfaceClass?: HitSurfaceClass;
 }
 
 /** Shared contract implemented by SectorManager so player systems stay decoupled from world generation. */

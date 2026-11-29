@@ -1,0 +1,633 @@
+import type { MapActorSnapshot, RelayGateRuntimeState } from '../actors/actorSystem.ts';
+import { FACTION_DEFINITIONS } from '../factions/index.ts';
+import { SECTOR_SIZE, worldToSectorCoord } from '../world/index.ts';
+import { TERRAIN_CELL_SIZE } from '../world/terrainBase.ts';
+import { injectStyleOnce } from './designTokens.ts';
+import {
+  BIOME_MAP_PALETTE,
+  drawActorSymbol,
+  drawAnalyticalHighways,
+  drawPlayerArrow,
+  drawRelayGateSymbol,
+  indexRelayGateStates,
+  type ExploredSectorSnapshot,
+  type WorldMapStore,
+} from './worldMapData.ts';
+
+export interface WorldMapRenderState {
+  readonly playerX: number;
+  readonly playerZ: number;
+  readonly playerYaw: number;
+  readonly seed: number;
+  readonly elapsedSec: number;
+  readonly store: WorldMapStore;
+  readonly gateStates: readonly RelayGateRuntimeState[];
+  readonly actors: readonly MapActorSnapshot[];
+  readonly lockedTargetId: string | null;
+}
+
+export interface WorldMapModalCallbacks {
+  onClose?: () => void;
+  onUiInteract?: () => void;
+}
+
+const WORLD_MAP_STYLE_ID = 'glow-world-map-modal-styles';
+const MIN_ZOOM_PX_PER_M = 0.22;
+const MAX_ZOOM_PX_PER_M = 1.45;
+const DEFAULT_ZOOM_PX_PER_M = 0.52;
+
+const WORLD_MAP_CSS = /* css */ `
+.glow-worldmap-panel {
+  width: min(980px, 92vw);
+  height: min(680px, 86vh);
+  padding: 16px 22px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.glow-worldmap-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.glow-worldmap-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.glow-worldmap-controls .gvec-icon-btn {
+  white-space: nowrap;
+}
+.glow-worldmap-viewport {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  border: 1px solid rgba(44, 246, 255, 0.28);
+  background: #02060f;
+  overflow: hidden;
+  cursor: grab;
+}
+.glow-worldmap-viewport.dragging {
+  cursor: grabbing;
+}
+.glow-worldmap-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.glow-worldmap-tooltip {
+  position: absolute;
+  pointer-events: none;
+  padding: 6px 10px;
+  background: rgba(3, 9, 20, 0.94);
+  border: 1px solid rgba(44, 246, 255, 0.55);
+  clip-path: var(--gvec-chamfer-sm);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.42;
+  color: var(--gvec-text, #e6f6ff);
+  white-space: nowrap;
+  z-index: 5;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65);
+  display: none;
+}
+.glow-worldmap-tooltip.visible {
+  display: block;
+}
+.glow-worldmap-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 7px 12px;
+  background: rgba(6, 14, 28, 0.72);
+  border: 1px solid rgba(44, 246, 255, 0.2);
+  clip-path: var(--gvec-chamfer-sm);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.11em;
+  color: rgba(206, 234, 248, 0.84);
+  text-transform: uppercase;
+}
+.glow-worldmap-legend-items {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+.glow-worldmap-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.glow-worldmap-swatch {
+  width: 8px;
+  height: 8px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+`;
+
+/**
+ * Full-screen interactive Tactical World Map modal (`M` key).
+ * Adheres strictly to the Glow Vector UI Design Language (`.gvec-backdrop` + `.gvec-panel`),
+ * isolates mouse-wheel zoom from `CameraRig`, supports drag-panning, `CENTER ON CYCLE`,
+ * sector & Relay Gate hover tooltips, and a crisp vector legend strip.
+ */
+export class WorldMapModal {
+  private readonly backdrop: HTMLDivElement | null = null;
+  private readonly viewportEl: HTMLDivElement | null = null;
+  private readonly canvas: HTMLCanvasElement | null = null;
+  private readonly ctx: CanvasRenderingContext2D | null = null;
+  private readonly tooltipEl: HTMLDivElement | null = null;
+  private readonly statsEl: HTMLSpanElement | null = null;
+  private readonly callbacks: WorldMapModalCallbacks;
+
+  private _open = false;
+  private panX = 0;
+  private panZ = 0;
+  private zoomPxPerMeter = DEFAULT_ZOOM_PX_PER_M;
+  private dragging = false;
+  private dragStartX = 0;
+  private dragStartY = 0;
+  private dragPanX = 0;
+  private dragPanZ = 0;
+  private hoverCanvasX: number | null = null;
+  private hoverCanvasY: number | null = null;
+  private lastState: WorldMapRenderState | null = null;
+
+  constructor(container: HTMLElement | null, callbacks: WorldMapModalCallbacks = {}) {
+    this.callbacks = callbacks;
+    if (typeof document === 'undefined' || !container) return;
+
+    injectStyleOnce(WORLD_MAP_STYLE_ID, WORLD_MAP_CSS);
+    const backdrop = document.createElement('div');
+    backdrop.className = 'gvec-backdrop hidden';
+    backdrop.dataset['ref'] = 'worldMapModal';
+    backdrop.innerHTML = /* html */ `
+      <div class="gvec-panel glow-worldmap-panel">
+        <div class="glow-worldmap-head">
+          <div style="min-width:0;">
+            <div style="font-family:var(--font-sans);font-size:18px;font-weight:700;letter-spacing:0.26em;text-shadow:0 0 18px rgba(44,246,255,0.45);">TACTICAL WORLD MAP</div>
+            <div style="font-family:var(--font-mono);font-size:9.5px;letter-spacing:0.11em;color:var(--gvec-text-dim);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+              DRAG PAN &middot; WHEEL ZOOM &middot; <span data-ref="mapStats">0 SECTORS</span>
+            </div>
+          </div>
+          <div class="glow-worldmap-controls">
+            <button type="button" class="gvec-icon-btn" data-action="zoomOut" title="Zoom Out">&minus;</button>
+            <button type="button" class="gvec-icon-btn" data-action="zoomIn" title="Zoom In">+</button>
+            <button type="button" class="gvec-icon-btn" data-action="center">CENTER ON CYCLE</button>
+            <button type="button" class="gvec-icon-btn" data-action="close">M / ESC &#10005;</button>
+          </div>
+        </div>
+
+        <div class="glow-worldmap-viewport" data-ref="viewport">
+          <canvas class="glow-worldmap-canvas"></canvas>
+          <div class="glow-worldmap-tooltip" data-ref="tooltip"></div>
+        </div>
+
+        <div class="glow-worldmap-legend">
+          <div class="glow-worldmap-legend-items">
+            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#e8fdff;clip-path:polygon(50% 0,100% 100%,50% 72%,0 100%);"></span>Cycle</span>
+            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="height:2px;background:#2cf6ff;"></span>Highway</span>
+            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #2cf6ff;transform:rotate(45deg);"></span>Active Gate</span>
+            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:rgba(255,58,92,0.5);border:1.5px solid #ff3a5c;border-radius:50%;"></span>Dispatching</span>
+            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1px solid rgba(148,176,198,0.6);transform:rotate(45deg);"></span>Silenced Gate</span>
+            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:rgba(255,42,118,0.55);"></span>Fault Rift</span>
+            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#ff3a5c;clip-path:polygon(50% 0,100% 100%,0 100%);"></span>Enforcer</span>
+            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#ff942e;"></span>Harvester</span>
+            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #ff3ea5;transform:rotate(45deg);"></span>Builder</span>
+          </div>
+          <span style="color:var(--gvec-cyan);font-weight:700;">NORTH-UP ATLAS</span>
+        </div>
+      </div>
+    `;
+    container.appendChild(backdrop);
+
+    this.backdrop = backdrop;
+    this.viewportEl = backdrop.querySelector('[data-ref="viewport"]');
+    this.canvas = backdrop.querySelector('canvas');
+    this.ctx = this.canvas ? this.canvas.getContext('2d') : null;
+    this.tooltipEl = backdrop.querySelector('[data-ref="tooltip"]');
+    this.statsEl = backdrop.querySelector('[data-ref="mapStats"]');
+
+    this.bindEvents();
+  }
+
+  get isOpen(): boolean {
+    return this._open;
+  }
+
+  open(centerX?: number, centerZ?: number): void {
+    this._open = true;
+    if (centerX !== undefined && centerZ !== undefined) {
+      this.panX = centerX;
+      this.panZ = centerZ;
+    } else if (this.lastState) {
+      this.panX = this.lastState.playerX;
+      this.panZ = this.lastState.playerZ;
+    }
+    this.backdrop?.classList.remove('hidden');
+    if (this.lastState) {
+      this.render(this.lastState);
+    }
+  }
+
+  close(): void {
+    if (!this._open) return;
+    this._open = false;
+    this.dragging = false;
+    this.viewportEl?.classList.remove('dragging');
+    this.backdrop?.classList.add('hidden');
+    if (this.tooltipEl) this.tooltipEl.classList.remove('visible');
+    this.callbacks.onClose?.();
+  }
+
+  toggle(centerX?: number, centerZ?: number): boolean {
+    if (this._open) this.close();
+    else this.open(centerX, centerZ);
+    return this._open;
+  }
+
+  centerOn(x: number, z: number): void {
+    this.panX = x;
+    this.panZ = z;
+    if (this._open && this.lastState) {
+      this.render(this.lastState);
+    }
+  }
+
+  setZoom(pxPerMeter: number): void {
+    this.zoomPxPerMeter = Math.max(MIN_ZOOM_PX_PER_M, Math.min(MAX_ZOOM_PX_PER_M, pxPerMeter));
+  }
+
+  getZoom(): number {
+    return this.zoomPxPerMeter;
+  }
+
+  private bindEvents(): void {
+    const root = this.backdrop;
+    if (!root) return;
+
+    root.addEventListener('click', (e) => {
+      if (e.target === root) {
+        this.close();
+      }
+    });
+
+    // Isolate wheel scrolling inside the map modal so it NEVER leaks to CameraRig
+    root.addEventListener(
+      'wheel',
+      (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!this._open) return;
+        const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+        this.setZoom(this.zoomPxPerMeter * factor);
+        if (this.lastState) this.render(this.lastState);
+      },
+      { passive: false },
+    );
+
+    root.querySelector('[data-action="close"]')?.addEventListener('click', () => {
+      this.callbacks.onUiInteract?.();
+      this.close();
+    });
+    root.querySelector('[data-action="center"]')?.addEventListener('click', () => {
+      this.callbacks.onUiInteract?.();
+      if (this.lastState) {
+        this.centerOn(this.lastState.playerX, this.lastState.playerZ);
+      }
+    });
+    root.querySelector('[data-action="zoomIn"]')?.addEventListener('click', () => {
+      this.callbacks.onUiInteract?.();
+      this.setZoom(this.zoomPxPerMeter * 1.22);
+      if (this.lastState) this.render(this.lastState);
+    });
+    root.querySelector('[data-action="zoomOut"]')?.addEventListener('click', () => {
+      this.callbacks.onUiInteract?.();
+      this.setZoom(this.zoomPxPerMeter / 1.22);
+      if (this.lastState) this.render(this.lastState);
+    });
+
+    const vp = this.viewportEl;
+    if (!vp) return;
+
+    vp.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      this.dragging = true;
+      this.dragStartX = e.clientX;
+      this.dragStartY = e.clientY;
+      this.dragPanX = this.panX;
+      this.dragPanZ = this.panZ;
+      vp.classList.add('dragging');
+    });
+
+    window.addEventListener('mousemove', (e) => {
+      if (!this._open) return;
+      if (this.dragging) {
+        const dxPx = e.clientX - this.dragStartX;
+        const dyPx = e.clientY - this.dragStartY;
+        this.panX = this.dragPanX - dxPx / this.zoomPxPerMeter;
+        this.panZ = this.dragPanZ - dyPx / this.zoomPxPerMeter;
+        if (this.lastState) this.render(this.lastState);
+      }
+      const rect = vp.getBoundingClientRect();
+      if (
+        e.clientX >= rect.left &&
+        e.clientX <= rect.right &&
+        e.clientY >= rect.top &&
+        e.clientY <= rect.bottom
+      ) {
+        this.hoverCanvasX = e.clientX - rect.left;
+        this.hoverCanvasY = e.clientY - rect.top;
+      } else {
+        this.hoverCanvasX = null;
+        this.hoverCanvasY = null;
+        if (this.tooltipEl) this.tooltipEl.classList.remove('visible');
+      }
+    });
+
+    window.addEventListener('mouseup', () => {
+      if (!this.dragging) return;
+      this.dragging = false;
+      vp.classList.remove('dragging');
+    });
+  }
+
+  render(state: WorldMapRenderState): void {
+    this.lastState = state;
+    if (!this._open || !this.canvas || !this.ctx || !this.viewportEl) return;
+
+    const rect = this.viewportEl.getBoundingClientRect();
+    const cssW = Math.max(320, Math.round(rect.width));
+    const cssH = Math.max(240, Math.round(rect.height));
+    const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+    const targetW = Math.round(cssW * dpr);
+    const targetH = Math.round(cssH * dpr);
+    if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
+      this.canvas.width = targetW;
+      this.canvas.height = targetH;
+    }
+
+    const explored = state.store.getExploredSectors();
+    let liveGates = 0;
+    let silencedGates = 0;
+    const liveGateMap = indexRelayGateStates(state.gateStates);
+    for (const sec of explored) {
+      for (const m of sec.markers) {
+        if (m.kind !== 'relay_gate') continue;
+        const rt = liveGateMap.get(m.id);
+        if (rt ? rt.live : m.live) liveGates++;
+        else silencedGates++;
+      }
+    }
+    if (this.statsEl) {
+      this.statsEl.textContent =
+        `${explored.length} SECTORS · ${liveGates} LIVE GATES · ${silencedGates} SILENCED · ${Math.round(this.zoomPxPerMeter * 100)}%`;
+    }
+
+    const ctx = this.ctx;
+    const cx = cssW * 0.5;
+    const cy = cssH * 0.5;
+    const scale = this.zoomPxPerMeter;
+
+    const worldToScreen = (wx: number, wz: number): readonly [number, number] => [
+      cx + (wx - this.panX) * scale,
+      cy + (wz - this.panZ) * scale,
+    ];
+    const screenToWorld = (sx: number, sy: number): readonly [number, number] => [
+      this.panX + (sx - cx) / scale,
+      this.panZ + (sy - cy) / scale,
+    ];
+
+    const minWorldX = this.panX - (cx + 40) / scale;
+    const maxWorldX = this.panX + (cx + 40) / scale;
+    const minWorldZ = this.panZ - (cy + 40) / scale;
+    const maxWorldZ = this.panZ + (cy + 40) / scale;
+
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // 1. Deep dark-grid atlas background
+    ctx.fillStyle = '#02060f';
+    ctx.fillRect(0, 0, cssW, cssH);
+
+    // Subtle unexplored sector blueprint grid
+    const sxMin = worldToSectorCoord(minWorldX) - 1;
+    const sxMax = worldToSectorCoord(maxWorldX) + 1;
+    const szMin = worldToSectorCoord(minWorldZ) - 1;
+    const szMax = worldToSectorCoord(maxWorldZ) + 1;
+    ctx.strokeStyle = 'rgba(44, 246, 255, 0.06)';
+    ctx.lineWidth = 1;
+    for (let sx = sxMin; sx <= sxMax + 1; sx++) {
+      const [px] = worldToScreen((sx - 0.5) * SECTOR_SIZE, this.panZ);
+      ctx.beginPath();
+      ctx.moveTo(px, 0);
+      ctx.lineTo(px, cssH);
+      ctx.stroke();
+    }
+    for (let sz = szMin; sz <= szMax + 1; sz++) {
+      const [, py] = worldToScreen(this.panX, (sz - 0.5) * SECTOR_SIZE);
+      ctx.beginPath();
+      ctx.moveTo(0, py);
+      ctx.lineTo(cssW, py);
+      ctx.stroke();
+    }
+
+    // 2. Explored sectors (biome tint, border, coordinate label, rare fault rifts)
+    const secPx = SECTOR_SIZE * scale;
+    const halfSec = SECTOR_SIZE * 0.5;
+    for (const sec of explored) {
+      const [x0, y0] = worldToScreen(sec.sx * SECTOR_SIZE - halfSec, sec.sz * SECTOR_SIZE - halfSec);
+      if (x0 + secPx < -10 || x0 > cssW + 10 || y0 + secPx < -10 || y0 > cssH + 10) continue;
+
+      const pal = BIOME_MAP_PALETTE[sec.biomeId];
+      ctx.fillStyle = pal.fill;
+      ctx.fillRect(x0, y0, secPx, secPx);
+      ctx.strokeStyle = pal.stroke;
+      ctx.lineWidth = 1.1;
+      ctx.strokeRect(x0, y0, secPx, secPx);
+
+      if (sec.riftCells.length > 0) {
+        const cellPx = Math.max(3.2, TERRAIN_CELL_SIZE * scale);
+        ctx.fillStyle = 'rgba(255, 42, 118, 0.42)';
+        for (const [rx, rz] of sec.riftCells) {
+          const [px, py] = worldToScreen(rx, rz);
+          ctx.fillRect(px - cellPx * 0.5, py - cellPx * 0.5, cellPx, cellPx);
+        }
+      }
+
+      if (secPx >= 56) {
+        ctx.fillStyle = 'rgba(196, 232, 250, 0.34)';
+        ctx.font = '600 9px monospace';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        ctx.fillText(`[${sec.sx},${sec.sz}]`, x0 + 5, y0 + 4);
+      }
+    }
+
+    // 3. Analytical highway network & octagonal hubs across the full viewport
+    drawAnalyticalHighways(
+      ctx,
+      worldToScreen,
+      minWorldX,
+      maxWorldX,
+      minWorldZ,
+      maxWorldZ,
+      state.seed,
+      {
+        lineWidth: Math.max(1.2, Math.min(2.6, 2.2 * scale)),
+        hubRadiusPx: Math.max(4.5, Math.min(9.5, 11 * scale)),
+        stepMeters: 26,
+      },
+    );
+
+    // 4. Relay Gates, landmarks & forward POI hooks
+    const symbolScale = Math.max(0.85, Math.min(1.35, scale * 1.85));
+    for (const sec of explored) {
+      for (const m of sec.markers) {
+        const [mx, my] = worldToScreen(m.x, m.z);
+        if (mx < -20 || mx > cssW + 20 || my < -20 || my > cssH + 20) continue;
+        if (m.kind === 'relay_gate' && m.factionId) {
+          const rt = liveGateMap.get(m.id);
+          const live = rt ? rt.live : m.live;
+          const dispatching = Boolean(rt?.dispatching);
+          drawRelayGateSymbol(
+            ctx,
+            mx,
+            my,
+            m.factionId,
+            live,
+            dispatching,
+            state.elapsedSec,
+            symbolScale,
+            state.lockedTargetId === m.id,
+          );
+        } else if (m.kind === 'landmark') {
+          ctx.save();
+          ctx.translate(mx, my);
+          ctx.beginPath();
+          ctx.moveTo(0, -4.2 * symbolScale);
+          ctx.lineTo(3.8 * symbolScale, 3.2 * symbolScale);
+          ctx.lineTo(-3.8 * symbolScale, 3.2 * symbolScale);
+          ctx.closePath();
+          ctx.strokeStyle = 'rgba(210, 245, 255, 0.72)';
+          ctx.lineWidth = 1.1;
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
+
+    // 5. Live autonomous actors
+    for (const actor of state.actors) {
+      const [ax, ay] = worldToScreen(actor.x, actor.z);
+      if (ax < -16 || ax > cssW + 16 || ay < -16 || ay > cssH + 16) continue;
+      drawActorSymbol(ctx, ax, ay, actor, symbolScale, state.lockedTargetId === actor.id);
+    }
+
+    // 6. Player Cycle chevron + FOV cone
+    const [px, py] = worldToScreen(state.playerX, state.playerZ);
+    drawPlayerArrow(ctx, px, py, -state.playerYaw, Math.max(36, 56 * symbolScale), symbolScale);
+
+    // 7. North compass indicator in top-right corner of viewport
+    ctx.save();
+    ctx.translate(cssW - 24, 24);
+    ctx.fillStyle = 'rgba(4, 12, 24, 0.9)';
+    ctx.strokeStyle = 'rgba(44, 246, 255, 0.6)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(0, 0, 12, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#e8fdff';
+    ctx.font = 'bold 11px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('N', 0, 0.5);
+    ctx.restore();
+
+    ctx.restore();
+
+    // 8. Hover tooltip for Relay Gates & explored sectors
+    this.updateHoverTooltip(cssW, cssH, screenToWorld, worldToScreen, state, liveGateMap);
+  }
+
+  private updateHoverTooltip(
+    cssW: number,
+    cssH: number,
+    screenToWorld: (sx: number, sy: number) => readonly [number, number],
+    worldToScreen: (wx: number, wz: number) => readonly [number, number],
+    state: WorldMapRenderState,
+    liveGateMap: Map<string, RelayGateRuntimeState>,
+  ): void {
+    if (!this.tooltipEl || this.hoverCanvasX === null || this.hoverCanvasY === null) {
+      this.tooltipEl?.classList.remove('visible');
+      return;
+    }
+
+    const hx = this.hoverCanvasX;
+    const hy = this.hoverCanvasY;
+    const [wx, wz] = screenToWorld(hx, hy);
+    const sx = worldToSectorCoord(wx);
+    const sz = worldToSectorCoord(wz);
+    const sec: ExploredSectorSnapshot | undefined = state.store.getSector(sx, sz);
+
+    // Check proximity to any Relay Gate marker first
+    let html = '';
+    for (const s of state.store.getExploredSectors()) {
+      for (const m of s.markers) {
+        if (m.kind !== 'relay_gate' || !m.factionId) continue;
+        const [gx, gy] = worldToScreen(m.x, m.z);
+        if (Math.hypot(gx - hx, gy - hy) <= 14) {
+          const def = FACTION_DEFINITIONS[m.factionId];
+          const rt = liveGateMap.get(m.id);
+          const live = rt ? rt.live : m.live;
+          const status = !live
+            ? 'SILENCED'
+            : rt?.dispatching
+              ? 'DISPATCHING ENFORCER'
+              : (rt?.cooldownRemaining ?? 0) > 0
+                ? `SUPPRESSED (${Math.ceil(rt!.cooldownRemaining)}S)`
+                : 'ACTIVE';
+          const statusColor = !live ? '#9bb2c4' : rt?.dispatching ? '#ff3a5c' : def.cssColor;
+          html =
+            `<div style="color:${def.cssColor};font-weight:700;">${def.displayName.toUpperCase()} RELAY GATE</div>` +
+            `<div>STATUS: <span style="color:${statusColor};font-weight:700;">${status}</span></div>` +
+            `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)}</div>`;
+          break;
+        }
+      }
+      if (html) break;
+    }
+
+    if (!html && sec) {
+      const pal = BIOME_MAP_PALETTE[sec.biomeId];
+      const def = FACTION_DEFINITIONS[sec.ownerFaction];
+      html =
+        `<div style="color:${pal.accent};font-weight:700;">${pal.displayName} [${sec.sx}, ${sec.sz}]</div>` +
+        `<div>OWNER: <span style="color:${def.cssColor};">${def.displayName.toUpperCase()}</span></div>` +
+        `<div style="color:var(--gvec-text-dim);">X:${Math.round(wx)} Z:${Math.round(wz)} &middot; RIFTS:${sec.riftCells.length}</div>`;
+    }
+
+    if (!html) {
+      this.tooltipEl.classList.remove('visible');
+      return;
+    }
+
+    this.tooltipEl.innerHTML = html;
+    this.tooltipEl.classList.add('visible');
+    const left = Math.min(cssW - 220, Math.max(8, hx + 14));
+    const top = Math.min(cssH - 68, Math.max(8, hy + 14));
+    this.tooltipEl.style.left = `${left}px`;
+    this.tooltipEl.style.top = `${top}px`;
+  }
+
+  dispose(): void {
+    this.backdrop?.remove();
+  }
+}

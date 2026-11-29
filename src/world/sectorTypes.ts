@@ -28,14 +28,19 @@ export interface SurfaceSample {
   biomeId: BiomeId;
 }
 
+export type HitSurfaceClass = 'destructible' | 'actor' | 'mirror' | 'indestructible';
+
 export interface WorldHit {
   point: THREE.Vector3;
   normal: THREE.Vector3;
   distance: number;
   structureId?: string;
+  actorId?: string;
+  surfaceClass?: HitSurfaceClass;
 }
 
 export type ParcelState = 'occupied' | 'cleared' | 'anchor';
+export type ParcelPurpose = 'standard' | 'relay_gate';
 
 /** Milestone 3 NPC Builder spatial claim hook. */
 export interface SpatialParcel {
@@ -44,9 +49,40 @@ export interface SpatialParcel {
   halfExtents: [number, number, number];
   state: ParcelState;
   biomeId: BiomeId;
+  purpose?: ParcelPurpose;
 }
 
-export type StructuralKind = 'tower' | 'arch' | 'plate' | 'monolith' | 'truss' | 'pylon';
+export type StructuralKind =
+  | 'tower'
+  | 'arch'
+  | 'plate'
+  | 'monolith'
+  | 'truss'
+  | 'pylon'
+  | 'relay_gate'
+  | 'mirror_monolith';
+
+/** Metadata linking a destructible Faction Relay Gate to its physical spawn origin. */
+export interface RelayGateMeta {
+  readonly gateId: string;
+  readonly factionId: 'architects' | 'reclaimers' | 'weavers' | 'archivists';
+  readonly spawnPoint: readonly [number, number, number];
+  readonly sx: number;
+  readonly sz: number;
+}
+
+/** Snapshot of a Relay Gate in an active sector (live or silenced/destroyed). */
+export interface RelayGateSnapshot {
+  readonly gateId: string;
+  readonly parcelId: string;
+  readonly factionId: 'architects' | 'reclaimers' | 'weavers' | 'archivists';
+  readonly position: readonly [number, number, number];
+  readonly spawnPoint: readonly [number, number, number];
+  readonly sx: number;
+  readonly sz: number;
+  readonly live: boolean;
+  readonly maxHp: number;
+}
 
 /** Milestone 2 Vector Destruction structural dependency graph hook. */
 export interface StructuralNode {
@@ -69,6 +105,7 @@ export interface DestructiblePartSpec {
   parcelId: string | null;
   plateId?: string | null;
   factionId?: 'architects' | 'reclaimers' | 'weavers' | 'archivists';
+  relayGate?: RelayGateMeta;
   baseColor: RgbTuple;
   glowColor: RgbTuple;
 }
@@ -85,6 +122,7 @@ export interface DestructiblePartInput {
   parcelId?: string | null;
   plateId?: string | null;
   factionId?: 'architects' | 'reclaimers' | 'weavers' | 'archivists';
+  relayGate?: RelayGateMeta;
   baseColor: RgbTuple;
   glowColor: RgbTuple;
 }
@@ -160,6 +198,7 @@ export interface SectorGenContext {
     halfExtents: [number, number, number],
     state: ParcelState,
     biomeId: BiomeId,
+    purpose?: ParcelPurpose,
   ): SpatialParcel;
 
   addStructuralNode(

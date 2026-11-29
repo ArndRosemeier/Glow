@@ -407,9 +407,67 @@ def main() -> int:
             wait_frames(page, 2)
             s10_path = OUT_DIR / "10_settings_modal.png"
             page.screenshot(path=str(s10_path))
+            s10_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {"shot": "10_settings_modal", "png": inspect_png(s10_path), "stats": s10_stats}
+            )
+
+            # Shot 11: Faction Relay Gate mid-dispatch (65m sky telegraph beacon, Tab-locked Relay Gate HP bar,
+            # emerging Enforcer, and pulsing gate marker on bottom-right Vector Minimap)
+            relay_demo = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.setSettingsOpen(false);
+                    d.teleportTo(0, 16, 0.0);
+                    d.setTelemetryVisible(false);
+                    return d.stageRelayGateDispatchDemo();
+                }"""
+            )
+            if not relay_demo:
+                raise AssertionError("Shot 11 Relay Gate dispatch demo setup failed.")
+            wait_frames(page, 4)
+            s11_path = OUT_DIR / "11_relay_gate_dispatch.png"
+            page.screenshot(path=str(s11_path))
+            s11_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "11_relay_gate_dispatch",
+                    "png": inspect_png(s11_path),
+                    "stats": s11_stats,
+                    "relayDemo": relay_demo,
+                }
+            )
+
+            # Shot 12: High-Sheen 6-Sided Mirror Monolith & Energy Bolt Ricochet with Cyan-White Prism Sparks
+            ricochet_demo = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    return d.stageMirrorRicochetDemo();
+                }"""
+            )
+            if not ricochet_demo or not ricochet_demo.get("fired"):
+                raise AssertionError(f"Shot 12 Mirror Ricochet demo setup failed: {ricochet_demo}")
+            wait_frames(page, 2)
+            s12_path = OUT_DIR / "12_mirror_ricochet.png"
+            page.screenshot(path=str(s12_path))
+            s12_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "12_mirror_ricochet",
+                    "png": inspect_png(s12_path),
+                    "stats": s12_stats,
+                    "ricochetDemo": ricochet_demo,
+                }
+            )
+
+            # Shot 13: Full-Screen Interactive Tactical World Map (M Key, mutually exclusive with Settings/Changelog)
+            page.evaluate("() => window.__GLOW_DEBUG__.setWorldMapOpen(true)")
+            wait_frames(page, 3)
+            s13_path = OUT_DIR / "13_tactical_world_map.png"
+            page.screenshot(path=str(s13_path))
             final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
-                {"shot": "10_settings_modal", "png": inspect_png(s10_path), "stats": final_stats}
+                {"shot": "13_tactical_world_map", "png": inspect_png(s13_path), "stats": final_stats}
             )
 
             context.close()
@@ -426,8 +484,8 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.001", (
-            f"Expected version === '0.001', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.002", (
+            f"Expected version === '0.002', got {final_stats.get('version')}"
         )
         assert final_stats.get("registeredShaders") == 4, (
             f"Expected registeredShaders === 4, got {final_stats.get('registeredShaders')}"
@@ -474,14 +532,26 @@ def main() -> int:
         assert s9_stats.get("changelogOpen") is True and s9_stats.get("settingsOpen") is False, (
             f"Expected What's New modal open exclusively in Shot 9: {s9_stats}"
         )
-        assert final_stats.get("settingsOpen") is True and final_stats.get("changelogOpen") is False, (
-            f"Expected Settings modal open exclusively in Shot 10: {final_stats}"
+        assert s10_stats.get("settingsOpen") is True and s10_stats.get("changelogOpen") is False, (
+            f"Expected Settings modal open exclusively in Shot 10: {s10_stats}"
         )
-        assert len(shot_reports) == 10, f"Expected 10 screenshots, got {len(shot_reports)}"
+        assert s11_stats.get("liveRelayGates", 0) >= 1 and s11_stats.get("activeDispatches", 0) >= 1, (
+            f"Expected active Relay Gate dispatch in Shot 11: {s11_stats}"
+        )
+        assert s12_stats.get("totalRicochets", 0) >= 1, (
+            f"Expected >= 1 Mirror Monolith ricochet in Shot 12: {s12_stats}"
+        )
+        assert (
+            final_stats.get("worldMapOpen") is True
+            and final_stats.get("settingsOpen") is False
+            and final_stats.get("changelogOpen") is False
+            and final_stats.get("exploredSectors", 0) >= 25
+        ), f"Expected Tactical World Map open exclusively with explored sectors in Shot 13: {final_stats}"
+        assert len(shot_reports) == 13, f"Expected 13 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 10/10 screenshots captured, 0 errors, v0.001, 4 shaders, "
-            "0 runtime compiles, grounded open world, collapse physics, factions, What's New & Settings verified."
+            "\nVISUAL VERIFICATION PASSED: 13/13 screenshots captured, 0 errors, v0.002, 4 shaders, "
+            "0 runtime compiles, Relay Gate dispatch, Mirror Ricochet & Tactical World Map verified."
         )
         return 0
     finally:

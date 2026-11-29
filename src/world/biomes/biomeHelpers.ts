@@ -1,13 +1,20 @@
 import * as THREE from 'three';
+import { buildRelayGateGeometry } from '../../actors/actorGeometry.ts';
+import { FACTION_DEFINITIONS, biomeToOwnerFaction } from '../../factions/index.ts';
 import {
   EDGE_ALL_TRI,
+  PALETTE_BASE,
+  PALETTE_GLOW,
   QUAD_EDGE_ALL,
+  SeededRandom,
   VectorMeshBuilder,
+  createSurfaceStyle,
+  mixHash32,
   ridged2D,
-  type SeededRandom,
   type SurfaceStyle,
   type Vec3,
 } from '../../geometry/index.ts';
+import { getHighwayClearance } from '../highwayNetwork.ts';
 import type {
   BiomeId,
   DestructiblePartSpec,
@@ -616,4 +623,243 @@ export function addDestructibleTieredSpire(
 
   return parts;
 }
+
+interface ClearGroundedSite {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+}
+
+/**
+ * Deterministically locates a solid grounded site inside a sector clear of highways,
+ * chasms, existing parcels, and existing destructible structures.
+ */
+function findClearGroundedSite(
+  ctx: SectorGenContext,
+  rng: SeededRandom,
+  minHighwayClearance: number,
+  minStructureClearance: number,
+  footprintRadius: number,
+  extraAvoid: ReadonlyArray<readonly [number, number]>,
+  attempts = 36,
+): ClearGroundedSite | null {
+  const margin = Math.max(16, footprintRadius + 8);
+  const loX = ctx.minX + margin;
+  const hiX = ctx.maxX - margin;
+  const loZ = ctx.minZ + margin;
+  const hiZ = ctx.maxZ - margin;
+  const minClearSq = minStructureClearance * minStructureClearance;
+
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const x = rng.range(loX, hiX);
+    const z = rng.range(loZ, hiZ);
+    if (getHighwayClearance(x, z, ctx.seed) < minHighwayClearance) continue;
+
+    const y = sampleGroundedElevation(x, z, ctx.seed);
+    if (y === null) continue;
+
+    // Verify surrounding plinth corners are also grounded (no chasm overhang)
+    if (
+      sampleGroundedElevation(x + footprintRadius, z, ctx.seed) === null ||
+      sampleGroundedElevation(x - footprintRadius, z, ctx.seed) === null ||
+      sampleGroundedElevation(x, z + footprintRadius, ctx.seed) === null ||
+      sampleGroundedElevation(x, z - footprintRadius, ctx.seed) === null
+    ) {
+      continue;
+    }
+
+    let blocked = false;
+    for (const parcel of ctx.parcels) {
+      const dx = x - parcel.center[0];
+      const dz = z - parcel.center[2];
+      if (dx * dx + dz * dz < minClearSq) {
+        blocked = true;
+        break;
+      }
+    }
+    if (blocked) continue;
+
+    for (const part of ctx.destructibleParts) {
+      const dx = x - part.position[0];
+      const dz = z - part.position[2];
+      if (dx * dx + dz * dz < minClearSq) {
+        blocked = true;
+        break;
+      }
+    }
+    if (blocked) continue;
+
+    for (const [ax, az] of extraAvoid) {
+      const dx = x - ax;
+      const dz = z - az;
+      if (dx * dx + dz * dz < minClearSq) {
+        blocked = true;
+        break;
+      }
+    }
+    if (blocked) continue;
+
+    return { x, y, z };
+  }
+  return null;
+}
+
+/**
+ * Deterministically emits 1 destructible Faction Relay Gate per sector after biome
+ * generation (so biome RNG stays 100% deterministic & untouched). Registers a
+ * `purpose: 'relay_gate'` parcel and a `kind: 'relay_gate'` destructible part.
+ */
+export function emitSectorRelayGate(
+  ctx: SectorGenContext,
+  biomeId: BiomeId,
+): DestructiblePartSpec | null {
+  const gateSeed = mixHash32(
+    Math.imul(ctx.sx | 0, 19349663) ^
+      Math.imul(ctx.sz | 0, 83492791) ^
+      Math.imul(ctx.seed | 0, 73856093) ^
+      0x52454c41,
+  );
+  const rng = new SeededRandom(gateSeed);
+
+  const site =
+    findClearGroundedSite(ctx, rng, 16, 18, 5.8, [], 42) ??
+    findClearGroundedSite(ctx, rng, 12, 12, 4.5, [], 42);
+  if (!site) return null;
+
+  const factionId = biomeToOwnerFaction(biomeId);
+  const def = FACTION_DEFINITIONS[factionId];
+  const yaw = rng.range(0, Math.PI * 2);
+  const groundY = site.y;
+  const baseY = groundY - 0.35;
+  const spawnPoint: readonly [number, number, number] = [site.x, groundY + 17.5, site.z];
+  const gateId = `s_${ctx.sx}_${ctx.sz}_n_relay_gate`;
+
+  const parcel = ctx.addParcel(
+    'relay_gate_parcel',
+    [site.x, groundY, site.z],
+    [6.5, 9.5, 6.5],
+    'occupied',
+    biomeId,
+    'relay_gate',
+  );
+
+  const geometry = buildRelayGateGeometry(factionId);
+  return ctx.addDestructiblePart({
+    localId: 'relay_gate',
+    kind: 'relay_gate',
+    geometry,
+    position: [site.x, baseY, site.z],
+    rotation: [0, yaw, 0],
+    bounds: boxFromCenter([site.x, groundY + 9.5, site.z], [6.2, 10.2, 6.2]),
+    maxHp: 110,
+    parcelId: parcel.id,
+    factionId,
+    relayGate: {
+      gateId,
+      factionId,
+      spawnPoint,
+      sx: ctx.sx,
+      sz: ctx.sz,
+    },
+    baseColor: PALETTE_BASE.obsidian,
+    glowColor: def.glowColor,
+  });
+}
+
+/**
+ * Deterministically bakes 1-2 tall angled high-sheen 6-sided beveled Mirror Monoliths
+ * directly into the sector's static geometry (`ctx.builder`, 0 new shaders) so they
+ * enter `staticMesh` & `staticWallCollider` for exact facet-normal ricochet physics.
+ */
+export function emitMirrorMonoliths(ctx: SectorGenContext): StructuralNode[] {
+  const mirrorSeed = mixHash32(
+    Math.imul(ctx.sx | 0, 50331653) ^
+      Math.imul(ctx.sz | 0, 25165843) ^
+      Math.imul(ctx.seed | 0, 12582917) ^
+      0x4d495252,
+  );
+  const rng = new SeededRandom(mirrorSeed);
+  const count = rng.chance(0.55) ? 2 : 1;
+
+  const mirrorFaceStyle = createSurfaceStyle({
+    baseColor: [0.14, 0.21, 0.3],
+    glowColor: PALETTE_GLOW.iceWhite,
+    circuitDensity: 0.14,
+    emissiveStrength: 1.9,
+    roughness: 0.04,
+    edgeWidth: 1.45,
+  });
+  const mirrorCapStyle = createSurfaceStyle({
+    baseColor: PALETTE_BASE.obsidian,
+    glowColor: PALETTE_GLOW.iceWhite,
+    circuitDensity: 0.25,
+    emissiveStrength: 2.35,
+    roughness: 0.04,
+    edgeWidth: 1.65,
+  });
+
+  const nodes: StructuralNode[] = [];
+  const placed: Array<readonly [number, number]> = [];
+
+  for (let i = 0; i < count; i++) {
+    const site = findClearGroundedSite(ctx, rng, 15, 16, 4.2, placed, 34);
+    if (!site) continue;
+    placed.push([site.x, site.z]);
+
+    const height = rng.range(18, 24);
+    const bottomR = rng.range(2.8, 3.4);
+    const topR = bottomR * rng.range(0.72, 0.86);
+    const phaseAngle = rng.range(0, Math.PI / 3);
+    const twist = rng.range(-0.14, 0.14);
+    const baseY = site.y - 0.6;
+    const crownH = 2.6;
+
+    // Grounded beveled obsidian mirror plinth
+    ctx.builder.addTaperedPrism({
+      baseCenter: [site.x, baseY, site.z],
+      height: 1.6,
+      bottomRadius: bottomR * 1.18,
+      topRadius: bottomR * 1.02,
+      sides: 6,
+      phaseAngle,
+      style: mirrorCapStyle,
+      capStyle: mirrorCapStyle,
+    });
+
+    // Main tall high-sheen 6-sided reflector prism
+    ctx.builder.addTaperedPrism({
+      baseCenter: [site.x, baseY + 1.6, site.z],
+      height,
+      bottomRadius: bottomR,
+      topRadius: topR,
+      sides: 6,
+      phaseAngle,
+      twist,
+      style: mirrorFaceStyle,
+      capStyle: mirrorCapStyle,
+    });
+
+    // Sharp crystalline beveled crown spire
+    ctx.builder.addTaperedPrism({
+      baseCenter: [site.x, baseY + 1.6 + height, site.z],
+      height: crownH,
+      bottomRadius: topR,
+      topRadius: 0.0,
+      sides: 6,
+      phaseAngle: phaseAngle + twist,
+      style: mirrorCapStyle,
+    });
+
+    const boundR = bottomR * 1.25;
+    const totalH = 1.6 + height + crownH;
+    const bounds = new THREE.Box3(
+      new THREE.Vector3(site.x - boundR, baseY, site.z - boundR),
+      new THREE.Vector3(site.x + boundR, baseY + totalH, site.z + boundR),
+    );
+    nodes.push(ctx.addStructuralNode(`mirror_monolith_${i}`, 'mirror_monolith', bounds, null));
+  }
+
+  return nodes;
+}
+
 

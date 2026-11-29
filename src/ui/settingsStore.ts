@@ -1,6 +1,7 @@
 export type TargetingMode = 'homing' | 'predictive' | 'manual';
 export type AutoLockMode = 'autoCone' | 'tabOnly';
 export type BloomPreset = 'low' | 'medium' | 'high';
+export type MinimapOrientation = 'headingUp' | 'northUp';
 
 export interface GlowSettings {
   targetingMode: TargetingMode;
@@ -13,6 +14,8 @@ export interface GlowSettings {
   invertLookY: boolean;
   showHints: boolean;
   showTelemetry: boolean;
+  showMinimap: boolean;
+  minimapOrientation: MinimapOrientation;
 }
 
 export const DEFAULT_GLOW_SETTINGS: Readonly<GlowSettings> = Object.freeze({
@@ -26,6 +29,8 @@ export const DEFAULT_GLOW_SETTINGS: Readonly<GlowSettings> = Object.freeze({
   invertLookY: false,
   showHints: true,
   showTelemetry: false,
+  showMinimap: true,
+  minimapOrientation: 'headingUp',
 });
 
 export const BLOOM_PRESET_MULTIPLIER: Readonly<Record<BloomPreset, number>> = {
@@ -55,6 +60,10 @@ function sanitizeSettings(raw: Partial<GlowSettings> | null | undefined): GlowSe
     s.bloomPreset === 'low' || s.bloomPreset === 'medium' || s.bloomPreset === 'high'
       ? s.bloomPreset
       : DEFAULT_GLOW_SETTINGS.bloomPreset;
+  const minimapOrientation: MinimapOrientation =
+    s.minimapOrientation === 'headingUp' || s.minimapOrientation === 'northUp'
+      ? s.minimapOrientation
+      : DEFAULT_GLOW_SETTINGS.minimapOrientation;
 
   return {
     targetingMode,
@@ -73,6 +82,9 @@ function sanitizeSettings(raw: Partial<GlowSettings> | null | undefined): GlowSe
     showHints: typeof s.showHints === 'boolean' ? s.showHints : DEFAULT_GLOW_SETTINGS.showHints,
     showTelemetry:
       typeof s.showTelemetry === 'boolean' ? s.showTelemetry : DEFAULT_GLOW_SETTINGS.showTelemetry,
+    showMinimap:
+      typeof s.showMinimap === 'boolean' ? s.showMinimap : DEFAULT_GLOW_SETTINGS.showMinimap,
+    minimapOrientation,
   };
 }
 

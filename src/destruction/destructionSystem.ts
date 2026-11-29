@@ -219,6 +219,11 @@ export class DestructionSystem {
     }
   }
 
+  /** Returns remaining HP for a live destructible node, falling back to maxHp when undamaged. */
+  getRemainingHp(structureId: string, maxHp: number): number {
+    return this.nodeHp.get(structureId) ?? maxHp;
+  }
+
   /**
    * Applies Energy Bolt or impulse damage to a live destructible structure or landmark.
    * Partial hits kick tactile recoil + glowing chips; lethal hits shatter the node,

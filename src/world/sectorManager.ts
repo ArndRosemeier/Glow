@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {
   buildFactionStructureGeometry,
+  buildRelayGateGeometry,
   getFactionBlueprintSpec,
 } from '../actors/actorGeometry.ts';
 import { SectorDeltaLog, type BuiltStructureRecord } from '../destruction/sectorDelta.ts';
@@ -27,6 +28,7 @@ import {
   getDominantBiome,
   sampleBiomeWeights,
 } from './biomeField.ts';
+import { emitMirrorMonoliths, emitSectorRelayGate } from './biomes/biomeHelpers.ts';
 import { getBiomeGenerator } from './biomes/registry.ts';
 import { buildSectorHighwayGeometry, sampleHighwayAt } from './highwayNetwork.ts';
 import {
@@ -54,8 +56,10 @@ import {
   type DestructiblePartInput,
   type DestructiblePartSpec,
   type MountedDestructiblePart,
+  type ParcelPurpose,
   type ParcelState,
   type PlateCollider,
+  type RelayGateSnapshot,
   type SectorGenContext,
   type SectorRecord,
   type SpatialParcel,
@@ -229,6 +233,7 @@ export function generateSectorData(
       halfExtents: [number, number, number],
       state: ParcelState,
       bId: BiomeId,
+      purpose: ParcelPurpose = 'standard',
     ): SpatialParcel {
       const parcel: SpatialParcel = {
         id: `${prefix}_p_${localId}`,
@@ -236,6 +241,7 @@ export function generateSectorData(
         halfExtents,
         state,
         biomeId: bId,
+        purpose,
       };
       parcels.push(parcel);
       return parcel;
@@ -278,6 +284,8 @@ export function generateSectorData(
         supportParentId,
         parcelId: input.parcelId ?? null,
         plateId: input.plateId ?? null,
+        factionId: input.factionId,
+        relayGate: input.relayGate,
         baseColor: input.baseColor,
         glowColor: input.glowColor,
       };
@@ -305,6 +313,10 @@ export function generateSectorData(
 
   // 3. Dominant biome grounded architecture, terraces & sky landmarks
   getBiomeGenerator(biomeId).generateSector(ctx);
+
+  // 4. Physical Faction Relay Gate (local finite spawn anchor) & high-sheen Mirror Monoliths
+  emitSectorRelayGate(ctx, biomeId);
+  emitMirrorMonoliths(ctx);
 
   return {
     sx,
@@ -790,7 +802,10 @@ export class SectorManager {
     const syScale = Math.max(0.25, built.scale[1] || 1);
     const szScale = Math.max(0.25, built.scale[2] || 1);
 
-    const geometry = buildFactionStructureGeometry(blueprintId);
+    const isRelayRebuild = parcel?.purpose === 'relay_gate';
+    const geometry = isRelayRebuild
+      ? buildRelayGateGeometry(factionId)
+      : buildFactionStructureGeometry(blueprintId);
     const mesh = new THREE.Mesh(geometry, this.surfaceMaterial);
     mesh.name = built.id;
     mesh.position.set(px, py, pz);
@@ -803,18 +818,28 @@ export class SectorManager {
       ? wallCollider.worldBounds.clone()
       : computeMeshWorldBounds(mesh);
 
+    const resolvedKind: StructuralKind = isRelayRebuild ? 'relay_gate' : bpSpec.kind;
     const partSpec: DestructiblePartSpec = {
       id: built.id,
-      kind: bpSpec.kind,
+      kind: resolvedKind,
       geometry,
       position: [px, py, pz],
       rotation: [built.rotation[0], built.rotation[1], built.rotation[2]],
       bounds,
-      maxHp: bpSpec.maxHp,
+      maxHp: isRelayRebuild ? 110 : bpSpec.maxHp,
       supportParentId: null,
       parcelId: built.parcelId || null,
       plateId: null,
       factionId,
+      relayGate: isRelayRebuild
+        ? {
+            gateId: built.id,
+            factionId,
+            spawnPoint: [px, py + 17.5 * syScale, pz],
+            sx: sector.sx,
+            sz: sector.sz,
+          }
+        : undefined,
       baseColor: bpSpec.baseColor,
       glowColor: bpSpec.glowColor,
     };
@@ -830,7 +855,7 @@ export class SectorManager {
     sector.destructibleParts.set(built.id, mounted);
     sector.structuralNodes.push({
       id: built.id,
-      kind: bpSpec.kind,
+      kind: resolvedKind,
       bounds,
       supportParentId: null,
     });
@@ -1132,8 +1157,10 @@ export class SectorManager {
   }
 
   /**
-   * Raycasts against active sector StructuralNodes, animated sky landmarks,
-   * drivable fractured plates, elevated highway deck, continuous faceted terrain, and the abyss floor.
+   * Raycasts against active sector destructibles, triangle-accurate static walls & Mirror
+   * Monoliths, animated sky landmarks, drivable fractured plates, elevated highway deck,
+   * continuous faceted terrain, and the abyss floor.
+   * Classifies every hit as `'destructible'`, `'mirror'`, or `'indestructible'`.
    */
   raycast(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number): WorldHit | null {
     const dirLen = dir.length();
@@ -1145,21 +1172,58 @@ export class SectorManager {
     let bestDist = maxDist;
     let bestHit: WorldHit | null = null;
 
-    // 1. StructuralNodes (towers, arches, monoliths, trusses, pylons, plates) + AnimatedLandmarks + Plates
+    // 1. StructuralNodes, triangle-accurate staticWallCollider (including Mirror Monoliths),
+    //    AnimatedLandmarks, and drivable Plates
     for (const sector of this.activeSectors.values()) {
       for (const node of sector.structuralNodes) {
+        // Mirror monoliths are resolved triangle-accurately via staticWallCollider below
+        // so bolts bounce off exact 6-sided beveled prism facet normals.
+        if (node.kind === 'mirror_monolith') continue;
+
         const hit = this.scratchRay.intersectBox(node.bounds, this.scratchVec);
         if (!hit) continue;
         const dist = origin.distanceTo(hit);
         if (dist > 1e-4 && dist < bestDist) {
+          const isDestructible = sector.destructibleParts.has(node.id);
           bestDist = dist;
           bestHit = {
             point: hit.clone(),
             normal: computeBoxFaceNormal(hit, node.bounds),
             distance: dist,
             structureId: node.id,
+            surfaceClass: isDestructible ? 'destructible' : 'indestructible',
           };
         }
+      }
+
+      // Triangle-accurate static wall & Mirror Monolith intersection
+      const staticHit = sector.staticWallCollider.raycast(origin, normDir, bestDist);
+      if (staticHit && staticHit.distance > 1e-4 && staticHit.distance < bestDist) {
+        let mirrorNodeId: string | undefined;
+        const p = staticHit.point;
+        for (const node of sector.structuralNodes) {
+          if (node.kind !== 'mirror_monolith') continue;
+          const b = node.bounds;
+          if (
+            p.x >= b.min.x - 0.55 &&
+            p.x <= b.max.x + 0.55 &&
+            p.y >= b.min.y - 0.55 &&
+            p.y <= b.max.y + 0.55 &&
+            p.z >= b.min.z - 0.55 &&
+            p.z <= b.max.z + 0.55
+          ) {
+            mirrorNodeId = node.id;
+            break;
+          }
+        }
+        bestDist = staticHit.distance;
+        bestHit = {
+          point: staticHit.point,
+          normal: staticHit.normal,
+          distance: staticHit.distance,
+          structureId: mirrorNodeId,
+          surfaceClass: mirrorNodeId ? 'mirror' : 'indestructible',
+        };
       }
 
       for (const item of sector.landmarkMeshes) {
@@ -1174,6 +1238,7 @@ export class SectorManager {
             normal: hit.clone().sub(item.mesh.position).normalize(),
             distance: dist,
             structureId: item.landmark.nodeId ?? item.landmark.id,
+            surfaceClass: item.landmark.nodeId ? 'destructible' : 'indestructible',
           };
         }
       }
@@ -1189,6 +1254,7 @@ export class SectorManager {
               normal: new THREE.Vector3(plate.normal[0], plate.normal[1], plate.normal[2]),
               distance: t,
               structureId: plate.plateId,
+              surfaceClass: plate.plateId ? 'destructible' : 'indestructible',
             };
           }
         }
@@ -1243,6 +1309,7 @@ export class SectorManager {
               point: origin.clone().addScaledVector(normDir, hi),
               normal: refined.normal.clone(),
               distance: hi,
+              surfaceClass: 'indestructible',
             };
           }
           break;
@@ -1264,6 +1331,7 @@ export class SectorManager {
           point: origin.clone().addScaledVector(normDir, tAbyss),
           normal: new THREE.Vector3(0, 1, 0),
           distance: tAbyss,
+          surfaceClass: 'indestructible',
         };
       }
     }
@@ -1294,6 +1362,69 @@ export class SectorManager {
       for (const part of sector.destructibleParts.values()) {
         if (!part.destroyed) {
           out.push({ sector, part });
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Lists both live and silenced/destroyed Faction Relay Gates across active sectors
+   * so ActorSystem, Minimap, and WorldMapModal stay 100% synced with world persistence.
+   */
+  getRelayGatesInActiveSectors(): RelayGateSnapshot[] {
+    const out: RelayGateSnapshot[] = [];
+    for (const sector of this.activeSectors.values()) {
+      const liveParcelIds = new Set<string>();
+      for (const part of sector.destructibleParts.values()) {
+        if (part.destroyed || part.spec.kind !== 'relay_gate' || !part.spec.relayGate) continue;
+        const meta = part.spec.relayGate;
+        if (part.spec.parcelId) liveParcelIds.add(part.spec.parcelId);
+        out.push({
+          gateId: meta.gateId,
+          parcelId: part.spec.parcelId ?? '',
+          factionId: meta.factionId,
+          position: [part.spec.position[0], part.spec.position[1], part.spec.position[2]],
+          spawnPoint: meta.spawnPoint,
+          sx: meta.sx,
+          sz: meta.sz,
+          live: true,
+          maxHp: part.spec.maxHp,
+        });
+      }
+
+      // Include silenced/destroyed Relay Gate parcels so maps & runtime state reflect suppression
+      for (const parcel of sector.parcels) {
+        if (parcel.purpose !== 'relay_gate') continue;
+        if (liveParcelIds.has(parcel.id)) continue;
+        const defaultGateId = `s_${sector.sx}_${sector.sz}_n_relay_gate`;
+        const isDestroyed =
+          this.deltaLog.isNodeDestroyed(sector.sx, sector.sz, defaultGateId) ||
+          parcel.state === 'cleared';
+        if (!isDestroyed) continue;
+        out.push({
+          gateId: defaultGateId,
+          parcelId: parcel.id,
+          factionId: biomeToOwnerFaction(sector.biomeId),
+          position: [parcel.center[0], parcel.center[1], parcel.center[2]],
+          spawnPoint: [parcel.center[0], parcel.center[1] + 17.5, parcel.center[2]],
+          sx: sector.sx,
+          sz: sector.sz,
+          live: false,
+          maxHp: 110,
+        });
+      }
+    }
+    return out;
+  }
+
+  /** Lists all static high-sheen Mirror Monolith structural nodes across active sectors. */
+  getMirrorMonolithsInActiveSectors(): Array<{ sector: SectorRecord; node: StructuralNode }> {
+    const out: Array<{ sector: SectorRecord; node: StructuralNode }> = [];
+    for (const sector of this.activeSectors.values()) {
+      for (const node of sector.structuralNodes) {
+        if (node.kind === 'mirror_monolith') {
+          out.push({ sector, node });
         }
       }
     }

@@ -36,6 +36,8 @@ export interface HudTelemetrySnapshot {
   actorsEnforcers?: number;
   quantaCollected?: number;
   builtStructures?: number;
+  liveRelayGates?: number;
+  activeDispatches?: number;
   integrity?: number;
   maxIntegrity?: number;
 }
@@ -68,6 +70,8 @@ export interface GlowHudCallbacks {
   onSwitchToSandbox?: () => void;
   onOpenSettings?: () => void;
   onOpenChangelog?: () => void;
+  onOpenWorldMap?: () => void;
+  onToggleMute?: () => void;
 }
 
 const STYLE_ELEMENT_ID = 'glow-diegetic-hud-styles';
@@ -841,13 +845,14 @@ export class GlowHud {
           <span class="sep">|</span>
           <span data-ref="statusTarget">HOMING</span>
           <span class="sep">|</span>
-          <span data-ref="statusAudio">AUDIO ON</span>
+          <span data-ref="statusAudio" style="pointer-events:auto;cursor:pointer;" title="Toggle Audio Mute (U)">AUDIO ON</span>
           <span class="sep">|</span>
           <span style="color:#ffd978;font-weight:700;">v${APP_VERSION}</span>
         </div>
       </div>
 
       <div class="glow-hud-top-actions">
+        <button type="button" class="gvec-icon-btn" data-ref="worldMapBtn" title="Tactical World Map (M)">&#9672; MAP [M]</button>
         <button type="button" class="gvec-icon-btn" data-ref="whatsNewBtn" title="Release Changelog">&#10022; WHAT&apos;S NEW</button>
         <button type="button" class="gvec-icon-btn" data-ref="settingsBtn" title="System Settings (ESC)">&#9881; SETTINGS</button>
       </div>
@@ -931,7 +936,7 @@ export class GlowHud {
       </div>
 
       <div class="glow-hud-hints" data-ref="hints">
-        WASD Drive &middot; SHIFT Boost &middot; SPACE Jump &middot; LMB/F Bolt &middot; TAB Lock &middot; Q Clear &middot; WHEEL 1P/3P &middot; ESC Settings &middot; F3 Telemetry
+        WASD Drive &middot; SHIFT Boost &middot; SPACE Jump &middot; LMB/F Bolt &middot; TAB Lock &middot; Q Clear &middot; M Map &middot; U Mute &middot; ESC Settings &middot; F3 Telemetry
       </div>
 
       <div class="glow-hud-telemetry" data-ref="telemetry">
@@ -1042,6 +1047,14 @@ export class GlowHud {
     this.rogueBtnEl?.addEventListener('click', () => {
       this.hideModeSelect();
       this.callbacks.onSelectMode?.('rogue');
+    });
+    q<HTMLButtonElement>('worldMapBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onOpenWorldMap?.();
+    });
+    this.statusAudioEl?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onToggleMute?.();
     });
     q<HTMLButtonElement>('settingsBtn')?.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1374,6 +1387,7 @@ export class GlowHud {
       <div class="glow-hud-telemetry-row"><span class="k">Energy / Integrity</span><span>${t.energy.toFixed(0)}/${t.maxEnergy} &middot; ${Math.round(t.integrity ?? 100)}/${t.maxIntegrity ?? 100}</span></div>
       <div class="glow-hud-telemetry-row"><span class="k">Destroyed / Shards</span><span>${t.destroyedStructures ?? 0} / ${t.activeShards ?? 0} (${t.activeFallingBodies ?? 0} fall)</span></div>
       <div class="glow-hud-telemetry-row"><span class="k">Actors (H/B/E)</span><span>${h} / ${b} / ${e} (${h + b + e} live)</span></div>
+      <div class="glow-hud-telemetry-row"><span class="k">Relay Gates</span><span>${t.liveRelayGates ?? 0} live (${t.activeDispatches ?? 0} disp)</span></div>
       <div class="glow-hud-telemetry-row"><span class="k">Quanta / Built</span><span>${t.quantaCollected ?? 0} / ${t.builtStructures ?? 0} (${t.clearedParcels ?? 0} clr)</span></div>
       <div class="glow-hud-telemetry-row"><span class="k">Biome</span><span>${formatBiomeTitle(t.biomeId)}</span></div>
     `;
