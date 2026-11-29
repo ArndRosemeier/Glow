@@ -79,7 +79,7 @@ export class AudioEngine {
   private pitchCounter = 0;
 
   constructor(options: AudioEngineOptions = {}) {
-    this.basePath = (options.basePath ?? '/audio').replace(/\/+$/, '');
+    this.basePath = (options.basePath ?? './audio').replace(/\/+$/, '');
     this.targetAmbientVolume = clampScalar(options.ambientVolume ?? 0.3, 0, 1);
     this.targetMasterVolume = clampScalar(options.masterVolume ?? 0.85, 0, 1);
   }
