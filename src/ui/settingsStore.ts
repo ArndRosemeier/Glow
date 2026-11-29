@@ -1,0 +1,137 @@
+export type TargetingMode = 'homing' | 'predictive' | 'manual';
+export type AutoLockMode = 'autoCone' | 'tabOnly';
+export type BloomPreset = 'low' | 'medium' | 'high';
+
+export interface GlowSettings {
+  targetingMode: TargetingMode;
+  autoLockMode: AutoLockMode;
+  masterVolume: number;
+  musicEnabled: boolean;
+  engineHumEnabled: boolean;
+  bloomPreset: BloomPreset;
+  cameraShake: number;
+  invertLookY: boolean;
+  showHints: boolean;
+  showTelemetry: boolean;
+}
+
+export const DEFAULT_GLOW_SETTINGS: Readonly<GlowSettings> = Object.freeze({
+  targetingMode: 'homing',
+  autoLockMode: 'autoCone',
+  masterVolume: 0.85,
+  musicEnabled: true,
+  engineHumEnabled: true,
+  bloomPreset: 'medium',
+  cameraShake: 1.0,
+  invertLookY: false,
+  showHints: true,
+  showTelemetry: false,
+});
+
+export const BLOOM_PRESET_MULTIPLIER: Readonly<Record<BloomPreset, number>> = {
+  low: 0.55,
+  medium: 1.0,
+  high: 1.42,
+};
+
+const STORAGE_KEY = 'glow.settings.v1';
+
+function clamp01(val: unknown, fallback: number): number {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return fallback;
+  return Math.max(0, Math.min(1, val));
+}
+
+function sanitizeSettings(raw: Partial<GlowSettings> | null | undefined): GlowSettings {
+  const s = raw ?? {};
+  const targetingMode: TargetingMode =
+    s.targetingMode === 'homing' || s.targetingMode === 'predictive' || s.targetingMode === 'manual'
+      ? s.targetingMode
+      : DEFAULT_GLOW_SETTINGS.targetingMode;
+  const autoLockMode: AutoLockMode =
+    s.autoLockMode === 'autoCone' || s.autoLockMode === 'tabOnly'
+      ? s.autoLockMode
+      : DEFAULT_GLOW_SETTINGS.autoLockMode;
+  const bloomPreset: BloomPreset =
+    s.bloomPreset === 'low' || s.bloomPreset === 'medium' || s.bloomPreset === 'high'
+      ? s.bloomPreset
+      : DEFAULT_GLOW_SETTINGS.bloomPreset;
+
+  return {
+    targetingMode,
+    autoLockMode,
+    masterVolume: clamp01(s.masterVolume, DEFAULT_GLOW_SETTINGS.masterVolume),
+    musicEnabled:
+      typeof s.musicEnabled === 'boolean' ? s.musicEnabled : DEFAULT_GLOW_SETTINGS.musicEnabled,
+    engineHumEnabled:
+      typeof s.engineHumEnabled === 'boolean'
+        ? s.engineHumEnabled
+        : DEFAULT_GLOW_SETTINGS.engineHumEnabled,
+    bloomPreset,
+    cameraShake: clamp01(s.cameraShake, DEFAULT_GLOW_SETTINGS.cameraShake),
+    invertLookY:
+      typeof s.invertLookY === 'boolean' ? s.invertLookY : DEFAULT_GLOW_SETTINGS.invertLookY,
+    showHints: typeof s.showHints === 'boolean' ? s.showHints : DEFAULT_GLOW_SETTINGS.showHints,
+    showTelemetry:
+      typeof s.showTelemetry === 'boolean' ? s.showTelemetry : DEFAULT_GLOW_SETTINGS.showTelemetry,
+  };
+}
+
+export type SettingsListener = (settings: Readonly<GlowSettings>) => void;
+
+/**
+ * Persistent localStorage-backed settings store for Glow.
+ * Safe in headless/Node test environments where localStorage is absent.
+ */
+export class SettingsStore {
+  private current: GlowSettings;
+  private readonly listeners = new Set<SettingsListener>();
+
+  constructor(initial?: Partial<GlowSettings>) {
+    const persisted = this.loadFromStorage();
+    this.current = sanitizeSettings({ ...persisted, ...initial });
+  }
+
+  get(): Readonly<GlowSettings> {
+    return this.current;
+  }
+
+  update(patch: Partial<GlowSettings>): Readonly<GlowSettings> {
+    this.current = sanitizeSettings({ ...this.current, ...patch });
+    this.saveToStorage();
+    for (const listener of this.listeners) {
+      listener(this.current);
+    }
+    return this.current;
+  }
+
+  resetDefaults(): Readonly<GlowSettings> {
+    return this.update({ ...DEFAULT_GLOW_SETTINGS });
+  }
+
+  subscribe(listener: SettingsListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private loadFromStorage(): Partial<GlowSettings> | null {
+    try {
+      if (typeof window === 'undefined' || !window.localStorage) return null;
+      const raw = window.localStorage.getItem(STORAGE_KEY);
+      if (!raw) return null;
+      return JSON.parse(raw) as Partial<GlowSettings>;
+    } catch {
+      return null;
+    }
+  }
+
+  private saveToStorage(): void {
+    try {
+      if (typeof window === 'undefined' || !window.localStorage) return;
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(this.current));
+    } catch {
+      // Ignore quota/privacy storage errors cleanly
+    }
+  }
+}

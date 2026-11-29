@@ -313,10 +313,10 @@ describe('DestructionSystem support-graph collapse, rigid-body physics & world s
     expect(hitRes.destroyed).toBe(true);
     expect(destruction.getStats().activeFallingBodies).toBe(1);
 
-    // Immediately after destruction: sampleSurface drops into the abyss!
+    // Immediately after destruction: sampleSurface drops off the plate onto lower terrain or chasm abyss!
     const afterSample = manager.sampleSurface(cx, cz);
-    expect(afterSample.surfaceType).toBe('abyss');
-    expect(afterSample.height).toBe(ABYSS_Y);
+    expect(afterSample.surfaceType).not.toBe('plate');
+    expect(afterSample.height).toBeLessThan(beforeSample.height - 0.1);
 
     // Raycast directly downward no longer hits that plate
     const rayHit = manager.raycast(new THREE.Vector3(cx, beforeSample.height + 12, cz), new THREE.Vector3(0, -1, 0), 80);

@@ -1,0 +1,279 @@
+import * as THREE from 'three';
+import { describe, expect, it } from 'vitest';
+import { DestructionSystem } from '../src/destruction/index.ts';
+import { VectorMeshBuilder, auditGeometry } from '../src/geometry/index.ts';
+import {
+  EnergyBoltSystem,
+  EnergyPool,
+  TargetingSystem,
+  computeInterceptPoint,
+  type TargetableEntity,
+  type WorldQuery,
+} from '../src/player/index.ts';
+import { createVectorSurfaceMaterial } from '../src/render/index.ts';
+import { SettingsStore } from '../src/ui/index.ts';
+import {
+  ABYSS_Y,
+  SectorManager,
+  buildSectorTerrainGeometry,
+  isChasmAt,
+  sampleTerrainSurface,
+} from '../src/world/index.ts';
+
+describe('Continuous Faceted Vector Terrain & Solid Structure Collisions', () => {
+  it('makes the vast majority of off-road world drivable faceted ground while preserving intentional chasms', () => {
+    const seed = 42019;
+    let solidCount = 0;
+    let chasmCount = 0;
+
+    for (let x = -480; x <= 480; x += 24) {
+      for (let z = -480; z <= 480; z += 24) {
+        const sample = sampleTerrainSurface(x, z, seed);
+        if (sample.isChasm) {
+          chasmCount++;
+          expect(sample.height).toBe(ABYSS_Y);
+        } else {
+          solidCount++;
+          expect(sample.height).toBeGreaterThan(ABYSS_Y + 20);
+          expect(sample.normal.y).toBeGreaterThan(0.5);
+          expect(Math.abs(sample.normal.length() - 1)).toBeLessThan(1e-3);
+        }
+      }
+    }
+
+    const total = solidCount + chasmCount;
+    const solidRatio = solidCount / total;
+    // ~80-94% drivable solid ground, ~6-20% intentional glowing circuit chasms
+    expect(solidRatio).toBeGreaterThan(0.75);
+    expect(solidRatio).toBeLessThan(0.97);
+    expect(chasmCount).toBeGreaterThan(15);
+
+    // Spawn area right beside the highway is guaranteed solid drivable ground
+    expect(isChasmAt(20, 28, seed)).toBe(false);
+    expect(isChasmAt(-20, 28, seed)).toBe(false);
+  });
+
+  it('emits clean audited faceted terrain geometry across sectors', () => {
+    const builder = new VectorMeshBuilder();
+    buildSectorTerrainGeometry(builder, 0, 0, 42019);
+    const geom = builder.toBufferGeometry();
+    const audit = auditGeometry(geom, { maxTriangles: 15000 });
+    expect(audit.ok, audit.issues.join(', ')).toBe(true);
+    expect(audit.triangleCount).toBeGreaterThan(120);
+    geom.dispose();
+  });
+
+  it('resolves horizontal collisions against live tower bases and clears collider immediately on demolition', () => {
+    const scene = new THREE.Scene();
+    const mat = createVectorSurfaceMaterial();
+    const manager = new SectorManager({
+      scene,
+      surfaceMaterial: mat,
+      seed: 42019,
+      streamRadius: 1,
+      moteCount: 4,
+    });
+    manager.warmupAround(0, 0, 1);
+
+    const destruction = new DestructionSystem({ scene, sectorManager: manager, surfaceMaterial: mat });
+    const sector0 = manager.getSector(0, 0)!;
+    const tower = Array.from(sector0.destructibleParts.values()).find(
+      (p) => p.spec.kind === 'tower',
+    )!;
+    expect(tower).toBeDefined();
+
+    const center = new THREE.Vector3();
+    tower.spec.bounds.getCenter(center);
+    const testY = tower.spec.bounds.min.y + 1.0;
+
+    // Colliding into tower base produces a clear horizontal push-out
+    const hitBefore = manager.resolveHorizontalCollision(
+      tower.spec.bounds.max.x + 0.5,
+      testY,
+      center.z,
+      1.75,
+    );
+    expect(hitBefore).not.toBeNull();
+    expect(hitBefore!.pushX).toBeGreaterThan(0.5);
+
+    // Demolish the tower -> collider disappears immediately
+    destruction.applyHit(tower.spec.id, center, new THREE.Vector3(0, 0, -1), 500);
+    const hitAfter = manager.resolveHorizontalCollision(
+      tower.spec.bounds.max.x + 0.5,
+      testY,
+      center.z,
+      1.75,
+    );
+    expect(hitAfter).toBeNull();
+
+    destruction.dispose();
+    manager.dispose();
+    mat.dispose();
+  });
+});
+
+describe('Dual-Mode Vector Targeting System & SettingsStore', () => {
+  it('solves exact ballistic intercept lead for fast moving aerial targets', () => {
+    const shooter = new THREE.Vector3(0, 6, 0);
+    const targetPos = new THREE.Vector3(0, 16, -60);
+    const targetVel = new THREE.Vector3(28, 0, 0);
+    const boltSpeed = 165;
+
+    const lead = computeInterceptPoint(shooter, boltSpeed, targetPos, targetVel);
+    expect(lead.x).toBeGreaterThan(8);
+
+    // Verify bolt flight time to lead equals target arrival time at lead
+    const flightTime = shooter.distanceTo(lead) / boltSpeed;
+    const predictedTargetAtT = targetPos.clone().addScaledVector(targetVel, flightTime);
+    expect(lead.distanceTo(predictedTargetAtT)).toBeLessThan(0.05);
+  });
+
+  it('supports Homing Arc, Predictive Intercept Lead, Manual, Tab cycling, and off-screen threat chevrons', () => {
+    const camera = new THREE.PerspectiveCamera(62, 16 / 9, 0.2, 500);
+    camera.position.set(0, 10, 10);
+    camera.lookAt(0, 10, -40);
+    camera.updateMatrixWorld(true);
+
+    const playerPos = new THREE.Vector3(0, 6, 0);
+    const targets: TargetableEntity[] = [
+      {
+        id: 'harv_1',
+        label: 'REC HARVESTER',
+        kind: 'harvester',
+        accentColor: '#ff861a',
+        position: new THREE.Vector3(2, 14, -42),
+        velocity: new THREE.Vector3(4, 0, 0),
+        hp: 70,
+        maxHp: 70,
+        hostile: false,
+        hitRadius: 3.8,
+      },
+      {
+        id: 'enf_front',
+        label: 'REC ENFORCER',
+        kind: 'enforcer',
+        accentColor: '#ff3a5c',
+        position: new THREE.Vector3(-4, 15, -48),
+        velocity: new THREE.Vector3(24, 0, 0),
+        hp: 55,
+        maxHp: 55,
+        hostile: true,
+        hitRadius: 4.4,
+      },
+      {
+        id: 'enf_behind',
+        label: 'REC ENFORCER',
+        kind: 'enforcer',
+        accentColor: '#ff3a5c',
+        position: new THREE.Vector3(0, 14, 48),
+        velocity: new THREE.Vector3(0, 0, 0),
+        hp: 55,
+        maxHp: 55,
+        hostile: true,
+        hitRadius: 4.4,
+      },
+    ];
+
+    const targeting = new TargetingSystem();
+
+    // 1. Auto-cone defaults to homing mode and prioritizes hostile enforcer ahead + flags behind threat
+    const snapHoming = targeting.update(camera, playerPos, 165, targets);
+    expect(snapHoming.locked?.id).toBe('enf_front');
+    expect(snapHoming.offscreenThreats.some((c) => c.id === 'enf_behind')).toBe(true);
+
+    const homingSol = targeting.computeFiringSolution(playerPos, 165, new THREE.Vector3(0, 10, -100));
+    expect(homingSol.homingTargetId).toBe('enf_front');
+
+    // 2. Predictive Intercept Lead mode disables homing and exposes lead pip
+    targeting.setOptions('predictive', 'autoCone');
+    const snapPred = targeting.update(camera, playerPos, 165, targets);
+    expect(snapPred.locked?.leadVisible).toBe(true);
+    const predSol = targeting.computeFiringSolution(playerPos, 165, new THREE.Vector3(0, 10, -100));
+    expect(predSol.homingTargetId).toBeNull();
+    expect(predSol.aimPoint.x).toBeGreaterThan(-4); // led along +X velocity
+
+    // 3. Tab cycles cleanly across targets
+    const firstTab = targeting.cycleTabLock(camera, playerPos, targets);
+    expect(firstTab?.hostile).toBe(true);
+    const secondTab = targeting.cycleTabLock(camera, playerPos, targets);
+    expect(secondTab?.id).not.toBe(firstTab?.id);
+
+    // 4. Manual clears lock completely
+    targeting.setOptions('manual', 'autoCone');
+    const snapManual = targeting.update(camera, playerPos, 165, targets);
+    expect(snapManual.locked).toBeNull();
+  });
+
+  it('curves homing Energy Bolts in flight to strike an off-axis moving target', () => {
+    const energyPool = new EnergyPool({ maxEnergy: 100 });
+    const movingTarget = new THREE.Vector3(12, 12, -38);
+    let struck = false;
+
+    const mockWorld: WorldQuery = {
+      sampleSurface: () => ({
+        height: 0,
+        normal: new THREE.Vector3(0, 1, 0),
+        surfaceType: 'canyon',
+        slope: 0,
+        biomeId: 'origamiReach',
+      }),
+      raycast: (origin, dir, maxDist) => {
+        const ray = new THREE.Ray(origin, dir.clone().normalize());
+        const hit = ray.intersectSphere(new THREE.Sphere(movingTarget, 4.4), new THREE.Vector3());
+        if (!hit) return null;
+        const dist = origin.distanceTo(hit);
+        if (dist > maxDist) return null;
+        return { point: hit, normal: new THREE.Vector3(0, 0, 1), distance: dist, structureId: 'actor:enf_1' };
+      },
+    };
+
+    const bolts = new EnergyBoltSystem({
+      energyPool,
+      onBoltImpact: (hit) => {
+        if (hit.structureId === 'actor:enf_1') struck = true;
+      },
+    });
+
+    // Fire slightly off-axis with homingTargetId enabled
+    const fired = bolts.tryFire(
+      new THREE.Vector3(0, 6, 0),
+      new THREE.Vector3(0, 7, 4),
+      new THREE.Vector3(0, 0.1, -1).normalize(),
+      mockWorld,
+      {
+        overrideAimPoint: new THREE.Vector3(4, 10, -38),
+        homingTargetId: 'enf_1',
+      },
+    );
+    expect(fired).toBe(true);
+
+    for (let i = 0; i < 40 && !struck; i++) {
+      movingTarget.x += 0.35; // Target strafes sideways while bolt is in flight
+      bolts.update(0.02, mockWorld, undefined, (id, out) => {
+        if (id !== 'enf_1') return false;
+        out.copy(movingTarget);
+        return true;
+      });
+    }
+    expect(struck).toBe(true);
+    bolts.dispose();
+  });
+
+  it('persists, clamps, notifies, and resets Glow settings via SettingsStore', () => {
+    const store = new SettingsStore();
+    const seen: string[] = [];
+    const unsub = store.subscribe((s) => seen.push(`${s.targetingMode}:${s.bloomPreset}`));
+
+    expect(store.get().targetingMode).toBe('homing');
+    store.update({ targetingMode: 'predictive', bloomPreset: 'high', masterVolume: 1.5 });
+    expect(store.get().targetingMode).toBe('predictive');
+    expect(store.get().bloomPreset).toBe('high');
+    expect(store.get().masterVolume).toBe(1);
+    expect(seen).toContain('predictive:high');
+
+    store.resetDefaults();
+    expect(store.get().targetingMode).toBe('homing');
+    expect(store.get().bloomPreset).toBe('medium');
+    unsub();
+  });
+});

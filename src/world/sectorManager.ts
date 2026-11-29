@@ -28,6 +28,7 @@ import {
 } from './biomeField.ts';
 import { getBiomeGenerator } from './biomes/registry.ts';
 import { buildSectorHighwayGeometry, sampleHighwayAt } from './highwayNetwork.ts';
+import { buildSectorTerrainGeometry, sampleTerrainSurface } from './terrainField.ts';
 import {
   ABYSS_Y,
   SECTOR_SIZE,
@@ -271,10 +272,13 @@ export function generateSectorData(
     },
   };
 
-  // 1. Continuous elevated spline highway network & interchanges
+  // 1. Continuous drivable faceted vector terrain (solid ~87% of world, intentional glowing chasms ~13%)
+  buildSectorTerrainGeometry(builder, sx, sz, seed);
+
+  // 2. Elevated optional spline expressways & interchanges
   buildSectorHighwayGeometry(builder, sx, sz, seed, biomeId);
 
-  // 2. Dominant biome monumental architecture, fractured plates & sky landmarks
+  // 3. Dominant biome monumental architecture, fractured plates & sky landmarks
   getBiomeGenerator(biomeId).generateSector(ctx);
 
   return {
@@ -918,7 +922,20 @@ export class SectorManager {
       };
     }
 
-    // 3. Fallback: deep glowing circuit abyss floor
+    // 3. Continuous drivable faceted vector terrain (solid ground everywhere outside intentional chasms)
+    const terrain = sampleTerrainSurface(x, z, this.seed);
+    if (!terrain.isChasm) {
+      const slope = Math.acos(Math.max(-1, Math.min(1, terrain.normal.y)));
+      return {
+        height: terrain.height,
+        normal: terrain.normal,
+        surfaceType: 'canyon',
+        slope,
+        biomeId: terrain.biomeId,
+      };
+    }
+
+    // 4. Intentional glowing circuit-river chasm abyss floor
     return {
       height: ABYSS_Y,
       normal: new THREE.Vector3(0, 1, 0),
@@ -929,8 +946,99 @@ export class SectorManager {
   }
 
   /**
+   * Resolves horizontal circle-vs-AABB collisions against live solid vertical structures
+   * (towers, monoliths, pylons) so the player slides cleanly along walls instead of clipping through them.
+   * Once a tower is demolished, its collider is immediately removed.
+   */
+  resolveHorizontalCollision(
+    x: number,
+    y: number,
+    z: number,
+    radius: number,
+  ): { pushX: number; pushZ: number; normalX: number; normalZ: number } | null {
+    const sx = worldToSectorCoord(x);
+    const sz = worldToSectorCoord(z);
+    let totalPushX = 0;
+    let totalPushZ = 0;
+    let bestNormalX = 0;
+    let bestNormalZ = 0;
+    let maxPen = 0;
+
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        const record = this.activeSectors.get(sectorKey(sx + dx, sz + dz));
+        if (!record) continue;
+        for (const part of record.destructibleParts.values()) {
+          const kind = part.spec.kind;
+          // Keep plates drivable and arches/sky-trusses open to ride under
+          if (kind === 'plate' || kind === 'truss' || kind === 'arch') continue;
+
+          const b = part.spec.bounds;
+          // Player vertical clearance check (cycle height ~2.2m)
+          if (y + 2.2 < b.min.y || y > b.max.y - 0.35) continue;
+
+          const clampedX = Math.max(b.min.x, Math.min(x + totalPushX, b.max.x));
+          const clampedZ = Math.max(b.min.z, Math.min(z + totalPushZ, b.max.z));
+          const diffX = x + totalPushX - clampedX;
+          const diffZ = z + totalPushZ - clampedZ;
+          const distSq = diffX * diffX + diffZ * diffZ;
+
+          if (distSq >= radius * radius) continue;
+
+          let nx: number;
+          let nz: number;
+          let pen: number;
+          if (distSq > 1e-6) {
+            const dist = Math.sqrt(distSq);
+            nx = diffX / dist;
+            nz = diffZ / dist;
+            pen = radius - dist;
+          } else {
+            // Center inside AABB: push out along shallowest axis
+            const toMinX = Math.abs(x + totalPushX - b.min.x);
+            const toMaxX = Math.abs(b.max.x - (x + totalPushX));
+            const toMinZ = Math.abs(z + totalPushZ - b.min.z);
+            const toMaxZ = Math.abs(b.max.z - (z + totalPushZ));
+            const minSide = Math.min(toMinX, toMaxX, toMinZ, toMaxZ);
+            if (minSide === toMinX) {
+              nx = -1;
+              nz = 0;
+            } else if (minSide === toMaxX) {
+              nx = 1;
+              nz = 0;
+            } else if (minSide === toMinZ) {
+              nx = 0;
+              nz = -1;
+            } else {
+              nx = 0;
+              nz = 1;
+            }
+            pen = minSide + radius;
+          }
+
+          totalPushX += nx * pen;
+          totalPushZ += nz * pen;
+          if (pen > maxPen) {
+            maxPen = pen;
+            bestNormalX = nx;
+            bestNormalZ = nz;
+          }
+        }
+      }
+    }
+
+    if (maxPen <= 1e-5) return null;
+    return {
+      pushX: totalPushX,
+      pushZ: totalPushZ,
+      normalX: bestNormalX,
+      normalZ: bestNormalZ,
+    };
+  }
+
+  /**
    * Raycasts against active sector StructuralNodes, animated sky landmarks,
-   * drivable fractured plates, elevated highway deck, and the abyss floor.
+   * drivable fractured plates, elevated highway deck, continuous faceted terrain, and the abyss floor.
    */
   raycast(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number): WorldHit | null {
     const dirLen = dir.length();
@@ -992,7 +1100,19 @@ export class SectorManager {
       }
     }
 
-    // 2. Elevated highway deck intersection (coarse march + binary refinement)
+    // 2. Elevated highway deck + continuous faceted terrain intersection (coarse march + binary refinement)
+    const sampleGround = (px: number, pz: number): { height: number; normal: THREE.Vector3 } | null => {
+      const hw = sampleHighwayAt(px, pz, this.seed);
+      const ter = sampleTerrainSurface(px, pz, this.seed);
+      if (hw && (ter.isChasm || hw.height >= ter.height)) {
+        return { height: hw.height, normal: hw.normal };
+      }
+      if (!ter.isChasm) {
+        return { height: ter.height, normal: ter.normal };
+      }
+      return null;
+    };
+
     const stepSize = 2.0;
     const marchMax = Math.min(bestDist, maxDist);
     let prevT = 0;
@@ -1002,23 +1122,22 @@ export class SectorManager {
       const px = origin.x + normDir.x * t;
       const py = origin.y + normDir.y * t;
       const pz = origin.z + normDir.z * t;
-      const hw = sampleHighwayAt(px, pz, this.seed);
-      if (hw) {
-        const diff = py - hw.height;
+      const gnd = sampleGround(px, pz);
+      if (gnd) {
+        const diff = py - gnd.height;
         if (prevDiff !== null && prevDiff >= 0 && diff <= 0) {
-          // Refine intersection between prevT and t
           let lo = prevT;
           let hi = t;
-          let refinedHw = hw;
+          let refined = gnd;
           for (let iter = 0; iter < 6; iter++) {
             const mid = (lo + hi) * 0.5;
             const mx = origin.x + normDir.x * mid;
             const my = origin.y + normDir.y * mid;
             const mz = origin.z + normDir.z * mid;
-            const mHw = sampleHighwayAt(mx, mz, this.seed);
-            if (mHw && my - mHw.height <= 0) {
+            const mGnd = sampleGround(mx, mz);
+            if (mGnd && my - mGnd.height <= 0) {
               hi = mid;
-              refinedHw = mHw;
+              refined = mGnd;
             } else {
               lo = mid;
             }
@@ -1027,7 +1146,7 @@ export class SectorManager {
             bestDist = hi;
             bestHit = {
               point: origin.clone().addScaledVector(normDir, hi),
-              normal: refinedHw.normal.clone(),
+              normal: refined.normal.clone(),
               distance: hi,
             };
           }

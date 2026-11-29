@@ -28,6 +28,7 @@ import {
   createUnitBeamGeometry,
   getFactionBlueprintSpec,
 } from './actorGeometry.ts';
+import type { TargetableEntity } from '../player/targetingSystem.ts';
 import type { QuantaSystem } from './quantaSystem.ts';
 
 export type ActorRole = 'harvester' | 'builder' | 'enforcer';
@@ -318,6 +319,9 @@ export class ActorSystem {
 
     const mesh = new THREE.Mesh(geom, this.surfaceMaterial);
     mesh.position.copy(pos);
+    if (role === 'enforcer') {
+      mesh.scale.setScalar(1.28);
+    }
     mesh.frustumCulled = true;
     const id = `actor_${role}_${this.nextActorSeq++}`;
     mesh.name = id;
@@ -361,7 +365,7 @@ export class ActorSystem {
       targetPos: pos.clone(),
       hp: maxHp,
       maxHp,
-      hitRadius: role === 'enforcer' ? 2.8 : 3.4,
+      hitRadius: role === 'enforcer' ? 4.4 : 3.8,
       state: 'patrol',
       phase: this.rng.range(0, Math.PI * 2),
       orbitSide: this.nextActorSeq % 2 === 0 ? 1 : -1,
@@ -843,22 +847,45 @@ export class ActorSystem {
       return;
     }
 
-    const orbitAng = elapsedSec * 0.72 * actor.orbitSide + actor.phase;
+    // Smooth readable swooping strafe passes at reachable elevation (8.5m-13m above cycle)
+    const orbitAng = elapsedSec * 0.48 * actor.orbitSide + actor.phase;
+    const swoopRadius = 32 + Math.sin(elapsedSec * 0.9 + actor.phase) * 5;
     actor.targetPos.set(
-      playerPos.x + Math.cos(orbitAng) * 29,
-      Math.max(playerPos.y + 11.5, 13),
-      playerPos.z + Math.sin(orbitAng) * 29,
+      playerPos.x + Math.cos(orbitAng) * swoopRadius,
+      Math.max(playerPos.y + 9.2 + Math.sin(elapsedSec * 1.1 + actor.phase) * 2.2, 10.5),
+      playerPos.z + Math.sin(orbitAng) * swoopRadius,
     );
-    this.steerToward(actor, actor.targetPos, 36, dt, elapsedSec);
+    this.steerToward(actor, actor.targetPos, 28, dt, elapsedSec);
     actor.mesh.lookAt(playerPos.x, playerPos.y + 1.2, playerPos.z);
 
     if (!allowCombatFire) return;
 
     actor.fireCooldown -= dt;
-    if (actor.fireCooldown <= 0 && actor.position.distanceTo(playerPos) < 90) {
-      actor.fireCooldown = this.rng.range(1.45, 2.25);
+    if (actor.fireCooldown <= 0 && actor.position.distanceTo(playerPos) < 92) {
+      actor.fireCooldown = this.rng.range(1.65, 2.45);
       this.fireHostileBolt(actor, playerPos);
     }
+  }
+
+  /** Returns live targetable actor descriptors (with velocity & HP) for the onboard TargetingSystem. */
+  getTargetableActors(): TargetableEntity[] {
+    return this.actors.map((actor) => {
+      const def = FACTION_DEFINITIONS[actor.factionId];
+      const hostile =
+        actor.role === 'enforcer' || this.factionSystem.getStance(actor.factionId) === 'hostile';
+      return {
+        id: actor.id,
+        label: `${def.shortCode} ${actor.role.toUpperCase()}`,
+        kind: actor.role,
+        accentColor: actor.role === 'enforcer' ? '#ff3a5c' : def.cssColor,
+        position: actor.position.clone(),
+        velocity: actor.velocity.clone(),
+        hp: actor.hp,
+        maxHp: actor.maxHp,
+        hostile,
+        hitRadius: actor.hitRadius,
+      };
+    });
   }
 
   private updateHostileBolts(dt: number, playerPos: THREE.Vector3, allowPlayerDamage: boolean): void {

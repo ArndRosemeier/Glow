@@ -319,15 +319,22 @@ export class CycleController {
     this._bankAngle += (targetBank - this._bankAngle) * expDampFactor(11, safeDt);
 
     // 3. Longitudinal acceleration, braking, coasting, and boost thrust
-    const maxForward = this._boosting ? BOOST_MAX_SPEED : CRUISE_MAX_SPEED;
+    // Optional arterial light-highways grant a +14% express speed bonus & gentle energy trickle
+    const onExpressway = this._grounded && this._surfaceType === 'highway';
+    const expressMult = onExpressway ? 1.14 : 1.0;
+    const cruiseCap = CRUISE_MAX_SPEED * expressMult;
+    const maxForward = (this._boosting ? BOOST_MAX_SPEED : CRUISE_MAX_SPEED) * expressMult;
+    if (onExpressway && !this.energyPool.isLockedOut && !this._boosting) {
+      this.energyPool.restore(6.0 * safeDt);
+    }
     if (this._boosting) {
       this._forwardSpeed = Math.min(maxForward, this._forwardSpeed + BOOST_ACCEL * safeDt);
     } else if (throttle > 0) {
-      if (this._forwardSpeed > CRUISE_MAX_SPEED) {
+      if (this._forwardSpeed > cruiseCap) {
         // Gentle aerodynamic bleed back from boost down to cruise speed
-        this._forwardSpeed = Math.max(CRUISE_MAX_SPEED, this._forwardSpeed - 18 * safeDt);
+        this._forwardSpeed = Math.max(cruiseCap, this._forwardSpeed - 18 * safeDt);
       } else {
-        this._forwardSpeed = Math.min(CRUISE_MAX_SPEED, this._forwardSpeed + CRUISE_ACCEL * safeDt);
+        this._forwardSpeed = Math.min(cruiseCap, this._forwardSpeed + CRUISE_ACCEL * safeDt);
       }
     } else if (throttle < 0) {
       const decel = this._forwardSpeed > 0 ? BRAKE_DECEL : CRUISE_ACCEL * 0.7;
@@ -371,13 +378,33 @@ export class CycleController {
     this.position.y += this.velocity.y * safeDt;
     this.position.z += this.velocity.z * safeDt;
 
+    // 5b. Smooth sliding deflection against solid vertical structures (towers, monoliths, pylons)
+    const wallHit = world.resolveHorizontalCollision?.(
+      this.position.x,
+      this.position.y,
+      this.position.z,
+      1.75,
+    );
+    if (wallHit) {
+      this.position.x += wallHit.pushX;
+      this.position.z += wallHit.pushZ;
+      const inward = this.velocity.x * wallHit.normalX + this.velocity.z * wallHit.normalZ;
+      if (inward < 0) {
+        // Strip inward velocity component so the cycle slides cleanly along the obsidian wall
+        this.velocity.x -= wallHit.normalX * inward * 1.15;
+        this.velocity.z -= wallHit.normalZ * inward * 1.15;
+        this._forwardSpeed =
+          this.velocity.x * this.forward.x + this.velocity.z * this.forward.z;
+      }
+    }
+
     // 6. Surface sampling, grounding, slope alignment & air pitch
     const surface = world.sampleSurface(this.position.x, this.position.z);
     this._surfaceType = surface.surfaceType;
     this.trackBiome(surface.biomeId);
 
     const isDrivable = surface.surfaceType !== 'abyss';
-    const snapMargin = this._grounded ? 0.95 : 0.28;
+    const snapMargin = this._grounded ? 1.25 : 0.34;
     const hittingSurface =
       isDrivable &&
       this.position.y <= surface.height + snapMargin &&

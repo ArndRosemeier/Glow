@@ -19,9 +19,22 @@ export interface WorldHit {
 }
 
 /** Shared contract implemented by SectorManager so player systems stay decoupled from world generation. */
+export interface HorizontalCollisionResult {
+  pushX: number;
+  pushZ: number;
+  normalX: number;
+  normalZ: number;
+}
+
 export interface WorldQuery {
   sampleSurface(x: number, z: number): SurfaceSample;
   raycast(origin: THREE.Vector3, direction: THREE.Vector3, maxDistance: number): WorldHit | null;
+  resolveHorizontalCollision?(
+    x: number,
+    y: number,
+    z: number,
+    radius: number,
+  ): HorizontalCollisionResult | null;
 }
 
 export type GameMode = 'sandbox' | 'rogue';

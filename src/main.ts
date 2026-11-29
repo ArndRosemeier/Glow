@@ -23,17 +23,26 @@ import {
   EnergyBoltSystem,
   EnergyPool,
   FormRegistry,
+  TargetingSystem,
   VECTOR_CYCLE_FORM_ID,
   createVectorCycleFormDefinition,
   type CycleMotionState,
   type GameMode,
   type PlayerInputState,
   type SurfaceSample,
+  type TargetingHudSnapshot,
   type WorldHit,
   type WorldQuery,
 } from './player/index.ts';
 import { RendererPipeline } from './render/index.ts';
-import { GlowHud } from './ui/index.ts';
+import {
+  BLOOM_PRESET_MULTIPLIER,
+  GlowHud,
+  SettingsModal,
+  SettingsStore,
+  type GlowSettings,
+  type TargetingMode,
+} from './ui/index.ts';
 import {
   ABYSS_Y,
   HIGHWAY_SPACING,
@@ -82,6 +91,9 @@ export interface GlowDebugStats {
   builtStructures: number;
   quantaCollected: number;
   activeQuanta: number;
+  targetingMode: TargetingMode;
+  lockedTargetId: string | null;
+  settingsOpen: boolean;
 }
 
 export interface DebugDestructibleTarget {
@@ -99,6 +111,9 @@ export interface GlowDebugHook {
   setForwardSpeed(speed: number): void;
   fireBolt(): boolean;
   setTelemetryVisible(visible: boolean): void;
+  setSettingsOpen(open: boolean): void;
+  setTargetingMode(mode: TargetingMode): void;
+  cycleTargetLock(): string | null;
   getNearbyDestructible(maxDist?: number, preferWithChildren?: boolean): DebugDestructibleTarget | null;
   damageStructure(id: string, damage: number, hitDir?: [number, number, number]): DamageResult;
   getDestructionStats(): DestructionStats;
@@ -254,12 +269,52 @@ function bootstrap(): void {
     input.fire = false;
   };
 
-  const hud = new GlowHud(document.getElementById('app'), {
+  const appContainer = document.getElementById('app');
+  const settingsStore = new SettingsStore();
+  const targetingSystem = new TargetingSystem();
+  let latestTargetingHud: TargetingHudSnapshot = {
+    mode: settingsStore.get().targetingMode,
+    autoLockMode: settingsStore.get().autoLockMode,
+    locked: null,
+    offscreenThreats: [],
+  };
+
+  const settingsModal = new SettingsModal(appContainer, settingsStore, {
+    onUiInteract: () => {
+      audio.unlock();
+      audio.playSfx('ui_chime', { volume: 0.45, playbackRate: 1.18 });
+    },
+    onClose: () => {
+      resetInputs();
+    },
+  });
+
+  const hud = new GlowHud(appContainer, {
     onSelectMode: (mode) => startMode(mode),
     onRebootRogue: () => startMode('rogue'),
     onSwitchToSandbox: () => startMode('sandbox'),
+    onOpenSettings: () => {
+      audio.unlock();
+      audio.playSfx('ui_chime', { volume: 0.5, playbackRate: 1.1 });
+      resetInputs();
+      settingsModal.toggle();
+    },
   });
   hud.setBootStatus(false, 'WARMING SECTORS & CANONICAL SHADERS...');
+
+  const applySettings = (s: Readonly<GlowSettings>): void => {
+    targetingSystem.setOptions(s.targetingMode, s.autoLockMode);
+    audio.setMasterVolume(s.masterVolume);
+    audio.setMusicEnabled(s.musicEnabled);
+    audio.setEngineHumEnabled(s.engineHumEnabled);
+    pipeline.setBloomMultiplier(BLOOM_PRESET_MULTIPLIER[s.bloomPreset]);
+    cameraRig.setShakeScale(s.cameraShake);
+    cameraRig.setInvertY(s.invertLookY);
+    hud.setHintsVisible(s.showHints);
+    hud.setTelemetryVisible(s.showTelemetry);
+  };
+  applySettings(settingsStore.get());
+  settingsStore.subscribe(applySettings);
 
   const controller = new CycleController({
     energyPool,
@@ -392,6 +447,8 @@ function bootstrap(): void {
   const ACTOR_HIT_PREFIX = 'actor:';
   const combatWorldQuery: WorldQuery = {
     sampleSurface: (x, z) => sectorManager.sampleSurface(x, z),
+    resolveHorizontalCollision: (x, y, z, radius) =>
+      sectorManager.resolveHorizontalCollision(x, y, z, radius),
     raycast: (origin, direction, maxDistance): WorldHit | null => {
       const worldHit = sectorManager.raycast(origin, direction, maxDistance);
       const maxActorDist = worldHit ? worldHit.distance : maxDistance;
@@ -446,10 +503,26 @@ function bootstrap(): void {
   const tmpMuzzle = new THREE.Vector3();
   const tmpAimOrigin = new THREE.Vector3();
   const tmpAimDir = new THREE.Vector3();
+  const tmpFallbackAim = new THREE.Vector3();
 
   const tryFireEnergyBolt = (): boolean => {
     cycleForm.getMuzzleWorldPosition(tmpMuzzle);
     cameraRig.getAimRay(tmpAimOrigin, tmpAimDir);
+
+    const lockedEntity = targetingSystem.getLockedEntity();
+    if (lockedEntity && targetingSystem.mode !== 'manual') {
+      tmpFallbackAim.copy(tmpAimOrigin).addScaledVector(tmpAimDir, 180);
+      const solution = targetingSystem.computeFiringSolution(
+        tmpMuzzle,
+        boltSystem.speed,
+        tmpFallbackAim,
+      );
+      return boltSystem.tryFire(tmpMuzzle, tmpAimOrigin, tmpAimDir, combatWorldQuery, {
+        overrideAimPoint: solution.aimPoint,
+        homingTargetId: solution.homingTargetId,
+      });
+    }
+
     return boltSystem.tryFire(tmpMuzzle, tmpAimOrigin, tmpAimDir, combatWorldQuery);
   };
 
@@ -497,6 +570,7 @@ function bootstrap(): void {
       maxIntegrity: state.maxIntegrity,
       quantaCollected: quantaSystem.collectedCount,
       factionStandings: factionSystem.getAllStandings(),
+      targeting: latestTargetingHud,
       mode: state.mode,
       isFirstPerson: cameraRig.isFirstPerson,
       muted: audio.isMuted,
@@ -540,6 +614,7 @@ function bootstrap(): void {
     audio.playSfx('ui_chime', { volume: 0.72 });
     debugForcedSpeed = null;
     resetInputs();
+    settingsModal.close();
 
     sectorManager.warmupAround(spawnPos.x, spawnPos.z, 2);
     const spawnSurface = sectorManager.sampleSurface(spawnPos.x, spawnPos.z);
@@ -551,6 +626,7 @@ function bootstrap(): void {
     actorSystem.reset(true);
     quantaSystem.reset();
     factionSystem.reset();
+    targetingSystem.clearLock();
     cameraRig.reset();
 
     hud.hideModeSelect();
@@ -620,19 +696,45 @@ function bootstrap(): void {
   };
 
   window.addEventListener('keydown', (e) => {
-    if (e.code === 'F3') {
+    if (e.code === 'Escape') {
       e.preventDefault();
-      hud.toggleTelemetry();
+      if (!e.repeat) {
+        resetInputs();
+        settingsModal.toggle();
+      }
       return;
     }
-    if (e.repeat) return;
+    if (e.code === 'F3') {
+      e.preventDefault();
+      settingsStore.update({ showTelemetry: !settingsStore.get().showTelemetry });
+      return;
+    }
+    if (e.code === 'Tab') {
+      e.preventDefault();
+      if (!e.repeat && playing && !settingsModal.isOpen) {
+        const picked = targetingSystem.cycleTabLock(
+          camera,
+          controller.getState().position,
+          actorSystem.getTargetableActors(),
+        );
+        if (picked) {
+          audio.playSfx('ui_chime', { volume: 0.45, playbackRate: 1.38 });
+        }
+      }
+      return;
+    }
+    if (settingsModal.isOpen || e.repeat) return;
 
+    if (e.code === 'KeyQ' && playing) {
+      targetingSystem.clearLock();
+      return;
+    }
     if (e.code === 'KeyM') {
       audio.toggleMute();
       return;
     }
     if (e.code === 'KeyH') {
-      hud.toggleHints();
+      settingsStore.update({ showHints: !settingsStore.get().showHints });
       return;
     }
     if (e.code === 'KeyR' && playing && controller.mode === 'sandbox') {
@@ -673,6 +775,7 @@ function bootstrap(): void {
   canvas.addEventListener(
     'wheel',
     (e) => {
+      if (settingsModal.isOpen) return;
       e.preventDefault();
       cameraRig.onWheel(e.deltaY);
     },
@@ -684,7 +787,7 @@ function bootstrap(): void {
   });
 
   canvas.addEventListener('mousedown', (e) => {
-    if (!playing) return;
+    if (!playing || settingsModal.isOpen) return;
     audio.unlock();
     if (e.button === 0) {
       tryFireEnergyBolt();
@@ -700,6 +803,7 @@ function bootstrap(): void {
   });
 
   window.addEventListener('mousemove', (e) => {
+    if (settingsModal.isOpen) return;
     const rect = canvas.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
       const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -751,8 +855,24 @@ function bootstrap(): void {
     },
     fireBolt: () => tryFireEnergyBolt(),
     setTelemetryVisible: (visible: boolean) => {
-      hud.setTelemetryVisible(visible);
+      settingsStore.update({ showTelemetry: visible });
       updateHudState(controller.getState());
+    },
+    setSettingsOpen: (open: boolean) => {
+      if (open) settingsModal.open();
+      else settingsModal.close();
+    },
+    setTargetingMode: (mode: TargetingMode) => {
+      settingsStore.update({ targetingMode: mode });
+      updateHudState(controller.getState());
+    },
+    cycleTargetLock: () => {
+      const picked = targetingSystem.cycleTabLock(
+        camera,
+        controller.getState().position,
+        actorSystem.getTargetableActors(),
+      );
+      return picked ? picked.id : null;
     },
     getNearbyDestructible: (maxDist = 180, preferWithChildren = true) => {
       const target = sectorManager.getNearbyDestructible(
@@ -835,6 +955,9 @@ function bootstrap(): void {
         builtStructures: m.aStats.builtStructures,
         quantaCollected: quantaSystem.collectedCount,
         activeQuanta: quantaSystem.activeCount,
+        targetingMode: targetingSystem.mode,
+        lockedTargetId: targetingSystem.activeTargetId,
+        settingsOpen: settingsModal.isOpen,
       };
     },
   };
@@ -852,12 +975,13 @@ function bootstrap(): void {
     smoothFrameMs += (rawDtMs - smoothFrameMs) * 0.12;
     smoothFps = 1000 / Math.max(1, smoothFrameMs);
 
+    const activePlay = playing && !controller.isGameOver && !settingsModal.isOpen;
     let state: CycleMotionState;
-    if (playing && !controller.isGameOver) {
+    if (activePlay) {
       if (debugForcedSpeed !== null) {
         controller.setForwardSpeed(debugForcedSpeed);
       }
-      state = controller.update(dt, input, sectorManager);
+      state = controller.update(dt, input, combatWorldQuery);
       if (input.fire) {
         tryFireEnergyBolt();
       }
@@ -887,10 +1011,18 @@ function bootstrap(): void {
       );
     }
 
-    boltSystem.update(dt, combatWorldQuery, camera.position);
+    boltSystem.update(dt, combatWorldQuery, camera.position, (id, out) =>
+      targetingSystem.resolveTargetPosition(id, out),
+    );
     destruction.update(dt, sectorManager);
-    actorSystem.update(dt, elapsedSec, state.position, playing && !controller.isGameOver);
+    actorSystem.update(dt, elapsedSec, state.position, activePlay);
     quantaSystem.update(dt, elapsedSec, state.position);
+    latestTargetingHud = targetingSystem.update(
+      camera,
+      state.position,
+      boltSystem.speed,
+      actorSystem.getTargetableActors(),
+    );
     syncBiomeAndBackdrop(state);
 
     audio.updateVehicleHum(
@@ -899,7 +1031,7 @@ function bootstrap(): void {
         maxSpeed: state.maxSpeed,
         boosting: state.boosting,
         grounded: state.grounded,
-        active: playing && !state.isGameOver,
+        active: activePlay,
       },
       dt,
     );

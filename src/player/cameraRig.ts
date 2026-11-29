@@ -39,6 +39,8 @@ export class CameraRig {
   private readonly smoothPos = new THREE.Vector3();
   private readonly smoothLook = new THREE.Vector3();
   private initialized = false;
+  private invertY = false;
+  private shakeScale = 1.0;
 
   private readonly tmpFpPos = new THREE.Vector3();
   private readonly tmpFpLook = new THREE.Vector3();
@@ -78,10 +80,18 @@ export class CameraRig {
     return this.trauma;
   }
 
+  setInvertY(invert: boolean): void {
+    this.invertY = invert;
+  }
+
+  setShakeScale(scale: number): void {
+    this.shakeScale = clampScalar(scale, 0, 1.5);
+  }
+
   /** Injects additive camera trauma [0..1] for tactile collapse/impact shake. */
   addTrauma(amount: number): void {
-    if (!Number.isFinite(amount) || amount <= 0) return;
-    this.trauma = clampScalar(this.trauma + amount, 0, 1);
+    if (!Number.isFinite(amount) || amount <= 0 || this.shakeScale <= 0) return;
+    this.trauma = clampScalar(this.trauma + amount * this.shakeScale, 0, 1);
   }
 
   /** Smoothly adjusts target zoom in [0, 1] from mouse wheel scroll delta. */
@@ -104,8 +114,9 @@ export class CameraRig {
   onMouseMove(dx: number, dy: number, active = true): void {
     if (!active) return;
     const sensitivity = this.isFirstPerson ? 0.0022 : 0.0032;
+    const ySign = this.invertY ? 1 : -1;
     this.lookYawOffset = clampScalar(this.lookYawOffset - dx * sensitivity, -1.25, 1.25);
-    this.lookPitchOffset = clampScalar(this.lookPitchOffset - dy * sensitivity, -0.45, 0.55);
+    this.lookPitchOffset = clampScalar(this.lookPitchOffset + dy * sensitivity * ySign, -0.45, 0.55);
     this.orbitIdleTimer = 0;
   }
 

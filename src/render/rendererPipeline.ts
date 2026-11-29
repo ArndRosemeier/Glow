@@ -325,7 +325,8 @@ export class RendererPipeline {
     }
 
     if (params.bloomStrength !== undefined) {
-      this.bloomPass.strength = params.bloomStrength;
+      this.baseBloomStrength = params.bloomStrength;
+      this.bloomPass.strength = params.bloomStrength * this.bloomMultiplier;
     }
     if (params.bloomThreshold !== undefined) {
       this.bloomPass.threshold = params.bloomThreshold;
@@ -333,6 +334,15 @@ export class RendererPipeline {
     if (params.bloomRadius !== undefined) {
       this.bloomPass.radius = params.bloomRadius;
     }
+  }
+
+  private baseBloomStrength = DEFAULT_BIOME_ATMOSPHERE.bloomStrength;
+  private bloomMultiplier = 1.0;
+
+  /** Scales bloom strength cleanly from Settings (Low / Medium / High) with zero shader compiles. */
+  setBloomMultiplier(multiplier: number): void {
+    this.bloomMultiplier = Math.max(0, Math.min(2, multiplier));
+    this.bloomPass.strength = this.baseBloomStrength * this.bloomMultiplier;
   }
 
   /** Updates uTime across all tracked shader materials. */

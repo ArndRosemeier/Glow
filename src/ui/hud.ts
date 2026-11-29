@@ -1,4 +1,5 @@
 import type { FactionStandingEntry } from '../factions/index.ts';
+import type { TargetingHudSnapshot } from '../player/targetingSystem.ts';
 import type { ShaderCompileStats } from '../render/index.ts';
 import {
   clampScalar,
@@ -6,6 +7,7 @@ import {
   type RunTelemetrySummary,
   type SurfaceSample,
 } from '../player/types.ts';
+import { GLOW_DESIGN_SYSTEM_CSS, GLOW_DESIGN_SYSTEM_STYLE_ID } from './designTokens.ts';
 
 export interface HudTelemetrySnapshot {
   fps: number;
@@ -49,6 +51,7 @@ export interface HudUpdateState {
   maxIntegrity?: number;
   quantaCollected?: number;
   factionStandings?: readonly FactionStandingEntry[];
+  targeting?: TargetingHudSnapshot;
   mode: GameMode;
   isFirstPerson: boolean;
   muted: boolean;
@@ -62,6 +65,7 @@ export interface GlowHudCallbacks {
   onSelectMode?: (mode: GameMode) => void;
   onRebootRogue?: () => void;
   onSwitchToSandbox?: () => void;
+  onOpenSettings?: () => void;
 }
 
 const STYLE_ELEMENT_ID = 'glow-diegetic-hud-styles';
@@ -581,19 +585,158 @@ const HUD_CSS = /* css */ `
   font-size: 14px;
   font-weight: 700;
 }
+
+/* 3D Projected Target-Lock Bracket, Predictive Lead Pip & Off-Screen Hostile Chevrons */
+.glow-hud-status-wrap {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.glow-hud-status-wrap .glow-hud-status {
+  position: static;
+  clip-path: var(--gvec-chamfer-sm);
+}
+.glow-hud-factions {
+  clip-path: var(--gvec-chamfer-sm);
+}
+.glow-hud-telemetry {
+  clip-path: var(--gvec-chamfer-md);
+}
+.glow-hud-hints {
+  clip-path: var(--gvec-chamfer-sm);
+}
+.glow-hud-card {
+  clip-path: var(--gvec-chamfer-lg);
+}
+.glow-hud-btn {
+  clip-path: var(--gvec-chamfer-sm);
+}
+
+.glow-target-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 21;
+}
+
+.glow-target-bracket {
+  position: absolute;
+  width: 58px;
+  height: 58px;
+  margin-left: -29px;
+  margin-top: -29px;
+  opacity: 0;
+  transition: opacity 0.08s ease;
+  will-change: transform;
+}
+.glow-target-bracket.visible {
+  opacity: 1;
+}
+.glow-target-bracket svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  filter: drop-shadow(0 0 8px rgba(44, 246, 255, 0.75));
+}
+.glow-target-bracket.hard svg {
+  filter: drop-shadow(0 0 11px rgba(255, 58, 92, 0.9));
+}
+.glow-target-meta {
+  position: absolute;
+  top: -28px;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-shadow: 0 0 8px rgba(2, 5, 12, 0.98), 0 0 2px #000;
+}
+.glow-target-hp-bar {
+  width: 54px;
+  height: 3px;
+  background: rgba(6, 12, 22, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+}
+.glow-target-hp-fill {
+  height: 100%;
+  transition: width 0.08s linear;
+}
+.glow-target-dist {
+  position: absolute;
+  bottom: -18px;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.12em;
+  color: rgba(230, 246, 255, 0.92);
+  text-shadow: 0 0 8px rgba(2, 5, 12, 0.98);
+}
+
+.glow-lead-pip {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  margin-left: -12px;
+  margin-top: -12px;
+  opacity: 0;
+  transition: opacity 0.08s ease;
+}
+.glow-lead-pip.visible {
+  opacity: 1;
+}
+.glow-lead-pip svg {
+  width: 100%;
+  height: 100%;
+  filter: drop-shadow(0 0 8px rgba(255, 190, 46, 0.9));
+}
+
+.glow-threat-ring {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+}
+.glow-threat-chevron {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 18px;
+  height: 18px;
+  margin-left: -9px;
+  margin-top: -9px;
+  filter: drop-shadow(0 0 8px rgba(255, 58, 92, 0.9));
+}
 `;
 
 function ensureStylesInjected(): void {
   if (typeof document === 'undefined') return;
-  if (document.getElementById(STYLE_ELEMENT_ID)) return;
-  const style = document.createElement('style');
-  style.id = STYLE_ELEMENT_ID;
-  style.textContent = HUD_CSS;
-  document.head.appendChild(style);
+  if (!document.getElementById(GLOW_DESIGN_SYSTEM_STYLE_ID)) {
+    const dsStyle = document.createElement('style');
+    dsStyle.id = GLOW_DESIGN_SYSTEM_STYLE_ID;
+    dsStyle.textContent = GLOW_DESIGN_SYSTEM_CSS;
+    document.head.appendChild(dsStyle);
+  }
+  if (!document.getElementById(STYLE_ELEMENT_ID)) {
+    const style = document.createElement('style');
+    style.id = STYLE_ELEMENT_ID;
+    style.textContent = HUD_CSS;
+    document.head.appendChild(style);
+  }
 }
 
 /**
- * Minimal diegetic holographic SVG HUD, Biome Banner, F3 Engineering Telemetry,
+ * Minimal diegetic holographic SVG HUD, 3D Target-Lock & Lead Pip Overlay,
+ * Off-Screen Threat Chevrons, Biome Banner, F3 Engineering Telemetry,
  * Boot / Mode-Select screen, and Rogue Mode Game-Over summary.
  */
 export class GlowHud {
@@ -605,6 +748,7 @@ export class GlowHud {
   private statusModeEl: HTMLSpanElement | null = null;
   private statusCamEl: HTMLSpanElement | null = null;
   private statusAudioEl: HTMLSpanElement | null = null;
+  private statusTargetEl: HTMLSpanElement | null = null;
 
   private integrityBoxEl: HTMLDivElement | null = null;
   private integrityValEl: HTMLSpanElement | null = null;
@@ -612,6 +756,14 @@ export class GlowHud {
   private factionRowsEl: HTMLDivElement | null = null;
   private quantaValEl: HTMLSpanElement | null = null;
   private toastEl: HTMLDivElement | null = null;
+
+  private targetBracketEl: HTMLDivElement | null = null;
+  private targetSvgEl: SVGSVGElement | null = null;
+  private targetLabelEl: HTMLSpanElement | null = null;
+  private targetHpFillEl: HTMLDivElement | null = null;
+  private targetDistEl: HTMLDivElement | null = null;
+  private leadPipEl: HTMLDivElement | null = null;
+  private threatRingEl: HTMLDivElement | null = null;
 
   private biomeBannerEl: HTMLDivElement | null = null;
   private biomeTitleEl: HTMLDivElement | null = null;
@@ -639,6 +791,7 @@ export class GlowHud {
   private hintsVisible = true;
   private lastBiomeId = '';
   private lastFactionSignature = '';
+  private lastThreatSignature = '';
 
   constructor(container?: HTMLElement | null, callbacks: GlowHudCallbacks = {}) {
     this.callbacks = callbacks;
@@ -669,12 +822,17 @@ export class GlowHud {
       <div class="glow-hud-flash" data-ref="flash"></div>
       <div class="glow-hud-damage-flash" data-ref="damageFlash"></div>
 
-      <div class="glow-hud-status">
-        <span class="mode-sandbox" data-ref="statusMode">SANDBOX</span>
-        <span class="sep">|</span>
-        <span data-ref="statusCam">3P</span>
-        <span class="sep">|</span>
-        <span data-ref="statusAudio">AUDIO ON</span>
+      <div class="glow-hud-status-wrap">
+        <div class="glow-hud-status">
+          <span class="mode-sandbox" data-ref="statusMode">SANDBOX</span>
+          <span class="sep">|</span>
+          <span data-ref="statusCam">3P</span>
+          <span class="sep">|</span>
+          <span data-ref="statusTarget">HOMING</span>
+          <span class="sep">|</span>
+          <span data-ref="statusAudio">AUDIO ON</span>
+        </div>
+        <button type="button" class="gvec-icon-btn" data-ref="settingsBtn" title="System Settings (ESC)">&#9881; SETTINGS</button>
       </div>
 
       <div class="glow-hud-factions" data-ref="factionsPanel">
@@ -700,6 +858,34 @@ export class GlowHud {
       </div>
 
       <div class="glow-hud-toast" data-ref="toast"></div>
+
+      <div class="glow-target-layer">
+        <div class="glow-target-bracket" data-ref="targetBracket">
+          <div class="glow-target-meta">
+            <span data-ref="targetLabel">TARGET</span>
+            <div class="glow-target-hp-bar">
+              <div class="glow-target-hp-fill" data-ref="targetHpFill" style="width:100%;background:#2cf6ff"></div>
+            </div>
+          </div>
+          <svg viewBox="0 0 58 58" data-ref="targetSvg" aria-hidden="true">
+            <polyline points="4,16 4,4 16,4" fill="none" stroke="currentColor" stroke-width="1.8" />
+            <polyline points="42,4 54,4 54,16" fill="none" stroke="currentColor" stroke-width="1.8" />
+            <polyline points="54,42 54,54 42,54" fill="none" stroke="currentColor" stroke-width="1.8" />
+            <polyline points="16,54 4,54 4,42" fill="none" stroke="currentColor" stroke-width="1.8" />
+            <polygon points="29,12 46,29 29,46 12,29" fill="none" stroke="currentColor" stroke-width="1" stroke-dasharray="4 3" opacity="0.72" />
+          </svg>
+          <div class="glow-target-dist" data-ref="targetDist">0 M</div>
+        </div>
+
+        <div class="glow-lead-pip" data-ref="leadPip">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <polygon points="12,2 22,12 12,22 2,12" fill="none" stroke="#ffbe2e" stroke-width="1.6" />
+            <circle cx="12" cy="12" r="2.2" fill="#fff3c4" />
+          </svg>
+        </div>
+
+        <div class="glow-threat-ring" data-ref="threatRing"></div>
+      </div>
 
       <div class="glow-hud-reticle-layer">
         <svg class="glow-hud-svg" viewBox="0 0 420 420" aria-hidden="true">
@@ -728,7 +914,7 @@ export class GlowHud {
       </div>
 
       <div class="glow-hud-hints" data-ref="hints">
-        WASD Drive &middot; SHIFT Boost &middot; SPACE Jump &middot; LMB/F Bolt &middot; WHEEL 1P/3P &middot; M Mute &middot; F3 Telemetry &middot; H Hide
+        WASD Drive &middot; SHIFT Boost &middot; SPACE Jump &middot; LMB/F Bolt &middot; TAB Lock &middot; Q Clear &middot; WHEEL 1P/3P &middot; ESC Settings &middot; F3 Telemetry
       </div>
 
       <div class="glow-hud-telemetry" data-ref="telemetry">
@@ -753,6 +939,9 @@ export class GlowHud {
               ROGUE MODE
               <span class="glow-hud-btn-desc">Permadeath on derezz or zero integrity</span>
             </button>
+          </div>
+          <div style="margin-top:12px;display:flex;justify-content:center;">
+            <button type="button" class="gvec-btn gvec-btn-ghost" data-ref="modeSettingsBtn" style="min-width:190px;padding:8px 16px;">&#9881; SYSTEM SETTINGS</button>
           </div>
         </div>
       </div>
@@ -787,12 +976,21 @@ export class GlowHud {
     this.statusModeEl = q<HTMLSpanElement>('statusMode');
     this.statusCamEl = q<HTMLSpanElement>('statusCam');
     this.statusAudioEl = q<HTMLSpanElement>('statusAudio');
+    this.statusTargetEl = q<HTMLSpanElement>('statusTarget');
     this.integrityBoxEl = q<HTMLDivElement>('integrityBox');
     this.integrityValEl = q<HTMLSpanElement>('integrityVal');
     this.integrityFillEl = q<HTMLDivElement>('integrityFill');
     this.factionRowsEl = q<HTMLDivElement>('factionRows');
     this.quantaValEl = q<HTMLSpanElement>('quantaVal');
     this.toastEl = q<HTMLDivElement>('toast');
+
+    this.targetBracketEl = q<HTMLDivElement>('targetBracket');
+    this.targetSvgEl = q<SVGSVGElement>('targetSvg');
+    this.targetLabelEl = q<HTMLSpanElement>('targetLabel');
+    this.targetHpFillEl = q<HTMLDivElement>('targetHpFill');
+    this.targetDistEl = q<HTMLDivElement>('targetDist');
+    this.leadPipEl = q<HTMLDivElement>('leadPip');
+    this.threatRingEl = q<HTMLDivElement>('threatRing');
 
     this.biomeBannerEl = q<HTMLDivElement>('biomeBanner');
     this.biomeTitleEl = q<HTMLDivElement>('biomeTitle');
@@ -823,6 +1021,14 @@ export class GlowHud {
     this.rogueBtnEl?.addEventListener('click', () => {
       this.hideModeSelect();
       this.callbacks.onSelectMode?.('rogue');
+    });
+    q<HTMLButtonElement>('settingsBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onOpenSettings?.();
+    });
+    q<HTMLButtonElement>('modeSettingsBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onOpenSettings?.();
     });
 
     q<HTMLButtonElement>('rebootBtn')?.addEventListener('click', () => {
@@ -932,9 +1138,13 @@ export class GlowHud {
     return this.telemetryVisible;
   }
 
+  setHintsVisible(visible: boolean): void {
+    this.hintsVisible = visible;
+    this.hintsEl?.classList.toggle('hidden', !visible);
+  }
+
   toggleHints(): boolean {
-    this.hintsVisible = !this.hintsVisible;
-    this.hintsEl?.classList.toggle('hidden', !this.hintsVisible);
+    this.setHintsVisible(!this.hintsVisible);
     return this.hintsVisible;
   }
 
@@ -971,7 +1181,73 @@ export class GlowHud {
       .join('');
   }
 
-  /** Refreshes arcs, status pill, faction strip, integrity bar, reticle, biome banner, and F3 telemetry. */
+  private renderTargeting(t: TargetingHudSnapshot): void {
+    if (this.statusTargetEl) {
+      this.statusTargetEl.textContent =
+        t.mode === 'homing' ? 'HOMING' : t.mode === 'predictive' ? 'LEAD' : 'MANUAL';
+    }
+
+    const locked = t.locked;
+    if (this.targetBracketEl) {
+      if (locked && locked.onScreen) {
+        this.targetBracketEl.classList.add('visible');
+        this.targetBracketEl.classList.toggle('hard', locked.hardLocked || locked.hostile);
+        this.targetBracketEl.style.left = `${(locked.screenX * 100).toFixed(2)}%`;
+        this.targetBracketEl.style.top = `${(locked.screenY * 100).toFixed(2)}%`;
+        const col = locked.hostile ? '#ff3a5c' : locked.hardLocked ? '#ffbe2e' : locked.accentColor;
+        if (this.targetSvgEl) this.targetSvgEl.style.color = col;
+        if (this.targetLabelEl) {
+          this.targetLabelEl.textContent = `${locked.hardLocked ? '[LOCK] ' : ''}${locked.label}`;
+          this.targetLabelEl.style.color = col;
+        }
+        if (this.targetHpFillEl) {
+          this.targetHpFillEl.style.width = `${Math.round(locked.hpRatio * 100)}%`;
+          this.targetHpFillEl.style.background = col;
+        }
+        if (this.targetDistEl) {
+          this.targetDistEl.textContent = `${Math.round(locked.distance)} M`;
+        }
+      } else {
+        this.targetBracketEl.classList.remove('visible');
+      }
+    }
+
+    if (this.leadPipEl) {
+      if (locked && locked.leadVisible) {
+        this.leadPipEl.classList.add('visible');
+        this.leadPipEl.style.left = `${(locked.leadX * 100).toFixed(2)}%`;
+        this.leadPipEl.style.top = `${(locked.leadY * 100).toFixed(2)}%`;
+      } else {
+        this.leadPipEl.classList.remove('visible');
+      }
+    }
+
+    if (this.threatRingEl) {
+      const sig = t.offscreenThreats
+        .map((c) => `${c.id}:${(c.angleRad * 20).toFixed(0)}`)
+        .join('|');
+      if (sig !== this.lastThreatSignature) {
+        this.lastThreatSignature = sig;
+        this.threatRingEl.innerHTML = t.offscreenThreats
+          .map((c) => {
+            const radiusPx = 186;
+            const ox = Math.cos(c.angleRad) * radiusPx;
+            const oy = Math.sin(c.angleRad) * radiusPx;
+            const deg = (c.angleRad * 180) / Math.PI + 90;
+            return `
+              <div class="glow-threat-chevron" style="transform:translate(${ox.toFixed(1)}px,${oy.toFixed(1)}px) rotate(${deg.toFixed(1)}deg)">
+                <svg viewBox="0 0 18 18" aria-hidden="true">
+                  <polygon points="9,1 16,15 9,11 2,15" fill="${c.accentColor}" stroke="#ffffff" stroke-width="0.8" />
+                </svg>
+              </div>
+            `;
+          })
+          .join('');
+      }
+    }
+  }
+
+  /** Refreshes arcs, status pill, faction strip, integrity bar, targeting overlay, reticle, biome banner, and F3 telemetry. */
   update(state: HudUpdateState): void {
     if (!this.root) return;
 
@@ -1033,6 +1309,9 @@ export class GlowHud {
     }
     if (this.quantaValEl && state.quantaCollected !== undefined) {
       this.quantaValEl.textContent = String(state.quantaCollected);
+    }
+    if (state.targeting) {
+      this.renderTargeting(state.targeting);
     }
 
     if (state.biomeLabel) {

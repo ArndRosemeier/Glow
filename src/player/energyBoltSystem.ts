@@ -28,6 +28,7 @@ interface ActiveBolt {
   position: THREE.Vector3;
   prevPosition: THREE.Vector3;
   direction: THREE.Vector3;
+  homingTargetId: string | null;
   age: number;
   maxAge: number;
   active: boolean;
@@ -179,6 +180,7 @@ export class EnergyBoltSystem {
         position: new THREE.Vector3(),
         prevPosition: new THREE.Vector3(),
         direction: new THREE.Vector3(0, 0, -1),
+        homingTargetId: null,
         age: 0,
         maxAge: 2.2,
         active: false,
@@ -257,15 +259,23 @@ export class EnergyBoltSystem {
     return this.countActive(this.scorches);
   }
 
+  get speed(): number {
+    return this.boltSpeed;
+  }
+
   /**
    * Attempts to fire an Energy Bolt from `muzzlePosition` toward the aimed 3D point
-   * derived from the camera aim ray. Enforces cooldown and EnergyPool cost/lockout.
+   * (or targeting-system override / homing lock). Enforces cooldown and EnergyPool cost/lockout.
    */
   tryFire(
     muzzlePosition: THREE.Vector3,
     aimOrigin: THREE.Vector3,
     aimDirection: THREE.Vector3,
     world: WorldQuery,
+    options?: {
+      overrideAimPoint?: THREE.Vector3 | null;
+      homingTargetId?: string | null;
+    },
   ): boolean {
     if (this.cooldownRemaining > 0) {
       return false;
@@ -275,11 +285,15 @@ export class EnergyBoltSystem {
     }
 
     const slot = this.bolts.find((b) => !b.active) ?? this.bolts[0]!;
-    const aimHit = world.raycast(aimOrigin, aimDirection, 240);
-    if (aimHit && aimHit.distance > 3.5) {
-      this.tmpTarget.copy(aimHit.point);
+    if (options?.overrideAimPoint) {
+      this.tmpTarget.copy(options.overrideAimPoint);
     } else {
-      this.tmpTarget.copy(aimOrigin).addScaledVector(aimDirection, 180);
+      const aimHit = world.raycast(aimOrigin, aimDirection, 240);
+      if (aimHit && aimHit.distance > 3.5) {
+        this.tmpTarget.copy(aimHit.point);
+      } else {
+        this.tmpTarget.copy(aimOrigin).addScaledVector(aimDirection, 180);
+      }
     }
 
     this.tmpDir.subVectors(this.tmpTarget, muzzlePosition);
@@ -294,6 +308,7 @@ export class EnergyBoltSystem {
     slot.position.copy(muzzlePosition);
     slot.prevPosition.copy(muzzlePosition);
     slot.direction.copy(this.tmpDir);
+    slot.homingTargetId = options?.homingTargetId ?? null;
 
     slot.mesh.position.copy(muzzlePosition);
     this.tmpLookTarget.copy(muzzlePosition).add(this.tmpDir);
@@ -315,8 +330,13 @@ export class EnergyBoltSystem {
     return true;
   }
 
-  /** Advances active projectiles, performs swept segment raycasts, and animates impacts. */
-  update(dt: number, world: WorldQuery, cameraPosition?: THREE.Vector3): void {
+  /** Advances active projectiles, applies optional homing arcs, performs swept raycasts, and animates impacts. */
+  update(
+    dt: number,
+    world: WorldQuery,
+    cameraPosition?: THREE.Vector3,
+    resolveTargetPos?: (id: string, out: THREE.Vector3) => boolean,
+  ): void {
     const safeDt = Math.max(0, Math.min(dt, 0.05));
     if (this.cooldownRemaining > 0) {
       this.cooldownRemaining = Math.max(0, this.cooldownRemaining - safeDt);
@@ -338,20 +358,37 @@ export class EnergyBoltSystem {
       }
     }
 
-    // Swept bolt motion + collision
+    // Swept bolt motion + optional smooth Tron homing arc + collision
     const stepLen = this.boltSpeed * safeDt;
+    const homingTurnRate = 11.5;
     for (const bolt of this.bolts) {
       if (!bolt.active) continue;
       bolt.age += safeDt;
       if (bolt.age >= bolt.maxAge) {
         bolt.active = false;
+        bolt.homingTargetId = null;
         bolt.mesh.visible = false;
         continue;
       }
 
+      if (bolt.homingTargetId && resolveTargetPos) {
+        if (resolveTargetPos(bolt.homingTargetId, this.tmpTarget)) {
+          this.tmpDir.subVectors(this.tmpTarget, bolt.position);
+          const distToTarget = this.tmpDir.length();
+          if (distToTarget > 0.25) {
+            this.tmpDir.divideScalar(distToTarget);
+            const steerT = 1 - Math.exp(-homingTurnRate * safeDt);
+            bolt.direction.lerp(this.tmpDir, steerT).normalize();
+          }
+        } else {
+          bolt.homingTargetId = null;
+        }
+      }
+
       bolt.prevPosition.copy(bolt.position);
-      const hit = world.raycast(bolt.prevPosition, bolt.direction, stepLen + 0.35);
+      const hit = world.raycast(bolt.prevPosition, bolt.direction, stepLen + 0.45);
       if (hit) {
+        bolt.homingTargetId = null;
         this.handleImpact(bolt, hit);
         continue;
       }
@@ -361,6 +398,7 @@ export class EnergyBoltSystem {
       // Catch impacts against drivable terrain plates if structure raycast did not cover ground
       const surface = world.sampleSurface(bolt.position.x, bolt.position.z);
       if (surface.surfaceType !== 'abyss' && bolt.position.y <= surface.height) {
+        bolt.homingTargetId = null;
         const groundHit: WorldHit = {
           point: new THREE.Vector3(bolt.position.x, surface.height, bolt.position.z),
           normal: surface.normal.clone().normalize(),

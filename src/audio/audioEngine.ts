@@ -76,12 +76,16 @@ export class AudioEngine {
   private ambientPlaying = false;
   private unlocked = false;
   private _muted = false;
+  private _musicEnabled = true;
+  private _engineHumEnabled = true;
+  private masterVolumeLevel = 0.85;
   private pitchCounter = 0;
 
   constructor(options: AudioEngineOptions = {}) {
     this.basePath = (options.basePath ?? './audio').replace(/\/+$/, '');
     this.targetAmbientVolume = clampScalar(options.ambientVolume ?? 0.3, 0, 1);
     this.targetMasterVolume = clampScalar(options.masterVolume ?? 0.85, 0, 1);
+    this.masterVolumeLevel = this.targetMasterVolume;
   }
 
   get isMuted(): boolean {
@@ -276,8 +280,11 @@ export class AudioEngine {
     // Smooth ambient grid soundtrack fade-in over ~2.2 seconds
     if (this.ambientEl && this.ambientPlaying) {
       this.ambientFade = Math.min(1, this.ambientFade + safeDt * 0.45);
-      this.ambientEl.muted = this._muted;
-      this.ambientEl.volume = this._muted ? 0 : this.targetAmbientVolume * this.ambientFade;
+      const musicSilent = this._muted || !this._musicEnabled;
+      this.ambientEl.muted = musicSilent;
+      this.ambientEl.volume = musicSilent
+        ? 0
+        : this.targetAmbientVolume * this.masterVolumeLevel * this.ambientFade;
     }
 
     if (!this.ctx || !this.humOscA || !this.humOscB || !this.humFilter || !this.humGain) {
@@ -285,7 +292,7 @@ export class AudioEngine {
     }
 
     const now = this.ctx.currentTime;
-    if (!state.active || this._muted) {
+    if (!state.active || this._muted || !this._engineHumEnabled) {
       this.humGain.gain.setTargetAtTime(0.0, now, 0.08);
       return;
     }
@@ -305,16 +312,40 @@ export class AudioEngine {
     this.humGain.gain.setTargetAtTime(targetGain, now, 0.07);
   }
 
-  setMuted(muted: boolean): void {
-    this._muted = muted;
+  setMasterVolume(volume: number): void {
+    this.masterVolumeLevel = clampScalar(volume, 0, 1);
+    this.applyVolumeState();
+  }
+
+  setMusicEnabled(enabled: boolean): void {
+    this._musicEnabled = enabled;
+    this.applyVolumeState();
+  }
+
+  setEngineHumEnabled(enabled: boolean): void {
+    this._engineHumEnabled = enabled;
+    if (!enabled && this.ctx && this.humGain) {
+      this.humGain.gain.setTargetAtTime(0.0, this.ctx.currentTime, 0.05);
+    }
+  }
+
+  private applyVolumeState(): void {
     if (this.ctx && this.masterGain) {
-      const target = muted ? 0 : this.targetMasterVolume;
+      const target = this._muted ? 0 : this.masterVolumeLevel;
       this.masterGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.03);
     }
     if (this.ambientEl) {
-      this.ambientEl.muted = muted;
-      this.ambientEl.volume = muted ? 0 : this.targetAmbientVolume * this.ambientFade;
+      const musicSilent = this._muted || !this._musicEnabled;
+      this.ambientEl.muted = musicSilent;
+      this.ambientEl.volume = musicSilent
+        ? 0
+        : this.targetAmbientVolume * this.masterVolumeLevel * this.ambientFade;
     }
+  }
+
+  setMuted(muted: boolean): void {
+    this._muted = muted;
+    this.applyVolumeState();
   }
 
   toggleMute(): boolean {
