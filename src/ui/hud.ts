@@ -178,13 +178,17 @@ const HUD_CSS = /* css */ `
 .glow-hud-status .sep {
   color: rgba(124, 147, 176, 0.55);
 }
+.glow-hud-status .mode-normal {
+  color: #2cf6ff;
+  text-shadow: 0 0 8px rgba(44, 246, 255, 0.55);
+}
+.glow-hud-status .mode-sandbox {
+  color: #24ff9e;
+  text-shadow: 0 0 8px rgba(36, 255, 158, 0.62);
+}
 .glow-hud-status .mode-rogue {
   color: #ff4fa2;
   text-shadow: 0 0 8px rgba(255, 46, 151, 0.65);
-}
-.glow-hud-status .mode-sandbox {
-  color: #2cf6ff;
-  text-shadow: 0 0 8px rgba(44, 246, 255, 0.55);
 }
 
 .glow-hud-factions {
@@ -628,6 +632,10 @@ const HUD_CSS = /* css */ `
   box-shadow: 0 0 38px rgba(44, 246, 255, 0.18), inset 0 0 22px rgba(44, 246, 255, 0.06);
   text-align: center;
 }
+.glow-hud-card.mode-select {
+  width: min(740px, 94vw);
+  padding: 26px 28px;
+}
 .glow-hud-card.gameover {
   border-color: rgba(255, 46, 151, 0.65);
   box-shadow: 0 0 42px rgba(255, 46, 151, 0.22), inset 0 0 24px rgba(255, 46, 151, 0.08);
@@ -649,7 +657,7 @@ const HUD_CSS = /* css */ `
   text-transform: uppercase;
 }
 .glow-hud-prewarm {
-  margin: 18px 0 22px;
+  margin: 18px 0 20px;
   padding: 8px 12px;
   border: 1px solid rgba(44, 246, 255, 0.24);
   background: rgba(8, 18, 34, 0.65);
@@ -664,8 +672,12 @@ const HUD_CSS = /* css */ `
   gap: 12px;
   margin-top: 14px;
 }
+.glow-hud-actions.three-col {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
 .glow-hud-btn {
-  padding: 13px 14px;
+  padding: 13px 12px;
   border: 1px solid rgba(44, 246, 255, 0.65);
   background: rgba(12, 34, 52, 0.55);
   color: #e8fdff;
@@ -686,6 +698,15 @@ const HUD_CSS = /* css */ `
   opacity: 0.42;
   cursor: not-allowed;
 }
+.glow-hud-btn.sandbox {
+  border-color: rgba(36, 255, 158, 0.72);
+  background: rgba(8, 44, 30, 0.56);
+  color: #d8ffec;
+}
+.glow-hud-btn.sandbox:hover:not(:disabled) {
+  background: rgba(36, 255, 158, 0.22);
+  box-shadow: 0 0 18px rgba(36, 255, 158, 0.48);
+}
 .glow-hud-btn.rogue {
   border-color: rgba(255, 72, 152, 0.72);
   background: rgba(48, 10, 32, 0.55);
@@ -697,11 +718,12 @@ const HUD_CSS = /* css */ `
 }
 .glow-hud-btn-desc {
   display: block;
-  margin-top: 5px;
+  margin-top: 6px;
   font-size: 9.5px;
   font-weight: 400;
-  letter-spacing: 0.06em;
-  color: rgba(206, 232, 246, 0.74);
+  line-height: 1.35;
+  letter-spacing: 0.05em;
+  color: rgba(206, 232, 246, 0.78);
 }
 .glow-hud-stats-grid {
   display: grid;
@@ -935,6 +957,7 @@ export class GlowHud {
 
   private modeModalEl: HTMLDivElement | null = null;
   private prewarmStatusEl: HTMLDivElement | null = null;
+  private normalBtnEl: HTMLButtonElement | null = null;
   private sandboxBtnEl: HTMLButtonElement | null = null;
   private rogueBtnEl: HTMLButtonElement | null = null;
 
@@ -1098,21 +1121,25 @@ export class GlowHud {
       </div>
 
       <div class="glow-hud-modal" data-ref="modeModal">
-        <div class="glow-hud-card">
+        <div class="glow-hud-card mode-select">
           <div class="glow-hud-logo">GLOW</div>
           <div class="glow-hud-subtitle" style="display:flex;align-items:center;justify-content:center;gap:10px;">
             <span>AUTONOMOUS VECTOR WORLD</span>
             <span class="gvec-badge gvec-badge-latest">v${APP_VERSION}</span>
           </div>
           <div class="glow-hud-prewarm" data-ref="prewarmStatus">PRE-WARMING CANONICAL SHADERS...</div>
-          <div class="glow-hud-actions">
-            <button type="button" class="glow-hud-btn" data-ref="sandboxBtn">
-              ENTER SANDBOX
-              <span class="glow-hud-btn-desc">Free exploration &middot; instant recompile</span>
+          <div class="glow-hud-actions three-col">
+            <button type="button" class="glow-hud-btn" data-ref="normalBtn" data-mode="normal">
+              NORMAL
+              <span class="glow-hud-btn-desc">Earned morph unlocks &middot; safe instant recompile</span>
             </button>
-            <button type="button" class="glow-hud-btn rogue" data-ref="rogueBtn">
-              ROGUE MODE
-              <span class="glow-hud-btn-desc">Permadeath on derezz or zero integrity</span>
+            <button type="button" class="glow-hud-btn sandbox" data-ref="sandboxBtn" data-mode="sandbox">
+              SANDBOX
+              <span class="glow-hud-btn-desc">All 4 morph forms unlocked &middot; free play</span>
+            </button>
+            <button type="button" class="glow-hud-btn rogue" data-ref="rogueBtn" data-mode="rogue">
+              ROGUE
+              <span class="glow-hud-btn-desc">Fresh earned unlocks &middot; permadeath at 0 HP</span>
             </button>
           </div>
           <div style="margin-top:12px;display:flex;justify-content:center;gap:10px;flex-wrap:wrap;">
@@ -1132,9 +1159,9 @@ export class GlowHud {
               REBOOT RUN
               <span class="glow-hud-btn-desc">Restart Rogue Permadeath</span>
             </button>
-            <button type="button" class="glow-hud-btn" data-ref="switchSandboxBtn">
+            <button type="button" class="glow-hud-btn sandbox" data-ref="switchSandboxBtn">
               ENTER SANDBOX
-              <span class="glow-hud-btn-desc">Continue in free exploration</span>
+              <span class="glow-hud-btn-desc">Continue with all 4 forms unlocked</span>
             </button>
           </div>
         </div>
@@ -1188,6 +1215,7 @@ export class GlowHud {
 
     this.modeModalEl = q<HTMLDivElement>('modeModal');
     this.prewarmStatusEl = q<HTMLDivElement>('prewarmStatus');
+    this.normalBtnEl = q<HTMLButtonElement>('normalBtn');
     this.sandboxBtnEl = q<HTMLButtonElement>('sandboxBtn');
     this.rogueBtnEl = q<HTMLButtonElement>('rogueBtn');
 
@@ -1204,6 +1232,10 @@ export class GlowHud {
       }
     });
 
+    this.normalBtnEl?.addEventListener('click', () => {
+      this.hideModeSelect();
+      this.callbacks.onSelectMode?.('normal');
+    });
     this.sandboxBtnEl?.addEventListener('click', () => {
       this.hideModeSelect();
       this.callbacks.onSelectMode?.('sandbox');
@@ -1255,6 +1287,7 @@ export class GlowHud {
     if (this.prewarmStatusEl) {
       this.prewarmStatusEl.textContent = message;
     }
+    if (this.normalBtnEl) this.normalBtnEl.disabled = !ready;
     if (this.sandboxBtnEl) this.sandboxBtnEl.disabled = !ready;
     if (this.rogueBtnEl) this.rogueBtnEl.disabled = !ready;
   }
@@ -1547,9 +1580,9 @@ export class GlowHud {
     }
 
     if (this.statusModeEl) {
-      const isRogue = state.mode === 'rogue';
-      this.statusModeEl.textContent = isRogue ? 'ROGUE' : 'SANDBOX';
-      this.statusModeEl.className = isRogue ? 'mode-rogue' : 'mode-sandbox';
+      this.statusModeEl.textContent =
+        state.mode === 'rogue' ? 'ROGUE' : state.mode === 'sandbox' ? 'SANDBOX' : 'NORMAL';
+      this.statusModeEl.className = `mode-${state.mode}`;
     }
     if (this.statusCamEl) {
       this.statusCamEl.textContent = state.isFirstPerson ? '1P' : '3P';

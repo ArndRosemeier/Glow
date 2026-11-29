@@ -35,7 +35,8 @@ export type WorldMapPoiKind =
   | 'megastructure_interior'
   | 'grand_plan_site'
   | 'relic_shrine'
-  | 'blueprint_vault';
+  | 'blueprint_vault'
+  | 'elastic_bumper';
 
 export interface WorldMapMarker {
   readonly id: string;
@@ -53,6 +54,7 @@ export interface WorldMapMarker {
   readonly rewardFormLabel?: string;
   readonly rewardAccentCss?: string;
   readonly claimed?: boolean;
+  readonly yaw?: number;
   readonly x: number;
   readonly z: number;
   readonly live: boolean;
@@ -405,6 +407,17 @@ export class WorldMapStore {
           x: vault.position[0],
           z: vault.position[2],
           live,
+        });
+      }
+      for (const bumper of sector.elasticBumpers) {
+        markers.push({
+          id: bumper.meta.id,
+          kind: 'elastic_bumper',
+          label: 'ELASTIC REPULSE BUMPER',
+          yaw: bumper.meta.yaw,
+          x: bumper.meta.center[0],
+          z: bumper.meta.center[2],
+          live: true,
         });
       }
       for (const item of sector.landmarkMeshes) {
@@ -1006,6 +1019,47 @@ export function drawBlueprintVaultSymbol(
   if (locked) {
     drawTargetLockRing(ctx, 0, 0, s * 1.8, scale);
   }
+  ctx.restore();
+}
+
+/**
+ * Shared vector renderer for `elastic_bumper` POIs: vivid emerald angled chevron-bar
+ * (`#24ff9e`) oriented along the kinetic repulse wall's facing yaw.
+ */
+export function drawElasticBumperSymbol(
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  rotationRad: number,
+  scale = 1,
+): void {
+  const hw = 6.2 * scale;
+  const hh = 2.4 * scale;
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.rotate(rotationRad);
+
+  ctx.beginPath();
+  ctx.moveTo(-hw, hh * 0.5);
+  ctx.lineTo(0, -hh * 1.45);
+  ctx.lineTo(hw, hh * 0.5);
+  ctx.lineTo(hw * 0.72, hh * 1.35);
+  ctx.lineTo(0, -hh * 0.35);
+  ctx.lineTo(-hw * 0.72, hh * 1.35);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(5, 40, 28, 0.94)';
+  ctx.fill();
+  ctx.strokeStyle = '#24ff9e';
+  ctx.lineWidth = 1.65 * scale;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(-hw * 0.55, hh * 0.3);
+  ctx.lineTo(0, -hh * 0.85);
+  ctx.lineTo(hw * 0.55, hh * 0.3);
+  ctx.strokeStyle = '#c8ffe6';
+  ctx.lineWidth = 1.0 * scale;
+  ctx.stroke();
   ctx.restore();
 }
 

@@ -44,7 +44,11 @@ import {
   type MegastructureMeta,
   type StageAdvanceResult,
 } from './architecture/index.ts';
-import { emitMirrorMonoliths, emitSectorRelayGate } from './biomes/biomeHelpers.ts';
+import {
+  emitElasticBumpers,
+  emitMirrorMonoliths,
+  emitSectorRelayGate,
+} from './biomes/biomeHelpers.ts';
 import { getBiomeGenerator } from './biomes/registry.ts';
 import {
   FORM_REWARD_META,
@@ -68,8 +72,11 @@ import {
 import {
   buildFarHorizonTerrainGeometry,
   buildSectorAbyssGeometry,
+  buildSectorRiftPlumesGeometry,
   buildSectorTerrainGeometry,
+  findNearestSolidRimPoint,
   sampleTerrainSurface,
+  type SolidRimPoint,
 } from './terrainField.ts';
 import {
   ABYSS_Y,
@@ -84,13 +91,16 @@ import {
   type CeilingSample,
   type DestructiblePartInput,
   type DestructiblePartSpec,
+  type ElasticBumperSpec,
   type MountedDestructiblePart,
+  type MountedElasticBumper,
   type MountedRelicShrine,
   type ParcelPurpose,
   type ParcelState,
   type PlateCollider,
   type RelayGateSnapshot,
   type RelicShrineSpec,
+  type RiftRimAnchor,
   type SectorGenContext,
   type SectorRecord,
   type SpatialParcel,
@@ -107,6 +117,9 @@ export interface GeneratedSectorData {
   biomeId: BiomeId;
   staticGeometry: THREE.BufferGeometry;
   abyssGeometry: THREE.BufferGeometry | null;
+  riftRimAnchors: RiftRimAnchor[];
+  riftPlumesGeometry: THREE.BufferGeometry | null;
+  elasticBumpers: ElasticBumperSpec[];
   animatedLandmarks: AnimatedLandmark[];
   destructibleParts: DestructiblePartSpec[];
   parcels: SpatialParcel[];
@@ -237,6 +250,8 @@ export function generateSectorData(
   const animatedLandmarks: AnimatedLandmark[] = [];
   const megastructures: MegastructureMeta[] = [];
   const relicShrines: RelicShrineSpec[] = [];
+  const elasticBumpers: ElasticBumperSpec[] = [];
+  const riftRimAnchors: RiftRimAnchor[] = [];
   const prefix = `s_${sx}_${sz}`;
 
   const ctx: SectorGenContext = {
@@ -258,6 +273,7 @@ export function generateSectorData(
     animatedLandmarks,
     megastructures,
     relicShrines,
+    elasticBumpers,
 
     addPlateCollider(vertices, surfaceType, bId, plateId): PlateCollider | null {
       const col = createPlateCollider(vertices, surfaceType, bId, plateId);
@@ -365,6 +381,10 @@ export function generateSectorData(
       relicShrines.push(shrine);
     },
 
+    addElasticBumper(spec: ElasticBumperSpec): void {
+      elasticBumpers.push(spec);
+    },
+
     isInsideMegastructure(x: number, z: number, padding = 0): boolean {
       for (const m of megastructures) {
         const dx = x - m.center[0];
@@ -379,8 +399,9 @@ export function generateSectorData(
   };
 
   // 1. Continuous drivable faceted vector terrain (solid ~97.5% of world, rare localized rifts ~2.5%)
-  buildSectorTerrainGeometry(builder, sx, sz, seed);
+  buildSectorTerrainGeometry(builder, sx, sz, seed, riftRimAnchors);
   const abyssGeometry = buildSectorAbyssGeometry(sx, sz, seed);
+  const riftPlumesGeometry = buildSectorRiftPlumesGeometry(riftRimAnchors, seed);
 
   // 2. Grounded arterial spline highways & viaduct bridges over rare rifts
   buildSectorHighwayGeometry(builder, sx, sz, seed, biomeId);
@@ -391,9 +412,10 @@ export function generateSectorData(
   // 4. Dominant biome grounded architecture, terraces & sky landmarks
   getBiomeGenerator(biomeId).generateSector(ctx);
 
-  // 5. Physical Faction Relay Gate (local finite spawn anchor) & high-sheen Mirror Monoliths
+  // 5. Physical Faction Relay Gate, high-sheen Mirror Monoliths & Kinetic Elastic Repulse Bumpers
   emitSectorRelayGate(ctx, biomeId);
   emitMirrorMonoliths(ctx);
+  emitElasticBumpers(ctx);
 
   // 6. Rare World Relic Shrines & Guarded Armored Blueprint Vaults (v0.006 form progression)
   emitSectorRelicShrine(ctx, biomeId);
@@ -405,6 +427,9 @@ export function generateSectorData(
     biomeId,
     staticGeometry: builder.toBufferGeometry(),
     abyssGeometry,
+    riftRimAnchors,
+    riftPlumesGeometry,
+    elasticBumpers,
     animatedLandmarks,
     destructibleParts,
     parcels,
@@ -515,6 +540,7 @@ export class SectorManager {
   readonly surfaceMaterial: THREE.ShaderMaterial;
   readonly abyssMaterial: THREE.ShaderMaterial;
   readonly moteMaterial: THREE.ShaderMaterial;
+  readonly riftPlumesMaterial: THREE.ShaderMaterial;
   readonly deltaLog: SectorDeltaLog;
   readonly seed: number;
   readonly streamRadius: number;
@@ -525,10 +551,12 @@ export class SectorManager {
   private readonly ownsMoteMaterial: boolean;
   private readonly worldRoot = new THREE.Group();
   private readonly activeSectors = new Map<string, SectorRecord>();
+  private readonly elasticBumperById = new Map<string, MountedElasticBumper>();
   private readonly buildQueue: Array<{ sx: number; sz: number; key: string }> = [];
   private readonly queuedKeys = new Set<string>();
   private horizonMesh: THREE.Mesh | null = null;
   private readonly abyssPrewarmMesh: THREE.Mesh;
+  private readonly riftPlumesPrewarmMesh: THREE.Mesh;
   private readonly shrineHaloGeometry: THREE.BufferGeometry;
   private readonly shrineHaloMaterials: Record<UnlockableFormRewardId, THREE.ShaderMaterial>;
   private readonly shrineCrystalGeoms: Record<UnlockableFormRewardId, THREE.BufferGeometry>;
@@ -571,6 +599,18 @@ export class SectorManager {
         pulseSpeed: 1.2,
       });
 
+    // Shared pre-allocated canonical tronRibbonEffect material for 18–26m Rift Updraft Plumes (0 new shaders)
+    this.riftPlumesMaterial = createRibbonEffectMaterial({
+      mode: 'ribbon',
+      color: 0x24f0ff,
+      coreColor: 0xffb830,
+      intensity: 1.55,
+      opacity: 0.58,
+      pulseSpeed: -2.2,
+      tailFade: 0.72,
+      additive: true,
+    });
+
     this.worldRoot.name = 'GlowStreamingWorld';
     this.scene.add(this.worldRoot);
 
@@ -611,14 +651,20 @@ export class SectorManager {
       this.shrineHaloPrewarmMeshes.push(anchor);
     }
 
-    // Tiny underground shader-prewarm anchor for tronCircuitAbyss so boot prewarm compiles it
-    // upfront (0 runtime compiles) even when no spawn sector contains a rare chasm cell.
+    // Tiny underground shader-prewarm anchors for tronCircuitAbyss & Rift Updraft Plumes so boot
+    // prewarm compiles them upfront (0 runtime compiles) even when spawn has zero rift cells.
     const prewarmGeom = new THREE.PlaneGeometry(0.5, 0.5);
     prewarmGeom.rotateX(-Math.PI * 0.5);
     this.abyssPrewarmMesh = new THREE.Mesh(prewarmGeom, this.abyssMaterial);
     this.abyssPrewarmMesh.name = 'CircuitAbyssPrewarmAnchor';
     this.abyssPrewarmMesh.position.set(0, ABYSS_Y - 12, 0);
     this.worldRoot.add(this.abyssPrewarmMesh);
+
+    const plumePrewarmGeom = new THREE.PlaneGeometry(0.4, 0.4);
+    this.riftPlumesPrewarmMesh = new THREE.Mesh(plumePrewarmGeom, this.riftPlumesMaterial);
+    this.riftPlumesPrewarmMesh.name = 'RiftPlumesPrewarmAnchor';
+    this.riftPlumesPrewarmMesh.position.set(0, ABYSS_Y - 13, 0);
+    this.worldRoot.add(this.riftPlumesPrewarmMesh);
 
     // Build shared single-draw-call atmospheric data-mote field
     const moteCount = Math.max(0, Math.floor(options.moteCount ?? 220));
@@ -642,12 +688,13 @@ export class SectorManager {
     this.scene.add(this.moteMesh);
   }
 
-  /** Returns pre-allocated canonical tronRibbonEffect halo materials for boot prewarm tracking. */
+  /** Returns pre-allocated canonical tronRibbonEffect halo & rift plume materials for boot prewarm tracking. */
   getShrineHaloMaterials(): THREE.ShaderMaterial[] {
     return [
       this.shrineHaloMaterials.hover_prism,
       this.shrineHaloMaterials.delta_wing,
       this.shrineHaloMaterials.siege_monolith,
+      this.riftPlumesMaterial,
     ];
   }
 
@@ -699,7 +746,8 @@ export class SectorManager {
    * Streams sectors around `playerPos` (time-sliced to maxBuildsPerFrame),
    * animates hovering landmarks, and drifts atmospheric data-motes.
    */
-  update(_dt: number, elapsedTime: number, playerPos: THREE.Vector3): void {
+  update(dt: number, elapsedTime: number, playerPos: THREE.Vector3): void {
+    const safeDt = Math.max(0, Math.min(0.05, Number.isFinite(dt) ? dt : 0));
     const cx = worldToSectorCoord(playerPos.x);
     const cz = worldToSectorCoord(playerPos.z);
 
@@ -726,15 +774,19 @@ export class SectorManager {
       builtThisFrame++;
     }
 
-    // Update shared Relic Shrine halo shader time uniform
+    // Update shared Relic Shrine halo & Rift Updraft Plumes shader time uniforms
     for (const mat of Object.values(this.shrineHaloMaterials)) {
       const uTime = mat.uniforms['uTime'];
       if (uTime && typeof uTime.value === 'number') {
         uTime.value = elapsedTime;
       }
     }
+    const plumeTime = this.riftPlumesMaterial.uniforms['uTime'];
+    if (plumeTime && typeof plumeTime.value === 'number') {
+      plumeTime.value = elapsedTime;
+    }
 
-    // Animate hovering megastructures, landmarks & glowing Relic Shrines across all active sectors
+    // Animate hovering megastructures, landmarks, Relic Shrines & Elastic Bumper deformation across active sectors
     for (const sector of this.activeSectors.values()) {
       for (const item of sector.landmarkMeshes) {
         const lm = item.landmark;
@@ -765,9 +817,50 @@ export class SectorManager {
         const haloPulse = 1.0 + Math.sin(elapsedTime * 3.0) * 0.08;
         shrine.haloMesh.scale.set(haloPulse, 1.0, haloPulse);
       }
+
+      for (const bumper of sector.elasticBumpers) {
+        if (bumper.deformTime < 0) continue;
+        bumper.deformTime += safeDt;
+        const t = bumper.deformTime;
+        if (t >= 0.85) {
+          bumper.deformTime = -1;
+          bumper.mesh.scale.set(1, 1, 1);
+          continue;
+        }
+        let scaleZ = 1.0;
+        let scaleXY = 1.0;
+        if (t < 0.09) {
+          // 0.00s -> 0.09s: visibly squashes inward along local thickness Z (1.0 -> 0.42), expands XY (1.0 -> 1.14)
+          const p = Math.sin((t / 0.09) * Math.PI * 0.5);
+          scaleZ = 1.0 - 0.58 * p;
+          scaleXY = 1.0 + 0.14 * p;
+        } else if (t < 0.34) {
+          // 0.09s -> 0.34s: violently snaps outward past rest (0.42 -> 1.48)
+          const p = (t - 0.09) / 0.25;
+          const snap = Math.sin(p * Math.PI * 0.85);
+          scaleZ = 0.42 + 1.06 * snap;
+          scaleXY = 1.14 - 0.22 * snap;
+        } else {
+          // 0.34s -> 0.85s: damped elastic wobble settling cleanly back to 1.0
+          const ringT = (t - 0.34) / 0.51;
+          const decay = Math.exp(-ringT * 4.5) * (1.0 - ringT);
+          const osc = Math.cos(ringT * Math.PI * 3.5);
+          scaleZ = 1.0 + 0.36 * osc * decay;
+          scaleXY = 1.0 - 0.09 * osc * decay;
+        }
+        bumper.mesh.scale.set(scaleXY, scaleXY, Math.max(0.35, scaleZ));
+      }
     }
 
     this.updateMotes(elapsedTime, playerPos);
+  }
+
+  /** Triggers visible squash-in / snap-out elastic deformation on a mounted Elastic Bumper. */
+  triggerElasticBumperDeform(bumperId: string): boolean {
+    const bumper = this.elasticBumperById.get(bumperId);
+    if (!bumper) return false;
+    bumper.deformTime = 0;
+    return true;
   }
 
   private refreshStreamingRing(cx: number, cz: number): void {
@@ -817,6 +910,32 @@ export class SectorManager {
       abyssMesh = new THREE.Mesh(data.abyssGeometry, this.abyssMaterial);
       abyssMesh.name = `SectorAbyss_${sx}_${sz}`;
       group.add(abyssMesh);
+    }
+
+    let riftPlumesMesh: THREE.Mesh | null = null;
+    if (data.riftPlumesGeometry) {
+      riftPlumesMesh = new THREE.Mesh(data.riftPlumesGeometry, this.riftPlumesMaterial);
+      riftPlumesMesh.name = `SectorRiftPlumes_${sx}_${sz}`;
+      riftPlumesMesh.frustumCulled = false;
+      group.add(riftPlumesMesh);
+    }
+
+    const elasticBumpers: MountedElasticBumper[] = [];
+    for (const spec of data.elasticBumpers) {
+      const mesh = new THREE.Mesh(spec.geometry, this.surfaceMaterial);
+      mesh.name = spec.meta.id;
+      mesh.position.set(spec.position[0], spec.position[1], spec.position[2]);
+      mesh.rotation.set(spec.rotation[0], spec.rotation[1], spec.rotation[2]);
+      group.add(mesh);
+      const wallCollider = MeshWallCollider.fromMesh(mesh, spec.meta.id);
+      const mounted: MountedElasticBumper = {
+        meta: spec.meta,
+        mesh,
+        wallCollider,
+        deformTime: -1,
+      };
+      elasticBumpers.push(mounted);
+      this.elasticBumperById.set(spec.meta.id, mounted);
     }
 
     this.worldRoot.add(group);
@@ -986,6 +1105,9 @@ export class SectorManager {
       staticMesh,
       staticWallCollider,
       abyssMesh,
+      riftPlumesMesh,
+      riftRimAnchors: data.riftRimAnchors,
+      elasticBumpers,
       landmarkMeshes,
       relicShrines,
       blueprintVaults,
@@ -1575,6 +1697,12 @@ export class SectorManager {
     this.worldRoot.remove(record.group);
     record.staticMesh.geometry.dispose();
     record.abyssMesh?.geometry.dispose();
+    record.riftPlumesMesh?.geometry.dispose();
+    for (const bumper of record.elasticBumpers) {
+      this.elasticBumperById.delete(bumper.meta.id);
+      bumper.mesh.geometry.dispose();
+    }
+    record.elasticBumpers.length = 0;
     for (const item of record.landmarkMeshes) {
       item.mesh.geometry.dispose();
     }
@@ -1637,10 +1765,24 @@ export class SectorManager {
     this.moteMesh.instanceMatrix.needsUpdate = true;
   }
 
+  private visitSectorColliders(
+    record: SectorRecord,
+    visit: (collider: MeshWallCollider) => void,
+  ): void {
+    visit(record.staticWallCollider);
+    for (const part of record.destructibleParts.values()) {
+      if (part.destroyed) continue;
+      visit(part.wallCollider);
+    }
+    for (const bumper of record.elasticBumpers) {
+      visit(bumper.wallCollider);
+    }
+  }
+
   /**
-   * Iterates all live MeshWallColliders (`staticWallCollider` + live `destructibleParts`)
-   * in the 3x3 sector neighborhood around world `(x, z)`, pruning neighbor sectors that
-   * are outside `edgeMargin` when provided.
+   * Iterates all live MeshWallColliders (`staticWallCollider` + live `destructibleParts`
+   * + live `elasticBumpers`) in the 3x3 sector neighborhood around world `(x, z)`, pruning
+   * neighbor sectors that are outside `edgeMargin` when provided.
    */
   private forEachNeighborhoodCollider(
     x: number,
@@ -1664,12 +1806,7 @@ export class SectorManager {
       for (const dx of dxs) {
         for (const dz of dzs) {
           const record = this.activeSectors.get(sectorKey(sx + dx, sz + dz));
-          if (!record) continue;
-          visit(record.staticWallCollider);
-          for (const part of record.destructibleParts.values()) {
-            if (part.destroyed) continue;
-            visit(part.wallCollider);
-          }
+          if (record) this.visitSectorColliders(record, visit);
         }
       }
       return;
@@ -1678,12 +1815,7 @@ export class SectorManager {
     for (let dx = -1; dx <= 1; dx++) {
       for (let dz = -1; dz <= 1; dz++) {
         const record = this.activeSectors.get(sectorKey(sx + dx, sz + dz));
-        if (!record) continue;
-        visit(record.staticWallCollider);
-        for (const part of record.destructibleParts.values()) {
-          if (part.destroyed) continue;
-          visit(part.wallCollider);
-        }
+        if (record) this.visitSectorColliders(record, visit);
       }
     }
   }
@@ -1962,8 +2094,15 @@ export class SectorManager {
     stepUpClearance = DEFAULT_STEP_UP_CLEARANCE,
     playerHeight = DEFAULT_PLAYER_HEIGHT,
     maxWallNormalY = WALL_NORMAL_Y_MAX,
-  ): { pushX: number; pushZ: number; normalX: number; normalZ: number } | null {
+  ): {
+    pushX: number;
+    pushZ: number;
+    normalX: number;
+    normalZ: number;
+    elasticBumperId?: string;
+  } | null {
     const accum = createWallCollisionAccumulator();
+    let hitBumperId: string | undefined;
 
     // Two relaxation passes cleanly settle multi-face corners without snagging or overshoot
     for (let iter = 0; iter < 2; iter++) {
@@ -1974,6 +2113,8 @@ export class SectorManager {
         x,
         z,
         (collider) => {
+          const beforeX = accum.pushX;
+          const beforeZ = accum.pushZ;
           collider.resolveCircle(
             x,
             y,
@@ -1984,6 +2125,13 @@ export class SectorManager {
             playerHeight,
             maxWallNormalY,
           );
+          if (
+            !hitBumperId &&
+            this.elasticBumperById.has(collider.sourceId) &&
+            (accum.pushX !== beforeX || accum.pushZ !== beforeZ)
+          ) {
+            hitBumperId = collider.sourceId;
+          }
         },
         48,
       );
@@ -1997,11 +2145,15 @@ export class SectorManager {
     }
 
     if (accum.maxPen <= 1e-5) return null;
+    if (!hitBumperId && accum.hitSourceId && this.elasticBumperById.has(accum.hitSourceId)) {
+      hitBumperId = accum.hitSourceId;
+    }
     return {
       pushX: accum.pushX,
       pushZ: accum.pushZ,
       normalX: accum.normalX,
       normalZ: accum.normalZ,
+      elasticBumperId: hitBumperId,
     };
   }
 
@@ -2017,14 +2169,19 @@ export class SectorManager {
           out.push(part.wallCollider);
         }
       }
+      for (const bumper of sector.elasticBumpers) {
+        if (bumper.wallCollider.isLive() && bumper.wallCollider.wallTriangleCount > 0) {
+          out.push(bumper.wallCollider);
+        }
+      }
     }
     return out;
   }
 
   /**
    * Raycasts against active sector destructibles, triangle-accurate static walls & Mirror
-   * Monoliths, animated sky landmarks, drivable fractured plates, elevated highway deck,
-   * continuous faceted terrain, and the abyss floor.
+   * Monoliths, live Kinetic Elastic Bumpers, animated sky landmarks, drivable fractured plates,
+   * elevated highway deck, continuous faceted terrain, and the abyss floor.
    * Classifies every hit as `'destructible'`, `'mirror'`, or `'indestructible'`.
    */
   raycast(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number): WorldHit | null {
@@ -2038,7 +2195,7 @@ export class SectorManager {
     let bestHit: WorldHit | null = null;
 
     // 1. StructuralNodes, triangle-accurate staticWallCollider (including Mirror Monoliths),
-    //    AnimatedLandmarks, and drivable Plates
+    //    Elastic Bumpers, AnimatedLandmarks, and drivable Plates
     for (const sector of this.activeSectors.values()) {
       for (const node of sector.structuralNodes) {
         // Mirror monoliths are resolved triangle-accurately via staticWallCollider below
@@ -2089,6 +2246,20 @@ export class SectorManager {
           structureId: mirrorNodeId,
           surfaceClass: mirrorNodeId ? 'mirror' : 'indestructible',
         };
+      }
+
+      for (const bumper of sector.elasticBumpers) {
+        const bHit = bumper.wallCollider.raycast(origin, normDir, bestDist);
+        if (bHit && bHit.distance > 1e-4 && bHit.distance < bestDist) {
+          bestDist = bHit.distance;
+          bestHit = {
+            point: bHit.point,
+            normal: bHit.normal,
+            distance: bHit.distance,
+            structureId: bumper.meta.id,
+            surfaceClass: 'indestructible',
+          };
+        }
       }
 
       for (const item of sector.landmarkMeshes) {
@@ -2364,6 +2535,35 @@ export class SectorManager {
   /** Lists all mounted Relic Shrines across active streamed sectors. */
   getRelicShrinesInActiveSectors(): MountedRelicShrine[] {
     return this.collectFromSectors((s) => s.relicShrines);
+  }
+
+  /** Lists all mounted live Kinetic Elastic Repulse Bumpers across active streamed sectors. */
+  getElasticBumpersInActiveSectors(): MountedElasticBumper[] {
+    return this.collectFromSectors((s) => s.elasticBumpers);
+  }
+
+  /** Lists all rift rim plume anchors across active streamed sectors. */
+  getRiftRimAnchorsInActiveSectors(): RiftRimAnchor[] {
+    return this.collectFromSectors((s) => s.riftRimAnchors);
+  }
+
+  /** Returns horizontal distance in meters to the nearest active fault-rift rim anchor (Infinity if none). */
+  getNearestRiftDistance(x: number, z: number): number {
+    let minSq = Infinity;
+    for (const sector of this.activeSectors.values()) {
+      for (const a of sector.riftRimAnchors) {
+        const dx = a.x - x;
+        const dz = a.z - z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < minSq) minSq = dSq;
+      }
+    }
+    return Number.isFinite(minSq) ? Math.sqrt(minSq) : Infinity;
+  }
+
+  /** Locates the nearest solid non-chasm rim point around chasm impact `(x, z)` for trampoline slingshots. */
+  findNearestSolidRim(x: number, z: number): SolidRimPoint | null {
+    return findNearestSolidRimPoint(x, z, this.seed);
   }
 
   /** Lists live and breached Blueprint Vault snapshots across active streamed sectors. */
@@ -2668,6 +2868,7 @@ export class SectorManager {
       this.disposeSectorRecord(record);
     }
     this.activeSectors.clear();
+    this.elasticBumperById.clear();
     this.buildQueue.length = 0;
     this.queuedKeys.clear();
 
@@ -2678,6 +2879,9 @@ export class SectorManager {
     }
     this.worldRoot.remove(this.abyssPrewarmMesh);
     this.abyssPrewarmMesh.geometry.dispose();
+    this.worldRoot.remove(this.riftPlumesPrewarmMesh);
+    this.riftPlumesPrewarmMesh.geometry.dispose();
+    this.riftPlumesMaterial.dispose();
     for (const anchor of this.shrineHaloPrewarmMeshes) {
       this.worldRoot.remove(anchor);
     }

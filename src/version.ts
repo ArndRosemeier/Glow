@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.006';
+export const APP_VERSION = '0.007';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,18 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.007',
+    title: 'Rift Updraft Advertising, Deforming Abyss Trampoline Jet, Elastic Repulse Bumpers & 3 Game Modes (Normal · Sandbox · Rogue)',
+    date: '2026-11-29',
+    highlights: [
+      'Three Clear Game Modes on Boot (Normal · Sandbox · Rogue): choose between Normal Mode (earned morph unlocks persisted across sessions + safe instant recompile), Sandbox Mode (all 4 morph forms unlocked immediately for free play & testing), and Rogue Mode (fresh per-run earned unlocks + permadeath when Integrity reaches 0).',
+      'Rift Updraft Advertising (18–26m Rim Plumes): every rare fault rift now emits tall angled translucent cyan-amber chevron energy curtains above its canyon rim — visible 150m+ away even over mountain crests — accompanied by a subtle distance-attenuated Web Audio thermal hum (0 new shaders, 0 runtime compiles).',
+      'Deforming Electromagnetic Abyss Trampoline & Vertical Plasma Jet Slingshot: subdivided 4×4 turbulent chasm floors now compress -5.5m on impact and snap violently +11m upward with expanding HDR cyan-white shader ripples, erupting a vertical Plasma Jet Column, 3 shock rings, and 36-spark shower that catapults you onto the nearest solid canyon rim (with full mid-air morphing into [2] Hover-Prism or [3] Delta-Wing).',
+      'Modest Fair Fall Damage & Fixed Low-Road Trap: normal jumps and hills (<=24 m/s) deal 0 fall damage while high cliff/slingshot landings scale modestly up to 22 HP (halved in Siege Monolith, 0 in flying forms); fixed getting trapped under low road overhangs via radial pinch-guard escape assist and grounded highway embankments up to 4.6m clearance.',
+      'Kinetic Elastic Repulse Bumpers (3rd Physical Material Family): vivid dark-emerald & electric-mint angled slingshot walls (1–2 per sector, including a hero bumper near spawn) squash-in and snap-out on impact, blasting emerald shock rings & sparks and launching any form into zero-Energy supercharged overspeed (94–112 m/s), tracked with emerald chevron markers on the Minimap & Tactical World Map.',
+    ],
+  },
   {
     version: '0.006',
     title: 'Unlockable Morphing Forms, Relic Shrines & Blueprint Vault Heists, Pitch-Angle Mouselook & Impenetrable Bedrock Physics',

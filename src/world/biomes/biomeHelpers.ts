@@ -15,9 +15,11 @@ import {
   type Vec3,
 } from '../../geometry/index.ts';
 import { getHighwayClearance } from '../highwayNetwork.ts';
+import { computeTransformedGeometryBounds } from '../meshWallCollider.ts';
 import type {
   BiomeId,
   DestructiblePartSpec,
+  ElasticBumperSpec,
   PlateCollider,
   SectorGenContext,
   StructuralKind,
@@ -927,5 +929,207 @@ export function emitMirrorMonoliths(ctx: SectorGenContext): StructuralNode[] {
 
   return nodes;
 }
+
+/**
+ * 3rd Physical Material Family: Vivid dark-emerald obsidian + bright electric-mint/lime
+ * kinetic repulse membrane using the canonical `tronVectorSurface` shader (0 new shaders).
+ */
+export const ELASTIC_MEMBRANE_STYLE: SurfaceStyle = createSurfaceStyle({
+  baseColor: [0.03, 0.16, 0.12],
+  glowColor: [0.14, 1.0, 0.62],
+  circuitDensity: 0.42,
+  emissiveStrength: 1.85,
+  roughness: 0.12,
+  edgeWidth: 1.55,
+});
+
+const ELASTIC_FRAME_STYLE: SurfaceStyle = createSurfaceStyle({
+  baseColor: [0.02, 0.08, 0.07],
+  glowColor: [0.22, 1.0, 0.72],
+  circuitDensity: 0.28,
+  emissiveStrength: 2.25,
+  roughness: 0.09,
+  edgeWidth: 1.65,
+});
+
+/**
+ * Builds a dramatic angled beveled emerald Kinetic Repulse Wall / Slingshot Bumper geometry
+ * centered at local `(0, 0, 0)` with local Z as the bounce/squash axis (`width ~11m, height ~7.5m,
+ * thickness ~2.2m`) and a deep retaining plinth so it grounds seamlessly on sloped hillsides.
+ */
+export function buildElasticBumperGeometry(
+  width = 11.0,
+  height = 7.5,
+  thickness = 2.2,
+): THREE.BufferGeometry {
+  return buildCenteredLandmarkGeometry((b) => {
+    const halfW = width * 0.5;
+    const plinthDepth = 3.2;
+
+    // 1. Deep grounded dark-emerald retaining plinth extending below ground level
+    b.addBox({
+      center: [0, -plinthDepth * 0.5 + 0.45, 0],
+      size: [width + 1.1, plinthDepth + 0.9, thickness + 0.95],
+      style: ELASTIC_FRAME_STYLE,
+    });
+
+    // 2. Main vivid emerald kinetic repulse membrane slab (width x height x thickness)
+    b.addBox({
+      center: [0, height * 0.5 + 0.3, 0],
+      size: [width * 0.88, height - 0.5, thickness],
+      style: ELASTIC_MEMBRANE_STYLE,
+    });
+
+    // 3. Protruding faceted kinetic pad chevrons on both +Z and -Z faces for instant visual readability
+    for (const faceSign of [1, -1] as const) {
+      const zOff = faceSign * (thickness * 0.5 + 0.18);
+      b.addBox({
+        center: [0, height * 0.52 + 0.2, zOff],
+        size: [width * 0.72, height * 0.62, 0.42],
+        style: ELASTIC_MEMBRANE_STYLE,
+      });
+      // Twin diagonal tension chevron fins flanking center pad
+      for (const side of [-1, 1] as const) {
+        b.addBox({
+          center: [side * (width * 0.28), height * 0.52 + 0.2, zOff + faceSign * 0.16],
+          size: [0.65, height * 0.54, 0.34],
+          rotation: [0, 0, side * 0.28],
+          style: ELASTIC_FRAME_STYLE,
+        });
+      }
+    }
+
+    // 4. Heavy beveled emerald clamp pylons on left & right ends
+    for (const side of [-1, 1] as const) {
+      b.addTaperedPrism({
+        baseCenter: [side * (halfW - 0.35), -plinthDepth * 0.4, 0],
+        height: height + plinthDepth * 0.4 + 0.9,
+        bottomRadius: [1.15, thickness * 0.72],
+        topRadius: [0.75, thickness * 0.52],
+        sides: 6,
+        phaseAngle: Math.PI / 6,
+        style: ELASTIC_FRAME_STYLE,
+        capStyle: ELASTIC_FRAME_STYLE,
+      });
+    }
+
+    // 5. Luminous beveled top crown rail crowning the elastic wall
+    b.addBox({
+      center: [0, height + 0.35, 0],
+      size: [width * 0.96, 0.68, thickness * 0.84],
+      style: ELASTIC_FRAME_STYLE,
+    });
+  });
+}
+
+function tryPickHeroSpawnBumperSite(ctx: SectorGenContext): ClearGroundedSite | null {
+  const candidates: ReadonlyArray<readonly [number, number]> = [
+    [18, 6],
+    [20, -8],
+    [-19, 4],
+    [22, 16],
+    [-21, -10],
+    [24, -18],
+  ];
+  for (const [x, z] of candidates) {
+    if (getHighwayClearance(x, z, ctx.seed) < 10.5) continue;
+    if (ctx.isInsideMegastructure(x, z, 26)) continue;
+    const fp = sampleSiteFootprintGround(x, z, 5.2, ctx.seed);
+    if (!fp || fp.minNormalY < 0.76 || fp.relief > 4.5) continue;
+    let blocked = false;
+    for (const p of ctx.parcels) {
+      if (Math.hypot(x - p.center[0], z - p.center[2]) < 15) {
+        blocked = true;
+        break;
+      }
+    }
+    if (blocked) continue;
+    for (const part of ctx.destructibleParts) {
+      if (Math.hypot(x - part.position[0], z - part.position[2]) < 15) {
+        blocked = true;
+        break;
+      }
+    }
+    if (blocked) continue;
+    return { x, y: fp.centerY, minY: fp.minY, maxY: fp.maxY, relief: fp.relief, z };
+  }
+  return null;
+}
+
+/**
+ * Deterministically emits 1–2 vivid emerald Kinetic Elastic Repulse Bumpers / Slingshot Walls
+ * per sector (including a clearly visible opening bumper near spawn `(0, 0)`). Each bumper mounts
+ * as a live individual mesh with a 1:1 `MeshWallCollider` and real squash/snap impact deformation.
+ */
+export function emitElasticBumpers(ctx: SectorGenContext): ElasticBumperSpec[] {
+  const bumperSeed = mixHash32(
+    Math.imul(ctx.sx | 0, 374761393) ^
+      Math.imul(ctx.sz | 0, 668265263) ^
+      Math.imul(ctx.seed | 0, 2246822519) ^
+      0x454c4153,
+  );
+  const rng = new SeededRandom(bumperSeed);
+  const targetCount = ctx.sx === 0 && ctx.sz === 0 ? 2 : rng.chance(0.55) ? 2 : 1;
+
+  const emitted: ElasticBumperSpec[] = [];
+  const placed: Array<readonly [number, number]> = [];
+  const prefix = `s_${ctx.sx}_${ctx.sz}`;
+
+  for (let i = 0; i < targetCount; i++) {
+    let site: ClearGroundedSite | null = null;
+    let yaw = 0;
+
+    if (ctx.sx === 0 && ctx.sz === 0 && i === 0) {
+      site = tryPickHeroSpawnBumperSite(ctx);
+      if (site) {
+        // Angle diagonally toward the spawn road corridor so players see & can slam it immediately
+        yaw = site.x >= 0 ? -0.58 : 0.58;
+      }
+    }
+    if (!site) {
+      site = findClearGroundedSite(ctx, rng, 12, 15, 5.4, placed, 48);
+      if (!site) continue;
+      yaw = rng.range(-Math.PI, Math.PI);
+    }
+
+    placed.push([site.x, site.z]);
+
+    const width = 10.6 + rng.range(0, 1.4);
+    const height = 7.2 + rng.range(0, 0.8);
+    const thickness = 2.2;
+    const baseY = site.minY + (site.maxY - site.minY) * 0.35;
+    const position: [number, number, number] = [site.x, baseY, site.z];
+    const rotation: [number, number, number] = [0, yaw, 0];
+    const geometry = buildElasticBumperGeometry(width, height, thickness);
+    const bounds = computeTransformedGeometryBounds(geometry, position, rotation);
+
+    // Local +Z normal rotated around Y by yaw -> (sin(yaw), 0, cos(yaw))
+    const nx = Math.sin(yaw);
+    const nz = Math.cos(yaw);
+    const id = `${prefix}_elastic_bumper_${i}`;
+
+    const spec: ElasticBumperSpec = {
+      meta: {
+        id,
+        center: [site.x, baseY + height * 0.5, site.z],
+        normal: [nx, 0, nz],
+        halfWidth: width * 0.5,
+        height,
+        yaw,
+        sx: ctx.sx,
+        sz: ctx.sz,
+      },
+      geometry,
+      position,
+      rotation,
+      bounds,
+    };
+    ctx.addElasticBumper(spec);
+    emitted.push(spec);
+  }
+
+  return emitted;
+}
+
 
 

@@ -21,7 +21,13 @@ import {
   evaluateHighwayLateral,
   getHubHeight,
 } from './highwayNetwork.ts';
-import { ABYSS_Y, SECTOR_SIZE, smoothstep, type BiomeId } from './sectorTypes.ts';
+import {
+  ABYSS_Y,
+  SECTOR_SIZE,
+  smoothstep,
+  type BiomeId,
+  type RiftRimAnchor,
+} from './sectorTypes.ts';
 import {
   TERRAIN_CELL_SIZE,
   evalBaseTerrainHeight,
@@ -337,16 +343,19 @@ function styleTerrainFacet(
 /**
  * Emits the continuous, razor-faceted drivable vector terrain for sector (sx, sz)
  * into `builder`, omitting rare localized fault-rift cells and carving stepped outward-facing
- * canyon rim cliffs where solid ground drops into a rift.
+ * canyon rim cliffs where solid ground drops into a rift. Optionally collects subsampled
+ * `riftRimAnchors` for tall 18–26m Rift Updraft warning plumes.
  */
 export function buildSectorTerrainGeometry(
   builder: VectorMeshBuilder,
   sx: number,
   sz: number,
   seed: number,
+  riftRimAnchors?: RiftRimAnchor[],
 ): void {
   const startGx = sx * CELLS_PER_SECTOR - Math.floor(CELLS_PER_SECTOR * 0.5);
   const startGz = sz * CELLS_PER_SECTOR - Math.floor(CELLS_PER_SECTOR * 0.5);
+  const rawRimCandidates: RiftRimAnchor[] = [];
 
   const heights: number[][] = [];
   for (let ix = 0; ix <= CELLS_PER_SECTOR; ix++) {
@@ -436,26 +445,174 @@ export function buildSectorTerrainGeometry(
         edgeWidth: 1.2,
       });
 
+      const emitRimEdge = (a: Vec3, b: Vec3, outNx: number, outNz: number): void => {
+        addSteppedChasmWall(builder, a, b, outNx, outNz, upperCliffStyle, lowerCliffStyle, ABYSS_Y);
+        if (riftRimAnchors) {
+          rawRimCandidates.push({
+            x: (a[0] + b[0]) * 0.5,
+            y: (a[1] + b[1]) * 0.5,
+            z: (a[2] + b[2]) * 0.5,
+            nx: outNx,
+            nz: outNz,
+          });
+        }
+      };
+
       if (isCellChasm(gx - 1, gz, seed)) {
-        addSteppedChasmWall(builder, p00, p01, -1, 0, upperCliffStyle, lowerCliffStyle, ABYSS_Y);
+        emitRimEdge(p00, p01, -1, 0);
       }
       if (isCellChasm(gx + 1, gz, seed)) {
-        addSteppedChasmWall(builder, p11, p10, 1, 0, upperCliffStyle, lowerCliffStyle, ABYSS_Y);
+        emitRimEdge(p11, p10, 1, 0);
       }
       if (isCellChasm(gx, gz - 1, seed)) {
-        addSteppedChasmWall(builder, p10, p00, 0, -1, upperCliffStyle, lowerCliffStyle, ABYSS_Y);
+        emitRimEdge(p10, p00, 0, -1);
       }
       if (isCellChasm(gx, gz + 1, seed)) {
-        addSteppedChasmWall(builder, p01, p11, 0, 1, upperCliffStyle, lowerCliffStyle, ABYSS_Y);
+        emitRimEdge(p01, p11, 0, 1);
+      }
+    }
+  }
+
+  // Deterministically subsample dense canyon rim seams (>= 18m spacing) while keeping >= 1 anchor per rift
+  if (riftRimAnchors && rawRimCandidates.length > 0) {
+    const minSpacingSq = 18.0 * 18.0;
+    for (const cand of rawRimCandidates) {
+      let tooClose = false;
+      for (const kept of riftRimAnchors) {
+        const dx = cand.x - kept.x;
+        const dz = cand.z - kept.z;
+        if (dx * dx + dz * dz < minSpacingSq) {
+          tooClose = true;
+          break;
+        }
+      }
+      if (!tooClose) {
+        riftRimAnchors.push(cand);
       }
     }
   }
 }
 
 /**
- * Emits a localized `tronCircuitAbyss` BufferGeometry containing floor quads ONLY inside
- * rare chasm cells of sector `(sx, sz)`. Returns `null` when the sector has zero chasm cells
- * (eliminating the omnipresent global neon abyss ocean completely).
+ * Builds lightweight angled vertical translucent energy curtains & ascending chevron ribbons
+ * rising 18–26m above every rare fault-rift lip so rifts read unmistakably from 150m+ away
+ * (even over a mountain crest). Rendered with the shared canonical `tronRibbonEffect` shader.
+ */
+export function buildSectorRiftPlumesGeometry(
+  anchors: readonly RiftRimAnchor[],
+  seed: number,
+): THREE.BufferGeometry | null {
+  if (anchors.length === 0) return null;
+
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  let vertOffset = 0;
+
+  const pushCurtainBlade = (
+    baseX: number,
+    baseY: number,
+    baseZ: number,
+    dirX: number,
+    dirZ: number,
+    leanX: number,
+    leanZ: number,
+    halfW: number,
+    height: number,
+  ): void => {
+    const segs = 3;
+    const baseVert = vertOffset;
+    for (let s = 0; s <= segs; s++) {
+      const t = s / segs; // 0 = rim lip base, 1 = tall 18..26m crest
+      const taper = 1.0 - t * 0.56;
+      const w = halfW * taper;
+      const cx = baseX + leanX * t;
+      const cy = baseY + height * t;
+      const cz = baseZ + leanZ * t;
+      // vUv.x goes 1.0 at rim base -> 0.0 at sky tip so negative pulseSpeed streams upward & fades cleanly
+      const uVal = 1.0 - t;
+
+      positions.push(
+        cx - dirX * w, cy, cz - dirZ * w,
+        cx + dirX * w, cy, cz + dirZ * w,
+      );
+      uvs.push(uVal, 0, uVal, 1);
+      vertOffset += 2;
+    }
+
+    for (let s = 0; s < segs; s++) {
+      const r0 = baseVert + s * 2;
+      const r1 = r0 + 2;
+      indices.push(r0, r0 + 1, r1 + 1, r0, r1 + 1, r1);
+    }
+  };
+
+  for (let i = 0; i < anchors.length; i++) {
+    const a = anchors[i]!;
+    const hHash = hash2D(Math.round(a.x * 0.25), Math.round(a.z * 0.25), seed + 1601);
+    const wHash = hash2D(Math.round(a.x * 0.25) + 19, Math.round(a.z * 0.25) - 7, seed + 1789);
+    const plumeHeight = 18.0 + hHash * 8.0; // 18–26m towering warning curtain
+    const halfW = 3.2 + wHash * 1.4;
+
+    // Rim tangent perpendicular to outward chasm normal (nx, nz)
+    const tx = -a.nz;
+    const tz = a.nx;
+    // Slight hover out over the chasm lip so plumes rise smoothly from the rift edge
+    const originX = a.x + a.nx * 1.35;
+    const originY = a.y - 1.2;
+    const originZ = a.z + a.nz * 1.35;
+
+    // Blade A: wide primary rim-aligned ascending updraft curtain leaning gently over chasm
+    pushCurtainBlade(
+      originX,
+      originY,
+      originZ,
+      tx,
+      tz,
+      a.nx * 2.4,
+      a.nz * 2.4,
+      halfW,
+      plumeHeight,
+    );
+
+    // Blade B: angled cross-chevron fin (~52 deg) so plumes remain crisp from 360° camera bearings
+    const cosA = 0.62;
+    const sinA = 0.785;
+    const bDirX = tx * cosA - tz * sinA;
+    const bDirZ = tx * sinA + tz * cosA;
+    pushCurtainBlade(
+      originX,
+      originY + 0.5,
+      originZ,
+      bDirX,
+      bDirZ,
+      a.nx * 1.6 + tx * 0.8,
+      a.nz * 1.6 + tz * 0.8,
+      halfW * 0.76,
+      plumeHeight * 0.92,
+    );
+  }
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geom.setIndex(indices);
+  geom.computeVertexNormals();
+  geom.computeBoundingSphere();
+  return geom;
+}
+
+/** Continuous deterministic ±1.6m bumpy electromagnetic wave height for the subdivided abyss floor. */
+export function evalAbyssFloorY(wx: number, wz: number, seed: number): number {
+  const waveA = Math.sin(wx * 0.17 + seed * 0.01) * Math.cos(wz * 0.19 - seed * 0.013) * 0.95;
+  const waveB = Math.sin((wx + wz) * 0.29 + seed * 0.007) * 0.65;
+  return ABYSS_Y + waveA + waveB;
+}
+
+/**
+ * Emits a localized `tronCircuitAbyss` BufferGeometry subdivided into a 4×4 bumpy faceted grid
+ * (`±1.6m` undulation) ONLY inside rare chasm cells of sector `(sx, sz)`. Returns `null` when
+ * the sector has zero chasm cells.
  */
 export function buildSectorAbyssGeometry(
   sx: number,
@@ -468,6 +625,7 @@ export function buildSectorAbyssGeometry(
   const positions: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
+  const sub = 4; // 4x4 grid per 16m chasm cell (~4m quads for crisp shader trampoline deformation)
   let vertOffset = 0;
 
   for (let ix = 0; ix < CELLS_PER_SECTOR; ix++) {
@@ -476,25 +634,46 @@ export function buildSectorAbyssGeometry(
       const gz = startGz + iz;
       if (!isCellChasm(gx, gz, seed)) continue;
 
-      // Expand 2m slightly under stepped cliff bases to guarantee zero crack seams at ABYSS_Y
-      const pad = 2.0;
-      const x0 = gx * TERRAIN_CELL_SIZE - pad;
-      const x1 = (gx + 1) * TERRAIN_CELL_SIZE + pad;
-      const z0 = gz * TERRAIN_CELL_SIZE - pad;
-      const z1 = (gz + 1) * TERRAIN_CELL_SIZE + pad;
+      // Tuck 0.35m behind cliff backing walls along non-chasm outer edges so adjacent chasm cells stitch seamlessly
+      // while keeping every 4m sub-cell triangle centroid strictly inside its chasm cell
+      const padLeft = isCellChasm(gx - 1, gz, seed) ? 0.0 : 0.35;
+      const padRight = isCellChasm(gx + 1, gz, seed) ? 0.0 : 0.35;
+      const padBack = isCellChasm(gx, gz - 1, seed) ? 0.0 : 0.35;
+      const padFront = isCellChasm(gx, gz + 1, seed) ? 0.0 : 0.35;
 
-      positions.push(
-        x0, ABYSS_Y, z0,
-        x0, ABYSS_Y, z1,
-        x1, ABYSS_Y, z1,
-        x1, ABYSS_Y, z0,
-      );
-      uvs.push(0, 0, 0, 1, 1, 1, 1, 0);
-      indices.push(
-        vertOffset, vertOffset + 1, vertOffset + 2,
-        vertOffset, vertOffset + 2, vertOffset + 3,
-      );
-      vertOffset += 4;
+      const x0 = gx * TERRAIN_CELL_SIZE - padLeft;
+      const x1 = (gx + 1) * TERRAIN_CELL_SIZE + padRight;
+      const z0 = gz * TERRAIN_CELL_SIZE - padBack;
+      const z1 = (gz + 1) * TERRAIN_CELL_SIZE + padFront;
+
+      const baseVert = vertOffset;
+      const stride = sub + 1;
+      for (let szIdx = 0; szIdx <= sub; szIdx++) {
+        const tz = szIdx / sub;
+        const wz = z0 + (z1 - z0) * tz;
+        for (let sxIdx = 0; sxIdx <= sub; sxIdx++) {
+          const tx = sxIdx / sub;
+          const wx = x0 + (x1 - x0) * tx;
+          const wy = evalAbyssFloorY(wx, wz, seed);
+          positions.push(wx, wy, wz);
+          uvs.push(tx, tz);
+          vertOffset++;
+        }
+      }
+
+      for (let szIdx = 0; szIdx < sub; szIdx++) {
+        for (let sxIdx = 0; sxIdx < sub; sxIdx++) {
+          const v00 = baseVert + szIdx * stride + sxIdx;
+          const v10 = v00 + 1;
+          const v01 = v00 + stride;
+          const v11 = v01 + 1;
+          if (((sxIdx + szIdx) & 1) === 0) {
+            indices.push(v00, v01, v11, v00, v11, v10);
+          } else {
+            indices.push(v00, v01, v10, v10, v01, v11);
+          }
+        }
+      }
     }
   }
 
@@ -504,8 +683,60 @@ export function buildSectorAbyssGeometry(
   geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geom.setIndex(indices);
+  geom.computeVertexNormals();
   geom.computeBoundingSphere();
   return geom;
+}
+
+export interface SolidRimPoint {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly dist: number;
+}
+
+/**
+ * Samples concentric rings (`r = 16, 28, 44, 64, 88, 112m` across 16 angles) around chasm
+ * impact `(x, z)` to locate the nearest guaranteed solid non-chasm rim point so the abyss
+ * trampoline slingshot arc carries the player cleanly out onto solid land.
+ */
+export function findNearestSolidRimPoint(
+  x: number,
+  z: number,
+  seed: number,
+): SolidRimPoint | null {
+  const rings = [16, 28, 44, 64, 88, 112] as const;
+  const angles = 16;
+  let fallback: SolidRimPoint | null = null;
+
+  for (let ri = 0; ri < rings.length; ri++) {
+    const r = rings[ri]!;
+    let bestInRing: SolidRimPoint | null = null;
+    for (let ai = 0; ai < angles; ai++) {
+      const ang = (ai / angles) * Math.PI * 2;
+      const dx = Math.cos(ang);
+      const dz = Math.sin(ang);
+      const sx = x + dx * r;
+      const sz = z + dz * r;
+      if (isChasmAt(sx, sz, seed)) continue;
+
+      const sample = sampleTerrainSurface(sx, sz, seed);
+      if (sample.isChasm) continue;
+
+      const candidate: SolidRimPoint = { x: sx, y: sample.height, z: sz, dist: r };
+      // Prefer a rim spot that also has solid land 6m further inland so trajectories never clip the lip
+      if (!isChasmAt(sx + dx * 6.0, sz + dz * 6.0, seed)) {
+        if (!bestInRing || candidate.y < bestInRing.y) {
+          bestInRing = candidate;
+        }
+      } else if (!fallback) {
+        fallback = candidate;
+      }
+    }
+    if (bestInRing) return bestInRing;
+  }
+
+  return fallback;
 }
 
 /**

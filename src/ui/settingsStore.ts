@@ -16,7 +16,6 @@ export interface GlowSettings {
   showTelemetry: boolean;
   showMinimap: boolean;
   minimapOrientation: MinimapOrientation;
-  sandboxUnlockAllForms: boolean;
 }
 
 export const DEFAULT_GLOW_SETTINGS: Readonly<GlowSettings> = Object.freeze({
@@ -32,7 +31,6 @@ export const DEFAULT_GLOW_SETTINGS: Readonly<GlowSettings> = Object.freeze({
   showTelemetry: false,
   showMinimap: true,
   minimapOrientation: 'headingUp',
-  sandboxUnlockAllForms: false,
 });
 
 export const BLOOM_PRESET_MULTIPLIER: Readonly<Record<BloomPreset, number>> = {
@@ -87,10 +85,6 @@ function sanitizeSettings(raw: Partial<GlowSettings> | null | undefined): GlowSe
     showMinimap:
       typeof s.showMinimap === 'boolean' ? s.showMinimap : DEFAULT_GLOW_SETTINGS.showMinimap,
     minimapOrientation,
-    sandboxUnlockAllForms:
-      typeof s.sandboxUnlockAllForms === 'boolean'
-        ? s.sandboxUnlockAllForms
-        : DEFAULT_GLOW_SETTINGS.sandboxUnlockAllForms,
   };
 }
 

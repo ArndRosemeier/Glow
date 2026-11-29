@@ -28,6 +28,8 @@ export const FORM_UNLOCK_HINTS: Readonly<Record<PlayerFormId, string>> = {
 };
 
 interface PersistedFormUnlocks {
+  normalUnlocked?: string[];
+  normalClaimedSites?: string[];
   sandboxUnlocked?: string[];
   sandboxClaimedSites?: string[];
 }
@@ -37,14 +39,16 @@ function isValidFormId(val: unknown): val is PlayerFormId {
 }
 
 /**
- * Persistent form progression store separating Sandbox (persisted in localStorage,
- * optional Sandbox-only unlock-all override) from Rogue Mode (strictly earned per run,
- * reset to starter Cycle on `resetRogueRun()`).
+ * Persistent form progression store separating:
+ * - `normal`: earned unlocks persisted in `localStorage` (starts with Vector Cycle).
+ * - `sandbox`: all 4 morph forms unlocked immediately for free play & testing.
+ * - `rogue`: fresh per-run earned unlocks reset to starter Vector Cycle on `resetRogueRun()`.
  * Safe in headless/Node environments without `window.localStorage`.
  */
 export class FormUnlockStore {
-  private readonly sandboxUnlocked = new Set<PlayerFormId>(['cycle']);
+  private readonly normalUnlocked = new Set<PlayerFormId>(['cycle']);
   private readonly rogueUnlocked = new Set<PlayerFormId>(['cycle']);
+  private readonly normalClaimedSites = new Set<string>();
   private readonly sandboxClaimedSites = new Set<string>();
   private readonly rogueClaimedSites = new Set<string>();
   private readonly listeners = new Set<FormUnlockListener>();
@@ -56,20 +60,23 @@ export class FormUnlockStore {
   }
 
   private getUnlockedSet(mode: GameMode): Set<PlayerFormId> {
-    return mode === 'sandbox' ? this.sandboxUnlocked : this.rogueUnlocked;
+    return mode === 'rogue' ? this.rogueUnlocked : this.normalUnlocked;
   }
 
   private getClaimedSet(mode: GameMode): Set<string> {
-    return mode === 'sandbox' ? this.sandboxClaimedSites : this.rogueClaimedSites;
+    if (mode === 'rogue') return this.rogueClaimedSites;
+    if (mode === 'sandbox') return this.sandboxClaimedSites;
+    return this.normalClaimedSites;
   }
 
   /**
    * Returns whether `formId` may be morphed into under `mode`.
-   * `sandboxUnlockAll` is strictly honored ONLY when `mode === 'sandbox'`.
+   * Sandbox mode always has all 4 morph forms unlocked immediately;
+   * Normal and Rogue modes strictly require earned unlocks.
    */
-  isUnlocked(formId: PlayerFormId, mode: GameMode, sandboxUnlockAll = false): boolean {
+  isUnlocked(formId: PlayerFormId, mode: GameMode): boolean {
     if (formId === 'cycle') return true;
-    if (mode === 'sandbox' && sandboxUnlockAll) return true;
+    if (mode === 'sandbox') return true;
     return this.getUnlockedSet(mode).has(formId);
   }
 
@@ -80,15 +87,18 @@ export class FormUnlockStore {
     source: FormUnlockGrantSource,
     siteId?: string,
   ): FormUnlockEvent {
-    const unlockedSet = this.getUnlockedSet(mode);
-    const newlyUnlocked = !unlockedSet.has(formId);
-    unlockedSet.add(formId);
+    let newlyUnlocked = false;
+    if (mode !== 'sandbox') {
+      const unlockedSet = this.getUnlockedSet(mode);
+      newlyUnlocked = !unlockedSet.has(formId);
+      unlockedSet.add(formId);
+    }
 
     if (siteId) {
       this.getClaimedSet(mode).add(siteId);
     }
 
-    if (mode === 'sandbox') {
+    if (mode === 'normal') {
       this.saveToStorage();
     }
 
@@ -113,7 +123,7 @@ export class FormUnlockStore {
     const set = this.getClaimedSet(mode);
     if (set.has(siteId)) return;
     set.add(siteId);
-    if (mode === 'sandbox') {
+    if (mode === 'normal') {
       this.saveToStorage();
     }
   }
@@ -122,22 +132,22 @@ export class FormUnlockStore {
     return this.getClaimedSet(mode).has(siteId);
   }
 
-  getUnlockedList(mode: GameMode, sandboxUnlockAll = false): PlayerFormId[] {
-    return ALL_PLAYER_FORM_IDS.filter((id) => this.isUnlocked(id, mode, sandboxUnlockAll));
+  getUnlockedList(mode: GameMode): PlayerFormId[] {
+    return ALL_PLAYER_FORM_IDS.filter((id) => this.isUnlocked(id, mode));
   }
 
-  /** Resets Rogue Mode progression back to starter Vector Cycle only (Sandbox untouched). */
+  /** Resets Rogue Mode progression back to starter Vector Cycle only (Normal untouched). */
   resetRogueRun(): void {
     this.rogueUnlocked.clear();
     this.rogueUnlocked.add('cycle');
     this.rogueClaimedSites.clear();
   }
 
-  /** Clears Sandbox progression back to starter Vector Cycle only (useful for tests/reset). */
-  resetSandboxProgress(): void {
-    this.sandboxUnlocked.clear();
-    this.sandboxUnlocked.add('cycle');
-    this.sandboxClaimedSites.clear();
+  /** Clears Normal Mode progression back to starter Vector Cycle only (useful for tests/reset). */
+  resetNormalProgress(): void {
+    this.normalUnlocked.clear();
+    this.normalUnlocked.add('cycle');
+    this.normalClaimedSites.clear();
     this.saveToStorage();
   }
 
@@ -154,17 +164,19 @@ export class FormUnlockStore {
       const raw = window.localStorage.getItem(this.storageKey);
       if (!raw) return;
       const parsed = JSON.parse(raw) as PersistedFormUnlocks;
-      if (Array.isArray(parsed.sandboxUnlocked)) {
-        for (const item of parsed.sandboxUnlocked) {
+      const storedForms = parsed.normalUnlocked ?? parsed.sandboxUnlocked;
+      if (Array.isArray(storedForms)) {
+        for (const item of storedForms) {
           if (isValidFormId(item)) {
-            this.sandboxUnlocked.add(item);
+            this.normalUnlocked.add(item);
           }
         }
       }
-      if (Array.isArray(parsed.sandboxClaimedSites)) {
-        for (const site of parsed.sandboxClaimedSites) {
+      const storedSites = parsed.normalClaimedSites ?? parsed.sandboxClaimedSites;
+      if (Array.isArray(storedSites)) {
+        for (const site of storedSites) {
           if (typeof site === 'string' && site.length > 0) {
-            this.sandboxClaimedSites.add(site);
+            this.normalClaimedSites.add(site);
           }
         }
       }
@@ -177,8 +189,8 @@ export class FormUnlockStore {
     try {
       if (typeof window === 'undefined' || !window.localStorage) return;
       const payload: PersistedFormUnlocks = {
-        sandboxUnlocked: Array.from(this.sandboxUnlocked),
-        sandboxClaimedSites: Array.from(this.sandboxClaimedSites),
+        normalUnlocked: Array.from(this.normalUnlocked),
+        normalClaimedSites: Array.from(this.normalClaimedSites),
       };
       window.localStorage.setItem(this.storageKey, JSON.stringify(payload));
     } catch {

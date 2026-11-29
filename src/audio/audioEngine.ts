@@ -380,6 +380,13 @@ interface VehicleHumVoice {
   busGain: GainNode;
 }
 
+interface RiftHumVoice {
+  lowOsc: OscillatorNode;
+  shimmerOsc: OscillatorNode;
+  filter: BiquadFilterNode;
+  busGain: GainNode;
+}
+
 /**
  * Web Audio + streaming media manager for Glow:
  * - Preloads & decodes verified OpenRouter SFX MP3s into AudioBuffers with ±5% pitch variation.
@@ -396,6 +403,7 @@ export class AudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private humVoice: VehicleHumVoice | null = null;
+  private riftHumVoice: RiftHumVoice | null = null;
 
   private readonly sfxBuffers = new Map<SfxId, AudioBuffer>();
   private readonly rawSfxBytes = new Map<SfxId, ArrayBuffer>();
@@ -837,6 +845,173 @@ export class AudioEngine {
   }
 
   /**
+   * Pure Web Audio procedural elastic bounce / abyss plasma-jet surge cue:
+   * - `isAbyss = false` (Kinetic Elastic Bumper): crisp tension bend + emerald harmonic slingshot snap.
+   * - `isAbyss = true` (Abyss Trampoline Jet): deep electromagnetic charge dip + soaring vertical plasma surge.
+   */
+  playElasticBounce(intensity = 1.0, isAbyss = false): void {
+    if (this._muted || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    if (!Number.isFinite(now)) return;
+
+    const power = clampFinite(intensity, 0.25, 1.5, 1.0);
+    try {
+      const dur = isAbyss ? 0.62 : 0.34;
+      const baseHz = isAbyss ? 74 : 138;
+      const dipHz = isAbyss ? 48 : 96;
+      const peakHz = isAbyss ? 540 : 660;
+
+      const bodyOsc = this.ctx.createOscillator();
+      bodyOsc.type = isAbyss ? 'sawtooth' : 'triangle';
+      bodyOsc.frequency.setValueAtTime(baseHz, now);
+      bodyOsc.frequency.exponentialRampToValueAtTime(dipHz, now + 0.055);
+      bodyOsc.frequency.exponentialRampToValueAtTime(peakHz, now + dur * 0.72);
+
+      const formant = this.ctx.createBiquadFilter();
+      formant.type = 'bandpass';
+      formant.frequency.setValueAtTime(isAbyss ? 220 : 380, now);
+      formant.frequency.exponentialRampToValueAtTime(isAbyss ? 1950 : 2400, now + dur * 0.8);
+      formant.Q.value = isAbyss ? 3.2 : 4.4;
+
+      const bodyGain = this.ctx.createGain();
+      const bodyPeak = Math.max(0.002, (isAbyss ? 0.28 : 0.24) * power);
+      bodyGain.gain.setValueAtTime(0.0001, now);
+      bodyGain.gain.linearRampToValueAtTime(bodyPeak, now + 0.014);
+      bodyGain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+      bodyOsc.connect(formant);
+      formant.connect(bodyGain);
+      bodyGain.connect(this.masterGain);
+      bodyOsc.start(now);
+      bodyOsc.stop(now + dur + 0.03);
+
+      // Crystalline harmonic shimmer ping riding on top of the elastic snap
+      const harmonicOsc = this.ctx.createOscillator();
+      harmonicOsc.type = 'sine';
+      harmonicOsc.frequency.setValueAtTime(isAbyss ? 330 : 528, now + 0.03);
+      harmonicOsc.frequency.exponentialRampToValueAtTime(isAbyss ? 990 : 1320, now + dur * 0.85);
+      const harmGain = this.ctx.createGain();
+      harmGain.gain.setValueAtTime(0.0001, now + 0.03);
+      harmGain.gain.linearRampToValueAtTime(Math.max(0.001, 0.14 * power), now + 0.055);
+      harmGain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      harmonicOsc.connect(harmGain);
+      harmGain.connect(this.masterGain);
+      harmonicOsc.start(now + 0.03);
+      harmonicOsc.stop(now + dur + 0.03);
+    } catch {
+      // Never throw on Web Audio synthesis errors.
+    }
+  }
+
+  /**
+   * Pure Web Audio procedural hard-landing chassis crunch & low sub-thump scaled by `severity` [0..1].
+   */
+  playFallImpact(severity = 0.5): void {
+    if (this._muted || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    if (!Number.isFinite(now)) return;
+
+    const sev = clampFinite(severity, 0.1, 1.0, 0.5);
+    try {
+      const thumpOsc = this.ctx.createOscillator();
+      thumpOsc.type = 'sine';
+      thumpOsc.frequency.setValueAtTime(118 + sev * 32, now);
+      thumpOsc.frequency.exponentialRampToValueAtTime(34, now + 0.22);
+
+      const thumpGain = this.ctx.createGain();
+      thumpGain.gain.setValueAtTime(0.0001, now);
+      thumpGain.gain.linearRampToValueAtTime(0.32 * sev, now + 0.008);
+      thumpGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+
+      thumpOsc.connect(thumpGain);
+      thumpGain.connect(this.masterGain);
+      thumpOsc.start(now);
+      thumpOsc.stop(now + 0.26);
+
+      // Metallic chassis crunch overtone
+      const crunchOsc = this.ctx.createOscillator();
+      crunchOsc.type = 'square';
+      crunchOsc.frequency.setValueAtTime(240 + sev * 120, now);
+      crunchOsc.frequency.exponentialRampToValueAtTime(86, now + 0.14);
+
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(920 + sev * 640, now);
+      lp.frequency.exponentialRampToValueAtTime(180, now + 0.14);
+
+      const crunchGain = this.ctx.createGain();
+      crunchGain.gain.setValueAtTime(0.0001, now);
+      crunchGain.gain.linearRampToValueAtTime(0.11 * sev, now + 0.006);
+      crunchGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.15);
+
+      crunchOsc.connect(lp);
+      lp.connect(crunchGain);
+      crunchGain.connect(this.masterGain);
+      crunchOsc.start(now);
+      crunchOsc.stop(now + 0.17);
+    } catch {
+      // Never throw on Web Audio synthesis errors.
+    }
+  }
+
+  /**
+   * Drives a subtle distance-attenuated rift thermal warning hum when within 140m of a fault rift.
+   */
+  updateRiftHum(nearestRiftDist: number, active: boolean): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    if (!Number.isFinite(now)) return;
+
+    const audible =
+      active && !this._muted && Number.isFinite(nearestRiftDist) && nearestRiftDist < 140;
+
+    if (!this.riftHumVoice) {
+      if (!audible) return;
+      try {
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.value = 185;
+        filter.Q.value = 2.6;
+
+        const busGain = this.ctx.createGain();
+        busGain.gain.value = 0.0;
+        filter.connect(busGain);
+        busGain.connect(this.masterGain);
+
+        const lowOsc = this.ctx.createOscillator();
+        lowOsc.type = 'sine';
+        lowOsc.frequency.value = 72;
+        lowOsc.connect(filter);
+
+        const shimmerOsc = this.ctx.createOscillator();
+        shimmerOsc.type = 'triangle';
+        shimmerOsc.frequency.value = 144.8;
+        shimmerOsc.connect(filter);
+
+        lowOsc.start();
+        shimmerOsc.start();
+        this.riftHumVoice = { lowOsc, shimmerOsc, filter, busGain };
+      } catch {
+        this.riftHumVoice = null;
+        return;
+      }
+    }
+
+    const voice = this.riftHumVoice;
+    if (!audible) {
+      setParamSmooth(voice.busGain.gain, 0.0, now, 0.12);
+      return;
+    }
+
+    const prox = clampFinite(1.0 - nearestRiftDist / 140, 0, 1, 0);
+    const gain = prox * prox * 0.042;
+    setParamSmooth(voice.filter.frequency, 165 + prox * 210, now, 0.1);
+    setParamSmooth(voice.lowOsc.frequency, 68 + prox * 20, now, 0.1);
+    setParamSmooth(voice.shimmerOsc.frequency, 138 + prox * 48, now, 0.1);
+    setParamSmooth(voice.busGain.gain, gain, now, 0.12);
+  }
+
+  /**
    * Updates the synthesized Tron Light Cycle electromagnetic turbine & smooth ambient fade-in
    * from live vehicle speed, boost intensity, and airtime state.
    */
@@ -950,29 +1125,34 @@ export class AudioEngine {
       }
       this.ambientEl = null;
     }
+    const oscillators: OscillatorNode[] = [];
     if (this.humVoice) {
       const voice = this.humVoice;
-      const oscillators: OscillatorNode[] = [
+      oscillators.push(
         voice.subOsc,
         voice.choirOctaveOsc,
         voice.choirFifthOsc,
         voice.choirUpperOsc,
         voice.fmCarrierOsc,
         voice.fmModOsc,
-      ];
-      for (const osc of oscillators) {
-        try {
-          osc.stop();
-        } catch {
-          // Ignore
-        }
-        try {
-          osc.disconnect();
-        } catch {
-          // Ignore
-        }
-      }
+      );
       this.humVoice = null;
+    }
+    if (this.riftHumVoice) {
+      oscillators.push(this.riftHumVoice.lowOsc, this.riftHumVoice.shimmerOsc);
+      this.riftHumVoice = null;
+    }
+    for (const osc of oscillators) {
+      try {
+        osc.stop();
+      } catch {
+        // Ignore
+      }
+      try {
+        osc.disconnect();
+      } catch {
+        // Ignore
+      }
     }
     if (this.ctx) {
       void this.ctx.close().catch(() => {});

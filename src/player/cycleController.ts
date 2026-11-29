@@ -6,10 +6,12 @@ import {
   expDampFactor,
   type CycleMotionState,
   type GameMode,
+  type HorizontalCollisionResult,
   type PlayerFormId,
   type PlayerInputState,
   type RunTelemetry,
   type RunTelemetrySummary,
+  type SolidRimTarget,
   type SurfaceSample,
   type WorldQuery,
 } from './types.ts';
@@ -18,6 +20,13 @@ export interface DerezzEvent {
   readonly mode: GameMode;
   readonly position: THREE.Vector3;
   readonly respawnPosition: THREE.Vector3;
+}
+
+export interface ElasticBumperHitEvent {
+  readonly bumperId: string;
+  readonly position: THREE.Vector3;
+  readonly normal: THREE.Vector3;
+  readonly launchSpeed: number;
 }
 
 export interface MorphResult {
@@ -32,6 +41,10 @@ export interface CycleControllerCallbacks {
   onJump?: () => void;
   onFormMorph?: (prevForm: PlayerFormId, nextForm: PlayerFormId, position: THREE.Vector3) => void;
   onDamage?: (amount: number, remainingIntegrity: number) => void;
+  onFallImpact?: (damage: number, impactSpeed: number) => void;
+  onAbyssImpactStart?: (position: THREE.Vector3) => void;
+  onAbyssSlingshotLaunch?: (position: THREE.Vector3, launchVelocity: THREE.Vector3) => void;
+  onElasticBumperHit?: (event: ElasticBumperHitEvent) => void;
   onDerezz?: (event: DerezzEvent) => void;
   onRogueGameOver?: (summary: RunTelemetrySummary) => void;
   onBiomeChange?: (biomeId: string) => void;
@@ -64,6 +77,25 @@ const SAFE_RECORD_INTERVAL_SEC = 0.35;
 const MAX_INTEGRITY = 100;
 const INTEGRITY_REGEN_DELAY_SEC = 4.0;
 const INTEGRITY_REGEN_RATE = 10;
+
+const ABYSS_FLOOR_Y = -58;
+const ABYSS_CATCH_Y = ABYSS_FLOOR_Y + 4.5;
+const ABYSS_CATCH_DURATION_SEC = 0.22;
+const DEEP_VOID_DEREZZ_Y = ABYSS_FLOOR_Y - 35;
+
+export const FALL_DAMAGE_SAFE_SPEED = 24.0;
+const FALL_DAMAGE_RATE = 0.55;
+export const FALL_DAMAGE_MAX = 22;
+
+const ELASTIC_BUMPER_COOLDOWN_SEC = 0.45;
+const OVERSPEED_DURATION_SEC = 1.8;
+
+const FORM_OVERSPEED_CAP: Record<PlayerFormId, { min: number; max: number }> = {
+  cycle: { min: 94, max: 108 },
+  hover_prism: { min: 66, max: 78 },
+  delta_wing: { min: 98, max: 112 },
+  siege_monolith: { min: 48, max: 58 },
+};
 
 export const CYCLE_HEAD_CLEARANCE = 2.15;
 export const MORPH_ENERGY_COST = 22;
@@ -226,6 +258,19 @@ export class CycleController {
   private _derezzCount = 0;
   private _surfaceType: SurfaceSample['surfaceType'] = 'highway';
 
+  // v0.007: Two-stage Abyss Trampoline Slingshot, Fair Fall Damage & Elastic Bumper Overspeed
+  private _abyssCatchActive = false;
+  private _abyssCatchTimer = 0;
+  private _abyssSlingshotActive = false;
+  private _peakAirDownSpeed = 0;
+  private _overspeedTimer = 0;
+  private _overspeedCap = 0;
+  private _abyssSlingshotCount = 0;
+  private _elasticBounceCount = 0;
+  private readonly _abyssImpactPos = new THREE.Vector3();
+  private readonly _abyssLaunchVel = new THREE.Vector3();
+  private readonly bumperCooldowns = new Map<string, number>();
+
   private readonly callbacks: CycleControllerCallbacks;
   private readonly spawnPosition = new THREE.Vector3(0, 0.2, 0);
   private readonly spawnYaw: number;
@@ -324,6 +369,26 @@ export class CycleController {
     return MAX_INTEGRITY;
   }
 
+  get abyssCatchActive(): boolean {
+    return this._abyssCatchActive;
+  }
+
+  get abyssSlingshotActive(): boolean {
+    return this._abyssSlingshotActive;
+  }
+
+  get abyssSlingshotCount(): number {
+    return this._abyssSlingshotCount;
+  }
+
+  get elasticBounceCount(): number {
+    return this._elasticBounceCount;
+  }
+
+  get overspeedRemaining(): number {
+    return this._overspeedTimer;
+  }
+
   setMode(mode: GameMode): void {
     this._mode = mode;
   }
@@ -363,6 +428,9 @@ export class CycleController {
     this._morphCooldown = free ? 0 : MORPH_COOLDOWN_SEC;
     this._morphFlash = 1.0;
     this._boosting = false;
+    this._abyssCatchActive = false;
+    this._abyssSlingshotActive = false;
+    this._peakAirDownSpeed = 0;
 
     const surface = world.sampleSurface(this.position.x, this.position.z, this.position.y, 1.5);
     const hasFloor = surface.surfaceType !== 'abyss';
@@ -508,6 +576,13 @@ export class CycleController {
     this._airtime = 0;
     this._coyoteTimer = COYOTE_TIME_SEC;
     this._jumpConsumed = false;
+    this._abyssCatchActive = false;
+    this._abyssCatchTimer = 0;
+    this._abyssSlingshotActive = false;
+    this._peakAirDownSpeed = 0;
+    this._overspeedTimer = 0;
+    this._overspeedCap = 0;
+    this.bumperCooldowns.clear();
   }
 
   /** Cleanly teleports the player onto a target world pose and updates its safe anchor. */
@@ -534,14 +609,14 @@ export class CycleController {
       this._altitude =
         surface.surfaceType !== 'abyss'
           ? Math.max(0, this.position.y - surface.height)
-          : Math.max(0, this.position.y - DEREZZ_Y);
+          : Math.max(0, this.position.y - ABYSS_FLOOR_Y);
     }
   }
 
   /** Directly sets forward cruising velocity along the current heading (useful for scripted demos & testing). */
   setForwardSpeed(speed: number): void {
     const minSpeed = this._activeFormId === 'delta_wing' ? DELTA_MIN_AIRSPEED : -REVERSE_MAX_SPEED;
-    const maxSpeed = this.maxBoostSpeed;
+    const maxSpeed = Math.max(this.maxBoostSpeed, this._overspeedCap);
     this._forwardSpeed = clampScalar(speed, minSpeed, maxSpeed);
     this.velocity.set(
       this.forward.x * this._forwardSpeed,
@@ -550,9 +625,9 @@ export class CycleController {
     );
   }
 
-  /** Triggers an instant Sandbox recompile to the last safe anchor (no-op in Rogue mode). */
+  /** Triggers an instant safe recompile to the last safe anchor (no-op in Rogue mode). */
   recompileToSafeAnchor(): boolean {
-    if (this._mode !== 'sandbox' || this._isGameOver) return false;
+    if (this._mode === 'rogue' || this._isGameOver) return false;
     const target = this.lastSafePosition.clone();
     target.y += 0.25;
     this.snapMotionPose(target, this._lastSafeYaw);
@@ -581,6 +656,8 @@ export class CycleController {
     this._damageFlash = 0;
     this._isGameOver = false;
     this._derezzCount = 0;
+    this._abyssSlingshotCount = 0;
+    this._elasticBounceCount = 0;
     this._surfaceType = 'highway';
 
     this.energyPool.reset();
@@ -613,6 +690,17 @@ export class CycleController {
     if (this._damageFlash > 0) {
       this._damageFlash = Math.max(0, this._damageFlash - safeDt * 2.4);
     }
+    if (this._overspeedTimer > 0) {
+      this._overspeedTimer = Math.max(0, this._overspeedTimer - safeDt);
+      if (this._overspeedTimer <= 0) {
+        this._overspeedCap = 0;
+      }
+    }
+    for (const [id, rem] of this.bumperCooldowns.entries()) {
+      const next = rem - safeDt;
+      if (next <= 0) this.bumperCooldowns.delete(id);
+      else this.bumperCooldowns.set(id, next);
+    }
     if (this._combatRegenDelay > 0) {
       this._combatRegenDelay = Math.max(0, this._combatRegenDelay - safeDt);
     } else if (this._integrity < MAX_INTEGRITY) {
@@ -621,19 +709,33 @@ export class CycleController {
 
     this.prevPosition.copy(this.position);
 
-    switch (this._activeFormId) {
-      case 'hover_prism':
-        this.updateHoverPrism(safeDt, input, world);
-        break;
-      case 'delta_wing':
-        this.updateDeltaWing(safeDt, input, world);
-        break;
-      case 'siege_monolith':
-        this.updateGroundForm(safeDt, input, world, SIEGE_GROUND_TUNING);
-        break;
-      default:
-        this.updateGroundForm(safeDt, input, world, CYCLE_GROUND_TUNING);
-        break;
+    // Unreachable deep-void fallback derezz (ONLY if somehow below ABYSS_Y - 35m = -93m over chasm)
+    if (this.position.y < DEEP_VOID_DEREZZ_Y) {
+      const voidCheck = world.sampleSurface(this.position.x, this.position.z, this.position.y, 0);
+      if (voidCheck.surfaceType === 'abyss') {
+        this._abyssCatchActive = false;
+        this.handleDerezz();
+        return this.getState();
+      }
+    }
+
+    if (this._abyssCatchActive) {
+      this.stepAbyssCatch(safeDt);
+    } else {
+      switch (this._activeFormId) {
+        case 'hover_prism':
+          this.updateHoverPrism(safeDt, input, world);
+          break;
+        case 'delta_wing':
+          this.updateDeltaWing(safeDt, input, world);
+          break;
+        case 'siege_monolith':
+          this.updateGroundForm(safeDt, input, world, SIEGE_GROUND_TUNING);
+          break;
+        default:
+          this.updateGroundForm(safeDt, input, world, CYCLE_GROUND_TUNING);
+          break;
+      }
     }
 
     // Advance energy pool (regen blocked while boosting/locked out)
@@ -652,7 +754,8 @@ export class CycleController {
     // Emergency under-terrain bedrock rescue (NEVER triggers Rogue permadeath or damage):
     // world.sampleSurface(x, z, y, 0) returns height > y + 0.06 ONLY when zero floors exist below y.
     const bedrock = world.sampleSurface(this.position.x, this.position.z, this.position.y, 0);
-    if (bedrock.surfaceType !== 'abyss' && this.position.y < bedrock.height - 0.05) {
+    if (!this._abyssCatchActive && bedrock.surfaceType !== 'abyss' && this.position.y < bedrock.height - 0.05) {
+      this._peakAirDownSpeed = 0;
       const headClear = FORM_HEAD_CLEARANCE[this._activeFormId];
       const rescueCeil = world.sampleCeiling?.(
         this.position.x,
@@ -678,12 +781,228 @@ export class CycleController {
       }
     }
 
-    // Abyss Derezz check (Sandbox instant recompile vs. Rogue permadeath — ONLY over genuine abyss chasms)
-    if (this.position.y < DEREZZ_Y && bedrock.surfaceType === 'abyss') {
+    // Unreachable deep-void fallback derezz (ONLY if somehow below ABYSS_Y - 35m = -93m)
+    if (!this._abyssCatchActive && this.position.y < DEEP_VOID_DEREZZ_Y && bedrock.surfaceType === 'abyss') {
       this.handleDerezz();
     }
 
     return this.getState();
+  }
+
+  /** Smoothly decaying temporary supercharged speed ceiling granted by Kinetic Elastic Bumpers. */
+  private resolveOverspeedCap(baseCap: number): number {
+    if (this._overspeedTimer <= 0 || this._overspeedCap <= baseCap) {
+      return baseCap;
+    }
+    const frac = clampScalar(this._overspeedTimer / OVERSPEED_DURATION_SEC, 0, 1);
+    return baseCap + (this._overspeedCap - baseCap) * frac;
+  }
+
+  /**
+   * Handles Kinetic Elastic Repulse Bumper contact across all 4 forms: reflects + forward-biases
+   * velocity cleanly away from the bumper, imparts a gentle hop (+9.5 m/s, 0 fall damage),
+   * grants zero-Energy supercharged overspeed decaying over 1.8s, and fires audio/visual FX hooks.
+   */
+  private handleElasticBumperContact(wallHit: HorizontalCollisionResult): boolean {
+    const bumperId = wallHit.elasticBumperId;
+    if (!bumperId) return false;
+    if ((this.bumperCooldowns.get(bumperId) ?? 0) > 0) return false;
+    this.bumperCooldowns.set(bumperId, ELASTIC_BUMPER_COOLDOWN_SEC);
+
+    const nLen = Math.hypot(wallHit.normalX, wallHit.normalZ);
+    const nx = nLen > 1e-5 ? wallHit.normalX / nLen : -this.forward.x;
+    const nz = nLen > 1e-5 ? wallHit.normalZ / nLen : -this.forward.z;
+
+    const inVx = this.velocity.x;
+    const inVz = this.velocity.z;
+    const inSpeed = Math.hypot(inVx, inVz);
+
+    // Reflect horizontal velocity across bumper normal & blend slight outward bias so grazing hits kick hard
+    const dot = inVx * nx + inVz * nz;
+    const refX = inVx - 2 * Math.min(0, dot) * nx;
+    const refZ = inVz - 2 * Math.min(0, dot) * nz;
+    const refLen = Math.hypot(refX, refZ);
+
+    let dirX = nx;
+    let dirZ = nz;
+    if (refLen > 1.0) {
+      const rdx = refX / refLen;
+      const rdz = refZ / refLen;
+      const bx = rdx * 0.68 + nx * 0.32;
+      const bz = rdz * 0.68 + nz * 0.32;
+      const bLen = Math.hypot(bx, bz);
+      if (bLen > 1e-4) {
+        dirX = bx / bLen;
+        dirZ = bz / bLen;
+      }
+      if (dirX * nx + dirZ * nz < 0.35) {
+        dirX = nx;
+        dirZ = nz;
+      }
+    }
+
+    const caps = FORM_OVERSPEED_CAP[this._activeFormId];
+    const targetSpeed = clampScalar(Math.max(inSpeed * 1.45, caps.min), caps.min, caps.max);
+    this._overspeedCap = targetSpeed;
+    this._overspeedTimer = OVERSPEED_DURATION_SEC;
+    this._elasticBounceCount++;
+
+    this._yaw = Math.atan2(-dirX, -dirZ);
+    if (this._activeFormId === 'delta_wing') {
+      const cosP = Math.cos(this._pitchAngle);
+      this.forward.set(dirX * cosP, Math.sin(this._pitchAngle), dirZ * cosP).normalize();
+    } else {
+      this.forward.set(dirX, 0, dirZ);
+    }
+    this._forwardSpeed = targetSpeed;
+    this.velocity.x = dirX * targetSpeed;
+    this.velocity.z = dirZ * targetSpeed;
+    this.velocity.y = Math.max(this.velocity.y, 0) + (this._activeFormId === 'delta_wing' ? 7.5 : 9.5);
+    this._grounded = false;
+
+    this.callbacks.onElasticBumperHit?.({
+      bumperId,
+      position: this.position.clone(),
+      normal: new THREE.Vector3(nx, 0, nz),
+      launchSpeed: targetSpeed,
+    });
+    return true;
+  }
+
+  /** Resolves the nearest guaranteed solid non-chasm rim target for a chasm trampoline slingshot. */
+  private resolveAbyssRimTarget(world: WorldQuery): SolidRimTarget | null {
+    const direct = world.findNearestSolidRim?.(this.position.x, this.position.z);
+    if (direct) return direct;
+
+    // Built-in concentric ring scan fallback for lightweight/mock WorldQuery instances
+    const rings = [16, 28, 44, 64, 88] as const;
+    for (const r of rings) {
+      for (let i = 0; i < 16; i++) {
+        const ang = (i / 16) * Math.PI * 2;
+        const sx = this.position.x + Math.cos(ang) * r;
+        const sz = this.position.z + Math.sin(ang) * r;
+        const sample = world.sampleSurface(sx, sz);
+        if (sample.surfaceType !== 'abyss') {
+          return { x: sx, y: sample.height, z: sz, dist: r };
+        }
+      }
+    }
+
+    const safeSurf = world.sampleSurface(this.lastSafePosition.x, this.lastSafePosition.z);
+    if (safeSurf.surfaceType !== 'abyss') {
+      const dist = Math.hypot(
+        this.lastSafePosition.x - this.position.x,
+        this.lastSafePosition.z - this.position.z,
+      );
+      return {
+        x: this.lastSafePosition.x,
+        y: safeSurf.height,
+        z: this.lastSafePosition.z,
+        dist: Math.max(8, dist),
+      };
+    }
+    return null;
+  }
+
+  /** Stage 1 (0.00s -> 0.22s): catches player on the flexing electromagnetic abyss membrane. */
+  private beginAbyssTrampolineCatch(world: WorldQuery): void {
+    this._abyssCatchActive = true;
+    this._abyssCatchTimer = 0;
+    this._abyssSlingshotActive = false;
+    this._grounded = false;
+    this._boosting = false;
+    this._peakAirDownSpeed = 0;
+
+    this._abyssImpactPos.set(this.position.x, ABYSS_FLOOR_Y, this.position.z);
+    const launchY0 = ABYSS_FLOOR_Y + 2.5;
+    this.position.y = launchY0;
+
+    const rim = this.resolveAbyssRimTarget(world);
+    const rimY = rim ? rim.y : Math.max(4.0, this.lastSafePosition.y);
+    const dx = rim ? rim.x - this.position.x : this.lastSafePosition.x - this.position.x;
+    const dz = rim ? rim.z - this.position.z : this.lastSafePosition.z - this.position.z;
+    const rawDist = Math.hypot(dx, dz);
+    const dirX = rawDist > 1e-3 ? dx / rawDist : -Math.sin(this._yaw);
+    const dirZ = rawDist > 1e-3 ? dz / rawDist : -Math.cos(this._yaw);
+    const rimDist = rim ? rim.dist : Math.max(12, rawDist);
+
+    // Ballistic parabolic arc guaranteed to clear rimY + 28m and land ~14m inland on solid ground
+    const apexY = Math.max(rimY + 28.0, launchY0 + 62.0);
+    const climbHeight = Math.max(48.0, apexY - launchY0);
+    const launchVy = clampScalar(Math.sqrt(2.0 * GRAVITY * climbHeight), 52.0, 96.0);
+    const tUp = launchVy / GRAVITY;
+    const dropFromApex = Math.max(8.0, apexY - rimY);
+    const tDown = Math.sqrt((2.0 * dropFromApex) / GRAVITY);
+    const flightTime = Math.max(0.9, tUp + tDown);
+    const horizSpeed = clampScalar((rimDist + 14.0) / flightTime, 10.0, 48.0);
+
+    this._abyssLaunchVel.set(dirX * horizSpeed, launchVy, dirZ * horizSpeed);
+    this.velocity.set(this.velocity.x * 0.18, 0, this.velocity.z * 0.18);
+    this._forwardSpeed = 0;
+    this._surfaceType = 'abyss';
+
+    this.callbacks.onAbyssImpactStart?.(this._abyssImpactPos.clone());
+  }
+
+  /** Advances Stage 1 catch dip (0..0.22s) and triggers Stage 2 violent vertical plasma jet launch. */
+  private stepAbyssCatch(safeDt: number): void {
+    this._abyssCatchTimer += safeDt;
+    const phase = clampScalar(this._abyssCatchTimer / ABYSS_CATCH_DURATION_SEC, 0, 1);
+    const dipOffset = Math.sin(phase * Math.PI * 0.5) * 5.2;
+
+    this.position.y = ABYSS_FLOOR_Y + 2.5 - dipOffset;
+    this.velocity.x *= Math.exp(-8 * safeDt);
+    this.velocity.z *= Math.exp(-8 * safeDt);
+    this.velocity.y = 0;
+
+    // Gently orient yaw toward the upcoming rim-clearing trajectory
+    const targetYaw = Math.atan2(-this._abyssLaunchVel.x, -this._abyssLaunchVel.z);
+    const dYaw = Math.atan2(Math.sin(targetYaw - this._yaw), Math.cos(targetYaw - this._yaw));
+    this._yaw += dYaw * expDampFactor(14, safeDt);
+    this.forward.set(-Math.sin(this._yaw), 0, -Math.cos(this._yaw));
+    this._pitchAngle += (0.24 - this._pitchAngle) * expDampFactor(10, safeDt);
+    this._altitude = Math.max(0, this.position.y - ABYSS_FLOOR_Y);
+
+    if (this._abyssCatchTimer >= ABYSS_CATCH_DURATION_SEC) {
+      // Stage 2: Violent elastic snap-back plasma jet launch!
+      this._abyssCatchActive = false;
+      this._abyssSlingshotActive = true;
+      this._abyssSlingshotCount++;
+      this._peakAirDownSpeed = 0;
+
+      this.position.y = ABYSS_FLOOR_Y + 3.4;
+      this.velocity.copy(this._abyssLaunchVel);
+      const horizSpeed = Math.hypot(this._abyssLaunchVel.x, this._abyssLaunchVel.z);
+      if (horizSpeed > 0.5) {
+        this._yaw = Math.atan2(-this._abyssLaunchVel.x, -this._abyssLaunchVel.z);
+        this.forward.set(-Math.sin(this._yaw), 0, -Math.cos(this._yaw));
+      }
+      this._forwardSpeed = horizSpeed;
+      this.callbacks.onAbyssSlingshotLaunch?.(
+        this._abyssImpactPos.clone(),
+        this._abyssLaunchVel.clone(),
+      );
+    }
+  }
+
+  /** Evaluates modest, fair fall damage on solid ground landing for ground forms only. */
+  private resolveLandingFallDamage(wasGrounded: boolean): void {
+    const impactSpeed = this._peakAirDownSpeed;
+    this._peakAirDownSpeed = 0;
+    this._abyssSlingshotActive = false;
+
+    if (wasGrounded && impactSpeed <= FALL_DAMAGE_SAFE_SPEED) return;
+    if (impactSpeed <= FALL_DAMAGE_SAFE_SPEED) return;
+
+    const rawDamage = Math.min(
+      FALL_DAMAGE_MAX,
+      Math.round((impactSpeed - FALL_DAMAGE_SAFE_SPEED) * FALL_DAMAGE_RATE),
+    );
+    if (rawDamage <= 0) return;
+
+    const effectiveDamage = this._activeFormId === 'siege_monolith' ? rawDamage * 0.5 : rawDamage;
+    this.callbacks.onFallImpact?.(effectiveDamage, impactSpeed);
+    this.applyDamage(rawDamage);
   }
 
   /** Ground solver shared cleanly by Vector Cycle and Siege Monolith with per-form tuning. */
@@ -693,6 +1012,7 @@ export class CycleController {
     world: WorldQuery,
     t: GroundFormTuning,
   ): void {
+    const wasGrounded = this._grounded;
     const throttle = (input.forward ? 1 : 0) - (input.backward ? 1 : 0);
     const steer = (input.left ? 1 : 0) - (input.right ? 1 : 0);
 
@@ -723,7 +1043,7 @@ export class CycleController {
     const targetBank = steer * t.maxBank * bankAuthority;
     this._bankAngle += (targetBank - this._bankAngle) * expDampFactor(11, safeDt);
 
-    // 3. Longitudinal acceleration, braking, coasting, boost thrust, and grade response
+    // 3. Longitudinal acceleration, braking, coasting, boost thrust, overspeed & grade response
     const onExpressway = this._grounded && this._surfaceType === 'highway';
     const expressMult = onExpressway ? t.expressMult : 1.0;
     const grade = this._grounded
@@ -734,9 +1054,12 @@ export class CycleController {
         )
       : 0;
     const baseCruiseCap = t.cruiseMax * expressMult;
-    const cruiseCap =
-      baseCruiseCap - Math.max(0, grade) * t.gradeCruisePenalty + Math.max(0, -grade) * 11.0;
-    const maxForward = (this._boosting ? t.boostMax : t.cruiseMax) * expressMult;
+    const cruiseCap = this.resolveOverspeedCap(
+      baseCruiseCap - Math.max(0, grade) * t.gradeCruisePenalty + Math.max(0, -grade) * 11.0,
+    );
+    const maxForward = this.resolveOverspeedCap(
+      (this._boosting ? t.boostMax : t.cruiseMax) * expressMult,
+    );
     if (onExpressway && !this.energyPool.isLockedOut && !this._boosting) {
       this.energyPool.restore(6.0 * safeDt);
     }
@@ -756,8 +1079,8 @@ export class CycleController {
     } else if (throttle < 0) {
       const decel = this._forwardSpeed > 0 ? t.brakeDecel : t.cruiseAccel * 0.7;
       this._forwardSpeed = Math.max(-t.reverseMax, this._forwardSpeed - decel * safeDt);
-    } else {
-      const drag = t.coastDrag * safeDt;
+    } else if (!this._abyssSlingshotActive) {
+      const drag = (this._overspeedTimer > 0 ? t.coastDrag * 0.35 : t.coastDrag) * safeDt;
       if (Math.abs(this._forwardSpeed) <= drag) {
         this._forwardSpeed = 0;
       } else {
@@ -767,7 +1090,7 @@ export class CycleController {
         this._forwardSpeed = clampScalar(
           this._forwardSpeed - grade * 9.5 * safeDt,
           -t.reverseMax,
-          baseCruiseCap + 8.0,
+          Math.max(baseCruiseCap + 8.0, cruiseCap),
         );
       }
     }
@@ -788,7 +1111,13 @@ export class CycleController {
     // 5. Integrate horizontal & vertical velocity
     const targetVx = this.forward.x * this._forwardSpeed;
     const targetVz = this.forward.z * this._forwardSpeed;
-    const grip = this._grounded ? 14 : 3.5;
+    const grip = this._grounded
+      ? 14
+      : this._abyssSlingshotActive
+        ? throttle !== 0 || steer !== 0
+          ? 1.4
+          : 0.2
+        : 3.5;
     const gripAlpha = expDampFactor(grip, safeDt);
     this.velocity.x += (targetVx - this.velocity.x) * gripAlpha;
     this.velocity.z += (targetVz - this.velocity.z) * gripAlpha;
@@ -796,15 +1125,18 @@ export class CycleController {
     if (!this._grounded) {
       this.velocity.y -= GRAVITY * safeDt;
     }
+    if (this.velocity.y < 0) {
+      this._peakAirDownSpeed = Math.max(this._peakAirDownSpeed, -this.velocity.y);
+    }
 
-    // 5b. 3D sub-stepped horizontal & vertical integration, wall collision, ramp tracking & bedrock clamp
+    // 5b. 3D sub-stepped horizontal & vertical integration, wall/bumper collision, ramp tracking & bedrock clamp
     const stepX = this.velocity.x * safeDt;
     const stepZ = this.velocity.z * safeDt;
     const totalDist = Math.hypot(stepX, this.velocity.y * safeDt, stepZ);
     const subSteps = totalDist > 0.65 ? Math.min(16, Math.ceil(totalDist / 0.65)) : 1;
     const invSub = 1 / subSteps;
     const subDt = safeDt * invSub;
-    const downSnap = this._boosting ? 0.55 : 1.35;
+    const downSnap = this._boosting || this._overspeedTimer > 0 ? 0.55 : 1.35;
 
     for (let s = 0; s < subSteps; s++) {
       const subPrevX = this.position.x;
@@ -834,6 +1166,9 @@ export class CycleController {
       if (wallHit) {
         this.position.x += wallHit.pushX;
         this.position.z += wallHit.pushZ;
+        if (this.handleElasticBumperContact(wallHit)) {
+          break;
+        }
         const inward = this.velocity.x * wallHit.normalX + this.velocity.z * wallHit.normalZ;
         if (inward < 0) {
           this.velocity.x -= wallHit.normalX * inward * 1.1;
@@ -936,7 +1271,7 @@ export class CycleController {
       },
     );
 
-    // 6. Height-aware surface sampling, grounding, slope alignment & talus slide-back
+    // 6. Height-aware surface sampling, grounding, slope alignment, fall damage & abyss trampoline
     const maxStepUp = this._grounded ? 1.15 : 0.45;
     const surface = world.sampleSurface(this.position.x, this.position.z, this.position.y, maxStepUp);
     this._surfaceType = surface.surfaceType;
@@ -960,6 +1295,9 @@ export class CycleController {
       this._grounded = true;
       this._airtime = 0;
       this._coyoteTimer = COYOTE_TIME_SEC;
+
+      this.resolveLandingFallDamage(wasGrounded);
+      if (this._isGameOver) return;
 
       this.tmpTargetNormal.copy(surface.normal);
       if (this.tmpTargetNormal.lengthSq() < 1e-6) {
@@ -1004,11 +1342,16 @@ export class CycleController {
       const inputPitch = -throttle * 0.14;
       const targetPitch = clampScalar(velPitch + inputPitch, -0.28, 0.28);
       this._pitchAngle += (targetPitch - this._pitchAngle) * expDampFactor(7, safeDt);
+
+      // Two-stage Deforming Electromagnetic Abyss Trampoline Catch!
+      if (!isDrivable && this.position.y <= ABYSS_CATCH_Y && this.velocity.y <= 4.0) {
+        this.beginAbyssTrampolineCatch(world);
+      }
     }
 
     this._altitude = isDrivable
       ? Math.max(0, this.position.y - surface.height)
-      : Math.max(0, this.position.y - DEREZZ_Y);
+      : Math.max(0, this.position.y - ABYSS_FLOOR_Y);
   }
 
   /**
@@ -1044,30 +1387,124 @@ export class CycleController {
     const hasFloor = floorSample.surfaceType !== 'abyss';
 
     if (hasFloor && maxAllowedY < floorSample.height) {
-      // Unpassable low pinch-point: revert XZ & cancel inward velocity rather than shoving underground
-      const dx = this.position.x - revertX;
-      const dz = this.position.z - revertZ;
-      this.position.x = revertX;
-      this.position.z = revertZ;
-      const stepLen = Math.hypot(dx, dz);
-      if (stepLen > 1e-5) {
-        const dirX = dx / stepLen;
-        const dirZ = dz / stepLen;
-        const into = this.velocity.x * dirX + this.velocity.z * dirZ;
-        if (into > 0) {
-          this.velocity.x -= dirX * into;
-          this.velocity.z -= dirZ * into;
+      const nextClearance = ceiling.height - floorSample.height;
+      const prevFloor = world.sampleSurface(revertX, revertZ, this.position.y, 0.35);
+      const prevCeil =
+        prevFloor.surfaceType !== 'abyss'
+          ? world.sampleCeiling?.(
+              revertX,
+              prevFloor.height,
+              revertZ,
+              probeRadius,
+              headClearance + extraSearchHeight + 1.5,
+            )
+          : null;
+      const prevClearance =
+        prevCeil && prevFloor.surfaceType !== 'abyss'
+          ? prevCeil.height - prevFloor.height
+          : Infinity;
+
+      // Case A: entering an unpassable low pinch-point from open space -> block entry cleanly
+      if (prevClearance >= headClearance) {
+        const dx = this.position.x - revertX;
+        const dz = this.position.z - revertZ;
+        this.position.x = revertX;
+        this.position.z = revertZ;
+        const stepLen = Math.hypot(dx, dz);
+        if (stepLen > 1e-5) {
+          const dirX = dx / stepLen;
+          const dirZ = dz / stepLen;
+          const into = this.velocity.x * dirX + this.velocity.z * dirZ;
+          if (into > 0) {
+            this.velocity.x -= dirX * into;
+            this.velocity.z -= dirZ * into;
+          }
+        } else {
+          this.velocity.x = 0;
+          this.velocity.z = 0;
         }
-      } else {
-        this.velocity.x = 0;
-        this.velocity.z = 0;
+        this._forwardSpeed = this.velocity.x * this.forward.x + this.velocity.z * this.forward.z;
+        if (prevFloor.surfaceType !== 'abyss' && this.position.y < prevFloor.height + floorPadding) {
+          this.position.y = prevFloor.height + floorPadding;
+        }
+        if (this.velocity.y > 0) this.velocity.y = 0;
+        return true;
       }
-      this._forwardSpeed = this.velocity.x * this.forward.x + this.velocity.z * this.forward.z;
-      const revertFloor = world.sampleSurface(revertX, revertZ, this.position.y, 0.35);
-      if (revertFloor.surfaceType !== 'abyss' && this.position.y < revertFloor.height + floorPadding) {
-        this.position.y = revertFloor.height + floorPadding;
+
+      // Case B: ALREADY inside a tight pinch wedge -> NEVER freeze the player!
+      // Allow any movement that does not worsen clearance, and assist laterally toward open air.
+      const worsened = nextClearance < prevClearance - 0.02;
+      if (worsened) {
+        this.position.x = revertX;
+        this.position.z = revertZ;
+      }
+
+      const activeFloor = worsened ? prevFloor : floorSample;
+      const baseClearance = worsened ? prevClearance : nextClearance;
+      if (activeFloor.surfaceType !== 'abyss' && this.position.y < activeFloor.height + floorPadding) {
+        this.position.y = activeFloor.height + floorPadding;
       }
       if (this.velocity.y > 0) this.velocity.y = 0;
+
+      // Probe 8 radial directions at 2.5m & 4.5m to nudge out from under low road lips
+      let bestEscapeX = 0;
+      let bestEscapeZ = 0;
+      let bestGain = 0.04;
+      for (const probeDist of [2.5, 4.5]) {
+        for (let i = 0; i < 8; i++) {
+          const ang = (i / 8) * Math.PI * 2;
+          const dirX = Math.cos(ang);
+          const dirZ = Math.sin(ang);
+          const cx = this.position.x + dirX * probeDist;
+          const cz = this.position.z + dirZ * probeDist;
+          const cFloor = world.sampleSurface(cx, cz, this.position.y, 0.5);
+          if (cFloor.surfaceType === 'abyss') continue;
+          const cCeil = world.sampleCeiling?.(
+            cx,
+            cFloor.height,
+            cz,
+            probeRadius,
+            headClearance + extraSearchHeight + 1.5,
+          );
+          const cClear = cCeil ? cCeil.height - cFloor.height : headClearance + 8.0;
+          const gain = cClear - baseClearance;
+          if (gain > bestGain) {
+            bestGain = gain;
+            bestEscapeX = dirX;
+            bestEscapeZ = dirZ;
+          }
+        }
+        if (bestGain >= headClearance - baseClearance) break;
+      }
+
+      if (bestEscapeX !== 0 || bestEscapeZ !== 0) {
+        // Gentle lateral escape push toward open clearance (never pushes deeper or underground)
+        const nudge = worsened ? 0.55 : 0.28;
+        this.position.x += bestEscapeX * nudge;
+        this.position.z += bestEscapeZ * nudge;
+        const nudgedFloor = world.sampleSurface(this.position.x, this.position.z, this.position.y, 0.5);
+        if (nudgedFloor.surfaceType !== 'abyss' && this.position.y < nudgedFloor.height + floorPadding) {
+          this.position.y = nudgedFloor.height + floorPadding;
+        }
+        const outwardSpeed = this.velocity.x * bestEscapeX + this.velocity.z * bestEscapeZ;
+        if (worsened && outwardSpeed < 6.0) {
+          this.velocity.x += bestEscapeX * (6.0 - outwardSpeed);
+          this.velocity.z += bestEscapeZ * (6.0 - outwardSpeed);
+          this._forwardSpeed = this.velocity.x * this.forward.x + this.velocity.z * this.forward.z;
+        }
+      } else if (worsened && ceiling.height - activeFloor.height < 3.6) {
+        // Surrounded under a low grounded road/platform slab -> cleanly step UP onto its top deck
+        const deck = world.sampleSurface(this.position.x, this.position.z, ceiling.height + 3.2, 1.5);
+        if (
+          (deck.surfaceType === 'highway' || deck.surfaceType === 'plate') &&
+          deck.height >= ceiling.height - 0.25 &&
+          deck.height <= ceiling.height + 3.6
+        ) {
+          this.position.y = deck.height + 0.08;
+          this._grounded = true;
+          this.velocity.y = 0;
+        }
+      }
       return true;
     }
 
@@ -1107,10 +1544,17 @@ export class CycleController {
     this._yaw += steer * turnRate * safeDt;
     this.forward.set(-Math.sin(this._yaw), 0, -Math.cos(this._yaw));
 
-    const maxFwd = this._boosting ? HOVER_BOOST_SPEED : HOVER_CRUISE_SPEED;
+    const maxFwd = this.resolveOverspeedCap(this._boosting ? HOVER_BOOST_SPEED : HOVER_CRUISE_SPEED);
     const targetSpeed =
       throttle > 0 ? maxFwd : throttle < 0 ? -HOVER_REVERSE_SPEED : 0;
-    const accelLambda = throttle !== 0 ? (this._boosting ? 7.5 : 5.8) : 4.2;
+    const accelLambda =
+      this._overspeedTimer > 0 && this._forwardSpeed > HOVER_BOOST_SPEED
+        ? 1.4
+        : throttle !== 0
+          ? this._boosting
+            ? 7.5
+            : 5.8
+          : 4.2;
     this._forwardSpeed += (targetSpeed - this._forwardSpeed) * expDampFactor(accelLambda, safeDt);
 
     const targetVx = this.forward.x * this._forwardSpeed;
@@ -1151,6 +1595,9 @@ export class CycleController {
       if (wallHit) {
         this.position.x += wallHit.pushX;
         this.position.z += wallHit.pushZ;
+        if (this.handleElasticBumperContact(wallHit)) {
+          break;
+        }
         const inward = this.velocity.x * wallHit.normalX + this.velocity.z * wallHit.normalZ;
         if (inward < 0) {
           this.velocity.x -= wallHit.normalX * inward * 1.05;
@@ -1182,7 +1629,7 @@ export class CycleController {
       }
     }
 
-    // Soft repulsor cushion above drivable surfaces; free glide over abyss chasms!
+    // Soft repulsor cushion above drivable surfaces; free glide + membrane bounce over abyss chasms!
     const surface = world.sampleSurface(this.position.x, this.position.z, this.position.y, 1.5);
     this._surfaceType = surface.surfaceType;
     this.trackBiome(surface.biomeId);
@@ -1209,9 +1656,18 @@ export class CycleController {
         this.maybeRecordSafeAnchor(safeDt, surface);
       }
     } else {
-      this._altitude = Math.max(0, this.position.y - DEREZZ_Y);
+      if (this.position.y <= ABYSS_CATCH_Y && this.velocity.y <= 0) {
+        this.position.y = ABYSS_CATCH_Y + 0.8;
+        this.velocity.y = Math.max(this.velocity.y, 44);
+        this._abyssSlingshotCount++;
+        const impact = new THREE.Vector3(this.position.x, ABYSS_FLOOR_Y, this.position.z);
+        this.callbacks.onAbyssImpactStart?.(impact);
+        this.callbacks.onAbyssSlingshotLaunch?.(impact, this.velocity.clone());
+      }
+      this._altitude = Math.max(0, this.position.y - ABYSS_FLOOR_Y);
     }
 
+    this._peakAirDownSpeed = 0;
     this._grounded = false;
     this._airtime += safeDt;
   }
@@ -1223,7 +1679,7 @@ export class CycleController {
     const pitchInput = (climb ? 1 : 0) - (dive ? 1 : 0);
     const steer = (input.left ? 1 : 0) - (input.right ? 1 : 0);
 
-    // Afterburner surge (56 -> 92 m/s)
+    // Afterburner surge (56 -> 92 m/s, up to 112 m/s on Elastic Bumper overspeed)
     const wasBoosting = this._boosting;
     if (input.boost) {
       this._boosting = this.energyPool.drainContinuous(
@@ -1238,15 +1694,16 @@ export class CycleController {
       this.callbacks.onBoostStart?.();
     }
 
-    // Maintain continuous forward airspeed in [42..92 m/s]
-    const targetSpeed = this._boosting ? DELTA_BOOST_SPEED : DELTA_CRUISE_SPEED;
-    const speedLambda = this._boosting ? 5.2 : 3.4;
+    // Maintain continuous forward airspeed in [42..92 m/s] (or decaying Elastic Bumper overspeed <= 112 m/s)
+    const deltaMaxCap = this.resolveOverspeedCap(DELTA_BOOST_SPEED);
+    const targetSpeed = this.resolveOverspeedCap(this._boosting ? DELTA_BOOST_SPEED : DELTA_CRUISE_SPEED);
+    const speedLambda = this._overspeedTimer > 0 ? 1.8 : this._boosting ? 5.2 : 3.4;
     this._forwardSpeed = clampScalar(
       Math.max(DELTA_MIN_AIRSPEED, this._forwardSpeed) +
         (targetSpeed - Math.max(DELTA_MIN_AIRSPEED, this._forwardSpeed)) *
           expDampFactor(speedLambda, safeDt),
       DELTA_MIN_AIRSPEED,
-      DELTA_BOOST_SPEED,
+      deltaMaxCap,
     );
 
     // Smooth pitch climb/dive (+0.68 / -0.68 rad) with neutral auto-leveling
@@ -1274,7 +1731,7 @@ export class CycleController {
 
     this.surfaceNormal.lerp(this.tmpTargetNormal.set(0, 1, 0), expDampFactor(8, safeDt)).normalize();
 
-    // Sub-stepped 3D integration with safe floor skim, ceiling skim & glancing wall deflection
+    // Sub-stepped 3D integration with safe floor skim, ceiling skim & glancing wall/bumper deflection
     const totalStep = this.velocity.length() * safeDt;
     const subSteps = totalStep > 0.65 ? Math.min(16, Math.ceil(totalStep / 0.65)) : 1;
     const invSub = 1 / subSteps;
@@ -1290,7 +1747,7 @@ export class CycleController {
       this.position.y += this.velocity.y * safeDt * invSub;
       this.position.z += this.velocity.z * safeDt * invSub;
 
-      // Glancing wall deflection (never instant-deaths or stalls on glancing touches)
+      // Glancing wall deflection or Elastic Bumper slingshot
       const wallHit = world.resolveHorizontalCollision?.(
         this.position.x,
         this.position.y,
@@ -1302,6 +1759,9 @@ export class CycleController {
       if (wallHit) {
         this.position.x += wallHit.pushX;
         this.position.z += wallHit.pushZ;
+        if (this.handleElasticBumperContact(wallHit)) {
+          break;
+        }
         const inward = this.velocity.x * wallHit.normalX + this.velocity.z * wallHit.normalZ;
         if (inward < 0) {
           this.velocity.x -= wallHit.normalX * inward * 1.15;
@@ -1359,9 +1819,19 @@ export class CycleController {
         this.maybeRecordSafeAnchor(safeDt, latestSurface);
       }
     } else {
-      this._altitude = Math.max(0, this.position.y - DEREZZ_Y);
+      if (this.position.y <= ABYSS_CATCH_Y && this.velocity.y <= 0) {
+        this.position.y = ABYSS_CATCH_Y + 1.0;
+        this.velocity.y = Math.max(this.velocity.y, 46);
+        this._pitchAngle = Math.max(this._pitchAngle, 0.38);
+        this._abyssSlingshotCount++;
+        const impact = new THREE.Vector3(this.position.x, ABYSS_FLOOR_Y, this.position.z);
+        this.callbacks.onAbyssImpactStart?.(impact);
+        this.callbacks.onAbyssSlingshotLaunch?.(impact, this.velocity.clone());
+      }
+      this._altitude = Math.max(0, this.position.y - ABYSS_FLOOR_Y);
     }
 
+    this._peakAirDownSpeed = 0;
     this._grounded = false;
     this._airtime += safeDt;
   }
@@ -1393,7 +1863,7 @@ export class CycleController {
     const fallPos = this.position.clone();
     const respawnPos = this.lastSafePosition.clone();
 
-    if (this._mode === 'sandbox') {
+    if (this._mode !== 'rogue') {
       const target = respawnPos.clone();
       target.y += 0.25;
       this.snapMotionPose(target, this._lastSafeYaw);
@@ -1404,7 +1874,7 @@ export class CycleController {
       this.energyPool.reset();
 
       this.callbacks.onDerezz?.({
-        mode: 'sandbox',
+        mode: this._mode,
         position: fallPos,
         respawnPosition: this.position.clone(),
       });
@@ -1442,7 +1912,7 @@ export class CycleController {
       surfaceNormal: this.surfaceNormal,
       speed: this.speed,
       forwardSpeed: this._forwardSpeed,
-      maxSpeed: this._boosting ? this.maxBoostSpeed : this.maxCruiseSpeed,
+      maxSpeed: this.resolveOverspeedCap(this._boosting ? this.maxBoostSpeed : this.maxCruiseSpeed),
       yaw: this._yaw,
       bankAngle: this._bankAngle,
       pitchAngle: this._pitchAngle,
@@ -1456,6 +1926,8 @@ export class CycleController {
       integrity: this._integrity,
       maxIntegrity: MAX_INTEGRITY,
       damageFlash: this._damageFlash,
+      abyssSlingshotActive: this._abyssSlingshotActive,
+      overspeedBoostRemaining: this._overspeedTimer,
       surfaceType: this._surfaceType,
       biomeId: this.telemetry.currentBiomeId,
       mode: this._mode,

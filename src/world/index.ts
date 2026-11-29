@@ -4,6 +4,7 @@ export * from './biomeField.ts';
 export * from './highwayNetwork.ts';
 export * from './terrainField.ts';
 export * from './biomes/registry.ts';
+export { ELASTIC_MEMBRANE_STYLE, buildElasticBumperGeometry } from './biomes/biomeHelpers.ts';
 export * from './biomes/origamiReach.ts';
 export * from './biomes/lattice.ts';
 export * from './biomes/alabasterArchive.ts';

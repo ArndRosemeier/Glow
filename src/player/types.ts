@@ -33,6 +33,14 @@ export interface HorizontalCollisionResult {
   pushZ: number;
   normalX: number;
   normalZ: number;
+  elasticBumperId?: string;
+}
+
+export interface SolidRimTarget {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly dist: number;
 }
 
 export type PlayerFormId = 'cycle' | 'hover_prism' | 'delta_wing' | 'siege_monolith';
@@ -68,9 +76,10 @@ export interface WorldQuery {
     playerHeight?: number,
     maxWallNormalY?: number,
   ): HorizontalCollisionResult | null;
+  findNearestSolidRim?(x: number, z: number): SolidRimTarget | null;
 }
 
-export type GameMode = 'sandbox' | 'rogue';
+export type GameMode = 'normal' | 'sandbox' | 'rogue';
 
 /** Vertical altitude threshold below which the player derezzes into the sub-grid abyss. */
 export const DEREZZ_Y = -48;
@@ -129,6 +138,8 @@ export interface CycleMotionState {
   readonly integrity?: number;
   readonly maxIntegrity?: number;
   readonly damageFlash?: number;
+  readonly abyssSlingshotActive?: boolean;
+  readonly overspeedBoostRemaining?: number;
   readonly surfaceType: SurfaceSample['surfaceType'];
   readonly biomeId: string;
   readonly mode: GameMode;

@@ -21,47 +21,53 @@ import {
   resolveSectorRelicShrineForm,
 } from '../src/world/index.ts';
 
-describe('FormUnlockStore & Sandbox-Only Unlock-All Toggle', () => {
-  it('starts with Cycle unlocked only, respects Sandbox-only unlock-all override, and resets Rogue independently', () => {
+describe('FormUnlockStore & 3-Mode Progression (Normal · Sandbox · Rogue)', () => {
+  it('gives Sandbox all 4 forms immediately while keeping Normal & Rogue strictly earned and independent', () => {
     const store = new FormUnlockStore('glow.test.formUnlocks.v1');
-    store.resetSandboxProgress();
+    store.resetNormalProgress();
 
-    // Starter state: only Cycle unlocked
-    expect(store.isUnlocked('cycle', 'sandbox', false)).toBe(true);
-    expect(store.isUnlocked('hover_prism', 'sandbox', false)).toBe(false);
-    expect(store.isUnlocked('delta_wing', 'sandbox', false)).toBe(false);
-    expect(store.isUnlocked('siege_monolith', 'sandbox', false)).toBe(false);
+    // Normal Mode starter state: only Cycle unlocked (earned progression)
+    expect(store.isUnlocked('cycle', 'normal')).toBe(true);
+    expect(store.isUnlocked('hover_prism', 'normal')).toBe(false);
+    expect(store.isUnlocked('delta_wing', 'normal')).toBe(false);
+    expect(store.isUnlocked('siege_monolith', 'normal')).toBe(false);
+    expect(store.getUnlockedList('normal')).toEqual(['cycle']);
 
-    // Sandbox-only toggle unlocks all 4 forms in Sandbox, NEVER in Rogue Mode!
-    expect(store.getUnlockedList('sandbox', true)).toEqual([
+    // Sandbox Mode: ALL 4 morph forms unlocked immediately!
+    expect(store.getUnlockedList('sandbox')).toEqual([
       'cycle',
       'hover_prism',
       'delta_wing',
       'siege_monolith',
     ]);
-    expect(store.isUnlocked('hover_prism', 'rogue', true)).toBe(false);
-    expect(store.isUnlocked('delta_wing', 'rogue', true)).toBe(false);
-    expect(store.isUnlocked('siege_monolith', 'rogue', true)).toBe(false);
-    expect(store.getUnlockedList('rogue', true)).toEqual(['cycle']);
+    expect(store.isUnlocked('hover_prism', 'sandbox')).toBe(true);
+    expect(store.isUnlocked('delta_wing', 'sandbox')).toBe(true);
+    expect(store.isUnlocked('siege_monolith', 'sandbox')).toBe(true);
 
-    // Unlocking via Relic Shrine in Sandbox persists in Sandbox only
-    const ev1 = store.unlock('hover_prism', 'sandbox', 'relic_shrine', 's_0_0_relic_hover_prism');
+    // Rogue Mode starter state: strictly earned, starts with Cycle only
+    expect(store.isUnlocked('hover_prism', 'rogue')).toBe(false);
+    expect(store.isUnlocked('delta_wing', 'rogue')).toBe(false);
+    expect(store.isUnlocked('siege_monolith', 'rogue')).toBe(false);
+    expect(store.getUnlockedList('rogue')).toEqual(['cycle']);
+
+    // Unlocking via Relic Shrine in Normal persists in Normal only
+    const ev1 = store.unlock('hover_prism', 'normal', 'relic_shrine', 's_0_0_relic_hover_prism');
     expect(ev1.newlyUnlocked).toBe(true);
-    expect(store.isUnlocked('hover_prism', 'sandbox', false)).toBe(true);
-    expect(store.isSiteClaimed('s_0_0_relic_hover_prism', 'sandbox')).toBe(true);
-    expect(store.isUnlocked('hover_prism', 'rogue', false)).toBe(false);
+    expect(store.isUnlocked('hover_prism', 'normal')).toBe(true);
+    expect(store.isSiteClaimed('s_0_0_relic_hover_prism', 'normal')).toBe(true);
+    expect(store.isUnlocked('hover_prism', 'rogue')).toBe(false);
 
     // Unlocking via Blueprint Vault in Rogue works for that run, then resets on resetRogueRun()
     const ev2 = store.unlock('siege_monolith', 'rogue', 'blueprint_vault', 's_0_-1_n_blueprint_vault');
     expect(ev2.newlyUnlocked).toBe(true);
-    expect(store.isUnlocked('siege_monolith', 'rogue', false)).toBe(true);
+    expect(store.isUnlocked('siege_monolith', 'rogue')).toBe(true);
     expect(store.isSiteClaimed('s_0_-1_n_blueprint_vault', 'rogue')).toBe(true);
 
     store.resetRogueRun();
-    expect(store.getUnlockedList('rogue', false)).toEqual(['cycle']);
+    expect(store.getUnlockedList('rogue')).toEqual(['cycle']);
     expect(store.isSiteClaimed('s_0_-1_n_blueprint_vault', 'rogue')).toBe(false);
-    // Sandbox unlocks stay completely intact!
-    expect(store.isUnlocked('hover_prism', 'sandbox', false)).toBe(true);
+    // Normal unlocks stay completely intact!
+    expect(store.isUnlocked('hover_prism', 'normal')).toBe(true);
 
     // All forms have non-empty unlock hints
     for (const formId of ['cycle', 'hover_prism', 'delta_wing', 'siege_monolith'] as PlayerFormId[]) {
@@ -69,14 +75,13 @@ describe('FormUnlockStore & Sandbox-Only Unlock-All Toggle', () => {
     }
   });
 
-  it('defaults sandboxUnlockAllForms to false and sanitizes cleanly in SettingsStore', () => {
-    expect(DEFAULT_GLOW_SETTINGS.sandboxUnlockAllForms).toBe(false);
-    const settings = new SettingsStore({ sandboxUnlockAllForms: false });
-    expect(settings.get().sandboxUnlockAllForms).toBe(false);
-    settings.update({ sandboxUnlockAllForms: true });
-    expect(settings.get().sandboxUnlockAllForms).toBe(true);
+  it('sanitizes SettingsStore defaults cleanly without legacy sandbox toggle fields', () => {
+    const settings = new SettingsStore();
+    expect(settings.get().targetingMode).toBe(DEFAULT_GLOW_SETTINGS.targetingMode);
+    settings.update({ targetingMode: 'predictive' });
+    expect(settings.get().targetingMode).toBe('predictive');
     settings.resetDefaults();
-    expect(settings.get().sandboxUnlockAllForms).toBe(false);
+    expect(settings.get().targetingMode).toBe(DEFAULT_GLOW_SETTINGS.targetingMode);
   });
 });
 

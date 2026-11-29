@@ -419,13 +419,58 @@ void main() {
 // ============================================================================
 
 const TRON_CIRCUIT_ABYSS_VERT = /* glsl */ `
+uniform vec3 uImpactCenter;
+uniform vec4 uImpactWave;
+
 out vec3 vWorldPos;
 out vec2 vUv;
+out float vImpactGlow;
 
 void main() {
   vec4 worldPos = modelMatrix * vec4(position, 1.0);
+  float impactGlow = 0.0;
+
+  float t = uImpactWave.x;
+  if (t >= 0.0 && t < 2.2) {
+    vec2 deltaXZ = worldPos.xz - uImpactCenter.xz;
+    float d = length(deltaXZ);
+    float safeRadius = max(uImpactWave.w, 1.0);
+    float normD = d / safeRadius;
+    float env = exp(-normD * normD * 1.8);
+    float dispY = 0.0;
+
+    if (t < 0.22) {
+      // Phase 1 (0.00s -> 0.22s): smooth elastic compression dip downward
+      float phase = clamp(t / 0.22, 0.0, 1.0);
+      float dip = sin(phase * 1.5707963);
+      dispY = -uImpactWave.y * dip * env;
+      impactGlow = dip * env * 2.2;
+    } else if (t < 0.75) {
+      // Phase 2 (0.22s -> 0.75s): violent elastic snap-back surge-peak + concentric ripple
+      float phase = clamp((t - 0.22) / 0.53, 0.0, 1.0);
+      float surge = sin(phase * 3.14159265);
+      float fade = 1.0 - phase * 0.45;
+      float ripple = sin(d * 0.45 - t * 18.0) * 1.4 * env * fade;
+      dispY = uImpactWave.z * surge * env + ripple;
+      float ringCrest = max(0.0, cos(d * 0.45 - t * 18.0)) * env * fade;
+      impactGlow = (surge * 3.6 + ringCrest * 2.2) * env;
+    } else {
+      // Phase 3 (0.75s -> 2.1s): damped harmonic ring-down oscillation settling to 0
+      float ringT = max(t - 0.75, 0.0);
+      float decay = exp(-ringT * 2.8) * smoothstep(2.15, 1.65, t);
+      float osc = sin(ringT * 14.0 - d * 0.32) * 2.1 * decay * env;
+      dispY = osc;
+      impactGlow = abs(osc) * 0.55 * decay;
+    }
+
+    if (!isnan(dispY) && !isinf(dispY)) {
+      worldPos.y += clamp(dispY, -12.0, 18.0);
+    }
+  }
+
   vWorldPos = worldPos.xyz;
   vUv = uv;
+  vImpactGlow = clamp(impactGlow, 0.0, 6.0);
   gl_Position = projectionMatrix * viewMatrix * worldPos;
 }
 `;
@@ -440,9 +485,12 @@ uniform vec3 uSecondaryColor;
 uniform vec3 uFogColor;
 uniform vec3 uHorizonColor;
 uniform float uFogDensity;
+uniform vec3 uImpactCenter;
+uniform vec4 uImpactWave;
 
 in vec3 vWorldPos;
 in vec2 vUv;
+in float vImpactGlow;
 
 out vec4 fragColor;
 
@@ -501,6 +549,21 @@ void main() {
   col += uPrimaryColor * subGrid * 0.14;
   col += uPrimaryColor * trunkLayer.y * uPulseIntensity * corridorMask;
   col += uSecondaryColor * tributaryLayer.y * (uPulseIntensity * 0.72);
+
+  // Blazing cyan-white HDR impact epicenter + expanding concentric shock ripples
+  if (vImpactGlow > 0.005 || (uImpactWave.x >= 0.0 && uImpactWave.x < 2.2)) {
+    float tWave = max(uImpactWave.x, 0.0);
+    float d = length(xz - uImpactCenter.xz);
+    float safeR = max(uImpactWave.w, 1.0);
+    float normD = d / safeR;
+    float radialEnv = exp(-normD * normD * 1.5);
+    float ringFront = tWave * 34.0;
+    float ringDelta = (d - ringFront) * 0.32;
+    float ringBand = exp(-ringDelta * ringDelta) * smoothstep(2.1, 0.25, tWave);
+    float rippleRidge = (0.5 + 0.5 * sin(d * 0.55 - tWave * 18.0)) * radialEnv * smoothstep(2.15, 0.35, tWave);
+    vec3 surgeTint = mix(vec3(0.24, 0.96, 1.0), vec3(1.0, 0.99, 1.0), clamp(vImpactGlow * 0.35, 0.0, 0.85));
+    col += surgeTint * (vImpactGlow * 1.65 + ringBand * 3.8 + rippleRidge * 1.35);
+  }
 
   // Radial & distance fog fade seamlessly into chasm horizon
   float fogInput = max(camDist * uFogDensity * 0.85, 1e-6);
@@ -803,6 +866,8 @@ export function createCircuitAbyssMaterial(
     uFogColor: { value: new THREE.Color(0x050914) },
     uHorizonColor: { value: new THREE.Color(0x112a46) },
     uFogDensity: { value: 0.0046 },
+    uImpactCenter: { value: new THREE.Vector3(0, -9999, 0) },
+    uImpactWave: { value: new THREE.Vector4(-1.0, 5.5, 11.0, 28.0) },
   });
 }
 

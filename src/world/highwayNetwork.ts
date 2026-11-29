@@ -446,7 +446,9 @@ function emitHighwayRibbonSpan(
       isChasmAt(b.center[0], b.center[2], seed);
     const groundY = evalBaseTerrainHeight(midX, midZ, seed);
     const clearance = midY - groundY;
-    const isViaduct = overChasm || clearance > 1.85;
+    // Only open an underside soffit once clearance exceeds 4.6m (enough to drive cleanly underneath!);
+    // lower 0..4.6m spans form solid grounded embankments that players smoothly ramp onto.
+    const isViaduct = overChasm || clearance > 4.6;
 
     // Center glowing speed-guide strip & two main smooth dark reflective lanes
     const aL = offsetPt(a, -hw, 0);
@@ -466,14 +468,20 @@ function emitHighwayRibbonSpan(
     builder.addQuad(aCR, aR, bR, bCR, palette.deckStyle, deckMask);
 
     if (!isViaduct) {
-      // Grounded highway: sleek flush glowing trim + open drive-off beveled shoulder aprons
+      // Grounded highway: sleek flush glowing trim + grounded embankment aprons sealed into terrain
+      const extraShoulder = Math.max(0, clearance - 0.6) * 0.95;
+      const effApronOuter = apronOuter + extraShoulder;
       for (const side of [-1, 1] as const) {
         const inA = offsetPt(a, side * hw, 0);
         const inB = offsetPt(b, side * hw, 0);
         const trimA = offsetPt(a, side * (hw + 0.32), 0.04);
         const trimB = offsetPt(b, side * (hw + 0.32), 0.04);
-        const skirtA = offsetPt(a, side * apronOuter, -0.58);
-        const skirtB = offsetPt(b, side * apronOuter, -0.58);
+        const rawSkirtA = offsetPt(a, side * effApronOuter, -0.58);
+        const rawSkirtB = offsetPt(b, side * effApronOuter, -0.58);
+        const groundSkirtA = evalBaseTerrainHeight(rawSkirtA[0], rawSkirtA[2], seed) - 0.85;
+        const groundSkirtB = evalBaseTerrainHeight(rawSkirtB[0], rawSkirtB[2], seed) - 0.85;
+        const skirtA: Vec3 = [rawSkirtA[0], Math.min(rawSkirtA[1], groundSkirtA), rawSkirtA[2]];
+        const skirtB: Vec3 = [rawSkirtB[0], Math.min(rawSkirtB[1], groundSkirtB), rawSkirtB[2]];
 
         if (side === -1) {
           builder.addQuad(trimA, inA, inB, trimB, palette.railStyle, longitudinalEdges);
@@ -592,15 +600,21 @@ function emitOctagonalHub(
   const soffitR = HUB_RADIUS * 0.78;
   const overChasm = isChasmAt(hubX, hubZ, seed);
   const groundY = evalBaseTerrainHeight(hubX, hubZ, seed);
-  const isElevatedHub = overChasm || hubY - groundY > 2.2;
+  const isElevatedHub = overChasm || hubY - groundY > 4.6;
   const hubKeel = isElevatedHub ? 2.2 : DECK_DEPTH;
+  const hubApronR = isElevatedHub ? apronR : apronR + Math.max(0, hubY - groundY - 0.6) * 0.9;
 
   for (let i = 0; i < 8; i++) {
     const a = (i + 0.5) * (Math.PI / 4);
     const ca = Math.cos(a);
     const sa = Math.sin(a);
     outerRing.push([hubX + ca * HUB_RADIUS, hubY, hubZ - sa * HUB_RADIUS]);
-    apronRing.push([hubX + ca * apronR, hubY - 0.65, hubZ - sa * apronR]);
+    const ax = hubX + ca * hubApronR;
+    const az = hubZ - sa * hubApronR;
+    const apronY = isElevatedHub
+      ? hubY - 0.65
+      : Math.min(hubY - 0.65, evalBaseTerrainHeight(ax, az, seed) - 0.85);
+    apronRing.push([ax, apronY, az]);
     innerRing.push([hubX + ca * innerR, hubY + 0.04, hubZ - sa * innerR]);
     soffitRing.push([hubX + ca * soffitR, hubY - hubKeel, hubZ - sa * soffitR]);
   }

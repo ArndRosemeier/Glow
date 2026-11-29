@@ -9,6 +9,7 @@ import {
   drawActorSymbol,
   drawAnalyticalHighways,
   drawBlueprintVaultSymbol,
+  drawElasticBumperSymbol,
   drawGrandPlanSymbol,
   drawMegastructureSymbol,
   drawPlayerArrow,
@@ -351,6 +352,9 @@ export class VectorMinimap {
             0.94,
             state.lockedTargetId === marker.id,
           );
+        } else if (marker.kind === 'elastic_bumper') {
+          const rot = -(marker.yaw ?? 0) + (headingUp ? state.playerYaw : 0);
+          drawElasticBumperSymbol(ctx, mx, my, rot, 0.95);
         } else if (marker.kind === 'landmark') {
           ctx.save();
           ctx.translate(mx, my);

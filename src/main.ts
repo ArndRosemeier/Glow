@@ -18,7 +18,7 @@ import {
   biomeToOwnerFaction,
   type FactionStandingEntry,
 } from './factions/index.ts';
-import { DataStreamSystem } from './fx/index.ts';
+import { DataStreamSystem, ElasticSlingshotFx } from './fx/index.ts';
 import {
   ALL_PLAYER_FORM_IDS,
   BeamCutterSystem,
@@ -69,12 +69,14 @@ import {
 } from './ui/index.ts';
 import { APP_VERSION } from './version.ts';
 import {
+  ABYSS_Y,
   FORM_REWARD_META,
   HIGHWAY_SPACING,
   RELIC_SHRINE_ABSORB_RADIUS,
   SectorManager,
   evaluateEWHighway,
   evaluateNSHighway,
+  isChasmAt,
 } from './world/index.ts';
 
 const WORLD_SEED = 42019;
@@ -140,6 +142,10 @@ export interface GlowDebugStats {
   activeBlueprintVaults: number;
   activeBeamBounces: number;
   activeShockwaves: number;
+  activeRiftPlumes: number;
+  activeElasticBumpers: number;
+  abyssSlingshots: number;
+  elasticBounces: number;
 }
 
 export interface DebugDestructibleTarget {
@@ -167,7 +173,6 @@ export interface DebugMegastructureSummary {
 export interface GlowDebugHook {
   startMode(mode: GameMode): void;
   morphForm(formId: PlayerFormId, free?: boolean): MorphResult;
-  setSandboxUnlockAll(enabled: boolean): void;
   teleportTo(x: number, z: number, yaw?: number, referenceY?: number): void;
   setZoom(level: number): void;
   setForwardSpeed(speed: number): void;
@@ -217,6 +222,23 @@ export interface GlowDebugHook {
     shrineId: string | null;
     vaultId: string | null;
     position: { x: number; y: number; z: number };
+  } | null;
+  stageRiftUpdraftDemo(): {
+    riftAnchorCount: number;
+    vantageDist: number;
+    target: { x: number; y: number; z: number };
+  } | null;
+  stageAbyssTrampolineJetDemo(): {
+    chasmPoint: { x: number; y: number; z: number };
+    waveActive: boolean;
+    jetActive: boolean;
+    playerY: number;
+  } | null;
+  stageElasticBumperDemo(): {
+    bumperId: string;
+    launchSpeed: number;
+    elasticBounces: number;
+    overspeedRemaining: number;
   } | null;
   getMegastructures(): DebugMegastructureSummary[];
   teleportToMegastructureInterior(
@@ -305,6 +327,29 @@ function resolveSafeSurfacePose(
   return { pos: new THREE.Vector3(x, Math.max(direct.height, 6), z), surface: direct };
 }
 
+/** Finds the nearest real fault-rift cell center around the origin for deterministic staging. */
+function findNearestRiftCell(seed: number): { x: number; z: number } | null {
+  let riftX = 0;
+  let riftZ = 0;
+  let found = false;
+  let bestDistSq = Infinity;
+  for (let gx = -56; gx <= 56; gx += 2) {
+    for (let gz = -56; gz <= 56; gz += 2) {
+      const wx = gx * 16 + 8;
+      const wz = gz * 16 + 8;
+      const d2 = wx * wx + wz * wz;
+      if (d2 >= bestDistSq) continue;
+      if (isChasmAt(wx, wz, seed)) {
+        bestDistSq = d2;
+        riftX = wx;
+        riftZ = wz;
+        found = true;
+      }
+    }
+  }
+  return found ? { x: riftX, z: riftZ } : null;
+}
+
 function bootstrap(): void {
   const canvas = document.getElementById('glow-canvas');
   if (!(canvas instanceof HTMLCanvasElement)) return;
@@ -360,6 +405,11 @@ function bootstrap(): void {
     onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
   });
   scene.add(morphEffect.group);
+
+  const elasticSlingshotFx = new ElasticSlingshotFx({
+    onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
+  });
+  scene.add(elasticSlingshotFx.group);
 
   const formUnlockStore = new FormUnlockStore();
   const vaultAlarmCount = new Map<string, number>();
@@ -527,7 +577,7 @@ function bootstrap(): void {
 
   const controller = new CycleController({
     energyPool,
-    mode: 'sandbox',
+    mode: 'normal',
     spawnPosition: spawnPos,
     spawnYaw,
     callbacks: {
@@ -555,8 +605,34 @@ function bootstrap(): void {
         cameraRig.addTrauma(0.42);
         audio.playSfx('bolt_impact', { volume: 0.78, playbackRate: 0.82 });
       },
+      onFallImpact: (damage, _impactSpeed) => {
+        audio.playFallImpact(Math.min(1, damage / 22));
+        cameraRig.addTrauma(Math.min(0.55, 0.18 + damage * 0.018));
+        hud.notifyWorldEvent(`HARD IMPACT · -${Math.round(damage)} INTEGRITY`, '#ff942e');
+      },
+      onAbyssImpactStart: (impactPos) => {
+        elasticSlingshotFx.triggerAbyssCharge(impactPos, pipeline.circuitAbyssMaterial);
+        cameraRig.addTrauma(0.32);
+        audio.playElasticBounce(0.55, true);
+      },
+      onAbyssSlingshotLaunch: (impactPos, launchVel) => {
+        elasticSlingshotFx.triggerAbyssJet(impactPos, launchVel);
+        cameraRig.addTrauma(0.82);
+        audio.playElasticBounce(1.25, true);
+        hud.notifyWorldEvent('ABYSS PLASMA SLINGSHOT · MORPH [2]/[3] MID-AIR', '#2cf6ff');
+      },
+      onElasticBumperHit: (ev) => {
+        sectorManager.triggerElasticBumperDeform(ev.bumperId);
+        elasticSlingshotFx.triggerBumperBurst(ev.position, ev.normal, 1.15);
+        cameraRig.addTrauma(0.45);
+        audio.playElasticBounce(1.1, false);
+        hud.notifyWorldEvent(
+          `ELASTIC SLINGSHOT · ${Math.round(ev.launchSpeed)} M/S OVERSPEED`,
+          '#24ff9e',
+        );
+      },
       onDerezz: (event) => {
-        if (event.mode === 'sandbox') {
+        if (event.mode !== 'rogue') {
           getActiveFormVisual().resetTrail();
           cameraRig.reset();
           hud.triggerRespawnFlash();
@@ -589,11 +665,7 @@ function bootstrap(): void {
   };
 
   const canMorphTo = (formId: PlayerFormId): boolean =>
-    formUnlockStore.isUnlocked(
-      formId,
-      controller.mode,
-      settingsStore.get().sandboxUnlockAllForms,
-    );
+    formUnlockStore.isUnlocked(formId, controller.mode);
 
   let dataStreamSystemRef: DataStreamSystem | null = null;
 
@@ -809,6 +881,7 @@ function bootstrap(): void {
         playerHeight,
         maxWallNormalY,
       ),
+    findNearestSolidRim: (x, z) => sectorManager.findNearestSolidRim(x, z),
     raycast: (origin, direction, maxDistance): WorldHit | null => {
       const worldHit = sectorManager.raycast(origin, direction, maxDistance);
       const maxActorDist = worldHit ? worldHit.distance : maxDistance;
@@ -1232,6 +1305,7 @@ function bootstrap(): void {
     beamCutterSystem.reset();
     seismicCannonSystem.reset();
     morphEffect.reset();
+    elasticSlingshotFx.reset(pipeline.circuitAbyssMaterial);
     dataStreamSystem.reset(false);
     actorSystem.reset(true);
     quantaSystem.reset();
@@ -1381,7 +1455,7 @@ function bootstrap(): void {
       settingsStore.update({ showHints: !settingsStore.get().showHints });
       return;
     }
-    if (e.code === 'KeyR' && playing && controller.mode === 'sandbox') {
+    if (e.code === 'KeyR' && playing && controller.mode !== 'rogue') {
       if (controller.recompileToSafeAnchor()) {
         debugForcedSpeed = null;
         getActiveFormVisual().resetTrail();
@@ -1482,10 +1556,6 @@ function bootstrap(): void {
       cameraRig.update(0, state, sectorManager, vis, getActiveFormDef());
       updateHudState(state);
       return res;
-    },
-    setSandboxUnlockAll: (enabled: boolean) => {
-      settingsStore.update({ sandboxUnlockAllForms: enabled });
-      updateHudState(controller.getState());
     },
     teleportTo: (x: number, z: number, yaw?: number, referenceY?: number) => {
       debugForcedSpeed = null;
@@ -1741,7 +1811,7 @@ function bootstrap(): void {
 
       const aimYaw = Math.atan2(-(chosenCenter.x - bestX), -(chosenCenter.z - bestZ));
       window.__GLOW_DEBUG__?.teleportTo(bestX, bestZ, aimYaw);
-      settingsStore.update({ sandboxUnlockAllForms: true, targetingMode: 'manual', showTelemetry: false });
+      settingsStore.update({ targetingMode: 'manual', showTelemetry: false });
       requestFormMorph('hover_prism', { free: true });
       const surf = sectorManager.sampleSurface(bestX, bestZ);
       controller.position.set(bestX, surf.height + 4.4, bestZ);
@@ -1787,7 +1857,6 @@ function bootstrap(): void {
       resetInputs();
       sectorManager.warmupAround(0, 12, 2);
       settingsStore.update({
-        sandboxUnlockAllForms: true,
         targetingMode: 'homing',
         showTelemetry: false,
       });
@@ -1842,7 +1911,7 @@ function bootstrap(): void {
     stageSiegeShockwaveDemo: () => {
       resetInputs();
       sectorManager.warmupAround(0, 0, 2);
-      settingsStore.update({ sandboxUnlockAllForms: true, showTelemetry: false });
+      settingsStore.update({ showTelemetry: false });
       const mega = sectorManager
         .getMegastructuresInActiveSectors()
         .find((m) => m.sx === 0 && m.sz === 0);
@@ -1923,6 +1992,187 @@ function bootstrap(): void {
         shrineId: null,
         vaultId: vault!.vaultId,
         position: { x: vault!.position[0], y: vault!.position[1], z: vault!.position[2] },
+      };
+    },
+    stageRiftUpdraftDemo: () => {
+      resetInputs();
+      debugForcedSpeed = null;
+      settingsStore.update({ showTelemetry: false });
+
+      const rift = findNearestRiftCell(WORLD_SEED);
+      if (!rift) return null;
+      const { x: riftX, z: riftZ } = rift;
+
+      sectorManager.warmupAround(riftX, riftZ, 2);
+      const anchors = sectorManager.getRiftRimAnchorsInActiveSectors();
+      if (anchors.length === 0) return null;
+
+      // Pick the anchor closest to the discovered rift cell and stand back 68m on solid ground looking at the 18-26m plumes
+      anchors.sort(
+        (a, b) =>
+          Math.hypot(a.x - riftX, a.z - riftZ) - Math.hypot(b.x - riftX, b.z - riftZ),
+      );
+      const focus = anchors[0]!;
+      let vantageX = focus.x + focus.nx * 68;
+      let vantageZ = focus.z + focus.nz * 68;
+      for (const dist of [72, 62, 84, 52]) {
+        for (const angOff of [0, 0.35, -0.35, 0.7, -0.7]) {
+          const ca = Math.cos(angOff);
+          const sa = Math.sin(angOff);
+          const ox = focus.nx * ca - focus.nz * sa;
+          const oz = focus.nx * sa + focus.nz * ca;
+          const tx = focus.x + ox * dist;
+          const tz = focus.z + oz * dist;
+          if (!isChasmAt(tx, tz, WORLD_SEED)) {
+            const surf = sectorManager.sampleSurface(tx, tz);
+            if (surf.surfaceType !== 'abyss') {
+              vantageX = tx;
+              vantageZ = tz;
+              break;
+            }
+          }
+        }
+        if (!isChasmAt(vantageX, vantageZ, WORLD_SEED)) break;
+      }
+
+      const aimYaw = Math.atan2(-(focus.x - vantageX), -(focus.z - vantageZ));
+      requestFormMorph('cycle', { free: true });
+      window.__GLOW_DEBUG__?.teleportTo(vantageX, vantageZ, aimYaw);
+      cameraRig.setZoomImmediate(0.84);
+      const st = controller.getState();
+      updateHudState(st);
+      return {
+        riftAnchorCount: anchors.length,
+        vantageDist: Math.hypot(vantageX - focus.x, vantageZ - focus.z),
+        target: { x: focus.x, y: focus.y, z: focus.z },
+      };
+    },
+    stageAbyssTrampolineJetDemo: () => {
+      resetInputs();
+      debugForcedSpeed = null;
+      settingsStore.update({ showTelemetry: false });
+
+      const rift = findNearestRiftCell(WORLD_SEED);
+      if (!rift) return null;
+      const { x: riftX, z: riftZ } = rift;
+
+      sectorManager.warmupAround(riftX, riftZ, 2);
+      const rim = sectorManager.findNearestSolidRim(riftX, riftZ);
+      const impactPos = new THREE.Vector3(riftX, ABYSS_Y + 0.5, riftZ);
+      const dirX = rim ? (rim.x - riftX) / Math.max(1, rim.dist) : 0;
+      const dirZ = rim ? (rim.z - riftZ) / Math.max(1, rim.dist) : -1;
+      const launchVel = new THREE.Vector3(dirX * 22, 76, dirZ * 22);
+
+      // Fire Stage 1 deformation dip + Stage 2 violent surge peak & Plasma Jet Column at peak bloom (t ~ 0.40s)
+      elasticSlingshotFx.reset(pipeline.circuitAbyssMaterial);
+      elasticSlingshotFx.triggerAbyssCharge(impactPos, pipeline.circuitAbyssMaterial);
+      elasticSlingshotFx.triggerAbyssJet(impactPos, launchVel);
+      for (let i = 0; i < 10; i++) {
+        elasticSlingshotFx.update(0.04, elapsedSec + i * 0.04, pipeline.circuitAbyssMaterial);
+      }
+
+      // Position Cycle soaring directly above the chasm (strictly over abyss so bedrock rescue never triggers)
+      // while the 3P camera orbits ~14m outside the narrow 3.8m Plasma Jet looking down at Cycle + Jet + deformed floor!
+      requestFormMorph('cycle', { free: true });
+      const aimYaw = Math.atan2(-dirX, -dirZ);
+      const airPos = new THREE.Vector3(riftX, ABYSS_Y + 36, riftZ);
+      const abyssSurf = sectorManager.sampleSurface(riftX, riftZ);
+      controller.teleport(airPos, aimYaw, abyssSurf);
+      controller.position.copy(airPos);
+      controller.velocity.set(dirX * 14, 24, dirZ * 14);
+      cameraRig.reset();
+      cameraRig.setZoomImmediate(0.95);
+      cameraRig.onMouseMove(130, 88, true);
+
+      const st = controller.getState();
+      const activeVis = getActiveFormVisual();
+      activeVis.update(0.016, st, elapsedSec);
+      cameraRig.update(0, st, sectorManager, activeVis, getActiveFormDef());
+      syncBiomeAndBackdrop(st);
+      updateHudState(st);
+
+      return {
+        chasmPoint: { x: impactPos.x, y: impactPos.y, z: impactPos.z },
+        waveActive: elasticSlingshotFx.isAbyssWaveActive,
+        jetActive: elasticSlingshotFx.isAbyssJetActive,
+        playerY: controller.position.y,
+      };
+    },
+    stageElasticBumperDemo: () => {
+      resetInputs();
+      debugForcedSpeed = null;
+      settingsStore.update({ showTelemetry: false });
+      sectorManager.warmupAround(0, 0, 2);
+
+      const bumpers = sectorManager.getElasticBumpersInActiveSectors();
+      const hero =
+        bumpers.find((b) => b.meta.sx === 0 && b.meta.sz === 0) ?? bumpers[0];
+      if (!hero) return null;
+
+      const [cx, cy, cz] = hero.meta.center;
+      const [nx, , nz] = hero.meta.normal;
+      const nLen = Math.hypot(nx, nz) || 1;
+      const ux = nx / nLen;
+      const uz = nz / nLen;
+
+      // Place Cycle facing straight into the glowing emerald bumper face 5.5m away and drive into it!
+      const startX = cx + ux * 5.8;
+      const startZ = cz + uz * 5.8;
+      const intoYaw = Math.atan2(ux, uz); // forward = (-sin, -cos) = (-ux, -uz)
+      requestFormMorph('cycle', { free: true });
+      window.__GLOW_DEBUG__?.teleportTo(startX, startZ, intoYaw, cy + 0.5);
+      controller.setForwardSpeed(52);
+      const beforeBounces = controller.elasticBounceCount;
+
+      const driveIn: PlayerInputState = {
+        forward: true,
+        backward: false,
+        left: false,
+        right: false,
+        boost: false,
+        jump: false,
+        descend: false,
+        fire: false,
+      };
+      const activeVis = getActiveFormVisual();
+      let peakLaunchSpeed = 0;
+      for (let i = 0; i < 24; i++) {
+        const st = controller.update(0.016, driveIn, combatWorldQuery);
+        sectorManager.update(0.016, elapsedSec + i * 0.016, st.position);
+        elasticSlingshotFx.update(0.016, elapsedSec + i * 0.016, pipeline.circuitAbyssMaterial);
+        activeVis.update(0.016, st, elapsedSec + i * 0.016);
+        if (controller.elasticBounceCount > beforeBounces) {
+          peakLaunchSpeed = Math.max(peakLaunchSpeed, st.speed);
+          // Step 2 brief ticks so bumper snap-out & emerald shock ring bloom while Cycle stays right beside it
+          for (let k = 0; k < 2; k++) {
+            const st2 = controller.update(0.016, driveIn, combatWorldQuery);
+            peakLaunchSpeed = Math.max(peakLaunchSpeed, st2.speed);
+            sectorManager.update(0.016, elapsedSec + (i + k + 1) * 0.016, st2.position);
+            elasticSlingshotFx.update(
+              0.016,
+              elapsedSec + (i + k + 1) * 0.016,
+              pipeline.circuitAbyssMaterial,
+            );
+            activeVis.update(0.016, st2, elapsedSec + (i + k + 1) * 0.016);
+          }
+          break;
+        }
+      }
+
+      const st = controller.getState();
+      cameraRig.reset();
+      cameraRig.setZoomImmediate(0.86);
+      // Orbit around front-side so BOTH the launching Cycle AND the snapping vivid emerald Bumper fill the frame
+      cameraRig.onMouseMove(215, 16, true);
+      cameraRig.update(0, st, sectorManager, activeVis, getActiveFormDef());
+      syncBiomeAndBackdrop(st);
+      updateHudState(st);
+
+      return {
+        bumperId: hero.meta.id,
+        launchSpeed: Math.max(peakLaunchSpeed, st.speed),
+        elasticBounces: controller.elasticBounceCount,
+        overspeedRemaining: controller.overspeedRemaining,
       };
     },
     getMegastructures: (): DebugMegastructureSummary[] => {
@@ -2149,10 +2399,7 @@ function bootstrap(): void {
         activeDataStreams: dsStats.activeStreams,
         totalDataStreamsEmitted: dsStats.totalStreamsEmitted,
         ambientSkyBusPackets: dsStats.ambientPackets,
-        unlockedForms: formUnlockStore.getUnlockedList(
-          state.mode,
-          settingsStore.get().sandboxUnlockAllForms,
-        ),
+        unlockedForms: formUnlockStore.getUnlockedList(state.mode),
         activeRelicShrines: sectorManager.getRelicShrinesInActiveSectors().filter((s) => !s.claimed)
           .length,
         activeBlueprintVaults: sectorManager
@@ -2160,6 +2407,10 @@ function bootstrap(): void {
           .filter((v) => v.live).length,
         activeBeamBounces: beamCutterSystem.lastBounceCount,
         activeShockwaves: seismicCannonSystem.activeShockwaveCount,
+        activeRiftPlumes: sectorManager.getRiftRimAnchorsInActiveSectors().length,
+        activeElasticBumpers: sectorManager.getElasticBumpersInActiveSectors().length,
+        abyssSlingshots: controller.abyssSlingshotCount,
+        elasticBounces: controller.elasticBounceCount,
       };
     },
   };
@@ -2197,6 +2448,7 @@ function bootstrap(): void {
     sectorManager.update(dt, elapsedSec, state.position);
     activeFormVis.update(dt, state, elapsedSec);
     morphEffect.update(dt, elapsedSec);
+    elasticSlingshotFx.update(dt, elapsedSec, pipeline.circuitAbyssMaterial);
 
     // Path 1 — Rare World Relic Shrine proximity absorption (within 8m)
     if (activePlay) {
@@ -2318,6 +2570,10 @@ function bootstrap(): void {
         formId: state.formId,
       },
       dt,
+    );
+    audio.updateRiftHum(
+      sectorManager.getNearestRiftDistance(state.position.x, state.position.z),
+      activePlay,
     );
 
     pipeline.render(rawDtMs, elapsedSec);

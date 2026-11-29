@@ -653,13 +653,64 @@ def main() -> int:
             wait_frames(page, 4)
             s22_path = OUT_DIR / "22_relic_shrine_and_vault.png"
             page.screenshot(path=str(s22_path))
-            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            s22_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
                     "shot": "22_relic_shrine_and_vault",
                     "png": inspect_png(s22_path),
-                    "stats": final_stats,
+                    "stats": s22_stats,
                     "relicDemo": s22_relic,
+                }
+            )
+
+            # Shot 23: Rift Updraft Advertising — 18-26m rising cyan-amber chevron energy plumes above a real fault rift rim
+            s23_rift = page.evaluate("() => window.__GLOW_DEBUG__.stageRiftUpdraftDemo()")
+            if not s23_rift:
+                raise AssertionError("Shot 23 Rift Updraft Plumes demo failed.")
+            wait_frames(page, 4)
+            s23_path = OUT_DIR / "23_rift_updraft_plumes.png"
+            page.screenshot(path=str(s23_path))
+            s23_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "23_rift_updraft_plumes",
+                    "png": inspect_png(s23_path),
+                    "stats": s23_stats,
+                    "riftDemo": s23_rift,
+                }
+            )
+
+            # Shot 24: Deforming Electromagnetic Abyss Trampoline & Vertical Plasma Jet Slingshot
+            s24_abyss = page.evaluate("() => window.__GLOW_DEBUG__.stageAbyssTrampolineJetDemo()")
+            if not s24_abyss:
+                raise AssertionError("Shot 24 Abyss Trampoline Jet demo failed.")
+            wait_frames(page, 2)
+            s24_path = OUT_DIR / "24_abyss_trampoline_jet.png"
+            page.screenshot(path=str(s24_path))
+            s24_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "24_abyss_trampoline_jet",
+                    "png": inspect_png(s24_path),
+                    "stats": s24_stats,
+                    "abyssDemo": s24_abyss,
+                }
+            )
+
+            # Shot 25: Vivid Emerald Kinetic Elastic Repulse Bumper squash/snap + emerald shock ring + overspeed slingshot
+            s25_bumper = page.evaluate("() => window.__GLOW_DEBUG__.stageElasticBumperDemo()")
+            if not s25_bumper:
+                raise AssertionError("Shot 25 Elastic Bumper Slingshot demo failed.")
+            wait_frames(page, 2)
+            s25_path = OUT_DIR / "25_elastic_bumper_slingshot.png"
+            page.screenshot(path=str(s25_path))
+            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "25_elastic_bumper_slingshot",
+                    "png": inspect_png(s25_path),
+                    "stats": final_stats,
+                    "bumperDemo": s25_bumper,
                 }
             )
 
@@ -677,8 +728,11 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.006", (
-            f"Expected version === '0.006', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.007", (
+            f"Expected version === '0.007', got {final_stats.get('version')}"
+        )
+        assert len(s2_stats.get("unlockedForms", [])) == 4, (
+            f"Expected Sandbox mode to unlock all 4 forms immediately in Shot 2, got {s2_stats.get('unlockedForms')}"
         )
         assert final_stats.get("registeredShaders") == 4, (
             f"Expected registeredShaders === 4, got {final_stats.get('registeredShaders')}"
@@ -772,14 +826,25 @@ def main() -> int:
             f"Expected Siege Monolith 16m shockwave in Shot 21: {s21_siege} / {s21_stats}"
         )
         assert (
-            final_stats.get("activeRelicShrines", 0) >= 1
-            and final_stats.get("activeBlueprintVaults", 0) >= 1
-        ), f"Expected live Relic Shrines & Blueprint Vaults in Shot 22: {final_stats}"
-        assert len(shot_reports) == 22, f"Expected 22 screenshots, got {len(shot_reports)}"
+            s22_stats.get("activeRelicShrines", 0) >= 1
+            and s22_stats.get("activeBlueprintVaults", 0) >= 1
+        ), f"Expected live Relic Shrines & Blueprint Vaults in Shot 22: {s22_stats}"
+        assert s23_rift.get("riftAnchorCount", 0) >= 1 and s23_stats.get("activeRiftPlumes", 0) >= 1, (
+            f"Expected active Rift Updraft Plumes in Shot 23: {s23_rift} / {s23_stats}"
+        )
+        assert s24_abyss.get("waveActive") is True and s24_abyss.get("jetActive") is True, (
+            f"Expected active Abyss Trampoline wave & Plasma Jet in Shot 24: {s24_abyss}"
+        )
+        assert (
+            s25_bumper.get("elasticBounces", 0) >= 1
+            and s25_bumper.get("launchSpeed", 0) >= 75
+            and final_stats.get("activeElasticBumpers", 0) >= 1
+        ), f"Expected active Elastic Bumper slingshot launch in Shot 25: {s25_bumper} / {final_stats}"
+        assert len(shot_reports) == 25, f"Expected 25 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 22/22 screenshots captured, 0 errors, v0.006, 4 shaders, "
-            "0 runtime compiles, Unlockable Morphing Forms, Relic Shrines, Blueprint Vaults, Pitch-Angle Mouselook & Impenetrable Bedrock Physics verified."
+            "\nVISUAL VERIFICATION PASSED: 25/25 screenshots captured, 0 errors, v0.007, 4 shaders, "
+            "0 runtime compiles, 3 Game Modes (Normal/Sandbox/Rogue), Rift Updraft Plumes, Deforming Abyss Trampoline Jet & Elastic Repulse Bumpers verified."
         )
         return 0
     finally:

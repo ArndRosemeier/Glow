@@ -332,18 +332,27 @@ describe('CameraRig', () => {
   });
 });
 
-describe('CycleController (Sandbox Recompile vs. Rogue Permadeath)', () => {
-  it('handles driving, boost, coyote jump, and instant Sandbox recompile on abyss derezz', () => {
+describe('CycleController (Normal/Sandbox Recompile, Abyss Trampoline & Rogue Permadeath)', () => {
+  it('handles driving, boost, coyote jump, abyss trampoline slingshot recovery, and instant safe recompile', () => {
     const onBoostStart = vi.fn();
     const onJump = vi.fn();
+    const onAbyssImpactStart = vi.fn();
+    const onAbyssSlingshotLaunch = vi.fn();
     const onDerezz = vi.fn();
     const onRogueGameOver = vi.fn();
 
     const world = createFlatWorld({ height: 0, abyssAfterZ: -12, biomeId: 'obsidian-canyon' });
     const controller = new CycleController({
-      mode: 'sandbox',
+      mode: 'normal',
       spawnPosition: new THREE.Vector3(0, 0, 0),
-      callbacks: { onBoostStart, onJump, onDerezz, onRogueGameOver },
+      callbacks: {
+        onBoostStart,
+        onJump,
+        onAbyssImpactStart,
+        onAbyssSlingshotLaunch,
+        onDerezz,
+        onRogueGameOver,
+      },
     });
 
     // Drive forward on safe ground long enough to record safe respawn position
@@ -359,24 +368,33 @@ describe('CycleController (Sandbox Recompile vs. Rogue Permadeath)', () => {
     expect(onBoostStart).toHaveBeenCalledTimes(1);
     expect(controller.grounded).toBe(false);
 
-    // Drive off into abyss and fall past DEREZZ_Y
+    // Drop into chasm: bumpy abyss floor catches & catapults Cycle back onto solid ground!
     controller.position.set(0, -1, -25);
     controller.velocity.set(0, -18, 0);
-    for (let i = 0; i < 90; i++) {
+    for (let i = 0; i < 180; i++) {
       controller.update(1 / 30, emptyInput(), world);
-      if (onDerezz.mock.calls.length > 0) break;
+      if (onAbyssSlingshotLaunch.mock.calls.length > 0 && controller.grounded) break;
     }
 
-    expect(onDerezz).toHaveBeenCalledTimes(1);
+    expect(onAbyssImpactStart).toHaveBeenCalledTimes(1);
+    expect(onAbyssSlingshotLaunch).toHaveBeenCalledTimes(1);
     expect(onRogueGameOver).not.toHaveBeenCalled();
     expect(controller.isGameOver).toBe(false);
-    // Respawned back above safe highway with full energy
-    expect(controller.position.y).toBeGreaterThan(DEREZZ_Y + 10);
+    // Catapulted cleanly back onto solid land!
     expect(controller.position.z).toBeGreaterThan(-12);
+    expect(controller.position.y).toBeGreaterThanOrEqual(-0.1);
+
+    // Deep-void fallback (< -93m) triggers instant safe recompile in Normal & Sandbox modes
+    controller.position.set(0, -100, -25);
+    controller.velocity.set(0, -18, 0);
+    controller.update(1 / 30, emptyInput(), world);
+    expect(onDerezz).toHaveBeenCalledTimes(1);
+    expect(controller.isGameOver).toBe(false);
+    expect(controller.position.y).toBeGreaterThan(DEREZZ_Y + 10);
     expect(controller.energyPool.energy).toBe(controller.energyPool.maxEnergy);
   });
 
-  it('triggers permadeath game-over with telemetry summary in Rogue Mode', () => {
+  it('triggers permadeath game-over with telemetry summary in Rogue Mode on zero integrity or deep void', () => {
     const onRogueGameOver = vi.fn();
     const world = createFlatWorld({ height: 0, abyssAfterZ: -5, biomeId: 'fracture-rift' });
     const controller = new CycleController({
@@ -385,15 +403,15 @@ describe('CycleController (Sandbox Recompile vs. Rogue Permadeath)', () => {
       callbacks: { onRogueGameOver },
     });
 
-    controller.recordBoltFired();
-    controller.recordBoltFired();
-    controller.position.set(0, -2, -20);
-    controller.velocity.set(0, -24, 0);
-
-    for (let i = 0; i < 60; i++) {
-      controller.update(1 / 30, emptyInput(), world);
-      if (controller.isGameOver) break;
+    // Drive briefly to accumulate distance and biome visit telemetry
+    for (let i = 0; i < 12; i++) {
+      controller.update(1 / 30, emptyInput({ forward: true }), world);
     }
+    controller.recordBoltFired();
+    controller.recordBoltFired();
+
+    // Lethal damage (e.g., Enforcers / fatal fall impact) brings Integrity to 0 -> Rogue Game Over!
+    controller.applyDamage(controller.maxIntegrity);
 
     expect(controller.isGameOver).toBe(true);
     expect(onRogueGameOver).toHaveBeenCalledTimes(1);

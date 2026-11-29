@@ -69,12 +69,52 @@ export type StructuralKind =
   | 'relay_gate'
   | 'blueprint_vault'
   | 'mirror_monolith'
+  | 'elastic_bumper'
   | 'pillar'
   | 'wall'
   | 'rib'
   | 'roof'
   | 'ramp'
   | 'deck';
+
+/** Rim edge anchor where solid terrain borders a rare fault rift, driving 18–26m updraft plumes. */
+export interface RiftRimAnchor {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly nx: number;
+  readonly nz: number;
+}
+
+/** Spatial metadata for a vivid emerald Kinetic Elastic Repulse Bumper / Slingshot Wall. */
+export interface ElasticBumperMeta {
+  readonly id: string;
+  readonly center: readonly [number, number, number];
+  readonly normal: readonly [number, number, number];
+  readonly halfWidth: number;
+  readonly height: number;
+  readonly yaw: number;
+  readonly sx: number;
+  readonly sz: number;
+}
+
+/** Generated Elastic Bumper spec ready to mount as an individually deforming live mesh. */
+export interface ElasticBumperSpec {
+  readonly meta: ElasticBumperMeta;
+  readonly geometry: THREE.BufferGeometry;
+  readonly position: [number, number, number];
+  readonly rotation: [number, number, number];
+  readonly bounds: THREE.Box3;
+}
+
+/** Mounted live Kinetic Elastic Repulse Bumper mesh with 1:1 MeshWallCollider & squash animation state. */
+export interface MountedElasticBumper {
+  readonly meta: ElasticBumperMeta;
+  readonly mesh: THREE.Mesh;
+  readonly wallCollider: MeshWallCollider;
+  /** Elapsed deformation seconds since impact (< 0 when at rest, 0..0.85 while animating). */
+  deformTime: number;
+}
 
 export type UnlockableFormRewardId = 'hover_prism' | 'delta_wing' | 'siege_monolith';
 
@@ -258,6 +298,7 @@ export interface SectorGenContext {
   readonly animatedLandmarks: AnimatedLandmark[];
   readonly megastructures: MegastructureMeta[];
   readonly relicShrines: RelicShrineSpec[];
+  readonly elasticBumpers: ElasticBumperSpec[];
 
   addPlateCollider(
     vertices: readonly Vec3[],
@@ -290,6 +331,8 @@ export interface SectorGenContext {
 
   addRelicShrine(shrine: RelicShrineSpec): void;
 
+  addElasticBumper(spec: ElasticBumperSpec): void;
+
   isInsideMegastructure(x: number, z: number, padding?: number): boolean;
 }
 
@@ -310,6 +353,9 @@ export interface SectorRecord {
   staticMesh: THREE.Mesh;
   staticWallCollider: MeshWallCollider;
   abyssMesh: THREE.Mesh | null;
+  riftPlumesMesh: THREE.Mesh | null;
+  riftRimAnchors: RiftRimAnchor[];
+  elasticBumpers: MountedElasticBumper[];
   landmarkMeshes: Array<{ landmark: AnimatedLandmark; mesh: THREE.Mesh }>;
   relicShrines: MountedRelicShrine[];
   blueprintVaults: Array<{ meta: BlueprintVaultMeta; position: [number, number, number]; maxHp: number }>;

@@ -8,6 +8,7 @@ import {
   drawActorSymbol,
   drawAnalyticalHighways,
   drawBlueprintVaultSymbol,
+  drawElasticBumperSymbol,
   drawGrandPlanSymbol,
   drawMegastructureSymbol,
   drawPlayerArrow,
@@ -207,6 +208,7 @@ export class WorldMapModal {
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:rgba(255,58,92,0.5);border:1.5px solid #ff3a5c;border-radius:50%;"></span>Dispatching</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1px solid rgba(148,176,198,0.6);transform:rotate(45deg);"></span>Silenced Gate</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:rgba(255,42,118,0.55);"></span>Fault Rift</span>
+            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#24ff9e;clip-path:polygon(50% 10%,100% 65%,82% 95%,50% 55%,18% 95%,0 65%);box-shadow:0 0 6px #24ff9e;"></span>Elastic Bumper</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#ff3a5c;clip-path:polygon(50% 0,100% 100%,0 100%);"></span>Enforcer</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#ff942e;"></span>Harvester</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #ff3ea5;transform:rotate(45deg);"></span>Builder</span>
@@ -577,6 +579,8 @@ export class WorldMapModal {
             symbolScale,
             state.lockedTargetId === m.id,
           );
+        } else if (m.kind === 'elastic_bumper') {
+          drawElasticBumperSymbol(ctx, mx, my, -(m.yaw ?? 0), symbolScale);
         } else if (m.kind === 'landmark') {
           ctx.save();
           ctx.translate(mx, my);
@@ -623,7 +627,7 @@ export class WorldMapModal {
 
     ctx.restore();
 
-    // 8. Hover tooltip for Relic Shrines, Blueprint Vaults, Relay Gates, Grand Plans & Megastructures
+    // 8. Hover tooltip for Relic Shrines, Blueprint Vaults, Relay Gates, Grand Plans, Bumpers & Megastructures
     this.updateHoverTooltip(cssW, cssH, screenToWorld, worldToScreen, state, liveGateMap);
   }
 
@@ -649,7 +653,7 @@ export class WorldMapModal {
     const cursorElev = Math.round(evalBaseTerrainHeight(wx, wz, state.seed));
     const elevLabel = cursorElev >= 0 ? `+${cursorElev}M` : `${cursorElev}M`;
 
-    // Check proximity to Relic Shrines, Blueprint Vaults, Grand Plans, Relay Gates, and Megastructures first
+    // Check proximity to Relic Shrines, Blueprint Vaults, Grand Plans, Relay Gates, Bumpers, and Megastructures first
     let html = '';
     for (const s of state.store.getExploredSectors()) {
       for (const m of s.markers) {
@@ -710,6 +714,15 @@ export class WorldMapModal {
             html =
               `<div style="color:${def.cssColor};font-weight:700;">${def.displayName.toUpperCase()} RELAY GATE</div>` +
               `<div>STATUS: <span style="color:${statusColor};font-weight:700;">${status}</span></div>` +
+              `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)} &middot; ELEV: ${elevLabel}</div>`;
+            break;
+          }
+        } else if (m.kind === 'elastic_bumper') {
+          const [gx, gy] = worldToScreen(m.x, m.z);
+          if (Math.hypot(gx - hx, gy - hy) <= 14) {
+            html =
+              `<div style="color:#24ff9e;font-weight:700;">KINETIC ELASTIC REPULSE BUMPER</div>` +
+              `<div>IMPACT SLINGSHOT &middot; ZERO-ENERGY OVERSPEED</div>` +
               `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)} &middot; ELEV: ${elevLabel}</div>`;
             break;
           }

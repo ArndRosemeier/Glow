@@ -739,9 +739,28 @@ describe('Visual == Collider By-Design Alignment Invariants', () => {
     expect(rogueKills).toBe(0);
     expect(derezzEvents).toBe(0);
 
-    // Now move over a genuine chasm abyss below DEREZZ_Y: MUST trigger Rogue permadeath!
+    // Over a genuine chasm at ABYSS_Y: trampoline catches instead of instant death!
     isChasm = true;
-    controller.position.set(0, -52, 0);
+    controller.position.set(0, -56, 0);
+    controller.velocity.set(0, -15, 0);
+    const caught = controller.update(
+      0.02,
+      {
+        forward: false,
+        backward: false,
+        left: false,
+        right: false,
+        boost: false,
+        jump: false,
+        fire: false,
+      },
+      testWorld,
+    );
+    expect(caught.isGameOver).toBe(false);
+    expect(controller.abyssCatchActive).toBe(true);
+
+    // Below deep-void fallback (< ABYSS_Y - 35 = -93m): triggers Rogue permadeath cleanly!
+    controller.position.set(0, -100, 0);
     controller.velocity.set(0, -15, 0);
     const dead = controller.update(
       0.02,
@@ -760,5 +779,66 @@ describe('Visual == Collider By-Design Alignment Invariants', () => {
     expect(dead.derezzCount).toBe(1);
     expect(rogueKills).toBe(1);
     expect(derezzEvents).toBe(1);
+  });
+
+  it('never freezes a Cycle already wedged inside a tight 1.5m-clearance road overhang', () => {
+    const wedgeWorld = {
+      sampleSurface: (_x: number, _z: number, referenceY?: number) => {
+        if (referenceY !== undefined && referenceY > 2.2) {
+          return {
+            height: 2.3,
+            normal: new THREE.Vector3(0, 1, 0),
+            surfaceType: 'highway' as const,
+            slope: 0,
+            biomeId: 'origamiReach',
+          };
+        }
+        return {
+          height: 0,
+          normal: new THREE.Vector3(0, 1, 0),
+          surfaceType: 'canyon' as const,
+          slope: 0,
+          biomeId: 'origamiReach',
+        };
+      },
+      sampleCeiling: (x: number, _y: number, z: number) =>
+        Math.abs(x) < 4.0 && Math.abs(z) < 6.0
+          ? { height: 1.5, normal: new THREE.Vector3(0, -1, 0), sourceId: 'low_road_soffit' }
+          : null,
+      raycast: () => null,
+    };
+
+    const controller = new CycleController({
+      mode: 'rogue',
+      spawnPosition: new THREE.Vector3(0, 0, 0),
+    });
+
+    // Place Cycle ALREADY inside the 1.5m tight wedge (headClearance = 2.15m > 1.5m)
+    controller.position.set(0, 0, 0);
+    controller.velocity.set(0, 0, 0);
+    const startX = controller.position.x;
+    const startZ = controller.position.z;
+
+    for (let i = 0; i < 30; i++) {
+      const st = controller.update(
+        0.025,
+        {
+          forward: i < 15,
+          backward: i >= 15,
+          left: i % 3 === 0,
+          right: false,
+          boost: false,
+          jump: false,
+          fire: false,
+        },
+        wedgeWorld,
+      );
+      expect(st.position.y).toBeGreaterThanOrEqual(-0.02);
+      expect(st.derezzCount).toBe(0);
+      expect(st.isGameOver).toBe(false);
+    }
+
+    const movedDist = Math.hypot(controller.position.x - startX, controller.position.z - startZ);
+    expect(movedDist).toBeGreaterThan(4.0);
   });
 });
