@@ -10,4 +10,5 @@ export * from './fieldGuideModal.ts';
 export * from './signalModal.ts';
 export * from './touchControls.ts';
 export * from './multiplayerModal.ts';
+export * from './matchHud.ts';
 export * from './hud.ts';

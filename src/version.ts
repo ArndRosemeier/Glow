@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.011';
+export const APP_VERSION = '0.012';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,17 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.012',
+    title: 'Autonomous 4-Form AI Pilots, [E] Escort Wingmen & 4 Playable Solo/Co-Op Match Modes',
+    date: '2026-11-29',
+    highlights: [
+      'Autonomous 4-Form AI Pilots (0–6 Solo & Multiplayer): roam the world alongside up to 6 deterministic AI pilots (`AI-VEX` through `AI-RIFT`, default 2 active in Solo Free-Roam; selectable `0 / 2 / 4 / 6` in `[P]`) that dynamically morph across Vector Cycle, Hover-Prism, Delta Wing, and Siege Hover-Tank with `2.4s` hysteresis, Mountain Bore Tunnel safety, Emerald Elastic Bumper slingshots, 18 Hz Host binary batch replication, and zero-teleport Host Migration.',
+      '[E] AI Wingman Handshake Escort: press `[E]` within `34m` of any non-hostile AI Pilot for a zero-Energy Handshake Ping that links them into a `45s` rear-flank echelon Escort Wingman formation with expanding Sync Rings, orthogonal Data Streams, `[AI] [ESCORT]` callsign badges, and cyan orbit rings on the Minimap & Tactical World Map (`M`).',
+      'Four Playable Solo & Multiplayer Match Modes (`[P]`): switch live offline or as a Room Host between Free-Roam (with optional non-lethal `PvP Sparring` toggle), Light-Run 3D Morph Circuit (9 glowing checkpoints across the Emerald Bumper, West Bore Tunnel, Sky-Viaduct & 208m Tilted Halo Ring eye with golden guide spire and 1–3 laps), Faction War Tug-of-War (`5 min / 500 PTS` 4-faction territory & objective race with Faction Pledge), and Prism Crown Chase (`240s / 180 PTS` golden Crown + `140m` sky-beacon with instant 1-hit Mirror Bank-Shot knock-loose!).',
+      'Vector UI Match Scoreboard, Victory Banner & Rival Targeting: added a compact top-right Live Match Scoreboard + centered non-blocking Victory Banner (`REMATCH` / `FREE ROAM`), full Tab-lock / Homing / Predictive Lead targeting against rival pilots, and dashed Light-Run circuit + golden Prism Crown overlays on both maps — maintaining exact 4 canonical shaders and 0 runtime compiles.',
+    ],
+  },
   {
     version: '0.011',
     title: 'Live GameHub Multiplayer Co-Op, 4-Form Remote Pilots, Shared World Sync & RMB Mouse Steering',

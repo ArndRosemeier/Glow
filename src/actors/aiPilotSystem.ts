@@ -1,0 +1,1236 @@
+import type { FactionId } from '../factions/index.ts';
+import {
+  AI_PILOT_ID_BASE,
+  MAX_AI_PILOTS,
+  wrapSignedAngle,
+  type AiPoseBatchEntry,
+  type GlowWeaponKind,
+  type MatchModeSnapshot,
+  type MatchPilotInput,
+  type PilotHitWeaponKind,
+  type PosePacket,
+  type RemotePlayerManager,
+  type SerializedAiPilotMeta,
+} from '../net/index.ts';
+import { clampScalar, type PlayerFormId } from '../player/types.ts';
+import {
+  ABYSS_Y,
+  evalBaseTerrainHeight,
+  evaluateEWHighway,
+  evaluateNSHighway,
+  getMountainTunnelsForSector,
+  isChasmAt,
+  isPointInMountainTunnel,
+  worldToSectorCoord,
+  type ElasticBumperMeta,
+  type MegastructureMeta,
+  type MountainTunnelSpec,
+  type RelayGateSnapshot,
+} from '../world/index.ts';
+
+/** Minimum hysteresis cooldown between non-emergency AI form morphs in seconds. */
+export const AI_MORPH_HYSTERESIS_SEC = 2.4;
+
+/** Default Escort Wingman contract duration in seconds. */
+export const AI_WINGMAN_DEFAULT_DURATION_SEC = 45.0;
+
+/** Maximum distance at which a `cycle`-form AI actively steers into emerald Elastic Bumpers. */
+export const AI_BUMPER_SEEK_RADIUS = 95.0;
+
+/** Half-cone angle (±35°) for Elastic Bumper target acquisition. */
+export const AI_BUMPER_SEEK_HALF_ANGLE_RAD = (35 * Math.PI) / 180;
+
+/** Overspeed slingshot duration triggered when an AI impacts an Elastic Bumper. */
+export const AI_BUMPER_OVERSPEED_SEC = 1.8;
+
+/** Maximum vertical clearance above tunnel floor (strictly inside 15.0m Mountain Bore vault). */
+export const AI_TUNNEL_MAX_CLEARANCE_Y = 12.2;
+
+/** Maximum hostile engagement distance while operating as an Escort Wingman. */
+export const AI_WINGMAN_ENGAGE_RADIUS = 85.0;
+
+/** Distance threshold triggering `delta_wing` long-range pursuit outside tunnels. */
+export const AI_LONG_RANGE_FLIGHT_DIST = 150.0;
+
+/** Height above terrain triggering `delta_wing` aerial checkpoint flight (e.g. 208m Halo Ring). */
+export const AI_AERIAL_CHECKPOINT_ALT = 14.0;
+
+export interface AiPilotRosterEntry {
+  readonly pilotId: number;
+  readonly name: string;
+  readonly factionId: FactionId;
+  readonly preferredFormId: PlayerFormId;
+}
+
+/** Deterministic 6-pilot AI roster (`10000..10005`). */
+export const AI_PILOT_ROSTER: readonly AiPilotRosterEntry[] = Object.freeze([
+  { pilotId: AI_PILOT_ID_BASE + 0, name: 'AI-VEX', factionId: 'weavers', preferredFormId: 'cycle' },
+  {
+    pilotId: AI_PILOT_ID_BASE + 1,
+    name: 'AI-KORA',
+    factionId: 'architects',
+    preferredFormId: 'hover_prism',
+  },
+  {
+    pilotId: AI_PILOT_ID_BASE + 2,
+    name: 'AI-NUL',
+    factionId: 'reclaimers',
+    preferredFormId: 'siege_monolith',
+  },
+  {
+    pilotId: AI_PILOT_ID_BASE + 3,
+    name: 'AI-SOL',
+    factionId: 'archivists',
+    preferredFormId: 'delta_wing',
+  },
+  { pilotId: AI_PILOT_ID_BASE + 4, name: 'AI-KAI', factionId: 'weavers', preferredFormId: 'cycle' },
+  {
+    pilotId: AI_PILOT_ID_BASE + 5,
+    name: 'AI-RIFT',
+    factionId: 'architects',
+    preferredFormId: 'delta_wing',
+  },
+]);
+
+export interface AiWorldPilotTarget {
+  readonly pilotId: number;
+  readonly name: string;
+  readonly isAi: boolean;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly vx?: number;
+  readonly vz?: number;
+  readonly yaw: number;
+  readonly formId: PlayerFormId;
+  readonly factionId?: FactionId | null;
+  readonly hasCrown?: boolean;
+}
+
+export interface AiStructureTarget {
+  readonly id: string;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly factionId?: FactionId | null;
+}
+
+export interface AiUpdateContext {
+  readonly seed: number;
+  readonly matchState?: MatchModeSnapshot | null;
+  readonly humanPilots?: ReadonlyArray<AiWorldPilotTarget>;
+  readonly relayGates?: ReadonlyArray<RelayGateSnapshot>;
+  readonly structures?: ReadonlyArray<AiStructureTarget>;
+  readonly elasticBumpers?: ReadonlyArray<ElasticBumperMeta>;
+  readonly tunnels?: ReadonlyArray<MountainTunnelSpec>;
+  readonly megastructures?: ReadonlyArray<MegastructureMeta>;
+  /** Optional surface sampler overriding base terrain height (e.g. SectorManager.sampleSurface). */
+  readonly sampleGroundY?: (x: number, z: number) => number;
+}
+
+export interface AiMorphEvent {
+  readonly pilotId: number;
+  readonly fromFormId: PlayerFormId;
+  readonly toFormId: PlayerFormId;
+  readonly pos: [number, number, number];
+}
+
+export interface AiWeaponFireEvent {
+  readonly pilotId: number;
+  readonly weapon: GlowWeaponKind;
+  readonly formId: PlayerFormId;
+  readonly origin: [number, number, number];
+  readonly dir: [number, number, number];
+  readonly targetPilotId?: number;
+  readonly targetStructureId?: string;
+}
+
+export interface AiBumperHitEvent {
+  readonly pilotId: number;
+  readonly bumperId: string;
+  readonly pos: [number, number, number];
+}
+
+export interface AiPilotHitEvent {
+  readonly attackerPilotId: number;
+  readonly targetPilotId: number;
+  readonly weapon: PilotHitWeaponKind;
+  readonly damage: number;
+  readonly point: [number, number, number];
+  readonly dir: [number, number, number];
+}
+
+export interface AiPilotFrameEvents {
+  readonly morphs: AiMorphEvent[];
+  readonly weaponFires: AiWeaponFireEvent[];
+  readonly bumperHits: AiBumperHitEvent[];
+  readonly pilotHits: AiPilotHitEvent[];
+}
+
+export type AiGoalKind =
+  | 'checkpoint'
+  | 'relay_gate'
+  | 'structure'
+  | 'crown_pickup'
+  | 'crown_evade'
+  | 'crown_hunt'
+  | 'defend_crown'
+  | 'wingman_escort'
+  | 'bumper_slingshot'
+  | 'patrol';
+
+interface AiGoal {
+  readonly kind: AiGoalKind;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly targetPilotId?: number;
+  readonly targetStructureId?: string;
+  readonly bumper?: ElasticBumperMeta;
+}
+
+export interface AiPilotState {
+  readonly pilotId: number;
+  readonly rosterIndex: number;
+  readonly name: string;
+  readonly factionId: FactionId;
+  readonly preferredFormId: PlayerFormId;
+  activeFormId: PlayerFormId;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  yaw: number;
+  aimYaw: number;
+  pitchAngle: number;
+  bankAngle: number;
+  grounded: boolean;
+  boosting: boolean;
+  firingBeam: boolean;
+  abyssSlingshotActive: boolean;
+  integrityPct: number;
+  hasCrown: boolean;
+  inTunnel: boolean;
+  morphCooldownSec: number;
+  bumperSlingshotSec: number;
+  bumperCooldownSec: number;
+  underFireTimer: number;
+  lastAttackerId: number | null;
+  fireCooldownSec: number;
+  wingmanOwnerId: number | null;
+  wingmanRemainingSec: number;
+  patrolPhase: number;
+  goalKind: AiGoalKind;
+}
+
+const FORM_SPEEDS: Readonly<Record<PlayerFormId, { cruise: number; boost: number; turnRate: number }>> = {
+  cycle: { cruise: 42, boost: 62, turnRate: 3.4 },
+  hover_prism: { cruise: 34, boost: 48, turnRate: 4.5 },
+  delta_wing: { cruise: 58, boost: 80, turnRate: 2.8 },
+  siege_monolith: { cruise: 26, boost: 38, turnRate: 2.2 },
+};
+
+const BUMPER_COS_THRESHOLD = Math.cos(AI_BUMPER_SEEK_HALF_ANGLE_RAD);
+
+/** Free-roam arterial patrol loop threading spawn highways & curated Origami Mountain Bore Tunnels. */
+const FREE_ROAM_PATROL_ANCHORS: ReadonlyArray<readonly [number, number]> = [
+  [0, -40],
+  [20, -8],
+  [-84, 0],
+  [-236, 0],
+  [-160, -120],
+  [0, -160],
+  [120, -140],
+  [0, 140],
+];
+
+function groundYAt(x: number, z: number, seed: number, sampler?: (x: number, z: number) => number): number {
+  if (sampler) {
+    const sampled = sampler(x, z);
+    if (Number.isFinite(sampled)) return sampled;
+  }
+  return evalBaseTerrainHeight(x, z, seed);
+}
+
+function resolveTunnelsNear(
+  x: number,
+  z: number,
+  seed: number,
+  provided?: ReadonlyArray<MountainTunnelSpec>,
+): readonly MountainTunnelSpec[] {
+  if (provided && provided.length > 0) return provided;
+  const sx = worldToSectorCoord(x);
+  const sz = worldToSectorCoord(z);
+  return getMountainTunnelsForSector(sx, sz, seed);
+}
+
+function findContainingTunnel(
+  x: number,
+  z: number,
+  tunnels: readonly MountainTunnelSpec[],
+  seed: number,
+): MountainTunnelSpec | null {
+  for (let i = 0; i < tunnels.length; i++) {
+    const t = tunnels[i]!;
+    if (isPointInMountainTunnel(x, z, [t], seed, 0)) {
+      return t;
+    }
+  }
+  return null;
+}
+
+function isInsideAnyMegastructure(
+  x: number,
+  z: number,
+  megas?: ReadonlyArray<MegastructureMeta>,
+): boolean {
+  if (!megas) return false;
+  for (let i = 0; i < megas.length; i++) {
+    const m = megas[i]!;
+    const dx = x - m.center[0];
+    const dz = z - m.center[2];
+    if (dx * dx + dz * dz <= m.radius * m.radius) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Autonomous 4-Form AI Pilot simulation engine (`0..6` deterministic pilots, IDs `10000..10005`).
+ * Runs locally on Solo & Multiplayer Host, driving dynamic 4-form morphing with `2.4s` hysteresis,
+ * Mountain Bore Tunnel vault safety, Emerald Elastic Bumper slingshots, Match Mode goals,
+ * `45s` Escort Wingman formations, and zero-teleport Host Migration hydration.
+ */
+export class AiPilotSystem {
+  private readonly pilots = new Map<number, AiPilotState>();
+  private seed: number;
+
+  constructor(seed = 1337) {
+    this.seed = seed;
+  }
+
+  getPilotCount(): number {
+    return this.pilots.size;
+  }
+
+  getPilot(pilotId: number): AiPilotState | undefined {
+    return this.pilots.get(pilotId);
+  }
+
+  getActivePilots(): AiPilotState[] {
+    return Array.from(this.pilots.values()).sort((a, b) => a.pilotId - b.pilotId);
+  }
+
+  /**
+   * Resizes the active AI pilot roster deterministically (`0..6`) using `AI_PILOT_ROSTER`.
+   * Preserves already-active pilots when scaling count up or down.
+   */
+  setPilotCount(
+    count: number,
+    spawnAnchor: { readonly x: number; readonly y?: number; readonly z: number } = { x: 0, z: 24 },
+    seed = this.seed,
+  ): AiPilotState[] {
+    this.seed = seed;
+    const clamped = Math.max(0, Math.min(MAX_AI_PILOTS, Math.floor(count)));
+    const desiredIds = new Set<number>();
+
+    for (let i = 0; i < clamped; i++) {
+      const entry = AI_PILOT_ROSTER[i]!;
+      desiredIds.add(entry.pilotId);
+      if (!this.pilots.has(entry.pilotId)) {
+        const angle = (i / Math.max(1, clamped)) * Math.PI * 2 + 0.45;
+        const ringRadius = 16 + (i % 2) * 8;
+        const sx = spawnAnchor.x + Math.cos(angle) * ringRadius;
+        const sz = spawnAnchor.z + Math.sin(angle) * ringRadius;
+        const sy =
+          spawnAnchor.y !== undefined
+            ? spawnAnchor.y
+            : groundYAt(sx, sz, this.seed) + 1.1;
+
+        this.pilots.set(entry.pilotId, {
+          pilotId: entry.pilotId,
+          rosterIndex: i,
+          name: entry.name,
+          factionId: entry.factionId,
+          preferredFormId: entry.preferredFormId,
+          activeFormId: entry.preferredFormId,
+          x: sx,
+          y: sy,
+          z: sz,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+          yaw: 0,
+          aimYaw: 0,
+          pitchAngle: 0,
+          bankAngle: 0,
+          grounded: entry.preferredFormId !== 'delta_wing',
+          boosting: false,
+          firingBeam: false,
+          abyssSlingshotActive: false,
+          integrityPct: 100,
+          hasCrown: false,
+          inTunnel: false,
+          morphCooldownSec: 0,
+          bumperSlingshotSec: 0,
+          bumperCooldownSec: 0,
+          underFireTimer: 0,
+          lastAttackerId: null,
+          fireCooldownSec: 0.4 + i * 0.15,
+          wingmanOwnerId: null,
+          wingmanRemainingSec: 0,
+          patrolPhase: i,
+          goalKind: 'patrol',
+        });
+      }
+    }
+
+    for (const id of Array.from(this.pilots.keys())) {
+      if (!desiredIds.has(id)) {
+        this.pilots.delete(id);
+      }
+    }
+
+    return this.getActivePilots();
+  }
+
+  /** Assigns an AI pilot to escort `ownerId` in rear-flank echelon formation for `durationSec` (default 45s). */
+  assignWingman(
+    pilotId: number,
+    ownerId: number,
+    durationSec = AI_WINGMAN_DEFAULT_DURATION_SEC,
+  ): boolean {
+    const pilot = this.pilots.get(pilotId);
+    if (!pilot || ownerId === pilotId) return false;
+    pilot.wingmanOwnerId = ownerId;
+    pilot.wingmanRemainingSec = Math.max(1, durationSec);
+    return true;
+  }
+
+  /** Releases an AI pilot from wingman escort duty. */
+  clearWingman(pilotId: number): boolean {
+    const pilot = this.pilots.get(pilotId);
+    if (!pilot) return false;
+    pilot.wingmanOwnerId = null;
+    pilot.wingmanRemainingSec = 0;
+    return true;
+  }
+
+  /** Alerts an AI pilot that it is under fire (triggers `siege_monolith` defense when holding/guarding Prism Crown). */
+  notifyUnderFire(pilotId: number, attackerId: number | null, durationSec = 4.0): void {
+    const pilot = this.pilots.get(pilotId);
+    if (!pilot) return;
+    if (attackerId !== null && attackerId === pilot.wingmanOwnerId) return;
+    pilot.underFireTimer = Math.max(pilot.underFireTimer, durationSec);
+    pilot.lastAttackerId = attackerId;
+  }
+
+  /** Converts an AI pilot's live state into a 44-byte-compatible `PosePacket`. */
+  toPosePacket(pilot: AiPilotState): PosePacket {
+    return {
+      formId: pilot.activeFormId,
+      boosting: pilot.boosting || pilot.bumperSlingshotSec > 0,
+      grounded: pilot.grounded,
+      firingBeam: pilot.firingBeam,
+      abyssSlingshotActive: pilot.abyssSlingshotActive,
+      isGameOver: false,
+      hasCrown: pilot.hasCrown,
+      isWingman: pilot.wingmanOwnerId !== null && pilot.wingmanRemainingSec > 0,
+      integrityPct: pilot.integrityPct,
+      x: pilot.x,
+      y: pilot.y,
+      z: pilot.z,
+      vx: pilot.vx,
+      vy: pilot.vy,
+      vz: pilot.vz,
+      yaw: pilot.yaw,
+      pitchAngle: pilot.pitchAngle,
+      bankAngle: pilot.bankAngle,
+      aimYaw: pilot.aimYaw,
+    };
+  }
+
+  /** Returns batched binary entries ready for `GlowNetSession.sendAiPoseBatch` & `RemotePlayerManager.setDirectLocalPose`. */
+  getAiPoseBatchEntries(): AiPoseBatchEntry[] {
+    return this.getActivePilots().map((pilot) => ({
+      pilotId: pilot.pilotId,
+      pose: this.toPosePacket(pilot),
+    }));
+  }
+
+  /** Returns `MatchPilotInput` descriptors so `MatchModeController` evaluates AI pilots identically to humans. */
+  getMatchPilotInputs(): MatchPilotInput[] {
+    return this.getActivePilots().map((p) => ({
+      pilotId: p.pilotId,
+      name: p.name,
+      isAi: true,
+      x: p.x,
+      y: p.y,
+      z: p.z,
+      speed: Math.hypot(p.vx, p.vy, p.vz),
+      formId: p.activeFormId,
+      factionId: p.factionId,
+    }));
+  }
+
+  /** Exports serializable metadata for snapshots & seamless Host Migration. */
+  exportMeta(): SerializedAiPilotMeta[] {
+    return this.getActivePilots().map((p) => ({
+      pilotId: p.pilotId,
+      name: p.name,
+      factionId: p.factionId,
+      preferredFormId: p.preferredFormId,
+      activeFormId: p.activeFormId,
+      wingmanOwnerId: p.wingmanOwnerId,
+      wingmanRemainingSec: Math.round(p.wingmanRemainingSec * 100) / 100,
+      hasCrown: p.hasCrown,
+    }));
+  }
+
+  /**
+   * Hydrates local AI simulation state from replicated `RemotePlayerManager` slots during
+   * Host Migration so a newly promoted Host takes over all AI pilots at **zero teleport**.
+   */
+  hydrateFromRemoteSlots(
+    metaList: readonly SerializedAiPilotMeta[],
+    remoteManager: RemotePlayerManager,
+  ): number {
+    this.pilots.clear();
+    let hydrated = 0;
+
+    for (const meta of metaList) {
+      const rosterIdx = Math.max(
+        0,
+        AI_PILOT_ROSTER.findIndex((r) => r.pilotId === meta.pilotId),
+      );
+      const slotState = remoteManager.getRemotePlayerState(meta.pilotId);
+      const px = slotState ? slotState.position.x : 0;
+      const py = slotState ? slotState.position.y : 6;
+      const pz = slotState ? slotState.position.z : 24 + rosterIdx * 6;
+      const yaw = slotState ? slotState.yaw : 0;
+      const activeFormId = slotState ? slotState.formId : meta.activeFormId;
+      const hasCrown = slotState ? slotState.hasCrown : Boolean(meta.hasCrown);
+
+      this.pilots.set(meta.pilotId, {
+        pilotId: meta.pilotId,
+        rosterIndex: rosterIdx,
+        name: meta.name,
+        factionId: meta.factionId,
+        preferredFormId: meta.preferredFormId,
+        activeFormId,
+        x: px,
+        y: py,
+        z: pz,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        yaw,
+        aimYaw: yaw,
+        pitchAngle: 0,
+        bankAngle: 0,
+        grounded: activeFormId !== 'delta_wing',
+        boosting: slotState ? slotState.boosting : false,
+        firingBeam: false,
+        abyssSlingshotActive: false,
+        integrityPct: 100,
+        hasCrown,
+        inTunnel: false,
+        morphCooldownSec: 0,
+        bumperSlingshotSec: 0,
+        bumperCooldownSec: 0,
+        underFireTimer: 0,
+        lastAttackerId: null,
+        fireCooldownSec: 0.5,
+        wingmanOwnerId: meta.wingmanOwnerId,
+        wingmanRemainingSec: Math.max(0, meta.wingmanRemainingSec),
+        patrolPhase: rosterIdx,
+        goalKind: 'patrol',
+      });
+      hydrated++;
+    }
+
+    return hydrated;
+  }
+
+  /** Steps all active AI pilots: goals, dynamic 4-form morphing, tunnel safety, bumper slingshots, and combat. */
+  update(dt: number, ctx: AiUpdateContext): AiPilotFrameEvents {
+    const safeDt = clampScalar(dt, 0, 0.1);
+    const events: AiPilotFrameEvents = {
+      morphs: [],
+      weaponFires: [],
+      bumperHits: [],
+      pilotHits: [],
+    };
+    if (safeDt <= 0 || this.pilots.size === 0) return events;
+
+    this.seed = ctx.seed;
+    const crownCarrierId =
+      ctx.matchState?.mode === 'prism_crown'
+        ? (ctx.matchState.prismCrown?.carrierId ?? null)
+        : null;
+
+    const allPilots: AiWorldPilotTarget[] = [
+      ...(ctx.humanPilots ?? []),
+      ...this.getActivePilots().map((p) => ({
+        pilotId: p.pilotId,
+        name: p.name,
+        isAi: true,
+        x: p.x,
+        y: p.y,
+        z: p.z,
+        vx: p.vx,
+        vz: p.vz,
+        yaw: p.yaw,
+        formId: p.activeFormId,
+        factionId: p.factionId,
+        hasCrown: crownCarrierId === p.pilotId,
+      })),
+    ];
+
+    for (const pilot of this.getActivePilots()) {
+      pilot.hasCrown = crownCarrierId === pilot.pilotId;
+
+      if (pilot.morphCooldownSec > 0) {
+        pilot.morphCooldownSec = Math.max(0, pilot.morphCooldownSec - safeDt);
+      }
+      if (pilot.bumperSlingshotSec > 0) {
+        pilot.bumperSlingshotSec = Math.max(0, pilot.bumperSlingshotSec - safeDt);
+      }
+      if (pilot.bumperCooldownSec > 0) {
+        pilot.bumperCooldownSec = Math.max(0, pilot.bumperCooldownSec - safeDt);
+      }
+      if (pilot.underFireTimer > 0) {
+        pilot.underFireTimer = Math.max(0, pilot.underFireTimer - safeDt);
+        if (pilot.underFireTimer === 0) {
+          pilot.lastAttackerId = null;
+        }
+      }
+      if (pilot.fireCooldownSec > 0) {
+        pilot.fireCooldownSec = Math.max(0, pilot.fireCooldownSec - safeDt);
+      }
+      if (pilot.wingmanOwnerId !== null) {
+        pilot.wingmanRemainingSec = Math.max(0, pilot.wingmanRemainingSec - safeDt);
+        if (pilot.wingmanRemainingSec <= 0) {
+          pilot.wingmanOwnerId = null;
+        }
+      }
+
+      const tunnels = resolveTunnelsNear(pilot.x, pilot.z, ctx.seed, ctx.tunnels);
+      const activeTunnel = findContainingTunnel(pilot.x, pilot.z, tunnels, ctx.seed);
+      pilot.inTunnel = activeTunnel !== null;
+
+      const overAbyss =
+        isChasmAt(pilot.x, pilot.z, ctx.seed) || pilot.y < ABYSS_Y + 26;
+      const insideMega = isInsideAnyMegastructure(pilot.x, pilot.z, ctx.megastructures);
+      const wingmanOwner =
+        pilot.wingmanOwnerId !== null
+          ? (allPilots.find((p) => p.pilotId === pilot.wingmanOwnerId) ?? null)
+          : null;
+
+      // 1. Select mode-aware / wingman / bumper-seeking goal
+      const goal = this.selectGoal(pilot, ctx, allPilots, wingmanOwner);
+      pilot.goalKind = goal.kind;
+
+      // 2. Dynamic 4-Form morph decision with strict 2.4s hysteresis (except emergency abyss recovery)
+      const desiredForm = this.selectDesiredForm(
+        pilot,
+        goal,
+        ctx,
+        overAbyss,
+        insideMega,
+        wingmanOwner,
+      );
+      const isEmergencyAbyss = overAbyss && desiredForm === 'delta_wing';
+      const isTunnelSafety = pilot.inTunnel && pilot.activeFormId !== 'cycle';
+
+      if (
+        desiredForm !== pilot.activeFormId &&
+        (isEmergencyAbyss || isTunnelSafety || pilot.morphCooldownSec <= 0)
+      ) {
+        const prevForm = pilot.activeFormId;
+        pilot.activeFormId = desiredForm;
+        pilot.morphCooldownSec = AI_MORPH_HYSTERESIS_SEC;
+        pilot.abyssSlingshotActive = isEmergencyAbyss;
+        events.morphs.push({
+          pilotId: pilot.pilotId,
+          fromFormId: prevForm,
+          toFormId: desiredForm,
+          pos: [pilot.x, pilot.y, pilot.z],
+        });
+      } else {
+        pilot.abyssSlingshotActive = overAbyss && pilot.activeFormId === 'delta_wing';
+      }
+
+      // 3. Kinematic integration & tunnel/terrain safety
+      this.stepKinematics(pilot, goal, safeDt, ctx, activeTunnel, events);
+
+      // 4. Combat & wingman firing (strictly never harms wingmanOwnerId!)
+      this.stepCombat(pilot, goal, ctx, allPilots, wingmanOwner, events);
+    }
+
+    return events;
+  }
+
+  private selectGoal(
+    pilot: AiPilotState,
+    ctx: AiUpdateContext,
+    allPilots: ReadonlyArray<AiWorldPilotTarget>,
+    wingmanOwner: AiWorldPilotTarget | null,
+  ): AiGoal {
+    const mode = ctx.matchState?.mode ?? 'free_roam';
+
+    // Priority 1: Active Escort Wingman echelon formation around owner
+    if (wingmanOwner && pilot.wingmanRemainingSec > 0) {
+      const side = pilot.rosterIndex % 2 === 0 ? -1 : 1;
+      const sinY = Math.sin(wingmanOwner.yaw);
+      const cosY = Math.cos(wingmanOwner.yaw);
+      // Forward is (-sinY, -cosY), Rear is (+sinY, +cosY), Right is (+cosY, -sinY)
+      const rearDist = 14;
+      const flankDist = 11 * side;
+      const gx = wingmanOwner.x + sinY * rearDist + cosY * flankDist;
+      const gz = wingmanOwner.z + cosY * rearDist - sinY * flankDist;
+      const gy = wingmanOwner.y;
+      const isOwnerCrown = Boolean(wingmanOwner.hasCrown);
+      return {
+        kind: isOwnerCrown ? 'defend_crown' : 'wingman_escort',
+        x: gx,
+        y: gy,
+        z: gz,
+      };
+    }
+
+    // Priority 2: Light-Run checkpoint racing
+    if (mode === 'light_run' && ctx.matchState?.lightRun) {
+      const cps = ctx.matchState.lightRun.checkpoints;
+      if (cps.length > 0) {
+        const racer = ctx.matchState.lightRun.racers.find((r) => r.pilotId === pilot.pilotId);
+        const cpIdx = racer ? racer.checkpointIndex % cps.length : 0;
+        const cp = cps[cpIdx]!;
+        return {
+          kind: 'checkpoint',
+          x: cp.x,
+          y: cp.y,
+          z: cp.z,
+        };
+      }
+    }
+
+    // Priority 3: Prism Crown hunt / carry / defend
+    if (mode === 'prism_crown' && ctx.matchState?.prismCrown) {
+      const crown = ctx.matchState.prismCrown;
+      if (crown.carrierId === pilot.pilotId) {
+        // Evade closest rival while keeping speed > 35 m/s for +6 pts/s bonus!
+        let nearestThreat: AiWorldPilotTarget | null = null;
+        let bestDistSq = Infinity;
+        for (const other of allPilots) {
+          if (other.pilotId === pilot.pilotId) continue;
+          const d2 =
+            (other.x - pilot.x) * (other.x - pilot.x) +
+            (other.z - pilot.z) * (other.z - pilot.z);
+          if (d2 < bestDistSq) {
+            bestDistSq = d2;
+            nearestThreat = other;
+          }
+        }
+        let ex = pilot.x - Math.sin(pilot.yaw) * 90;
+        let ez = pilot.z - Math.cos(pilot.yaw) * 90;
+        if (nearestThreat) {
+          const dx = pilot.x - nearestThreat.x;
+          const dz = pilot.z - nearestThreat.z;
+          const len = Math.hypot(dx, dz) || 1;
+          ex = pilot.x + (dx / len) * 110;
+          ez = pilot.z + (dz / len) * 110;
+        }
+        return {
+          kind: 'crown_evade',
+          x: ex,
+          y: groundYAt(ex, ez, ctx.seed, ctx.sampleGroundY) + 1.5,
+          z: ez,
+        };
+      }
+
+      if (crown.carrierId === null) {
+        return {
+          kind: 'crown_pickup',
+          x: crown.x,
+          y: crown.y,
+          z: crown.z,
+        };
+      }
+
+      const carrier = allPilots.find((p) => p.pilotId === crown.carrierId);
+      if (carrier) {
+        return {
+          kind: 'crown_hunt',
+          x: carrier.x,
+          y: carrier.y,
+          z: carrier.z,
+          targetPilotId: carrier.pilotId,
+        };
+      }
+      return {
+        kind: 'crown_hunt',
+        x: crown.x,
+        y: crown.y,
+        z: crown.z,
+        targetPilotId: crown.carrierId,
+      };
+    }
+
+    // Priority 4: Faction War — raid closest live rival Relay Gate or rival structure
+    if (mode === 'faction_war') {
+      let bestGate: RelayGateSnapshot | null = null;
+      let bestDistSq = Infinity;
+      for (const gate of ctx.relayGates ?? []) {
+        if (!gate.live || gate.factionId === pilot.factionId) continue;
+        const dx = gate.position[0] - pilot.x;
+        const dz = gate.position[2] - pilot.z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < bestDistSq) {
+          bestDistSq = d2;
+          bestGate = gate;
+        }
+      }
+      if (bestGate) {
+        return {
+          kind: 'relay_gate',
+          x: bestGate.position[0],
+          y: bestGate.position[1],
+          z: bestGate.position[2],
+          targetStructureId: bestGate.gateId,
+        };
+      }
+
+      let bestStruct: AiStructureTarget | null = null;
+      bestDistSq = Infinity;
+      for (const st of ctx.structures ?? []) {
+        if (st.factionId === pilot.factionId) continue;
+        const dx = st.x - pilot.x;
+        const dz = st.z - pilot.z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < bestDistSq) {
+          bestDistSq = d2;
+          bestStruct = st;
+        }
+      }
+      if (bestStruct) {
+        return {
+          kind: 'structure',
+          x: bestStruct.x,
+          y: bestStruct.y,
+          z: bestStruct.z,
+          targetStructureId: bestStruct.id,
+        };
+      }
+    }
+
+    // Priority 5: Elastic Bumper seeking in `cycle` form (<= 95m, ±35° forward cone)
+    if (
+      !pilot.inTunnel &&
+      pilot.activeFormId === 'cycle' &&
+      pilot.bumperCooldownSec <= 0 &&
+      ctx.elasticBumpers &&
+      ctx.elasticBumpers.length > 0
+    ) {
+      const bumper = this.findSeekableElasticBumper(pilot, ctx.elasticBumpers);
+      if (bumper) {
+        return {
+          kind: 'bumper_slingshot',
+          x: bumper.center[0],
+          y: bumper.center[1],
+          z: bumper.center[2],
+          bumper,
+        };
+      }
+    }
+
+    // Default: Free-roam arterial / tunnel patrol loop
+    const anchorIdx = Math.abs(Math.floor(pilot.patrolPhase)) % FREE_ROAM_PATROL_ANCHORS.length;
+    const anchor = FREE_ROAM_PATROL_ANCHORS[anchorIdx]!;
+    const distToAnchor = Math.hypot(anchor[0] - pilot.x, anchor[1] - pilot.z);
+    if (distToAnchor < 22) {
+      pilot.patrolPhase = (anchorIdx + 1) % FREE_ROAM_PATROL_ANCHORS.length;
+    }
+    const targetAnchor =
+      FREE_ROAM_PATROL_ANCHORS[Math.abs(Math.floor(pilot.patrolPhase)) % FREE_ROAM_PATROL_ANCHORS.length]!;
+    const ay = groundYAt(targetAnchor[0], targetAnchor[1], ctx.seed, ctx.sampleGroundY) + 1.4;
+    return {
+      kind: 'patrol',
+      x: targetAnchor[0],
+      y: ay,
+      z: targetAnchor[1],
+    };
+  }
+
+  private findSeekableElasticBumper(
+    pilot: AiPilotState,
+    bumpers: ReadonlyArray<ElasticBumperMeta>,
+  ): ElasticBumperMeta | null {
+    const fwdX = -Math.sin(pilot.yaw);
+    const fwdZ = -Math.cos(pilot.yaw);
+    let best: ElasticBumperMeta | null = null;
+    let bestDist = AI_BUMPER_SEEK_RADIUS;
+
+    for (let i = 0; i < bumpers.length; i++) {
+      const b = bumpers[i]!;
+      const dx = b.center[0] - pilot.x;
+      const dz = b.center[2] - pilot.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > bestDist || dist < 1.0) continue;
+      const cosAngle = (dx * fwdX + dz * fwdZ) / dist;
+      if (cosAngle >= BUMPER_COS_THRESHOLD) {
+        bestDist = dist;
+        best = b;
+      }
+    }
+    return best;
+  }
+
+  private selectDesiredForm(
+    pilot: AiPilotState,
+    goal: AiGoal,
+    ctx: AiUpdateContext,
+    overAbyss: boolean,
+    insideMega: boolean,
+    wingmanOwner: AiWorldPilotTarget | null,
+  ): PlayerFormId {
+    // 1. Emergency abyss recovery -> Delta-Wing immediately
+    if (overAbyss) {
+      return 'delta_wing';
+    }
+
+    // 2. Strict Mountain Bore Tunnel vault safety -> Cycle only!
+    if (pilot.inTunnel) {
+      return 'cycle';
+    }
+
+    const horizDist = Math.hypot(goal.x - pilot.x, goal.z - pilot.z);
+    const totalDist = Math.hypot(goal.x - pilot.x, goal.y - pilot.y, goal.z - pilot.z);
+    const goalGroundY = groundYAt(goal.x, goal.z, ctx.seed, ctx.sampleGroundY);
+    const goalAltAboveGround = goal.y - goalGroundY;
+
+    // 3. Defending held or allied Prism Crown under fire -> Siege Monolith (50% armor + Seismic Cannon)
+    if ((pilot.hasCrown || goal.kind === 'defend_crown') && pilot.underFireTimer > 0) {
+      return 'siege_monolith';
+    }
+
+    // 4. Escort Wingman matches flying/hovering player form
+    if (wingmanOwner && pilot.wingmanRemainingSec > 0) {
+      const ownerGroundY = groundYAt(wingmanOwner.x, wingmanOwner.z, ctx.seed, ctx.sampleGroundY);
+      if (wingmanOwner.formId === 'delta_wing' || wingmanOwner.y - ownerGroundY > 12) {
+        return 'delta_wing';
+      }
+      if (wingmanOwner.formId === 'hover_prism') {
+        return 'hover_prism';
+      }
+      return 'cycle';
+    }
+
+    // 5. Tight multi-tier megastructure interiors -> agile Hover-Prism (never jet-fly indoors!)
+    if (insideMega) {
+      return 'hover_prism';
+    }
+
+    // 6. Sieging rival Relay Gates (< 62m) -> Siege Monolith
+    if (goal.kind === 'relay_gate' && totalDist < 62) {
+      return 'siege_monolith';
+    }
+
+    // 7. Aerial checkpoints (e.g. 208m Tilted Halo Ring eye: targetY - groundY > 14m) or long-range pursuit (> 150m)
+    if (
+      goalAltAboveGround > AI_AERIAL_CHECKPOINT_ALT ||
+      (totalDist > AI_LONG_RANGE_FLIGHT_DIST && goal.kind !== 'bumper_slingshot')
+    ) {
+      return 'delta_wing';
+    }
+
+    // 8. Hover-Prism: vertical shaft climb or precision structure/gate slicing (18-52m)
+    if (
+      (goal.y - pilot.y > 7 && horizDist < 48) ||
+      (goal.kind === 'structure' && totalDist >= 18 && totalDist <= 52)
+    ) {
+      return 'hover_prism';
+    }
+
+    // 9. Cycle: highways, elastic bumper slingshots, and fast ground racing/evasion
+    return 'cycle';
+  }
+
+  private stepKinematics(
+    pilot: AiPilotState,
+    goal: AiGoal,
+    dt: number,
+    ctx: AiUpdateContext,
+    activeTunnel: MountainTunnelSpec | null,
+    events: AiPilotFrameEvents,
+  ): void {
+    const spec = FORM_SPEEDS[pilot.activeFormId];
+    let dx = goal.x - pilot.x;
+    let dz = goal.z - pilot.z;
+
+    // Inside a Mountain Bore Tunnel, steer cleanly along the curved bore centerline!
+    if (activeTunnel) {
+      const along = activeTunnel.axis === 'ew' ? pilot.x : pilot.z;
+      const dirSign =
+        activeTunnel.axis === 'ew'
+          ? dx >= 0
+            ? 1
+            : -1
+          : dz >= 0
+            ? 1
+            : -1;
+      const lookAlong = along + dirSign * 28;
+      const ev =
+        activeTunnel.axis === 'ew'
+          ? evaluateEWHighway(lookAlong, activeTunnel.gridIndex, ctx.seed)
+          : evaluateNSHighway(lookAlong, activeTunnel.gridIndex, ctx.seed);
+      const tx = activeTunnel.axis === 'ew' ? lookAlong : ev.offset;
+      const tz = activeTunnel.axis === 'ew' ? ev.offset : lookAlong;
+      dx = tx - pilot.x;
+      dz = tz - pilot.z;
+    }
+
+    const horizDist = Math.hypot(dx, dz);
+    const desiredYaw = horizDist > 0.25 ? Math.atan2(-dx, -dz) : pilot.yaw;
+    const yawDiff = wrapSignedAngle(desiredYaw - pilot.yaw);
+    const maxTurn = spec.turnRate * dt;
+    pilot.yaw = wrapSignedAngle(pilot.yaw + clampScalar(yawDiff, -maxTurn, maxTurn));
+    pilot.aimYaw = desiredYaw;
+    pilot.bankAngle = clampScalar(-yawDiff * 0.45, -0.55, 0.55);
+
+    const wantsBoost =
+      pilot.bumperSlingshotSec > 0 ||
+      goal.kind === 'checkpoint' ||
+      goal.kind === 'crown_evade' ||
+      goal.kind === 'crown_pickup' ||
+      goal.kind === 'bumper_slingshot' ||
+      horizDist > 45;
+    pilot.boosting = wantsBoost;
+
+    let targetSpeed = wantsBoost ? spec.boost : spec.cruise;
+    if (pilot.bumperSlingshotSec > 0) {
+      targetSpeed = Math.max(targetSpeed, 82);
+    } else if (pilot.hasCrown && pilot.activeFormId !== 'siege_monolith') {
+      // Keep crown carrier moving above 35 m/s to earn the +6 pts/s speed bonus
+      targetSpeed = Math.max(targetSpeed, 46);
+    } else if (goal.kind === 'wingman_escort' && horizDist < 8) {
+      targetSpeed = Math.min(targetSpeed, horizDist * 3.5);
+    }
+
+    const fwdX = -Math.sin(pilot.yaw);
+    const fwdZ = -Math.cos(pilot.yaw);
+    const desiredVx = fwdX * targetSpeed;
+    const desiredVz = fwdZ * targetSpeed;
+    const accelAlpha = clampScalar(dt * 5.2, 0, 1);
+
+    pilot.vx += (desiredVx - pilot.vx) * accelAlpha;
+    pilot.vz += (desiredVz - pilot.vz) * accelAlpha;
+
+    pilot.x += pilot.vx * dt;
+    pilot.z += pilot.vz * dt;
+
+    // Vertical flight / hover / ground tracking with strict tunnel ceiling clamp
+    const groundY = groundYAt(pilot.x, pilot.z, ctx.seed, ctx.sampleGroundY);
+    if (activeTunnel) {
+      const floorY = activeTunnel.floorY + 1.05;
+      const ceilingMaxY = activeTunnel.floorY + AI_TUNNEL_MAX_CLEARANCE_Y;
+      pilot.y = clampScalar(floorY, activeTunnel.floorY + 0.5, ceilingMaxY);
+      pilot.vy = 0;
+      pilot.grounded = true;
+      pilot.pitchAngle = 0;
+    } else if (pilot.activeFormId === 'delta_wing') {
+      const minCruiseY = Math.max(groundY + 14.0, ABYSS_Y + 34.0);
+      const targetY = Math.max(minCruiseY, goal.y);
+      const dy = targetY - pilot.y;
+      pilot.vy = clampScalar(dy * 2.4, -36, 42);
+      pilot.y += pilot.vy * dt;
+      if (pilot.y < groundY + 4.5) {
+        pilot.y = groundY + 4.5;
+        pilot.vy = Math.max(0, pilot.vy);
+      }
+      pilot.grounded = false;
+      pilot.pitchAngle = clampScalar(pilot.vy / 48, -0.5, 0.5);
+    } else if (pilot.activeFormId === 'hover_prism') {
+      const targetY = Math.max(groundY + 3.2, goal.y);
+      const dy = targetY - pilot.y;
+      pilot.vy = clampScalar(dy * 3.2, -22, 26);
+      pilot.y += pilot.vy * dt;
+      pilot.grounded = pilot.y <= groundY + 3.6;
+      pilot.pitchAngle = clampScalar(pilot.vy / 36, -0.35, 0.35);
+    } else {
+      const targetY = groundY + 1.05;
+      pilot.vy = (targetY - pilot.y) * Math.min(1, dt * 14);
+      pilot.y = targetY;
+      pilot.grounded = true;
+      pilot.pitchAngle = 0;
+    }
+
+    // Check Elastic Bumper impact for 1.8s overspeed slingshot
+    if (
+      !activeTunnel &&
+      pilot.bumperCooldownSec <= 0 &&
+      ctx.elasticBumpers &&
+      ctx.elasticBumpers.length > 0
+    ) {
+      for (const b of ctx.elasticBumpers) {
+        const bdx = pilot.x - b.center[0];
+        const bdz = pilot.z - b.center[2];
+        const dist = Math.hypot(bdx, bdz);
+        if (dist <= b.halfWidth + 2.8) {
+          pilot.bumperSlingshotSec = AI_BUMPER_OVERSPEED_SEC;
+          pilot.bumperCooldownSec = 3.2;
+          // Bounce & slingshot outward along bumper normal at 84 m/s
+          const nx = b.normal[0];
+          const nz = b.normal[2];
+          const nLen = Math.hypot(nx, nz) || 1;
+          const dirX = nx / nLen;
+          const dirZ = nz / nLen;
+          pilot.vx = dirX * 84;
+          pilot.vz = dirZ * 84;
+          pilot.yaw = Math.atan2(-dirX, -dirZ);
+          pilot.boosting = true;
+          events.bumperHits.push({
+            pilotId: pilot.pilotId,
+            bumperId: b.id,
+            pos: [b.center[0], b.center[1], b.center[2]],
+          });
+          break;
+        }
+      }
+    }
+  }
+
+  private stepCombat(
+    pilot: AiPilotState,
+    goal: AiGoal,
+    ctx: AiUpdateContext,
+    allPilots: ReadonlyArray<AiWorldPilotTarget>,
+    wingmanOwner: AiWorldPilotTarget | null,
+    events: AiPilotFrameEvents,
+  ): void {
+    pilot.firingBeam = false;
+    if (pilot.fireCooldownSec > 0) return;
+
+    const mode = ctx.matchState?.mode ?? 'free_roam';
+
+    // Select hostile pilot target (NEVER wingmanOwnerId and NEVER self!)
+    let targetPilot: AiWorldPilotTarget | null = null;
+    if (wingmanOwner && pilot.wingmanRemainingSec > 0) {
+      // Escort Wingman engages nearest hostile pilot within 85m (strictly excluding owner!)
+      let bestDist = AI_WINGMAN_ENGAGE_RADIUS;
+      for (const other of allPilots) {
+        if (other.pilotId === pilot.pilotId || other.pilotId === wingmanOwner.pilotId) continue;
+        if (other.factionId && other.factionId === pilot.factionId && mode === 'faction_war') continue;
+        const dist = Math.hypot(other.x - pilot.x, other.y - pilot.y, other.z - pilot.z);
+        if (dist <= bestDist) {
+          bestDist = dist;
+          targetPilot = other;
+        }
+      }
+    } else if (goal.targetPilotId !== undefined && goal.targetPilotId !== pilot.wingmanOwnerId) {
+      const candidate = allPilots.find((p) => p.pilotId === goal.targetPilotId);
+      if (candidate) {
+        const dist = Math.hypot(candidate.x - pilot.x, candidate.y - pilot.y, candidate.z - pilot.z);
+        if (dist <= 90) {
+          targetPilot = candidate;
+        }
+      }
+    } else if (
+      pilot.hasCrown &&
+      pilot.underFireTimer > 0 &&
+      pilot.lastAttackerId !== null &&
+      pilot.lastAttackerId !== pilot.wingmanOwnerId
+    ) {
+      const attacker = allPilots.find((p) => p.pilotId === pilot.lastAttackerId);
+      if (attacker) {
+        const dist = Math.hypot(attacker.x - pilot.x, attacker.y - pilot.y, attacker.z - pilot.z);
+        if (dist <= 95) {
+          targetPilot = attacker;
+        }
+      }
+    }
+
+    if (targetPilot) {
+      // Final ironclad wingman-owner safety guard
+      if (targetPilot.pilotId === pilot.wingmanOwnerId) return;
+
+      const dx = targetPilot.x - pilot.x;
+      const dy = targetPilot.y - pilot.y;
+      const dz = targetPilot.z - pilot.z;
+      const dist = Math.hypot(dx, dy, dz) || 1;
+      const dir: [number, number, number] = [dx / dist, dy / dist, dz / dist];
+      const origin: [number, number, number] = [pilot.x, pilot.y + 1.4, pilot.z];
+
+      const { netWeapon, hitWeapon, damage, cooldown } = weaponProfileForForm(pilot.activeFormId);
+      pilot.aimYaw = Math.atan2(-dx, -dz);
+      pilot.firingBeam = hitWeapon === 'beam';
+      pilot.fireCooldownSec = cooldown;
+
+      events.weaponFires.push({
+        pilotId: pilot.pilotId,
+        weapon: netWeapon,
+        formId: pilot.activeFormId,
+        origin,
+        dir,
+        targetPilotId: targetPilot.pilotId,
+      });
+
+      if (dist <= 75) {
+        events.pilotHits.push({
+          attackerPilotId: pilot.pilotId,
+          targetPilotId: targetPilot.pilotId,
+          weapon: hitWeapon,
+          damage,
+          point: [targetPilot.x, targetPilot.y + 1.2, targetPilot.z],
+          dir,
+        });
+      }
+      return;
+    }
+
+    // Faction War structure / Relay Gate siege fire
+    if (goal.targetStructureId) {
+      const dx = goal.x - pilot.x;
+      const dy = goal.y - pilot.y;
+      const dz = goal.z - pilot.z;
+      const dist = Math.hypot(dx, dy, dz) || 1;
+      if (dist <= 72) {
+        const dir: [number, number, number] = [dx / dist, dy / dist, dz / dist];
+        const { netWeapon, hitWeapon, cooldown } = weaponProfileForForm(pilot.activeFormId);
+        pilot.aimYaw = Math.atan2(-dx, -dz);
+        pilot.firingBeam = hitWeapon === 'beam';
+        pilot.fireCooldownSec = cooldown;
+
+        events.weaponFires.push({
+          pilotId: pilot.pilotId,
+          weapon: netWeapon,
+          formId: pilot.activeFormId,
+          origin: [pilot.x, pilot.y + 1.4, pilot.z],
+          dir,
+          targetStructureId: goal.targetStructureId,
+        });
+      }
+    }
+  }
+}
+
+function weaponProfileForForm(formId: PlayerFormId): {
+  netWeapon: GlowWeaponKind;
+  hitWeapon: PilotHitWeaponKind;
+  damage: number;
+  cooldown: number;
+} {
+  if (formId === 'siege_monolith') {
+    return { netWeapon: 'seismic', hitWeapon: 'seismic', damage: 60, cooldown: 1.6 };
+  }
+  if (formId === 'hover_prism') {
+    return { netWeapon: 'beam_start', hitWeapon: 'beam', damage: 25, cooldown: 0.75 };
+  }
+  if (formId === 'delta_wing') {
+    return { netWeapon: 'salvo', hitWeapon: 'salvo', damage: 30, cooldown: 1.1 };
+  }
+  return { netWeapon: 'bolt', hitWeapon: 'bolt', damage: 22, cooldown: 0.85 };
+}

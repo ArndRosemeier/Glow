@@ -6,21 +6,35 @@ import {
   type GraftedAdditionRecord,
 } from '../src/destruction/sectorDelta.ts';
 import {
+  AI_PILOT_ID_BASE,
+  AI_POSE_BATCH_ENTRY_BYTES,
+  AI_POSE_BATCH_HEADER_BYTES,
   buildInviteUrl,
   connectSocket,
+  decodeAiPoseBatch,
   decodePosePacket,
   DEFAULT_GAMEHUB_KEY,
+  encodeAiPoseBatch,
   encodePosePacket,
   generateDefaultCallsign,
   GLOW_PROTOCOL_VERSION,
   GlowNetSession,
+  isAiPilotId,
   isMultiplayerConfigured,
+  isWorldDeltaEmpty,
   loadCallsign,
+  MatchModeController,
+  MAX_AI_PILOTS,
   MAX_REMOTE_SLOTS,
+  MAX_TOTAL_REMOTE_SLOTS,
   mergeWorldDeltas,
+  parseGlowRoomMeta,
   parseRoomCodeFromSearch,
+  POSE_FLAG_HAS_CROWN,
+  POSE_FLAG_IS_WINGMAN,
   POSE_PACKET_BYTES,
   POSE_PACKET_KIND,
+  POSE_PACKET_KIND_AI_BATCH,
   readGameHubConfig,
   RemotePlayerManager,
   sanitizeCallsign,
@@ -36,6 +50,7 @@ import {
   type PlayerInfo,
   type PosePacket,
   type RoomSummary,
+  type SerializedAiPilotMeta,
   type SocketLike,
 } from '../src/net/index.ts';
 import { ALL_PLAYER_FORM_IDS, type PlayerFormId } from '../src/player/types.ts';
@@ -741,5 +756,279 @@ describe('MultiplayerModal headless Node lifecycle', () => {
 
     modal.dispose();
     expect(modal.isOpen).toBe(false);
+  });
+});
+
+describe('Phase 12A AI pose batch codec, host-only security, 13-slot RemotePlayerManager & match sync', () => {
+  it('round-trips POSE_PACKET_KIND_AI_BATCH with crown/wingman flags and rejects malformed or spoofed packets', () => {
+    expect(AI_PILOT_ID_BASE).toBe(10000);
+    expect(MAX_AI_PILOTS).toBe(6);
+    expect(isAiPilotId(10000)).toBe(true);
+    expect(isAiPilotId(9999)).toBe(false);
+
+    const entries = [
+      {
+        pilotId: 10000,
+        pose: makePose({
+          formId: 'delta_wing',
+          hasCrown: true,
+          isWingman: false,
+          x: 120.5,
+          y: 64.25,
+          z: -210.75,
+          vx: 55,
+          yaw: 0.75,
+        }),
+      },
+      {
+        pilotId: 10003,
+        pose: makePose({
+          formId: 'siege_monolith',
+          hasCrown: false,
+          isWingman: true,
+          x: -44.5,
+          y: 8.5,
+          z: 19.25,
+          boosting: true,
+        }),
+      },
+    ];
+
+    const encoded = encodeAiPoseBatch(entries, 42);
+    expect(encoded.byteLength).toBe(
+      AI_POSE_BATCH_HEADER_BYTES + entries.length * AI_POSE_BATCH_ENTRY_BYTES,
+    );
+    expect(encoded[0]).toBe(POSE_PACKET_KIND_AI_BATCH);
+    expect(encoded[1]).toBe(2);
+
+    // Verify new PosePacket flag bits occupy unused bits 5 & 6 of byte 2 inside the 44-byte pose
+    const firstPoseFlags = encoded[AI_POSE_BATCH_HEADER_BYTES + 4 + 2]!;
+    const secondPoseFlags =
+      encoded[AI_POSE_BATCH_HEADER_BYTES + AI_POSE_BATCH_ENTRY_BYTES + 4 + 2]!;
+    expect((firstPoseFlags & POSE_FLAG_HAS_CROWN) !== 0).toBe(true);
+    expect((firstPoseFlags & POSE_FLAG_IS_WINGMAN) !== 0).toBe(false);
+    expect((secondPoseFlags & POSE_FLAG_HAS_CROWN) !== 0).toBe(false);
+    expect((secondPoseFlags & POSE_FLAG_IS_WINGMAN) !== 0).toBe(true);
+
+    const decoded = decodeAiPoseBatch(encoded);
+    expect(decoded).not.toBeNull();
+    expect(decoded!.seq).toBe(42);
+    expect(decoded!.entries).toHaveLength(2);
+    expect(decoded!.entries[0]!.pilotId).toBe(10000);
+    expect(decoded!.entries[0]!.pose.formId).toBe('delta_wing');
+    expect(decoded!.entries[0]!.pose.hasCrown).toBe(true);
+    expect(decoded!.entries[0]!.pose.isWingman).toBe(false);
+    expect(decoded!.entries[1]!.pilotId).toBe(10003);
+    expect(decoded!.entries[1]!.pose.isWingman).toBe(true);
+
+    // Reject truncated/extended length, bad kind, count > MAX_AI_PILOTS, and non-AI pilotId < 10000
+    expect(decodeAiPoseBatch(encoded.slice(0, encoded.byteLength - 1))).toBeNull();
+    const badKind = new Uint8Array(encoded);
+    badKind[0] = POSE_PACKET_KIND;
+    expect(decodeAiPoseBatch(badKind)).toBeNull();
+
+    const badCount = new Uint8Array(AI_POSE_BATCH_HEADER_BYTES + 7 * AI_POSE_BATCH_ENTRY_BYTES);
+    badCount[0] = POSE_PACKET_KIND_AI_BATCH;
+    badCount[1] = 7;
+    expect(decodeAiPoseBatch(badCount)).toBeNull();
+
+    const spoofedHumanId = new Uint8Array(encoded);
+    new DataView(spoofedHumanId.buffer).setUint32(AI_POSE_BATCH_HEADER_BYTES, 42, true);
+    expect(decodeAiPoseBatch(spoofedHumanId)).toBeNull();
+  });
+
+  it('enforces host-only AI pose batch sending (55ms throttle) and rejects non-host spoofed AI batches on receive', async () => {
+    const receivedPoses: Array<{ id: number; pose: PosePacket }> = [];
+    const hostHub = new MockGameHub(true, 1, 'HOST');
+    const hostSession = new GlowNetSession({
+      config: readGameHubConfig({ VITE_GAMEHUB_KEY: 'test-key' }),
+      callsign: 'HOST',
+      hubFactory: () => hostHub,
+      callbacks: {
+        onPoseReceived: (id, pose) => receivedPoses.push({ id, pose }),
+      },
+    });
+
+    const room = await hostSession.createRoom({
+      mode: 'normal',
+      worldSeed: 1337,
+      matchMode: 'prism_crown',
+      aiPilotCount: 4,
+      pvpSparring: true,
+    });
+    const parsedMeta = parseGlowRoomMeta(room?.meta);
+    expect(parsedMeta?.matchMode).toBe('prism_crown');
+    expect(parsedMeta?.aiPilotCount).toBe(4);
+    expect(parsedMeta?.pvpSparring).toBe(true);
+
+    const batchEntries = [{ pilotId: 10000, pose: makePose({ formId: 'cycle', x: 10 }) }];
+    expect(hostSession.sendAiPoseBatch(batchEntries, 1000)).toBe(true);
+    expect(hostSession.sendAiPoseBatch(batchEntries, 1030)).toBe(false); // throttled (<55ms)
+    expect(hostSession.sendAiPoseBatch(batchEntries, 1056)).toBe(true);
+    expect(hostHub.sentBinaries).toHaveLength(2);
+
+    // Match & pilot messages
+    expect(
+      hostSession.sendPilotHit(10000, 1, 'bolt', 25, [1, 2, 3], [0, 0, -1], true),
+    ).toBe(true);
+    expect(hostSession.sendAiWingmanPing(10000, 45)).toBe(true);
+    expect(hostSession.sendMatchIntent({ action: 'start_mode', mode: 'light_run', laps: 2 })).toBe(
+      true,
+    );
+    expect(hostHub.sentMessages).toHaveLength(3);
+
+    // Guest session: accepts AI batch from host (id=1), REJECTS spoofed AI batch from non-host (id=3)!
+    const guestHub = new MockGameHub(true, 2, 'GUEST');
+    const guestPoses: Array<{ id: number; pose: PosePacket }> = [];
+    const guestSession = new GlowNetSession({
+      config: readGameHubConfig({ VITE_GAMEHUB_KEY: 'test-key' }),
+      callsign: 'GUEST',
+      hubFactory: () => guestHub,
+      callbacks: {
+        onPoseReceived: (id, pose) => guestPoses.push({ id, pose }),
+      },
+    });
+    await guestSession.joinRoom('K7Q2ZP');
+    expect(guestSession.sendAiPoseBatch(batchEntries, 1000)).toBe(false); // Non-host cannot send!
+
+    const batchBytes = encodeAiPoseBatch([
+      { pilotId: 10000, pose: makePose({ x: 88, hasCrown: true }) },
+      { pilotId: 10001, pose: makePose({ x: 99, isWingman: true }) },
+    ]);
+
+    // Spoofed from peer 3 (not host 1) -> silently rejected!
+    guestHub.emit('binary', batchBytes, 3);
+    expect(guestPoses).toHaveLength(0);
+
+    // Legitimate from host (id=1) -> delivered!
+    guestHub.emit('binary', batchBytes, 1);
+    expect(guestPoses).toHaveLength(2);
+    expect(guestPoses[0]!.id).toBe(10000);
+    expect(guestPoses[0]!.pose.hasCrown).toBe(true);
+    expect(guestPoses[1]!.id).toBe(10001);
+    expect(guestPoses[1]!.pose.isWingman).toBe(true);
+  });
+
+  it('pre-allocates 13 slots in RemotePlayerManager and supports zero-latency setDirectLocalPose with AI/crown/wingman metadata', () => {
+    expect(MAX_TOTAL_REMOTE_SLOTS).toBe(13);
+    const scene = new THREE.Scene();
+    const surfaceMaterial = createVectorSurfaceMaterial();
+    const trackedMaterials: THREE.ShaderMaterial[] = [];
+
+    const manager = new RemotePlayerManager({
+      scene,
+      surfaceMaterial,
+      onMaterialCreated: (mat) => trackedMaterials.push(mat),
+      interpDelayMs: 80,
+    });
+    expect(manager.getSlotCapacity()).toBe(13);
+    const initialMatCount = trackedMaterials.length;
+
+    // Fill all 13 slots: 7 humans (1..7) + 6 AI pilots (10000..10005)
+    for (let h = 1; h <= 7; h++) {
+      expect(manager.onPlayerJoined(h, `HUMAN-${h}`, h === 1)).toBe(true);
+    }
+    for (let a = 0; a < 6; a++) {
+      const aiId = AI_PILOT_ID_BASE + a;
+      expect(
+        manager.setDirectLocalPose(
+          aiId,
+          makePose({
+            formId: a % 2 === 0 ? 'delta_wing' : 'cycle',
+            x: 10 + a * 5,
+            y: 12,
+            z: -20,
+            hasCrown: a === 0,
+            isWingman: a === 1,
+          }),
+          {
+            name: `AI-${a}`,
+            factionId: 'weavers',
+            hasCrown: a === 0,
+            isWingman: a === 1,
+          },
+        ),
+      ).toBe(true);
+    }
+    expect(manager.getActiveCount()).toBe(13);
+    expect(manager.onPlayerJoined(99, 'OVERFLOW', false)).toBe(false);
+
+    // Direct local pose updates immediately with zero 80ms interpolation lag
+    manager.setDirectLocalPose(
+      10000,
+      makePose({ formId: 'siege_monolith', x: 77.5, y: 14, z: -33, hasCrown: true }),
+    );
+    manager.update(0.016, 1.0, 5000);
+
+    const state = manager.getRemotePlayerState(10000)!;
+    expect(state.position.x).toBeCloseTo(77.5, 4);
+    expect(state.formId).toBe('siege_monolith');
+    expect(state.isAi).toBe(true);
+    expect(state.factionId).toBe('weavers');
+    expect(state.hasCrown).toBe(true);
+
+    const mapPilots = manager.getRemoteMapPilots();
+    const crownPilot = mapPilots.find((p) => p.playerId === 10000)!;
+    const wingmanPilot = mapPilots.find((p) => p.playerId === 10001)!;
+    expect(crownPilot.isAi).toBe(true);
+    expect(crownPilot.hasCrown).toBe(true);
+    expect(wingmanPilot.isWingman).toBe(true);
+
+    const camera = new THREE.PerspectiveCamera(60, 1280 / 720, 0.1, 1000);
+    camera.position.set(77.5, 18, -10);
+    camera.lookAt(77.5, 14, -33);
+    camera.updateMatrixWorld(true);
+    camera.updateProjectionMatrix();
+    const labels = manager.getProjectedLabels(camera, 1280, 720);
+    const crownLabel = labels.find((l) => l.playerId === 10000)!;
+    expect(crownLabel.visible).toBe(true);
+    expect(crownLabel.hasCrown).toBe(true);
+    expect(crownLabel.isAi).toBe(true);
+
+    // Zero runtime shader material allocations
+    expect(trackedMaterials.length).toBe(initialMatCount);
+
+    manager.dispose();
+    surfaceMaterial.dispose();
+  });
+
+  it('round-trips GlowWorldSnapshot & GlowWorldDelta with matchState, matchDelta, and aiPilots', () => {
+    const matchCtrl = new MatchModeController(1337, { mode: 'faction_war', seed: 1337 });
+    matchCtrl.recordGateSilenced('architects');
+    const aiPilots: SerializedAiPilotMeta[] = [
+      {
+        pilotId: 10000,
+        name: 'AI-VEX',
+        factionId: 'weavers',
+        preferredFormId: 'cycle',
+        activeFormId: 'delta_wing',
+        wingmanOwnerId: 1,
+        wingmanRemainingSec: 38.5,
+        hasCrown: false,
+      },
+    ];
+
+    const snapshot: GlowWorldSnapshot = {
+      protocolVersion: GLOW_PROTOCOL_VERSION,
+      worldSeed: 1337,
+      mode: 'normal',
+      seqTick: 7,
+      deltas: { sectors: [], grandPlans: [] },
+      matchState: matchCtrl.exportSnapshot(),
+      aiPilots,
+    };
+
+    const rehydrated = JSON.parse(JSON.stringify(snapshot)) as GlowWorldSnapshot;
+    expect(rehydrated.matchState?.mode).toBe('faction_war');
+    expect(rehydrated.matchState?.factionWar?.scores.architects).toBe(60);
+    expect(rehydrated.aiPilots).toEqual(aiPilots);
+
+    const deltaBatch: GlowWorldDelta = {};
+    expect(isWorldDeltaEmpty(deltaBatch)).toBe(true);
+    const matchDelta = matchCtrl.consumeDirtyDelta()!;
+    expect(mergeWorldDeltas(deltaBatch, { matchDelta, aiPilots })).toBe(true);
+    expect(isWorldDeltaEmpty(deltaBatch)).toBe(false);
+    expect(deltaBatch.matchDelta?.snapshot.mode).toBe('faction_war');
+    expect(deltaBatch.aiPilots).toHaveLength(1);
   });
 });

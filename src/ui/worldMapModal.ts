@@ -1,5 +1,6 @@
 import type { MapActorSnapshot, RelayGateRuntimeState } from '../actors/actorSystem.ts';
 import { FACTION_DEFINITIONS } from '../factions/index.ts';
+import type { MatchModeSnapshot } from '../net/protocol.ts';
 import type { RemoteMapPilot } from '../net/remotePlayers.ts';
 import { SECTOR_SIZE, worldToSectorCoord } from '../world/index.ts';
 import { TERRAIN_CELL_SIZE, evalBaseTerrainHeight } from '../world/terrainBase.ts';
@@ -14,10 +15,12 @@ import {
   drawCenterpieceSymbol,
   drawElasticBumperSymbol,
   drawGrandPlanSymbol,
+  drawLightRunCircuitOverlay,
   drawMegastructureSymbol,
   drawMountainTunnelSymbol,
   drawPingHighlightRing,
   drawPlayerArrow,
+  drawPrismCrownSymbol,
   drawRelayGateSymbol,
   drawRelicShrineSymbol,
   drawRemotePilotSymbol,
@@ -38,6 +41,8 @@ export interface WorldMapRenderState {
   readonly actors: readonly MapActorSnapshot[];
   readonly lockedTargetId: string | null;
   readonly remotePilots?: readonly RemoteMapPilot[];
+  readonly matchState?: MatchModeSnapshot | null;
+  readonly localPilotId?: number;
 }
 
 export interface WorldMapModalCallbacks {
@@ -206,7 +211,9 @@ export class WorldMapModal {
         <div class="glow-worldmap-legend">
           <div class="glow-worldmap-legend-items">
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#e8fdff;clip-path:polygon(50% 0,100% 100%,50% 72%,0 100%);"></span>Cycle</span>
-            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#24ff9e;clip-path:polygon(50% 0,100% 78%,74% 100%,50% 62%,26% 100%,0 78%);box-shadow:0 0 6px #24ff9e;"></span>Remote Pilot</span>
+            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#24ff9e;clip-path:polygon(50% 0,100% 78%,74% 100%,50% 62%,26% 100%,0 78%);box-shadow:0 0 6px #24ff9e;"></span>Co-Op / AI Pilot</span>
+            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #2cf6ff;border-radius:50%;background:rgba(4,14,28,0.92);"></span>Light-Run CP</span>
+            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#ffbe2e;clip-path:polygon(10% 85%,5% 25%,34% 55%,50% 10%,66% 55%,95% 25%,90% 85%);box-shadow:0 0 6px #ffbe2e;"></span>Prism Crown</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="height:2px;background:#2cf6ff;"></span>Highway</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="height:3px;background:#dcfdff;box-shadow:0 0 6px #2cf6ff;"></span>Viaduct</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #2cf6ff;transform:rotate(45deg);"></span>Active Gate</span>
@@ -654,12 +661,46 @@ export class WorldMapModal {
       }
     }
 
-    // 5c. Remote multiplayer co-op pilots (directional winged chevrons + callsign tags)
+    // 5c. Match Mode overlays: Light-Run 9-CP circuit & Prism Crown golden beacon
+    const matchState = state.matchState;
+    if (matchState?.mode === 'light_run' && matchState.lightRun) {
+      const localId = state.localPilotId ?? 0;
+      const localRacer = matchState.lightRun.racers.find((r) => r.pilotId === localId);
+      const nextIdx = localRacer ? localRacer.checkpointIndex : 0;
+      drawLightRunCircuitOverlay(
+        ctx,
+        matchState.lightRun.checkpoints,
+        nextIdx,
+        worldToScreen,
+        state.elapsedSec,
+        { scale: symbolScale * 1.15 },
+      );
+    } else if (matchState?.mode === 'prism_crown' && matchState.prismCrown) {
+      const [crownX, crownY] = worldToScreen(matchState.prismCrown.x, matchState.prismCrown.z);
+      if (crownX >= -28 && crownX <= cssW + 28 && crownY >= -28 && crownY <= cssH + 28) {
+        drawPrismCrownSymbol(
+          ctx,
+          crownX,
+          crownY,
+          state.elapsedSec,
+          symbolScale * 1.18,
+          matchState.prismCrown.carrierId !== null,
+        );
+      }
+    }
+
+    // 5d. Remote human & autonomous AI pilots (directional winged chevrons + [AI]/wingman/crown halos)
     if (state.remotePilots && state.remotePilots.length > 0) {
       for (const pilot of state.remotePilots) {
         const [rx, ry] = worldToScreen(pilot.x, pilot.z);
         if (rx < -24 || rx > cssW + 24 || ry < -24 || ry > cssH + 24) continue;
-        drawRemotePilotSymbol(ctx, rx, ry, pilot.yaw, pilot.formId, pilot.name, pilot.isHost, symbolScale);
+        drawRemotePilotSymbol(ctx, rx, ry, pilot.yaw, pilot.formId, pilot.name, pilot.isHost, symbolScale, {
+          isAi: pilot.isAi,
+          factionId: pilot.factionId,
+          isWingman: pilot.isWingman,
+          hasCrown: pilot.hasCrown,
+          elapsedSec: state.elapsedSec,
+        });
       }
     }
 
@@ -685,7 +726,7 @@ export class WorldMapModal {
 
     ctx.restore();
 
-    // 8. Hover tooltip for Remote Pilots, Active Signal, Relic Shrines, Blueprint Vaults, Relay Gates, Grand Plans, Bumpers & Megastructures
+    // 8. Hover tooltip for Remote/AI Pilots, Match Objectives, Active Signal, Relic Shrines, Blueprint Vaults, Relay Gates, Grand Plans, Bumpers & Megastructures
     this.updateHoverTooltip(cssW, cssH, screenToWorld, worldToScreen, state, liveGateMap);
   }
 
@@ -711,18 +752,52 @@ export class WorldMapModal {
     const cursorElev = Math.round(evalBaseTerrainHeight(wx, wz, state.seed));
     const elevLabel = cursorElev >= 0 ? `+${cursorElev}M` : `${cursorElev}M`;
 
-    // Check remote co-op pilots first
+    // Check remote / AI pilots first
     let html = '';
     if (state.remotePilots && state.remotePilots.length > 0) {
       for (const pilot of state.remotePilots) {
         const [rx, ry] = worldToScreen(pilot.x, pilot.z);
         if (Math.hypot(rx - hx, ry - hy) <= 16) {
-          const roleTag = pilot.isHost ? ' [HOST]' : ' [CO-OP]';
+          const roleTag = pilot.isAi ? ' [AI]' : pilot.isHost ? ' [HOST]' : ' [CO-OP]';
+          const statusTags = [
+            pilot.isWingman ? 'ESCORT WINGMAN' : '',
+            pilot.hasCrown ? 'CROWN CARRIER' : '',
+            pilot.factionId ? FACTION_DEFINITIONS[pilot.factionId].shortCode : '',
+          ]
+            .filter(Boolean)
+            .join(' &middot; ');
           const formLabel = pilot.formId.replace(/_/g, ' ').toUpperCase();
           html =
-            `<div style="color:${pilot.accentCss};font-weight:700;">PILOT ${pilot.name}${roleTag}</div>` +
-            `<div>FORM: ${formLabel}${pilot.boosting ? ' &middot; BOOSTING' : ''}</div>` +
+            `<div style="color:${pilot.hasCrown ? '#ffbe2e' : pilot.accentCss};font-weight:700;">PILOT ${pilot.name}${roleTag}</div>` +
+            `<div>FORM: ${formLabel}${statusTags ? ` &middot; ${statusTags}` : ''}${pilot.boosting ? ' &middot; BOOSTING' : ''}</div>` +
             `<div style="color:var(--gvec-text-dim);">X:${Math.round(pilot.x)} Y:${Math.round(pilot.y)} Z:${Math.round(pilot.z)}</div>`;
+          break;
+        }
+      }
+    }
+
+    // Check Prism Crown & Light-Run Checkpoints next
+    const matchState = state.matchState;
+    if (!html && matchState?.mode === 'prism_crown' && matchState.prismCrown) {
+      const pc = matchState.prismCrown;
+      const [cxPos, cyPos] = worldToScreen(pc.x, pc.z);
+      if (Math.hypot(cxPos - hx, cyPos - hy) <= 18) {
+        const holder = pc.carrierId !== null ? `CARRIED BY ${pc.carrierName ?? `PILOT-${pc.carrierId}`}` : 'UNCLAIMED · 140M SKY-BEACON';
+        html =
+          `<div style="color:#ffbe2e;font-weight:700;">PRISM CROWN OBJECTIVE</div>` +
+          `<div>${holder}</div>` +
+          `<div style="color:var(--gvec-text-dim);">X:${Math.round(pc.x)} Y:${Math.round(pc.y)} Z:${Math.round(pc.z)}</div>`;
+      }
+    }
+    if (!html && matchState?.mode === 'light_run' && matchState.lightRun) {
+      for (const cp of matchState.lightRun.checkpoints) {
+        const [cpx, cpy] = worldToScreen(cp.x, cp.z);
+        if (Math.hypot(cpx - hx, cpy - hy) <= 16) {
+          const recForm = cp.recommendedForm.replace(/_/g, ' ').toUpperCase();
+          html =
+            `<div style="color:#2cf6ff;font-weight:700;">LIGHT-RUN CP ${cp.index + 1}/9 &middot; ${cp.label}</div>` +
+            `<div>RECOMMENDED FORM: <span style="color:#ffbe2e;">${recForm}</span></div>` +
+            `<div style="color:var(--gvec-text-dim);">X:${Math.round(cp.x)} Y:${Math.round(cp.y)} Z:${Math.round(cp.z)}</div>`;
           break;
         }
       }

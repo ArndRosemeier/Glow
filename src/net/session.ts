@@ -15,17 +15,26 @@ import {
   type RoomSummary,
 } from './gamehub.ts';
 import {
+  ALL_MATCH_MODE_IDS,
+  decodeAiPoseBatch,
   decodePosePacket,
+  encodeAiPoseBatch,
   encodePosePacket,
   GLOW_PROTOCOL_VERSION,
   isWorldDeltaEmpty,
+  MAX_AI_PILOTS,
   mergeWorldDeltas,
   netClockNow,
+  POSE_PACKET_KIND,
+  POSE_PACKET_KIND_AI_BATCH,
   wrapSignedAngle,
+  type AiPoseBatchEntry,
   type GlowClientMsg,
   type GlowWeaponKind,
   type GlowWorldDelta,
   type GlowWorldSnapshot,
+  type MatchModeId,
+  type PilotHitWeaponKind,
   type PosePacket,
 } from './protocol.ts';
 
@@ -42,6 +51,9 @@ export interface GlowRoomMeta {
   readonly mode: GameMode;
   readonly worldSeed: number;
   readonly protocolVersion: 1;
+  readonly matchMode?: MatchModeId;
+  readonly aiPilotCount?: number;
+  readonly pvpSparring?: boolean;
 }
 
 export interface CreateGlowRoomOptions {
@@ -50,6 +62,9 @@ export interface CreateGlowRoomOptions {
   readonly mode: GameMode;
   readonly worldSeed: number;
   readonly maxPlayers?: number;
+  readonly matchMode?: MatchModeId;
+  readonly aiPilotCount?: number;
+  readonly pvpSparring?: boolean;
 }
 
 export interface GlowNetSessionCallbacks {
@@ -82,6 +97,8 @@ export interface GlowNetSessionOptions {
   movingPoseIntervalMs?: number;
   /** Pose publish interval while stationary (default 200ms = 5 Hz). */
   stationaryPoseIntervalMs?: number;
+  /** Host AI pose batch publish interval (default 55ms ≈ 18 Hz). */
+  aiPoseBatchIntervalMs?: number;
   /** Host incremental delta batch flush interval (default 100ms = 10 Hz). */
   deltaFlushIntervalMs?: number;
   /** Periodic dirty snapshot refresh interval while host (default 10_000ms). */
@@ -90,6 +107,7 @@ export interface GlowNetSessionOptions {
 
 const DEFAULT_MOVING_POSE_INTERVAL_MS = 50;
 const DEFAULT_STATIONARY_POSE_INTERVAL_MS = 200;
+const DEFAULT_AI_POSE_BATCH_INTERVAL_MS = 55;
 const DEFAULT_DELTA_FLUSH_INTERVAL_MS = 100;
 const DEFAULT_SNAPSHOT_REFRESH_INTERVAL_MS = 10_000;
 const DEFAULT_MAX_PLAYERS = 8;
@@ -107,10 +125,30 @@ export function parseGlowRoomMeta(meta: unknown): GlowRoomMeta | null {
   const seedRaw = obj['worldSeed'];
   const worldSeed =
     typeof seedRaw === 'number' && Number.isFinite(seedRaw) ? Math.floor(seedRaw) : 0;
+
+  const matchModeRaw = obj['matchMode'];
+  const matchMode =
+    typeof matchModeRaw === 'string' &&
+    (ALL_MATCH_MODE_IDS as readonly string[]).includes(matchModeRaw)
+      ? (matchModeRaw as MatchModeId)
+      : undefined;
+
+  const aiCountRaw = obj['aiPilotCount'];
+  const aiPilotCount =
+    typeof aiCountRaw === 'number' && Number.isFinite(aiCountRaw)
+      ? Math.max(0, Math.min(MAX_AI_PILOTS, Math.floor(aiCountRaw)))
+      : undefined;
+
+  const pvpSparring =
+    typeof obj['pvpSparring'] === 'boolean' ? obj['pvpSparring'] : undefined;
+
   return {
     mode,
     worldSeed,
     protocolVersion: GLOW_PROTOCOL_VERSION,
+    ...(matchMode !== undefined ? { matchMode } : {}),
+    ...(aiPilotCount !== undefined ? { aiPilotCount } : {}),
+    ...(pvpSparring !== undefined ? { pvpSparring } : {}),
   };
 }
 
@@ -125,7 +163,8 @@ function angleDeltaAbs(a: number, b: number): number {
 /**
  * Authoritative multiplayer session controller wrapping `GameHub`.
  * Provides offline-safe startup, 20 Hz / 5 Hz adaptive binary pose streaming,
- * 10 Hz host delta batching, snapshot replay/refresh, and automatic host migration.
+ * ~18 Hz host-authoritative AI pose batches, 10 Hz host delta batching,
+ * snapshot replay/refresh, and automatic host migration.
  */
 export class GlowNetSession {
   private readonly config: GameHubConfig;
@@ -134,6 +173,7 @@ export class GlowNetSession {
   private readonly callbacks: GlowNetSessionCallbacks;
   private readonly movingPoseIntervalMs: number;
   private readonly stationaryPoseIntervalMs: number;
+  private readonly aiPoseBatchIntervalMs: number;
   private readonly deltaFlushIntervalMs: number;
   private readonly snapshotRefreshIntervalMs: number;
 
@@ -150,6 +190,8 @@ export class GlowNetSession {
   private wasHost = false;
   private lastPoseSentMs = -Infinity;
   private lastSentPose: PosePacket | null = null;
+  private lastAiBatchSentMs = -Infinity;
+  private aiBatchSeq = 0;
 
   private pendingDelta: GlowWorldDelta = {};
   private lastDeltaFlushMs = -Infinity;
@@ -167,6 +209,8 @@ export class GlowNetSession {
     this.movingPoseIntervalMs = options.movingPoseIntervalMs ?? DEFAULT_MOVING_POSE_INTERVAL_MS;
     this.stationaryPoseIntervalMs =
       options.stationaryPoseIntervalMs ?? DEFAULT_STATIONARY_POSE_INTERVAL_MS;
+    this.aiPoseBatchIntervalMs =
+      options.aiPoseBatchIntervalMs ?? DEFAULT_AI_POSE_BATCH_INTERVAL_MS;
     this.deltaFlushIntervalMs = options.deltaFlushIntervalMs ?? DEFAULT_DELTA_FLUSH_INTERVAL_MS;
     this.snapshotRefreshIntervalMs =
       options.snapshotRefreshIntervalMs ?? DEFAULT_SNAPSHOT_REFRESH_INTERVAL_MS;
@@ -354,6 +398,11 @@ export class GlowNetSession {
       mode: opts.mode,
       worldSeed: Math.floor(opts.worldSeed),
       protocolVersion: GLOW_PROTOCOL_VERSION,
+      ...(opts.matchMode !== undefined ? { matchMode: opts.matchMode } : {}),
+      ...(opts.aiPilotCount !== undefined
+        ? { aiPilotCount: Math.max(0, Math.min(MAX_AI_PILOTS, Math.floor(opts.aiPilotCount))) }
+        : {}),
+      ...(opts.pvpSparring !== undefined ? { pvpSparring: opts.pvpSparring } : {}),
     };
 
     try {
@@ -453,10 +502,34 @@ export class GlowNetSession {
     return true;
   }
 
-  broadcastMorph(formId: PlayerFormId, pos: [number, number, number]): boolean {
-    if (!this.isInRoom() || !this.hub) return false;
-    this.hub.send({ type: 'morph', formId, pos });
+  /**
+   * Host-only batched AI pilot binary pose stream, throttled to ~18 Hz (55 ms).
+   * Non-host callers and empty batches are ignored cleanly.
+   */
+  sendAiPoseBatch(entries: ReadonlyArray<AiPoseBatchEntry>, nowMs = this.now()): boolean {
+    if (!this.isHost() || !this.hub || entries.length === 0) return false;
+    if (nowMs - this.lastAiBatchSentMs < this.aiPoseBatchIntervalMs) {
+      return false;
+    }
+
+    const packet = encodeAiPoseBatch(entries, this.aiBatchSeq++ & 0xffff);
+    if (packet.byteLength <= 4) return false;
+    this.hub.sendBinary(packet);
+    this.lastAiBatchSentMs = nowMs;
     return true;
+  }
+
+  broadcastMorph(
+    formId: PlayerFormId,
+    pos: [number, number, number],
+    actorPilotId?: number,
+  ): boolean {
+    return this.broadcastRoomMsg({
+      type: 'morph',
+      formId,
+      pos,
+      ...(actorPilotId !== undefined ? { actorPilotId } : {}),
+    });
   }
 
   broadcastWeaponFire(
@@ -464,10 +537,16 @@ export class GlowNetSession {
     origin: [number, number, number],
     dir: [number, number, number],
     formId: PlayerFormId,
+    actorPilotId?: number,
   ): boolean {
-    if (!this.isInRoom() || !this.hub) return false;
-    this.hub.send({ type: 'weapon_fire', weapon, origin, dir, formId });
-    return true;
+    return this.broadcastRoomMsg({
+      type: 'weapon_fire',
+      weapon,
+      origin,
+      dir,
+      formId,
+      ...(actorPilotId !== undefined ? { actorPilotId } : {}),
+    });
   }
 
   sendStructureHit(
@@ -478,8 +557,7 @@ export class GlowNetSession {
     point: [number, number, number],
     dir: [number, number, number],
   ): boolean {
-    if (!this.isInRoom() || !this.hub) return false;
-    const msg: GlowClientMsg = {
+    return this.sendToHost({
       type: 'structure_hit',
       structureId,
       sx,
@@ -487,15 +565,54 @@ export class GlowNetSession {
       damage,
       point,
       dir,
-    };
-    const hostId = this.hub.host;
-    this.hub.send(msg, hostId !== null ? hostId : undefined);
-    return true;
+    });
+  }
+
+  sendPilotHit(
+    targetPilotId: number,
+    attackerPilotId: number,
+    weapon: PilotHitWeaponKind,
+    damage: number,
+    point: [number, number, number],
+    dir: [number, number, number],
+    bankShot = false,
+  ): boolean {
+    return this.sendToHost({
+      type: 'pilot_hit',
+      targetPilotId,
+      attackerPilotId,
+      weapon,
+      damage,
+      ...(bankShot ? { bankShot: true } : {}),
+      point,
+      dir,
+    });
+  }
+
+  sendAiWingmanPing(pilotId: number, durationSec?: number): boolean {
+    return this.sendToHost({
+      type: 'ai_wingman_ping',
+      pilotId,
+      ...(durationSec !== undefined ? { durationSec } : {}),
+    });
+  }
+
+  sendMatchIntent(
+    intent: Omit<Extract<GlowClientMsg, { type: 'match_intent' }>, 'type'>,
+  ): boolean {
+    return this.sendToHost({
+      type: 'match_intent',
+      ...intent,
+    });
   }
 
   sendBumperHit(bumperId: string, pos: [number, number, number]): boolean {
+    return this.broadcastRoomMsg({ type: 'bumper_hit', bumperId, pos });
+  }
+
+  private broadcastRoomMsg(msg: GlowClientMsg): boolean {
     if (!this.isInRoom() || !this.hub) return false;
-    this.hub.send({ type: 'bumper_hit', bumperId, pos });
+    this.hub.send(msg);
     return true;
   }
 
@@ -556,6 +673,13 @@ export class GlowNetSession {
     }
   }
 
+  private sendToHost(msg: GlowClientMsg): boolean {
+    if (!this.isInRoom() || !this.hub) return false;
+    const hostId = this.hub.host;
+    this.hub.send(msg, hostId !== null ? hostId : undefined);
+    return true;
+  }
+
   private isPoseMovingOrChanged(pose: PosePacket): boolean {
     const prev = this.lastSentPose;
     if (!prev) return true;
@@ -581,7 +705,9 @@ export class GlowNetSession {
       pose.grounded !== prev.grounded ||
       pose.firingBeam !== prev.firingBeam ||
       pose.abyssSlingshotActive !== prev.abyssSlingshotActive ||
-      pose.isGameOver !== prev.isGameOver
+      pose.isGameOver !== prev.isGameOver ||
+      Boolean(pose.hasCrown) !== Boolean(prev.hasCrown) ||
+      Boolean(pose.isWingman) !== Boolean(prev.isWingman)
     );
   }
 
@@ -638,10 +764,22 @@ export class GlowNetSession {
         }
       }),
       hub.on('binary', (bytes, from) => {
-        if (this.hub !== hub) return;
-        const pose = decodePosePacket(bytes);
-        if (pose) {
-          this.callbacks.onPoseReceived?.(from, pose);
+        if (this.hub !== hub || bytes.byteLength < 1) return;
+        const kind = bytes[0];
+        if (kind === POSE_PACKET_KIND) {
+          const pose = decodePosePacket(bytes);
+          if (pose) {
+            this.callbacks.onPoseReceived?.(from, pose);
+          }
+        } else if (kind === POSE_PACKET_KIND_AI_BATCH) {
+          // Strict host-authority check: reject spoofed AI batches from non-host peers
+          if (hub.host === null || from !== hub.host) return;
+          const batch = decodeAiPoseBatch(bytes);
+          if (batch) {
+            for (const entry of batch.entries) {
+              this.callbacks.onPoseReceived?.(entry.pilotId, entry.pose);
+            }
+          }
         }
       }),
       hub.on('msg', (msg, from) => {
@@ -712,6 +850,8 @@ export class GlowNetSession {
     this.wasHost = false;
     this.lastPoseSentMs = -Infinity;
     this.lastSentPose = null;
+    this.lastAiBatchSentMs = -Infinity;
+    this.aiBatchSeq = 0;
     this.pendingDelta = {};
     this.lastDeltaFlushMs = -Infinity;
     this.snapshotDirty = false;

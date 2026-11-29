@@ -7,7 +7,9 @@ export type TargetKind =
   | 'builder'
   | 'relay_gate'
   | 'blueprint_vault'
-  | 'structure';
+  | 'structure'
+  | 'ai_pilot'
+  | 'remote_pilot';
 
 export interface TargetableEntity {
   readonly id: string;

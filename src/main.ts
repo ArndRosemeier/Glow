@@ -1,8 +1,10 @@
 import * as THREE from 'three';
 import {
   ActorSystem,
+  AiPilotSystem,
   QuantaSystem,
   type ActorSystemStats,
+  type AiWorldPilotTarget,
 } from './actors/index.ts';
 import { AudioEngine } from './audio/index.ts';
 import {
@@ -20,6 +22,8 @@ import {
   biomeToOwnerFaction,
   executeSyncInteraction,
   findNearestSyncCandidate,
+  type AiWingmanCandidate,
+  type FactionId,
   type FactionStandingEntry,
   type SignalCompletionEvent,
   type SyncCandidate,
@@ -55,6 +59,7 @@ import {
   type PlayerFormVisual,
   type PlayerInputState,
   type SurfaceSample,
+  type TargetableEntity,
   type TargetingHudSnapshot,
   type WorldHit,
   type WorldQuery,
@@ -62,6 +67,9 @@ import {
 import {
   GLOW_PROTOCOL_VERSION,
   GlowNetSession,
+  MAX_TOTAL_REMOTE_SLOTS,
+  MatchModeController,
+  MatchModeVisuals,
   RemotePlayerManager,
   applySerializedDeltaLog,
   applyWorldDeltaToLog,
@@ -72,7 +80,13 @@ import {
   type GlowClientMsg,
   type GlowWorldDelta,
   type GlowWorldSnapshot,
+  type MatchModeConfig,
+  type MatchModeId,
+  type MatchPilotInput,
   type NetConnectionStatus,
+  type PilotHitWeaponKind,
+  type RemoteMapPilot,
+  type SerializedAiPilotMeta,
 } from './net/index.ts';
 import { RendererPipeline } from './render/index.ts';
 import {
@@ -80,6 +94,7 @@ import {
   ChangelogModal,
   FieldGuideModal,
   GlowHud,
+  MatchHud,
   MultiplayerModal,
   OnboardingGuideOverlay,
   OnboardingStore,
@@ -94,6 +109,8 @@ import {
   type FormStripSlotHud,
   type GlowSettings,
   type HudMultiplayerRoomState,
+  type MatchHudWingmanInfo,
+  type MatchSelectionConfig,
   type TargetingMode,
   type TouchControlsMode,
 } from './ui/index.ts';
@@ -192,6 +209,11 @@ export interface GlowDebugStats {
   activeTunnels: number;
   activeCenterpieces: number;
   touchControlsActive: boolean;
+  matchMode: MatchModeId;
+  aiPilotCount: number;
+  aiWingmanCount: number;
+  lightRunCheckpoint: number | null;
+  prismCrownCarrierId: number | null;
 }
 
 export interface DebugDestructibleTarget {
@@ -230,11 +252,44 @@ export interface GlowDebugHook {
   setFieldGuideOpen(open: boolean): void;
   setSignalModalOpen(open: boolean): void;
   setMultiplayerModalOpen(open: boolean): void;
+  setMatchMode(
+    mode: MatchModeId,
+    opts?: {
+      laps?: 1 | 2 | 3;
+      pvpSparring?: boolean;
+      aiPilotCount?: number;
+      pledgedFactionId?: FactionId;
+    },
+  ): void;
+  setAiPilotCount(count: number): number;
   stageRemotePilotsDemo(): {
     remotePilotCount: number;
     forms: PlayerFormId[];
     visibleLabels: number;
     mapPilots: number;
+  };
+  stageAiPilotEscortDemo(): {
+    aiPilotCount: number;
+    aiWingmanCount: number;
+    visibleLabels: number;
+    syncOk: boolean;
+  };
+  stageLightRunDemo(): {
+    matchMode: MatchModeId;
+    checkpoints: number;
+    activeCheckpoint: number;
+    aiPilotCount: number;
+  };
+  stageFactionWarDemo(): {
+    matchMode: MatchModeId;
+    pledgedFaction: FactionId;
+    scores: Record<FactionId, number>;
+  };
+  stagePrismCrownDemo(): {
+    matchMode: MatchModeId;
+    crownPos: { x: number; y: number; z: number };
+    carrierId: number | null;
+    aiPilotCount: number;
   };
   setTargetingMode(mode: TargetingMode): void;
   setTouchControlsMode(mode: TouchControlsMode): void;
@@ -491,12 +546,28 @@ function bootstrap(): void {
   });
   scene.add(morphEffect.group);
 
-  // Pre-allocate 7 remote pilot slots x 4 forms + MorphFlashEffect BEFORE pipeline.prewarm() (0 runtime compiles)
+  // Pre-allocate 13 remote+AI pilot slots (7 human + 6 AI) x 4 forms + MorphFlashEffect BEFORE pipeline.prewarm()
   const remotePlayerManager = new RemotePlayerManager({
     scene,
     surfaceMaterial: pipeline.vectorSurfaceMaterial,
     onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
-    maxSlots: 7,
+    maxSlots: MAX_TOTAL_REMOTE_SLOTS,
+  });
+
+  // Pre-allocate Light-Run checkpoint rings, golden guide spire & Prism Crown sky-beacon BEFORE pipeline.prewarm()
+  const matchModeVisuals = new MatchModeVisuals({
+    scene,
+    surfaceMaterial: pipeline.vectorSurfaceMaterial,
+    onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
+  });
+
+  const aiPilotSystem = new AiPilotSystem(WORLD_SEED);
+  const matchModeController = new MatchModeController(WORLD_SEED, {
+    mode: 'free_roam',
+    laps: 2,
+    pvpSparring: false,
+    aiPilotCount: 2,
+    seed: WORLD_SEED,
   });
 
   const elasticSlingshotFx = new ElasticSlingshotFx({
@@ -544,15 +615,28 @@ function bootstrap(): void {
   let latestSyncCandidate: SyncCandidate | null = null;
   let prevFiringBeam = false;
 
-  // Multiplayer runtime synchronization guards & caches
+  // Multiplayer & Match Mode runtime state
+  const SOLO_LOCAL_PILOT_ID = 0;
   let isApplyingRemoteDelta = false;
   let snapshotSeqTick = 0;
   const silencedRelayGateIds = new Set<string>();
   const pilotNameById = new Map<number, string>();
+  const factionWarPilotHp = new Map<number, number>();
+  let desiredAiPilotCount = 2;
+  let pledgedFactionId: FactionId = 'weavers';
+  let currentMatchConfig: MatchModeConfig = {
+    mode: 'free_roam',
+    laps: 2,
+    pvpSparring: false,
+    aiPilotCount: 2,
+    seed: WORLD_SEED,
+  };
+  let latestReplicatedAiMeta: SerializedAiPilotMeta[] = [];
   let demoRoomPillState: HudMultiplayerRoomState | null = null;
   let netSessionRef: GlowNetSession | null = null;
   let syncMultiplayerModalRef: (() => void) | null = null;
   let copyCurrentInviteLinkRef: (() => void) | null = null;
+  let applyMatchConfigRef: ((config: MatchSelectionConfig, opts?: { notify?: boolean }) => void) | null = null;
 
   const input: PlayerInputState = {
     forward: false,
@@ -622,6 +706,28 @@ function bootstrap(): void {
   let hudRef: GlowHud | null = null;
   let onboardingGuideRef: OnboardingGuideOverlay | null = null;
   let refreshSignalsModalRef: (() => void) | null = null;
+
+  const matchHud = new MatchHud(appContainer, {
+    onUiInteract: () => playUiChime(0.45, 1.18),
+    onRematch: () => {
+      applyMatchConfigRef?.({
+        matchMode: currentMatchConfig.mode,
+        aiPilotCount: desiredAiPilotCount,
+        pvpSparring: Boolean(currentMatchConfig.pvpSparring),
+        laps: currentMatchConfig.laps ?? 2,
+        pledgedFactionId,
+      });
+    },
+    onReturnFreeRoam: () => {
+      applyMatchConfigRef?.({
+        matchMode: 'free_roam',
+        aiPilotCount: desiredAiPilotCount,
+        pvpSparring: false,
+        laps: currentMatchConfig.laps ?? 2,
+        pledgedFactionId,
+      });
+    },
+  });
 
   const replayOnboardingHints = (): void => {
     onboardingGuideRef?.replay();
@@ -698,15 +804,25 @@ function bootstrap(): void {
       netSessionRef?.setCallsign(callsign);
       syncMultiplayerModalRef?.();
     },
-    onCreateRoom: ({ name, isPublic, mode }) => {
+    onApplyMatchConfig: (cfg) => {
+      applyMatchConfigRef?.(cfg, { notify: true });
+    },
+    onCreateRoom: ({ name, isPublic, mode, matchMode, aiPilotCount, pvpSparring, laps, pledgedFactionId: pledge }) => {
       const session = netSessionRef;
       if (!session) return;
+      applyMatchConfigRef?.(
+        { matchMode, aiPilotCount, pvpSparring, laps, pledgedFactionId: pledge },
+        { notify: false },
+      );
       void session
         .createRoom({
           name,
           isPublic,
           mode,
           worldSeed: WORLD_SEED,
+          matchMode,
+          aiPilotCount,
+          pvpSparring,
         })
         .then((room) => {
           if (room) {
@@ -850,7 +966,7 @@ function bootstrap(): void {
         const picked = targetingSystem.cycleTabLock(
           camera,
           controller.getState().position,
-          actorSystem.getTargetableActors(),
+          getAllTargetableEntities(),
         );
         if (picked) {
           audio.playSfx('ui_chime', { volume: 0.45, playbackRate: 1.38 });
@@ -1035,8 +1151,32 @@ function bootstrap(): void {
     return proximity;
   };
 
+  const getLocalPilotId = (): number => netSessionRef?.playerId ?? SOLO_LOCAL_PILOT_ID;
+  const isMatchAuthority = (): boolean => !netSessionRef?.isInRoom() || netSessionRef.isHost();
+
   const canMorphTo = (formId: PlayerFormId): boolean =>
+    matchModeController.getMode() !== 'free_roam' ||
     formUnlockStore.isUnlocked(formId, controller.mode);
+
+  const isPilotCombatEnabled = (): boolean => {
+    const mode = matchModeController.getMode();
+    return (
+      mode === 'prism_crown' ||
+      mode === 'faction_war' ||
+      (mode === 'free_roam' && matchModeController.isPvpSparringEnabled())
+    );
+  };
+
+  const isPilotHostileToLocal = (pilot: RemoteMapPilot): boolean => {
+    if (pilot.isWingman) return false;
+    const mode = matchModeController.getMode();
+    if (mode === 'prism_crown') return true;
+    if (mode === 'faction_war') {
+      return pilot.factionId === null || pilot.factionId !== pledgedFactionId;
+    }
+    if (mode === 'free_roam') return matchModeController.isPvpSparringEnabled();
+    return false;
+  };
 
   let dataStreamSystemRef: DataStreamSystem | null = null;
 
@@ -1151,6 +1291,9 @@ function bootstrap(): void {
         handleSignalCompletion(
           factionSignalSystem.notifyGateDestroyed(event.structureId, worldMapStore),
         );
+        if (isMatchAuthority() && matchModeController.getMode() === 'faction_war') {
+          matchModeController.recordGateSilenced(pledgedFactionId);
+        }
         hud.notifyWorldEvent('RELAY GATE SILENCED · LOCAL SPAWNS HALTED', '#2cf6ff');
       } else if (event.kind === 'blueprint_vault') {
         const vault = sectorManager
@@ -1164,6 +1307,8 @@ function bootstrap(): void {
             meta.accentCss,
           );
         }
+      } else if (isMatchAuthority() && matchModeController.getMode() === 'faction_war') {
+        matchModeController.recordStructureDestroyed(pledgedFactionId);
       }
       handleSignalCompletion(
         factionSignalSystem.notifyStructureDestroyed(event.structureId, worldMapStore),
@@ -1252,6 +1397,9 @@ function bootstrap(): void {
         def.cssColor,
       );
       if (event.kind === 'stage_expansion' && event.megastructureId) {
+        if (isMatchAuthority() && matchModeController.getMode() === 'faction_war') {
+          matchModeController.recordGrandPlanStage(event.factionId);
+        }
         handleSignalCompletion(
           factionSignalSystem.notifyGrandPlanStageAdvanced(
             event.megastructureId,
@@ -1292,6 +1440,14 @@ function bootstrap(): void {
     onActorDestroyed: (event) => {
       const def = FACTION_DEFINITIONS[event.factionId];
       playSpatialSfx('shard_shatter', event.position, 0.85, 140, 0.2, 0.95);
+      if (
+        isMatchAuthority() &&
+        matchModeController.getMode() === 'faction_war' &&
+        event.role === 'enforcer' &&
+        event.factionId !== pledgedFactionId
+      ) {
+        matchModeController.recordCombatKill(pledgedFactionId);
+      }
       hud.notifyWorldEvent(
         `${def.shortCode} ${event.role.toUpperCase()} DEREZZED · +3 QUANTA`,
         def.cssColor,
@@ -1329,6 +1485,176 @@ function bootstrap(): void {
   };
 
   const ACTOR_HIT_PREFIX = 'actor:';
+  const PILOT_HIT_PREFIX = 'pilot:';
+
+  const getAllTargetableEntities = (): TargetableEntity[] => {
+    const base = actorSystem.getTargetableActors();
+    if (!isPilotCombatEnabled()) return base;
+    const extras: TargetableEntity[] = [];
+    for (const pilot of remotePlayerManager.getRemoteMapPilots()) {
+      if (!isPilotHostileToLocal(pilot)) continue;
+      const aiState = aiPilotSystem.getPilot(pilot.playerId);
+      const hp = factionWarPilotHp.get(pilot.playerId) ?? 100;
+      extras.push({
+        id: `${PILOT_HIT_PREFIX}${pilot.playerId}`,
+        label: pilot.hasCrown
+          ? `★ ${pilot.name}`
+          : pilot.isAi
+            ? `${pilot.name} [AI]`
+            : pilot.name,
+        kind: pilot.isAi ? 'ai_pilot' : 'remote_pilot',
+        accentColor: pilot.hasCrown ? '#ffbe2e' : pilot.accentCss,
+        position: new THREE.Vector3(pilot.x, pilot.y + 1.4, pilot.z),
+        velocity: aiState ? new THREE.Vector3(aiState.vx, aiState.vy, aiState.vz) : new THREE.Vector3(),
+        hp,
+        maxHp: 100,
+        hostile: true,
+        hitRadius: 3.4,
+      });
+    }
+    return extras.length > 0 ? [...base, ...extras] : base;
+  };
+
+  const raycastRemotePilots = (
+    origin: THREE.Vector3,
+    direction: THREE.Vector3,
+    maxDistance: number,
+  ): WorldHit | null => {
+    if (!isPilotCombatEnabled()) return null;
+    const pilots = remotePlayerManager.getRemoteMapPilots();
+    if (pilots.length === 0) return null;
+    const hitRadius = 3.2;
+    const rSq = hitRadius * hitRadius;
+    let bestDist = maxDistance;
+    let bestPilot: RemoteMapPilot | null = null;
+    let bestPoint: THREE.Vector3 | null = null;
+
+    for (const pilot of pilots) {
+      if (!isPilotHostileToLocal(pilot)) continue;
+      const cx = pilot.x;
+      const cy = pilot.y + 1.4;
+      const cz = pilot.z;
+      const ocx = origin.x - cx;
+      const ocy = origin.y - cy;
+      const ocz = origin.z - cz;
+      const b = ocx * direction.x + ocy * direction.y + ocz * direction.z;
+      const c = ocx * ocx + ocy * ocy + ocz * ocz - rSq;
+      const disc = b * b - c;
+      if (disc < 0) continue;
+      const sqrtD = Math.sqrt(disc);
+      let t = -b - sqrtD;
+      if (t < 0.25) t = -b + sqrtD;
+      if (t >= 0.25 && t < bestDist) {
+        bestDist = t;
+        bestPilot = pilot;
+        bestPoint = new THREE.Vector3(
+          origin.x + direction.x * t,
+          origin.y + direction.y * t,
+          origin.z + direction.z * t,
+        );
+      }
+    }
+
+    if (!bestPilot || !bestPoint) return null;
+    const normal = bestPoint
+      .clone()
+      .sub(new THREE.Vector3(bestPilot.x, bestPilot.y + 1.4, bestPilot.z));
+    if (normal.lengthSq() < 1e-5) normal.set(0, 1, 0);
+    else normal.normalize();
+
+    return {
+      point: bestPoint,
+      normal,
+      distance: bestDist,
+      structureId: `${PILOT_HIT_PREFIX}${bestPilot.playerId}`,
+      surfaceClass: 'actor',
+    };
+  };
+
+  const resolvePilotHitAuthority = (
+    targetPilotId: number,
+    attackerPilotId: number,
+    weapon: PilotHitWeaponKind,
+    damage: number,
+    bankShot: boolean,
+    hitPoint: THREE.Vector3,
+    direction: THREE.Vector3,
+  ): void => {
+    const targetSnap = remotePlayerManager.getRemotePlayerState(targetPilotId);
+    const targetFormId =
+      targetPilotId === getLocalPilotId() ? controller.activeFormId : targetSnap?.formId;
+
+    if (!isMatchAuthority()) {
+      netSessionRef?.sendPilotHit(
+        targetPilotId,
+        attackerPilotId,
+        weapon,
+        damage,
+        [hitPoint.x, hitPoint.y, hitPoint.z],
+        [direction.x, direction.y, direction.z],
+        bankShot,
+      );
+      syncRingFx.trigger(hitPoint, 'handshake', bankShot ? 0xffbe2e : 0x2cf6ff);
+      return;
+    }
+
+    aiPilotSystem.notifyUnderFire(targetPilotId, attackerPilotId, 4.0);
+    const res = matchModeController.applyPilotHit({
+      targetPilotId,
+      attackerPilotId,
+      weapon,
+      damage,
+      bankShot,
+      targetFormId,
+      dir: [direction.x, direction.y, direction.z],
+    });
+
+    if (res.knockedCrown) {
+      syncRingFx.trigger(hitPoint, 'signal_complete', 0xffbe2e);
+      audio.playSyncPulse('signal_complete');
+      cameraRig.addTrauma(0.42);
+      hud.notifyWorldEvent(
+        res.bankShotKnock
+          ? 'MIRROR BANK-SHOT · PRISM CROWN KNOCKED LOOSE!'
+          : 'PRISM CROWN KNOCKED LOOSE!',
+        '#ffbe2e',
+      );
+      return;
+    }
+
+    if (res.sparringHit) {
+      syncRingFx.trigger(hitPoint, 'handshake', 0xff9f2e);
+      const targetName = targetSnap?.name ?? `PILOT-${targetPilotId}`;
+      if (attackerPilotId === getLocalPilotId()) {
+        hud.notifyWorldEvent(
+          bankShot ? `SPARRING BANK-SHOT · ${targetName}` : `SPARRING HIT · ${targetName}`,
+          '#ff9f2e',
+        );
+      }
+      return;
+    }
+
+    if (matchModeController.getMode() === 'faction_war') {
+      const nextHp = (factionWarPilotHp.get(targetPilotId) ?? 100) - damage;
+      if (nextHp <= 0) {
+        factionWarPilotHp.set(targetPilotId, 100);
+        const scoringFaction =
+          attackerPilotId === getLocalPilotId()
+            ? pledgedFactionId
+            : (aiPilotSystem.getPilot(attackerPilotId)?.factionId ?? pledgedFactionId);
+        matchModeController.recordCombatKill(scoringFaction);
+        syncRingFx.trigger(hitPoint, 'overcharge', FACTION_DEFINITIONS[scoringFaction].glowHex);
+        hud.notifyWorldEvent(
+          `RIVAL PILOT DEREZZED · +25 ${FACTION_DEFINITIONS[scoringFaction].shortCode}`,
+          FACTION_DEFINITIONS[scoringFaction].cssColor,
+        );
+      } else {
+        factionWarPilotHp.set(targetPilotId, nextHp);
+        syncRingFx.trigger(hitPoint, 'handshake', 0xff3a5c);
+      }
+    }
+  };
+
   const combatWorldQuery: WorldQuery = {
     sampleSurface: (x, z, referenceY, maxStepUp) =>
       sectorManager.sampleSurface(x, z, referenceY, maxStepUp),
@@ -1355,11 +1681,12 @@ function bootstrap(): void {
       ),
     findNearestSolidRim: (x, z) => sectorManager.findNearestSolidRim(x, z),
     raycast: (origin, direction, maxDistance): WorldHit | null => {
-      const worldHit = sectorManager.raycast(origin, direction, maxDistance);
-      const maxActorDist = worldHit ? worldHit.distance : maxDistance;
-      const actorHit = actorSystem.raycastActors(origin, direction, maxActorDist);
-      if (actorHit && (!worldHit || actorHit.distance < worldHit.distance)) {
-        return {
+      let bestHit = sectorManager.raycast(origin, direction, maxDistance);
+      let bestDist = bestHit ? bestHit.distance : maxDistance;
+      const actorHit = actorSystem.raycastActors(origin, direction, bestDist);
+      if (actorHit && actorHit.distance < bestDist) {
+        bestDist = actorHit.distance;
+        bestHit = {
           point: actorHit.point,
           normal: actorHit.normal,
           distance: actorHit.distance,
@@ -1368,7 +1695,11 @@ function bootstrap(): void {
           surfaceClass: 'actor',
         };
       }
-      return worldHit;
+      const pilotHit = raycastRemotePilots(origin, direction, bestDist);
+      if (pilotHit && pilotHit.distance < bestDist) {
+        bestHit = pilotHit;
+      }
+      return bestHit;
     },
   };
 
@@ -1385,8 +1716,25 @@ function bootstrap(): void {
     damage: number,
     bounces: number,
     announceBankShot: boolean,
+    weapon: PilotHitWeaponKind = 'bolt',
   ): void => {
     if (!hit.structureId) return;
+
+    if (hit.structureId.startsWith(PILOT_HIT_PREFIX)) {
+      const targetPilotId = Number(hit.structureId.slice(PILOT_HIT_PREFIX.length));
+      if (Number.isInteger(targetPilotId)) {
+        resolvePilotHitAuthority(
+          targetPilotId,
+          getLocalPilotId(),
+          weapon,
+          damage,
+          bounces > 0,
+          hit.point,
+          direction,
+        );
+      }
+      return;
+    }
 
     if (hit.structureId.startsWith(ACTOR_HIT_PREFIX)) {
       const actorId = hit.structureId.slice(ACTOR_HIT_PREFIX.length);
@@ -1460,7 +1808,9 @@ function bootstrap(): void {
       if (dist < 48) {
         cameraRig.addTrauma((1 - dist / 48) * 0.22);
       }
-      applyWeaponHitDamage(hit, direction, damage, bounces, true);
+      const weapon: PilotHitWeaponKind =
+        controller.activeFormId === 'delta_wing' ? 'salvo' : 'bolt';
+      applyWeaponHitDamage(hit, direction, damage, bounces, true, weapon);
     },
     onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
   });
@@ -1475,7 +1825,7 @@ function bootstrap(): void {
       onboardingGuide.markCompleted('mirror_ricochet');
     },
     onBeamDamage: (hit, direction, damage, bounces) => {
-      applyWeaponHitDamage(hit, direction, damage, bounces, false);
+      applyWeaponHitDamage(hit, direction, damage, bounces, false, 'beam');
     },
     onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
   });
@@ -1556,6 +1906,34 @@ function bootstrap(): void {
         else blastDir.normalize();
         actorSystem.damageActor(a.actorId, dmg, a.position, blastDir);
       }
+
+      if (isPilotCombatEnabled()) {
+        for (const pilot of remotePlayerManager.getRemoteMapPilots()) {
+          if (!isPilotHostileToLocal(pilot)) continue;
+          const pPos = new THREE.Vector3(pilot.x, pilot.y + 1.2, pilot.z);
+          const pDist = pPos.distanceTo(event.point);
+          if (pDist > event.radius) continue;
+          const dmg = computeSeismicFalloffDamage(
+            pDist,
+            event.radius,
+            event.maxDamage,
+            event.minDamage,
+          );
+          if (dmg <= 0) continue;
+          blastDir.subVectors(pPos, event.point);
+          if (blastDir.lengthSq() < 1e-4) blastDir.set(0, 1, 0);
+          else blastDir.normalize();
+          resolvePilotHitAuthority(
+            pilot.playerId,
+            getLocalPilotId(),
+            'seismic',
+            dmg,
+            false,
+            pPos,
+            blastDir,
+          );
+        }
+      }
     },
     onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
   });
@@ -1618,6 +1996,208 @@ function bootstrap(): void {
     }
   };
 
+  const emitRemoteWeaponVisual = (
+    weapon: 'bolt' | 'salvo' | 'seismic' | 'beam_start' | 'beam_stop',
+    formId: PlayerFormId,
+    origin: readonly [number, number, number],
+    dir: readonly [number, number, number],
+  ): void => {
+    const playerPos = controller.getState().position;
+    tmpRemoteOrigin.set(origin[0], origin[1], origin[2]);
+    tmpRemoteDir.set(dir[0], dir[1], dir[2]);
+    if (tmpRemoteDir.lengthSq() < 1e-6) tmpRemoteDir.set(0, 0, -1);
+    else tmpRemoteDir.normalize();
+
+    const dist = playerPos.distanceTo(tmpRemoteOrigin);
+    const prox = Math.max(0, 1 - dist / 220);
+    if (weapon === 'bolt') {
+      boltSystem.spawnRemoteBolt(tmpRemoteOrigin, tmpRemoteDir);
+      if (prox > 0.05) {
+        audio.playSfx('bolt_fire', { volume: prox * 0.45 });
+      }
+    } else if (weapon === 'salvo') {
+      tmpRemoteRight.crossVectors(tmpRemoteDir, tmpRemoteUp);
+      if (tmpRemoteRight.lengthSq() < 1e-4) tmpRemoteRight.set(1, 0, 0);
+      else tmpRemoteRight.normalize();
+      for (const offset of [-0.04, 0, 0.04]) {
+        const spreadDir = tmpRemoteDir.clone().addScaledVector(tmpRemoteRight, offset).normalize();
+        boltSystem.spawnRemoteBolt(tmpRemoteOrigin, spreadDir);
+      }
+      if (prox > 0.05) {
+        audio.playSfx('bolt_fire', { volume: prox * 0.52, playbackRate: 1.15 });
+      }
+    } else if (weapon === 'seismic') {
+      seismicCannonSystem.spawnRemoteShell(tmpRemoteOrigin, tmpRemoteDir);
+      if (prox > 0.05) {
+        audio.playSfx('bolt_fire', { volume: prox * 0.62, playbackRate: 0.58 });
+      }
+    } else if (weapon === 'beam_start') {
+      syncRingFx.trigger(tmpRemoteOrigin, 'handshake', FORM_ACCENT_HEX[formId]);
+    }
+  };
+
+  const syncAiSlotsToRemoteManager = (): void => {
+    const activePilots = aiPilotSystem.getActivePilots();
+    const activeIds = new Set<number>();
+    for (const p of activePilots) {
+      activeIds.add(p.pilotId);
+      remotePlayerManager.setDirectLocalPose(p.pilotId, aiPilotSystem.toPosePacket(p), {
+        name: p.name,
+        isAi: true,
+        factionId: p.factionId,
+        isWingman: p.wingmanOwnerId !== null && p.wingmanRemainingSec > 0,
+        hasCrown: p.hasCrown,
+      });
+    }
+    for (const existing of remotePlayerManager.getRemoteMapPilots()) {
+      if (existing.isAi && !activeIds.has(existing.playerId)) {
+        remotePlayerManager.onPlayerLeft(existing.playerId);
+      }
+    }
+  };
+
+  const applyReplicatedAiMeta = (metaList: readonly SerializedAiPilotMeta[]): void => {
+    latestReplicatedAiMeta = metaList.map((m) => ({ ...m }));
+    const activeIds = new Set<number>();
+    for (const meta of metaList) {
+      activeIds.add(meta.pilotId);
+      const patch = {
+        name: meta.name,
+        isAi: true,
+        factionId: meta.factionId,
+        isWingman: meta.wingmanOwnerId !== null && meta.wingmanRemainingSec > 0,
+        hasCrown: Boolean(meta.hasCrown),
+      };
+      if (!remotePlayerManager.setSlotMeta(meta.pilotId, patch)) {
+        remotePlayerManager.onPlayerJoined(meta.pilotId, meta.name, false, patch);
+      }
+    }
+    if (!isMatchAuthority()) {
+      for (const existing of remotePlayerManager.getRemoteMapPilots()) {
+        if (existing.isAi && !activeIds.has(existing.playerId)) {
+          remotePlayerManager.onPlayerLeft(existing.playerId);
+        }
+      }
+    }
+  };
+
+  const buildMatchStartContext = () => {
+    const bumpers = sectorManager.getElasticBumpersInActiveSectors();
+    const heroBumper = bumpers.find((b) => b.meta.sx === 0 && b.meta.sz === 0) ?? bumpers[0];
+    return {
+      bumperPos: heroBumper ? heroBumper.meta.center : undefined,
+      centerpieces: sectorManager.getCenterpiecesInActiveSectors(),
+      megastructures: sectorManager.getMegastructuresInActiveSectors(),
+    };
+  };
+
+  const getAiWingmanCandidates = (): AiWingmanCandidate[] => {
+    const mode = matchModeController.getMode();
+    if (isMatchAuthority()) {
+      return aiPilotSystem.getActivePilots().map((p) => ({
+        pilotId: p.pilotId,
+        name: p.name,
+        factionId: p.factionId,
+        x: p.x,
+        y: p.y,
+        z: p.z,
+        isWingman: p.wingmanOwnerId !== null && p.wingmanRemainingSec > 0,
+        hostile:
+          mode === 'prism_crown' ||
+          (mode === 'faction_war' && p.factionId !== pledgedFactionId),
+      }));
+    }
+    return remotePlayerManager
+      .getRemoteMapPilots()
+      .filter((p) => p.isAi)
+      .map((p) => ({
+        pilotId: p.playerId,
+        name: p.name,
+        factionId: p.factionId ?? 'weavers',
+        x: p.x,
+        y: p.y,
+        z: p.z,
+        isWingman: p.isWingman,
+        hostile:
+          mode === 'prism_crown' ||
+          (mode === 'faction_war' && p.factionId !== null && p.factionId !== pledgedFactionId),
+      }));
+  };
+
+  const getActiveLocalWingmen = (): MatchHudWingmanInfo[] => {
+    const localId = getLocalPilotId();
+    if (isMatchAuthority()) {
+      return aiPilotSystem
+        .getActivePilots()
+        .filter((p) => p.wingmanOwnerId === localId && p.wingmanRemainingSec > 0)
+        .map((p) => ({
+          pilotId: p.pilotId,
+          name: p.name,
+          remainingSec: p.wingmanRemainingSec,
+        }));
+    }
+    return latestReplicatedAiMeta
+      .filter((m) => m.wingmanOwnerId === localId && m.wingmanRemainingSec > 0)
+      .map((m) => ({
+        pilotId: m.pilotId,
+        name: m.name,
+        remainingSec: m.wingmanRemainingSec,
+      }));
+  };
+
+  const applyMatchConfig = (
+    cfg: MatchSelectionConfig,
+    opts: { notify?: boolean } = {},
+  ): void => {
+    desiredAiPilotCount = Math.max(0, Math.min(6, Math.floor(cfg.aiPilotCount)));
+    pledgedFactionId = cfg.pledgedFactionId;
+    currentMatchConfig = {
+      mode: cfg.matchMode,
+      laps: cfg.laps,
+      pvpSparring: cfg.pvpSparring,
+      aiPilotCount: desiredAiPilotCount,
+      seed: WORLD_SEED,
+    };
+    factionWarPilotHp.clear();
+
+    if (!isMatchAuthority()) {
+      netSessionRef?.sendMatchIntent({
+        action: 'start_mode',
+        mode: cfg.matchMode,
+        laps: cfg.laps,
+        pvpSparring: cfg.pvpSparring,
+        aiPilotCount: desiredAiPilotCount,
+      });
+      return;
+    }
+
+    const pos = controller.getState().position;
+    matchModeController.startMode(currentMatchConfig, buildMatchStartContext());
+    aiPilotSystem.setPilotCount(desiredAiPilotCount, { x: pos.x, z: pos.z }, WORLD_SEED);
+    syncAiSlotsToRemoteManager();
+
+    const snap = matchModeController.exportSnapshot();
+    matchModeVisuals.update(0, elapsedSec, snap, getLocalPilotId());
+
+    if (netSessionRef?.isHost()) {
+      netSessionRef.enqueueHostDelta({
+        matchDelta: { snapshot: snap },
+        aiPilots: aiPilotSystem.exportMeta(),
+      });
+      netSessionRef.flushHostDeltas(performance.now(), true);
+    }
+
+    if (opts.notify !== false) {
+      const modeTitle = cfg.matchMode.replace(/_/g, ' ').toUpperCase();
+      hud.notifyWorldEvent(
+        `MATCH MODE · ${modeTitle} · ${desiredAiPilotCount} AI PILOTS`,
+        cfg.matchMode === 'prism_crown' ? '#ffbe2e' : '#2cf6ff',
+      );
+    }
+    syncMultiplayerModalRef?.();
+  };
+  applyMatchConfigRef = applyMatchConfig;
+
   const applyRemoteSnapshot = (snapshot: GlowWorldSnapshot): void => {
     isApplyingRemoteDelta = true;
     try {
@@ -1628,6 +2208,21 @@ function bootstrap(): void {
         actorSystem.notifyGateDestroyed(gateId);
       }
       syncLoadedSectorsWithDeltaLog(false);
+      if (snapshot.matchState) {
+        matchModeController.applySnapshot(snapshot.matchState);
+        currentMatchConfig = {
+          mode: snapshot.matchState.mode,
+          laps: snapshot.matchState.laps ?? 2,
+          pvpSparring: Boolean(snapshot.matchState.pvpSparring),
+          aiPilotCount: snapshot.aiPilots?.length ?? desiredAiPilotCount,
+          seed: WORLD_SEED,
+        };
+      }
+      if (snapshot.aiPilots) {
+        desiredAiPilotCount = snapshot.aiPilots.length;
+        applyReplicatedAiMeta(snapshot.aiPilots);
+      }
+      syncMultiplayerModalRef?.();
     } finally {
       isApplyingRemoteDelta = false;
     }
@@ -1674,6 +2269,13 @@ function bootstrap(): void {
       for (const [sx, sz, graft] of delta.grafts ?? []) {
         sectorManager.mountGrandPlanAddition(sx, sz, graft, false);
       }
+      if (delta.matchDelta) {
+        matchModeController.applyDelta(delta.matchDelta);
+      }
+      if (delta.aiPilots) {
+        desiredAiPilotCount = delta.aiPilots.length;
+        applyReplicatedAiMeta(delta.aiPilots);
+      }
     } finally {
       isApplyingRemoteDelta = false;
     }
@@ -1683,7 +2285,8 @@ function bootstrap(): void {
     const playerPos = controller.getState().position;
     switch (msg.type) {
       case 'morph': {
-        remotePlayerManager.onMorphReceived(from, msg.formId, msg.pos);
+        const actorId = msg.actorPilotId ?? from;
+        remotePlayerManager.onMorphReceived(actorId, msg.formId, msg.pos);
         const dist = Math.hypot(
           msg.pos[0] - playerPos.x,
           msg.pos[1] - playerPos.y,
@@ -1695,37 +2298,7 @@ function bootstrap(): void {
         break;
       }
       case 'weapon_fire': {
-        tmpRemoteOrigin.set(msg.origin[0], msg.origin[1], msg.origin[2]);
-        tmpRemoteDir.set(msg.dir[0], msg.dir[1], msg.dir[2]);
-        if (tmpRemoteDir.lengthSq() < 1e-6) tmpRemoteDir.set(0, 0, -1);
-        else tmpRemoteDir.normalize();
-
-        const dist = playerPos.distanceTo(tmpRemoteOrigin);
-        const prox = Math.max(0, 1 - dist / 220);
-        if (msg.weapon === 'bolt') {
-          boltSystem.spawnRemoteBolt(tmpRemoteOrigin, tmpRemoteDir);
-          if (prox > 0.05) {
-            audio.playSfx('bolt_fire', { volume: prox * 0.45 });
-          }
-        } else if (msg.weapon === 'salvo') {
-          tmpRemoteRight.crossVectors(tmpRemoteDir, tmpRemoteUp);
-          if (tmpRemoteRight.lengthSq() < 1e-4) tmpRemoteRight.set(1, 0, 0);
-          else tmpRemoteRight.normalize();
-          for (const offset of [-0.04, 0, 0.04]) {
-            const spreadDir = tmpRemoteDir.clone().addScaledVector(tmpRemoteRight, offset).normalize();
-            boltSystem.spawnRemoteBolt(tmpRemoteOrigin, spreadDir);
-          }
-          if (prox > 0.05) {
-            audio.playSfx('bolt_fire', { volume: prox * 0.52, playbackRate: 1.15 });
-          }
-        } else if (msg.weapon === 'seismic') {
-          seismicCannonSystem.spawnRemoteShell(tmpRemoteOrigin, tmpRemoteDir);
-          if (prox > 0.05) {
-            audio.playSfx('bolt_fire', { volume: prox * 0.62, playbackRate: 0.58 });
-          }
-        } else if (msg.weapon === 'beam_start') {
-          syncRingFx.trigger(tmpRemoteOrigin, 'handshake', FORM_ACCENT_HEX[msg.formId]);
-        }
+        emitRemoteWeaponVisual(msg.weapon, msg.formId, msg.origin, msg.dir);
         break;
       }
       case 'structure_hit': {
@@ -1745,6 +2318,52 @@ function bootstrap(): void {
         const dist = playerPos.distanceTo(tmpRemoteOrigin);
         if (dist < 160) {
           audio.playElasticBounce(Math.max(0.15, (1 - dist / 160) * 0.65), false);
+        }
+        break;
+      }
+      case 'pilot_hit': {
+        if (!netSession.isHost()) return;
+        tmpRemoteOrigin.set(msg.point[0], msg.point[1], msg.point[2]);
+        tmpRemoteDir.set(msg.dir[0], msg.dir[1], msg.dir[2]);
+        if (tmpRemoteDir.lengthSq() < 1e-6) tmpRemoteDir.set(0, 0, -1);
+        else tmpRemoteDir.normalize();
+        resolvePilotHitAuthority(
+          msg.targetPilotId,
+          msg.attackerPilotId,
+          msg.weapon,
+          Math.max(1, Math.min(200, msg.damage)),
+          Boolean(msg.bankShot),
+          tmpRemoteOrigin,
+          tmpRemoteDir,
+        );
+        break;
+      }
+      case 'ai_wingman_ping': {
+        if (!netSession.isHost()) return;
+        if (aiPilotSystem.assignWingman(msg.pilotId, from, msg.durationSec)) {
+          syncAiSlotsToRemoteManager();
+          netSession.enqueueHostDelta({ aiPilots: aiPilotSystem.exportMeta() });
+        }
+        break;
+      }
+      case 'match_intent': {
+        if (!netSession.isHost()) return;
+        if (msg.action === 'start_mode' && msg.mode) {
+          applyMatchConfig({
+            matchMode: msg.mode,
+            aiPilotCount: msg.aiPilotCount ?? desiredAiPilotCount,
+            pvpSparring: msg.pvpSparring ?? Boolean(currentMatchConfig.pvpSparring),
+            laps: msg.laps ?? currentMatchConfig.laps ?? 2,
+            pledgedFactionId,
+          });
+        } else if (msg.action === 'set_sparring' && msg.pvpSparring !== undefined) {
+          matchModeController.setPvpSparring(msg.pvpSparring);
+        } else if (msg.action === 'set_ai_count' && msg.aiPilotCount !== undefined) {
+          desiredAiPilotCount = Math.max(0, Math.min(6, Math.floor(msg.aiPilotCount)));
+          const p = controller.getState().position;
+          aiPilotSystem.setPilotCount(desiredAiPilotCount, { x: p.x, z: p.z }, WORLD_SEED);
+          syncAiSlotsToRemoteManager();
+          netSession.enqueueHostDelta({ aiPilots: aiPilotSystem.exportMeta() });
         }
         break;
       }
@@ -1772,6 +2391,21 @@ function bootstrap(): void {
         if (!playing) {
           startMode(meta?.mode ?? 'normal', { preserveNetSession: true });
         }
+        if (isHost) {
+          const roomAiCount = meta?.aiPilotCount ?? desiredAiPilotCount;
+          applyMatchConfig(
+            {
+              matchMode: meta?.matchMode ?? currentMatchConfig.mode,
+              aiPilotCount: roomAiCount,
+              pvpSparring: meta?.pvpSparring ?? Boolean(currentMatchConfig.pvpSparring),
+              laps: currentMatchConfig.laps ?? 2,
+              pledgedFactionId,
+            },
+            { notify: false },
+          );
+        } else {
+          aiPilotSystem.setPilotCount(0);
+        }
         hud.notifyWorldEvent(
           `GRID LINKED · ROOM ${room.id} · ${isHost ? 'HOST' : 'SYNCED'}`,
           '#2cf6ff',
@@ -1782,6 +2416,10 @@ function bootstrap(): void {
         demoRoomPillState = null;
         remotePlayerManager.clearAll();
         pilotNameById.clear();
+        latestReplicatedAiMeta = [];
+        const p = controller.getState().position;
+        aiPilotSystem.setPilotCount(desiredAiPilotCount, { x: p.x, z: p.z }, WORLD_SEED);
+        syncAiSlotsToRemoteManager();
         hud.notifyWorldEvent('DISCONNECTED FROM CO-OP GRID', '#ff942e');
         syncMultiplayerModalRef?.();
       },
@@ -1807,6 +2445,10 @@ function bootstrap(): void {
       onHostMigrated: (isNowHost, hostId) => {
         remotePlayerManager.setHostPlayer(hostId);
         if (isNowHost) {
+          if (latestReplicatedAiMeta.length > 0) {
+            aiPilotSystem.hydrateFromRemoteSlots(latestReplicatedAiMeta, remotePlayerManager);
+            syncAiSlotsToRemoteManager();
+          }
           hud.notifyWorldEvent('HOST MIGRATED · YOU ARE NOW GRID AUTHORITY', '#ffbe2e');
         }
         syncMultiplayerModalRef?.();
@@ -1829,6 +2471,8 @@ function bootstrap(): void {
         mode: controller.mode,
         seqTick: ++snapshotSeqTick,
         deltas: serializeDeltaLog(deltaLog, Array.from(silencedRelayGateIds)),
+        matchState: matchModeController.exportSnapshot(),
+        aiPilots: aiPilotSystem.exportMeta(),
       }),
     },
   });
@@ -1850,6 +2494,11 @@ function bootstrap(): void {
       lobbyRooms: netSession.lobbyRooms,
       errorMessage: netSession.getLastError(),
       inviteUrl: roomCode ? buildInviteUrl(window.location.href, roomCode) : null,
+      matchMode: matchModeController.getMode(),
+      aiPilotCount: desiredAiPilotCount,
+      pvpSparring: matchModeController.isPvpSparringEnabled(),
+      lightRunLaps: currentMatchConfig.laps ?? 2,
+      pledgedFactionId,
     });
   };
 
@@ -2012,6 +2661,7 @@ function bootstrap(): void {
       formUnlockStore.isSiteClaimed(siteId, controller.mode),
     );
     factionSignalSystem.syncToWorldMap(worldMapStore);
+    const matchSnap = matchModeController.exportSnapshot();
     const mapPayload = {
       playerX: state.position.x,
       playerZ: state.position.z,
@@ -2023,6 +2673,8 @@ function bootstrap(): void {
       actors: actorSystem.getMapActors(),
       lockedTargetId: targetingSystem.activeTargetId,
       remotePilots: remotePlayerManager.getRemoteMapPilots(),
+      matchState: matchSnap,
+      localPilotId: getLocalPilotId(),
     };
     minimap.update(mapPayload);
     if (worldMapModal.isOpen) {
@@ -2038,6 +2690,7 @@ function bootstrap(): void {
       sectorManager,
       factionSystem,
       factionSignalSystem.activeSignal,
+      getAiWingmanCandidates(),
     );
     if (!candidate) return null;
     const result = executeSyncInteraction(candidate, {
@@ -2055,7 +2708,28 @@ function bootstrap(): void {
       audio,
       onboarding: onboardingGuide,
       state: syncInteractionState,
+      onAiWingmanHandshake: (pilotId, durationSec) => {
+        if (isMatchAuthority()) {
+          const ok = aiPilotSystem.assignWingman(pilotId, getLocalPilotId(), durationSec);
+          if (ok) {
+            syncAiSlotsToRemoteManager();
+            if (netSession.isHost()) {
+              netSession.enqueueHostDelta({ aiPilots: aiPilotSystem.exportMeta() });
+            }
+          }
+          return ok;
+        }
+        return netSession.sendAiWingmanPing(pilotId, durationSec);
+      },
     });
+    if (
+      result.ok &&
+      result.kind === 'builder_overcharge' &&
+      isMatchAuthority() &&
+      matchModeController.getMode() === 'faction_war'
+    ) {
+      matchModeController.recordBuilderOvercharge(candidate.factionId);
+    }
     hud.notifyWorldEvent(result.toastMessage, result.accentColor);
     if (signalModal.isOpen) {
       refreshSignalsModalRef?.();
@@ -2086,6 +2760,7 @@ function bootstrap(): void {
       playing && !isAnyModalOpen()
         ? remotePlayerManager.getProjectedLabels(camera, window.innerWidth, window.innerHeight)
         : [];
+    const matchSnap = matchModeController.exportSnapshot();
     hud.update({
       speed: state.speed,
       maxSpeed: state.maxSpeed,
@@ -2146,6 +2821,14 @@ function bootstrap(): void {
         netStatus: netSession.getStatus(),
       },
     });
+    matchHud.update({
+      visible: playing && !controller.isGameOver && !isAnyModalOpen(),
+      telemetryOpen: hud.isTelemetryVisible,
+      snapshot: matchSnap,
+      localPilotId: getLocalPilotId(),
+      pledgedFactionId,
+      activeWingmen: getActiveLocalWingmen(),
+    });
     renderTacticalMaps(state);
   };
 
@@ -2164,12 +2847,22 @@ function bootstrap(): void {
     if (!options?.preserveNetSession && !netSession.isInRoom()) {
       demoRoomPillState = null;
       remotePlayerManager.clearAll();
+      desiredAiPilotCount = 2;
+      currentMatchConfig = {
+        mode: 'free_roam',
+        laps: 2,
+        pvpSparring: false,
+        aiPilotCount: desiredAiPilotCount,
+        seed: WORLD_SEED,
+      };
+      matchModeController.startMode(currentMatchConfig, buildMatchStartContext());
     }
 
     if (mode === 'rogue') {
       formUnlockStore.resetRogueRun();
     }
     vaultAlarmCount.clear();
+    factionWarPilotHp.clear();
 
     sectorManager.warmupAround(spawnPos.x, spawnPos.z, 2);
     sectorManager.syncRelicShrineClaimStates((siteId) =>
@@ -2198,6 +2891,15 @@ function bootstrap(): void {
     targetingSystem.clearLock();
     cameraRig.reset();
 
+    if (!options?.preserveNetSession && !netSession.isInRoom()) {
+      aiPilotSystem.setPilotCount(
+        desiredAiPilotCount,
+        { x: spawnPos.x, z: spawnPos.z - 28 },
+        WORLD_SEED,
+      );
+      syncAiSlotsToRemoteManager();
+    }
+
     hud.hideModeSelect();
     hud.hideGameOver();
     playing = true;
@@ -2206,6 +2908,7 @@ function bootstrap(): void {
     const activeVis = getActiveFormVisual();
     activeVis.update(0, state, elapsedSec);
     cameraRig.update(0, state, sectorManager, activeVis, getActiveFormDef());
+    matchModeVisuals.update(0, elapsedSec, matchModeController.exportSnapshot(), getLocalPilotId());
     syncBiomeAndBackdrop(state);
     updateHudState(state);
   };
@@ -2353,7 +3056,7 @@ function bootstrap(): void {
         const picked = targetingSystem.cycleTabLock(
           camera,
           controller.getState().position,
-          actorSystem.getTargetableActors(),
+          getAllTargetableEntities(),
         );
         if (picked) {
           audio.playSfx('ui_chime', { volume: 0.45, playbackRate: 1.38 });
@@ -2600,7 +3303,7 @@ function bootstrap(): void {
       const picked = targetingSystem.cycleTabLock(
         camera,
         controller.getState().position,
-        actorSystem.getTargetableActors(),
+        getAllTargetableEntities(),
       );
       return picked ? picked.id : null;
     },
@@ -3531,6 +4234,25 @@ function bootstrap(): void {
         syncRingsActive: syncRingFx.activeCount,
       };
     },
+    setMatchMode: (mode, opts) => {
+      applyMatchConfig({
+        matchMode: mode,
+        aiPilotCount: opts?.aiPilotCount ?? desiredAiPilotCount,
+        pvpSparring: opts?.pvpSparring ?? Boolean(currentMatchConfig.pvpSparring),
+        laps: opts?.laps ?? currentMatchConfig.laps ?? 2,
+        pledgedFactionId: opts?.pledgedFactionId ?? pledgedFactionId,
+      });
+      updateHudState(controller.getState());
+    },
+    setAiPilotCount: (count: number) => {
+      desiredAiPilotCount = Math.max(0, Math.min(6, Math.floor(count)));
+      const p = controller.getState().position;
+      aiPilotSystem.setPilotCount(desiredAiPilotCount, { x: p.x, z: p.z }, WORLD_SEED);
+      syncAiSlotsToRemoteManager();
+      syncMultiplayerModalRef?.();
+      updateHudState(controller.getState());
+      return aiPilotSystem.getPilotCount();
+    },
     stageRemotePilotsDemo: () => {
       debugForcedSpeed = null;
       resetInputs();
@@ -3540,6 +4262,18 @@ function bootstrap(): void {
       hud.hideModeSelect();
       hud.hideGameOver();
       playing = true;
+
+      // Clear autonomous AI pilots during the pure 3-human Co-Op remote pilot shot
+      desiredAiPilotCount = 0;
+      aiPilotSystem.setPilotCount(0);
+      currentMatchConfig = {
+        mode: 'free_roam',
+        laps: 2,
+        pvpSparring: false,
+        aiPilotCount: 0,
+        seed: WORLD_SEED,
+      };
+      matchModeController.startMode(currentMatchConfig, buildMatchStartContext());
 
       requestFormMorph('cycle', { free: true });
       sectorManager.warmupAround(spawnPos.x, spawnPos.z, 2);
@@ -3692,6 +4426,387 @@ function bootstrap(): void {
         mapPilots: mapPilots.length,
       };
     },
+    stageAiPilotEscortDemo: () => {
+      debugForcedSpeed = null;
+      resetInputs();
+      closeOtherModals();
+      demoRoomPillState = null;
+      settingsStore.update({ showTelemetry: false, touchControls: 'off' });
+      touchControls.setMode('off');
+      hud.hideModeSelect();
+      hud.hideGameOver();
+      playing = true;
+
+      requestFormMorph('cycle', { free: true });
+      sectorManager.warmupAround(spawnPos.x, spawnPos.z, 2);
+      const { pos: localPos, surface: localSurf } = resolveSafeSurfacePose(
+        sectorManager,
+        spawnPos.x,
+        spawnPos.z,
+        WORLD_SEED,
+        spawnPos.y,
+      );
+      controller.teleport(localPos, spawnYaw, localSurf);
+      cameraRig.reset();
+      cameraRig.setZoomImmediate(0.8);
+      syncInteractionState.reset();
+      syncRingFx.reset();
+      remotePlayerManager.clearAll();
+
+      applyMatchConfig(
+        {
+          matchMode: 'free_roam',
+          aiPilotCount: 4,
+          pvpSparring: false,
+          laps: 2,
+          pledgedFactionId: 'weavers',
+        },
+        { notify: false },
+      );
+
+      // Arrange all 4 autonomous AI forms cleanly across the spawn vista & link AI-VEX via real [E] Handshake
+      const pilots = aiPilotSystem.getActivePilots();
+      const placements: ReadonlyArray<{
+        dx: number;
+        dy: number;
+        dz: number;
+        form: PlayerFormId;
+        yaw: number;
+        vz: number;
+      }> = [
+        { dx: -5.4, dy: 0, dz: -13.5, form: 'cycle', yaw: 0.05, vz: -32 },
+        { dx: 5.8, dy: 3.4, dz: -16.5, form: 'hover_prism', yaw: -0.08, vz: -22 },
+        { dx: -9.8, dy: 0, dz: -22.0, form: 'siege_monolith', yaw: 0.06, vz: -18 },
+        { dx: 1.4, dy: 9.2, dz: -24.0, form: 'delta_wing', yaw: -0.04, vz: -48 },
+      ];
+      for (let i = 0; i < pilots.length && i < placements.length; i++) {
+        const p = pilots[i]!;
+        const cfg = placements[i]!;
+        const px = localPos.x + cfg.dx;
+        const pz = localPos.z + cfg.dz;
+        const surfY = sectorManager.sampleSurface(px, pz).height;
+        p.activeFormId = cfg.form;
+        p.x = px;
+        p.y = surfY + cfg.dy + (cfg.form === 'cycle' || cfg.form === 'siege_monolith' ? 0.2 : 0);
+        p.z = pz;
+        p.vx = 0;
+        p.vy = 0;
+        p.vz = cfg.vz;
+        p.yaw = cfg.yaw;
+        p.aimYaw = cfg.yaw;
+        p.boosting = cfg.form === 'cycle' || cfg.form === 'delta_wing';
+        p.grounded = cfg.form === 'cycle' || cfg.form === 'siege_monolith';
+      }
+      syncAiSlotsToRemoteManager();
+
+      // Trigger real [E] AI Wingman Handshake on AI-VEX (<= 34m) so escort ring & DataStream fire
+      const syncRes = tryExecuteSync();
+      const syncOk = Boolean(syncRes?.ok && syncRes.kind === 'ai_pilot_handshake');
+      if (!syncOk && pilots[0]) {
+        aiPilotSystem.assignWingman(pilots[0].pilotId, getLocalPilotId(), 45);
+        syncRingFx.trigger(
+          new THREE.Vector3(pilots[0].x, pilots[0].y + 1.5, pilots[0].z),
+          'handshake',
+          0x2cf6ff,
+        );
+      }
+      syncAiSlotsToRemoteManager();
+
+      for (let i = 1; i <= 5; i++) {
+        remotePlayerManager.update(0.025, elapsedSec + i * 0.025, performance.now() + i * 16);
+        syncRingFx.update(0.025, elapsedSec + i * 0.025);
+        dataStreamSystem.update(0.025, elapsedSec + i * 0.025, localPos, new THREE.Color(0x2cf6ff));
+      }
+
+      const state = controller.getState();
+      const activeVis = getActiveFormVisual();
+      activeVis.update(0, state, elapsedSec);
+      cameraRig.update(0, state, sectorManager, activeVis, getActiveFormDef());
+      camera.updateMatrixWorld(true);
+      latestSyncCandidate = findNearestSyncCandidate(
+        state.position,
+        actorSystem,
+        sectorManager,
+        factionSystem,
+        factionSignalSystem.activeSignal,
+        getAiWingmanCandidates(),
+      );
+      syncBiomeAndBackdrop(state);
+      updateHudState(state);
+
+      const labels = remotePlayerManager.getProjectedLabels(
+        camera,
+        window.innerWidth || 1280,
+        window.innerHeight || 720,
+      );
+      return {
+        aiPilotCount: aiPilotSystem.getPilotCount(),
+        aiWingmanCount: getActiveLocalWingmen().length,
+        visibleLabels: labels.filter((l) => l.visible).length,
+        syncOk,
+      };
+    },
+    stageLightRunDemo: () => {
+      debugForcedSpeed = null;
+      resetInputs();
+      closeOtherModals();
+      demoRoomPillState = null;
+      settingsStore.update({ showTelemetry: false, touchControls: 'off' });
+      touchControls.setMode('off');
+      hud.hideModeSelect();
+      hud.hideGameOver();
+      playing = true;
+
+      requestFormMorph('cycle', { free: true });
+      sectorManager.warmupAround(0, 12, 2);
+      remotePlayerManager.clearAll();
+      applyMatchConfig(
+        {
+          matchMode: 'light_run',
+          aiPilotCount: 4,
+          pvpSparring: false,
+          laps: 2,
+          pledgedFactionId: 'weavers',
+        },
+        { notify: false },
+      );
+
+      const cps = matchModeController.getLightRunCheckpoints();
+      const cp0 = cps[0]!;
+      const startX = cp0.x;
+      const startZ = cp0.z + 36;
+      const aimYaw = Math.atan2(-(cp0.x - startX), -(cp0.z - startZ));
+      const { pos: localPos, surface: localSurf } = resolveSafeSurfacePose(
+        sectorManager,
+        startX,
+        startZ,
+        WORLD_SEED,
+        cp0.y,
+      );
+      controller.teleport(localPos, aimYaw, localSurf);
+      cameraRig.reset();
+      cameraRig.setZoomImmediate(0.8);
+
+      // Position AI racers ahead threading toward Checkpoint #1 & #2
+      const racers = aiPilotSystem.getActivePilots();
+      const offsets: ReadonlyArray<[number, number, number, PlayerFormId]> = [
+        [-4.5, 0, -14, 'cycle'],
+        [4.8, 0, -21, 'cycle'],
+        [-2.2, 4.2, -28, 'hover_prism'],
+        [5.5, 9.5, -34, 'delta_wing'],
+      ];
+      for (let i = 0; i < racers.length && i < offsets.length; i++) {
+        const p = racers[i]!;
+        const [dx, dy, dz, form] = offsets[i]!;
+        const px = localPos.x + dx;
+        const pz = localPos.z + dz;
+        p.activeFormId = form;
+        p.x = px;
+        p.y = sectorManager.sampleSurface(px, pz).height + dy + 0.3;
+        p.z = pz;
+        p.vx = 0;
+        p.vy = 0;
+        p.vz = -42;
+        p.yaw = aimYaw;
+        p.boosting = true;
+        p.grounded = form === 'cycle';
+      }
+      syncAiSlotsToRemoteManager();
+
+      // Register local + AI racers in Light-Run scoreboard immediately
+      const st = controller.getState();
+      matchModeController.update(0.05, {
+        pilots: [
+          {
+            pilotId: getLocalPilotId(),
+            name: netSession.callsign,
+            isAi: false,
+            x: st.position.x,
+            y: st.position.y,
+            z: st.position.z,
+            speed: 44,
+            formId: controller.activeFormId,
+            factionId: pledgedFactionId,
+          },
+          ...aiPilotSystem.getMatchPilotInputs(),
+        ],
+      });
+
+      const snap = matchModeController.exportSnapshot();
+      matchModeVisuals.update(0.05, elapsedSec, snap, getLocalPilotId());
+      for (let i = 1; i <= 4; i++) {
+        remotePlayerManager.update(0.025, elapsedSec + i * 0.025, performance.now() + i * 16);
+      }
+
+      const activeVis = getActiveFormVisual();
+      activeVis.update(0, st, elapsedSec);
+      cameraRig.update(0, st, sectorManager, activeVis, getActiveFormDef());
+      camera.updateMatrixWorld(true);
+      syncBiomeAndBackdrop(st);
+      updateHudState(st);
+
+      return {
+        matchMode: snap.mode,
+        checkpoints: cps.length,
+        activeCheckpoint: matchModeController.getLightRunNextCheckpoint(getLocalPilotId())?.index ?? 0,
+        aiPilotCount: aiPilotSystem.getPilotCount(),
+      };
+    },
+    stageFactionWarDemo: () => {
+      debugForcedSpeed = null;
+      resetInputs();
+      closeOtherModals();
+      demoRoomPillState = null;
+      settingsStore.update({ showTelemetry: false, touchControls: 'off' });
+      touchControls.setMode('off');
+      hud.hideModeSelect();
+      hud.hideGameOver();
+      playing = true;
+
+      remotePlayerManager.clearAll();
+      applyMatchConfig(
+        {
+          matchMode: 'faction_war',
+          aiPilotCount: 4,
+          pvpSparring: false,
+          laps: 2,
+          pledgedFactionId: 'weavers',
+        },
+        { notify: false },
+      );
+      matchModeController.recordGateSilenced('weavers');
+      matchModeController.recordGrandPlanStage('architects');
+      matchModeController.recordCombatKill('reclaimers');
+      matchModeController.recordBuilderOvercharge('archivists');
+      const snap = matchModeController.exportSnapshot();
+      updateHudState(controller.getState());
+      return {
+        matchMode: snap.mode,
+        pledgedFaction: pledgedFactionId,
+        scores: snap.factionWar?.scores ?? {
+          architects: 0,
+          reclaimers: 0,
+          weavers: 0,
+          archivists: 0,
+        },
+      };
+    },
+    stagePrismCrownDemo: () => {
+      debugForcedSpeed = null;
+      resetInputs();
+      closeOtherModals();
+      demoRoomPillState = null;
+      settingsStore.update({ showTelemetry: false, touchControls: 'off' });
+      touchControls.setMode('off');
+      hud.hideModeSelect();
+      hud.hideGameOver();
+      playing = true;
+
+      requestFormMorph('cycle', { free: true });
+      sectorManager.warmupAround(spawnPos.x, spawnPos.z, 2);
+      const { pos: localPos, surface: localSurf } = resolveSafeSurfacePose(
+        sectorManager,
+        spawnPos.x,
+        spawnPos.z,
+        WORLD_SEED,
+        spawnPos.y,
+      );
+      controller.teleport(localPos, spawnYaw, localSurf);
+      cameraRig.reset();
+      cameraRig.setZoomImmediate(0.82);
+      remotePlayerManager.clearAll();
+
+      applyMatchConfig(
+        {
+          matchMode: 'prism_crown',
+          aiPilotCount: 4,
+          pvpSparring: false,
+          laps: 2,
+          pledgedFactionId: 'weavers',
+        },
+        { notify: false },
+      );
+
+      // Stage the blazing golden Prism Crown + 140m vertical sky-beacon 24m ahead of the player
+      // with rival AI hunters converging from left & right in varied forms!
+      const crownX = localPos.x;
+      const crownZ = localPos.z - 24;
+      const crownY = sectorManager.sampleSurface(crownX, crownZ).height + 4.5;
+      const baseSnap = matchModeController.exportSnapshot();
+      const pilots = aiPilotSystem.getActivePilots();
+      const stagedSnap = {
+        ...baseSnap,
+        elapsedSec: 42,
+        prismCrown: {
+          x: crownX,
+          y: crownY,
+          z: crownZ,
+          carrierId: null,
+          carrierName: null,
+          carrierIsAi: false,
+          droppedLockoutSec: 0,
+          lastDropperId: null,
+          scores: {
+            [getLocalPilotId()]: 68,
+            ...(pilots[0] ? { [pilots[0].pilotId]: 84 } : {}),
+            ...(pilots[1] ? { [pilots[1].pilotId]: 42 } : {}),
+            ...(pilots[2] ? { [pilots[2].pilotId]: 26 } : {}),
+          },
+          holderNames: {
+            [getLocalPilotId()]: netSession.callsign,
+            ...(pilots[0] ? { [pilots[0].pilotId]: pilots[0].name } : {}),
+            ...(pilots[1] ? { [pilots[1].pilotId]: pilots[1].name } : {}),
+            ...(pilots[2] ? { [pilots[2].pilotId]: pilots[2].name } : {}),
+          },
+        },
+      };
+      matchModeController.applySnapshot(stagedSnap);
+
+      const hunterPlacements: ReadonlyArray<[number, number, number, PlayerFormId, number]> = [
+        [-11.5, 0.3, -18, 'cycle', -0.45],
+        [11.8, 0.4, -19, 'siege_monolith', 0.48],
+        [-7.5, 9.0, -30, 'delta_wing', -0.32],
+        [8.5, 4.2, -31, 'hover_prism', 0.35],
+      ];
+      for (let i = 0; i < pilots.length && i < hunterPlacements.length; i++) {
+        const p = pilots[i]!;
+        const [dx, dy, dz, form, yaw] = hunterPlacements[i]!;
+        const px = localPos.x + dx;
+        const pz = localPos.z + dz;
+        p.activeFormId = form;
+        p.x = px;
+        p.y = sectorManager.sampleSurface(px, pz).height + dy;
+        p.z = pz;
+        p.vx = 0;
+        p.vy = 0;
+        p.vz = -28;
+        p.yaw = yaw;
+        p.boosting = form === 'cycle' || form === 'delta_wing';
+        p.grounded = form === 'cycle' || form === 'siege_monolith';
+      }
+      syncAiSlotsToRemoteManager();
+
+      const snap = matchModeController.exportSnapshot();
+      matchModeVisuals.update(0.05, elapsedSec, snap, getLocalPilotId());
+      for (let i = 1; i <= 4; i++) {
+        remotePlayerManager.update(0.025, elapsedSec + i * 0.025, performance.now() + i * 16);
+      }
+
+      const st = controller.getState();
+      const activeVis = getActiveFormVisual();
+      activeVis.update(0, st, elapsedSec);
+      cameraRig.update(0, st, sectorManager, activeVis, getActiveFormDef());
+      camera.updateMatrixWorld(true);
+      syncBiomeAndBackdrop(st);
+      updateHudState(st);
+
+      return {
+        matchMode: snap.mode,
+        crownPos: { x: crownX, y: crownY, z: crownZ },
+        carrierId: matchModeController.getCrownCarrierId(),
+        aiPilotCount: aiPilotSystem.getPilotCount(),
+      };
+    },
     getActorStats: () => actorSystem.getStats(),
     getFactionStandings: () => factionSystem.getAllStandings(),
     getStats: (): GlowDebugStats => {
@@ -3701,6 +4816,7 @@ function bootstrap(): void {
       const activeGrandPlans = sectorManager
         .getMegastructuresInActiveSectors()
         .filter((mg) => mg.currentStage < 4).length;
+      const nextCp = matchModeController.getLightRunNextCheckpoint(getLocalPilotId());
       return {
         version: APP_VERSION,
         bootReady,
@@ -3784,6 +4900,13 @@ function bootstrap(): void {
         activeTunnels: sectorManager.getTunnelsInActiveSectors().length,
         activeCenterpieces: sectorManager.getCenterpiecesInActiveSectors().length,
         touchControlsActive: touchControls.isActive(),
+        matchMode: matchModeController.getMode(),
+        aiPilotCount: isMatchAuthority()
+          ? aiPilotSystem.getPilotCount()
+          : remotePlayerManager.getRemoteMapPilots().filter((p) => p.isAi).length,
+        aiWingmanCount: getActiveLocalWingmen().length,
+        lightRunCheckpoint: nextCp ? nextCp.index : null,
+        prismCrownCarrierId: matchModeController.getCrownCarrierId(),
       };
     },
   };
@@ -3978,11 +5101,179 @@ function bootstrap(): void {
       );
     }
 
+    if (activePlay && isMatchAuthority()) {
+      const localId = getLocalPilotId();
+      const crownCarrierId = matchModeController.getCrownCarrierId();
+      const remoteHumans = remotePlayerManager.getRemoteMapPilots().filter((p) => !p.isAi);
+      const humanPilots: AiWorldPilotTarget[] = [
+        {
+          pilotId: localId,
+          name: netSession.callsign,
+          isAi: false,
+          x: state.position.x,
+          y: state.position.y,
+          z: state.position.z,
+          vx: state.velocity.x,
+          vz: state.velocity.z,
+          yaw: state.yaw,
+          formId: controller.activeFormId,
+          factionId: pledgedFactionId,
+          hasCrown: crownCarrierId === localId,
+        },
+        ...remoteHumans.map((h) => ({
+          pilotId: h.playerId,
+          name: h.name,
+          isAi: false,
+          x: h.x,
+          y: h.y,
+          z: h.z,
+          yaw: h.yaw,
+          formId: h.formId,
+          factionId: h.factionId,
+          hasCrown: h.hasCrown,
+        })),
+      ];
+
+      const relayGates = sectorManager.getRelayGatesInActiveSectors();
+      const aiEvents = aiPilotSystem.update(dt, {
+        seed: WORLD_SEED,
+        matchState: matchModeController.exportSnapshot(),
+        humanPilots,
+        relayGates,
+        elasticBumpers: sectorManager.getElasticBumpersInActiveSectors().map((b) => b.meta),
+        tunnels: sectorManager.getTunnelsInActiveSectors(),
+        megastructures: sectorManager.getMegastructuresInActiveSectors(),
+        sampleGroundY: (x, z) => sectorManager.sampleSurface(x, z).height,
+      });
+
+      for (const m of aiEvents.morphs) {
+        if (netSession.isHost()) {
+          netSession.broadcastMorph(m.toFormId, m.pos, m.pilotId);
+        }
+      }
+      for (const fire of aiEvents.weaponFires) {
+        emitRemoteWeaponVisual(fire.weapon, fire.formId, fire.origin, fire.dir);
+        if (netSession.isHost()) {
+          netSession.broadcastWeaponFire(
+            fire.weapon,
+            fire.origin,
+            fire.dir,
+            fire.formId,
+            fire.pilotId,
+          );
+        }
+      }
+      for (const bh of aiEvents.bumperHits) {
+        sectorManager.triggerElasticBumperDeform(bh.bumperId);
+        tmpRemoteOrigin.set(bh.pos[0], bh.pos[1], bh.pos[2]);
+        elasticSlingshotFx.triggerBumperBurst(tmpRemoteOrigin, tmpRemoteUp, 0.95);
+        if (netSession.isHost()) {
+          netSession.sendBumperHit(bh.bumperId, bh.pos);
+        }
+      }
+      for (const ph of aiEvents.pilotHits) {
+        tmpRemoteOrigin.set(ph.point[0], ph.point[1], ph.point[2]);
+        tmpRemoteDir.set(ph.dir[0], ph.dir[1], ph.dir[2]);
+        resolvePilotHitAuthority(
+          ph.targetPilotId,
+          ph.attackerPilotId,
+          ph.weapon,
+          ph.damage,
+          false,
+          tmpRemoteOrigin,
+          tmpRemoteDir,
+        );
+      }
+
+      if (aiPilotSystem.getPilotCount() > 0) {
+        syncAiSlotsToRemoteManager();
+        if (netSession.isHost()) {
+          netSession.sendAiPoseBatch(aiPilotSystem.getAiPoseBatchEntries(), nowMs);
+        }
+      }
+
+      const matchPilots: MatchPilotInput[] = [
+        {
+          pilotId: localId,
+          name: netSession.callsign,
+          isAi: false,
+          x: state.position.x,
+          y: state.position.y,
+          z: state.position.z,
+          speed: state.speed,
+          formId: controller.activeFormId,
+          factionId: pledgedFactionId,
+        },
+        ...remoteHumans.map((h) => ({
+          pilotId: h.playerId,
+          name: h.name,
+          isAi: false,
+          x: h.x,
+          y: h.y,
+          z: h.z,
+          speed: h.boosting ? 50 : 30,
+          formId: h.formId,
+          factionId: h.factionId,
+        })),
+        ...aiPilotSystem.getMatchPilotInputs(),
+      ];
+
+      const matchTick = matchModeController.update(dt, {
+        pilots: matchPilots,
+        relayGates,
+        centerpieces: sectorManager.getCenterpiecesInActiveSectors(),
+        megastructures: sectorManager.getMegastructuresInActiveSectors(),
+      });
+
+      for (const cpEv of matchTick.checkpointsPassed) {
+        if (cpEv.pilotId === localId) {
+          audio.playSyncPulse(cpEv.finished ? 'signal_complete' : 'handshake');
+          hud.notifyWorldEvent(
+            cpEv.finished
+              ? `LIGHT-RUN FINISHED · ${cpEv.splitSec.toFixed(1)}S`
+              : `CHECKPOINT ${cpEv.checkpointIndex + 1}/9 · LAP ${cpEv.lap + 1}`,
+            '#2cf6ff',
+          );
+        }
+      }
+      if (matchTick.crownClaimedBy !== null) {
+        const claimerName =
+          matchTick.crownClaimedBy === localId
+            ? 'YOU'
+            : (aiPilotSystem.getPilot(matchTick.crownClaimedBy)?.name ??
+              pilotNameById.get(matchTick.crownClaimedBy) ??
+              `PILOT-${matchTick.crownClaimedBy}`);
+        audio.playSyncPulse('overcharge');
+        hud.notifyWorldEvent(`PRISM CROWN CLAIMED BY ${claimerName.toUpperCase()}`, '#ffbe2e');
+      }
+      if (matchTick.victoryTriggered) {
+        const snapNow = matchModeController.exportSnapshot();
+        audio.playSyncPulse('signal_complete');
+        hud.notifyWorldEvent(
+          `MATCH COMPLETE · WINNER: ${(snapNow.winnerLabel ?? 'DRAW').toUpperCase()}`,
+          '#ffbe2e',
+        );
+      }
+
+      if (netSession.isHost()) {
+        const matchDelta = matchModeController.consumeDirtyDelta();
+        if (matchDelta) {
+          netSession.enqueueHostDelta({
+            matchDelta,
+            aiPilots: aiPilotSystem.exportMeta(),
+          });
+        }
+      }
+    }
+
+    matchModeVisuals.update(dt, elapsedSec, matchModeController.exportSnapshot(), getLocalPilotId());
+
     if (netSession.isInRoom()) {
       const integrityPct =
         controller.maxIntegrity > 0
           ? Math.round((controller.integrity / controller.maxIntegrity) * 100)
           : 100;
+      const localId = getLocalPilotId();
       netSession.sendLocalPose(
         {
           formId: controller.activeFormId,
@@ -3991,6 +5282,7 @@ function bootstrap(): void {
           firingBeam,
           abyssSlingshotActive: Boolean(state.abyssSlingshotActive),
           isGameOver: state.isGameOver,
+          hasCrown: matchModeController.getCrownCarrierId() === localId,
           integrityPct,
           x: state.position.x,
           y: state.position.y,
@@ -4055,6 +5347,7 @@ function bootstrap(): void {
           sectorManager,
           factionSystem,
           factionSignalSystem.activeSignal,
+          getAiWingmanCandidates(),
         )
       : null;
 
@@ -4102,7 +5395,7 @@ function bootstrap(): void {
       camera,
       state.position,
       boltSystem.speed,
-      actorSystem.getTargetableActors(),
+      getAllTargetableEntities(),
       { multiLockCount: controller.activeFormId === 'delta_wing' ? 3 : 1 },
     );
     syncBiomeAndBackdrop(state);

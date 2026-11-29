@@ -1,5 +1,6 @@
 import type { MapActorSnapshot, RelayGateRuntimeState } from '../actors/actorSystem.ts';
 import { FACTION_DEFINITIONS } from '../factions/index.ts';
+import type { MatchModeSnapshot } from '../net/protocol.ts';
 import type { RemoteMapPilot } from '../net/remotePlayers.ts';
 import { SECTOR_SIZE, worldToSectorCoord } from '../world/index.ts';
 import { TERRAIN_CELL_SIZE } from '../world/terrainBase.ts';
@@ -14,10 +15,12 @@ import {
   drawCenterpieceSymbol,
   drawElasticBumperSymbol,
   drawGrandPlanSymbol,
+  drawLightRunCircuitOverlay,
   drawMegastructureSymbol,
   drawMountainTunnelSymbol,
   drawPingHighlightRing,
   drawPlayerArrow,
+  drawPrismCrownSymbol,
   drawRelayGateSymbol,
   drawRelicShrineSymbol,
   drawRemotePilotSymbol,
@@ -37,6 +40,8 @@ export interface MinimapUpdateState {
   readonly actors: readonly MapActorSnapshot[];
   readonly lockedTargetId: string | null;
   readonly remotePilots?: readonly RemoteMapPilot[];
+  readonly matchState?: MatchModeSnapshot | null;
+  readonly localPilotId?: number;
 }
 
 export interface MinimapCallbacks {
@@ -427,13 +432,47 @@ export class VectorMinimap {
       drawActiveSignalSymbol(ctx, clampedX, clampedY, activeSignal.accentCss, state.elapsedSec, 0.95);
     }
 
-    // 5c. Remote multiplayer co-op pilots (directional winged chevrons in active form accent color)
+    // 5c. Match Mode overlays: Light-Run 9-CP circuit & Prism Crown golden beacon (with rim-clamped arrows)
+    const matchState = state.matchState;
+    const radarRim = { cx, cy, maxEdge: size * 0.5 - 12 };
+    if (matchState?.mode === 'light_run' && matchState.lightRun) {
+      const localId = state.localPilotId ?? 0;
+      const localRacer = matchState.lightRun.racers.find((r) => r.pilotId === localId);
+      const nextIdx = localRacer ? localRacer.checkpointIndex : 0;
+      drawLightRunCircuitOverlay(
+        ctx,
+        matchState.lightRun.checkpoints,
+        nextIdx,
+        worldToScreen,
+        state.elapsedSec,
+        { scale: 0.88, clampBounds: radarRim },
+      );
+    } else if (matchState?.mode === 'prism_crown' && matchState.prismCrown) {
+      const [crownX, crownY] = worldToScreen(matchState.prismCrown.x, matchState.prismCrown.z);
+      drawPrismCrownSymbol(
+        ctx,
+        crownX,
+        crownY,
+        state.elapsedSec,
+        0.95,
+        matchState.prismCrown.carrierId !== null,
+        radarRim,
+      );
+    }
+
+    // 5d. Remote human & autonomous AI pilots (directional winged chevrons + faction/wingman/crown halos)
     if (state.remotePilots && state.remotePilots.length > 0) {
       for (const pilot of state.remotePilots) {
         const [rx, ry] = worldToScreen(pilot.x, pilot.z);
         if (rx < -14 || rx > size + 14 || ry < -14 || ry > size + 14) continue;
         const relYaw = headingUp ? pilot.yaw - state.playerYaw : pilot.yaw;
-        drawRemotePilotSymbol(ctx, rx, ry, relYaw, pilot.formId, '', pilot.isHost, 0.92);
+        drawRemotePilotSymbol(ctx, rx, ry, relYaw, pilot.formId, '', pilot.isHost, 0.92, {
+          isAi: pilot.isAi,
+          factionId: pilot.factionId,
+          isWingman: pilot.isWingman,
+          hasCrown: pilot.hasCrown,
+          elapsedSec: state.elapsedSec,
+        });
       }
     }
 

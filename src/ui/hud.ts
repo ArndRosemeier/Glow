@@ -14,7 +14,7 @@ import {
   type SurfaceSample,
 } from '../player/types.ts';
 import {
-  MAX_REMOTE_SLOTS,
+  MAX_TOTAL_REMOTE_SLOTS,
   type ProjectedRemoteLabel,
 } from '../net/remotePlayers.ts';
 import { GLOW_DESIGN_SYSTEM_CSS, GLOW_DESIGN_SYSTEM_STYLE_ID } from './designTokens.ts';
@@ -1566,7 +1566,7 @@ export class GlowHud {
 
     const remoteLabelsContainer = q<HTMLDivElement>('remoteLabels');
     if (remoteLabelsContainer) {
-      for (let i = 0; i < MAX_REMOTE_SLOTS; i++) {
+      for (let i = 0; i < MAX_TOTAL_REMOTE_SLOTS; i++) {
         const badge = document.createElement('div');
         badge.className = 'glow-remote-label';
         const hostEl = document.createElement('span');
@@ -2116,9 +2116,20 @@ export class GlowHud {
         if (!lbl.visible) continue;
         const el = this.remoteLabelPool[slotIdx++]!;
         el.root.classList.add('visible');
-        el.root.style.setProperty('--pilot-accent', lbl.accentCss);
+        const accent = lbl.hasCrown ? '#ffbe2e' : lbl.isWingman ? '#24ff9e' : lbl.accentCss;
+        el.root.style.setProperty('--pilot-accent', accent);
         el.root.style.transform = `translate(${lbl.screenX.toFixed(1)}px, ${lbl.screenY.toFixed(1)}px) translate(-50%, -100%)`;
-        el.hostEl.classList.toggle('hidden', !lbl.isHost);
+
+        const tagParts: string[] = [];
+        if (lbl.hasCrown) tagParts.push('★');
+        if (lbl.isHost) tagParts.push('[HOST]');
+        if (lbl.isAi) tagParts.push('[AI]');
+        if (lbl.isWingman) tagParts.push('[ESCORT]');
+        const tagText = tagParts.join(' ');
+        el.hostEl.classList.toggle('hidden', tagText.length === 0);
+        if (tagText.length > 0 && el.hostEl.textContent !== tagText) {
+          el.hostEl.textContent = tagText;
+        }
         if (el.nameEl.textContent !== lbl.name) {
           el.nameEl.textContent = lbl.name;
         }

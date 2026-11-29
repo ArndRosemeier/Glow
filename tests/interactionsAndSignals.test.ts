@@ -479,6 +479,91 @@ describe('v0.009 — Diegetic Faction Signals (All 4 Types) & Audio Sync Pulses'
     expect(h.signalSystem.completedCount).toBe(4);
   });
 
+  it('links a non-hostile AI Pilot as a 45s Escort Wingman via [E] Handshake with 0 Energy and 3s cooldown', () => {
+    const h = createWorldHarness();
+    const playerPos = new THREE.Vector3(0, 0, 0);
+
+    const linkedCalls: Array<{ pilotId: number; durationSec: number }> = [];
+    const cand = findNearestSyncCandidate(
+      playerPos,
+      h.actorSystem,
+      h.sectorManager,
+      h.factionSystem,
+      null,
+      [
+        {
+          pilotId: 10000,
+          name: 'AI-VEX',
+          factionId: 'weavers',
+          x: 16,
+          y: 2,
+          z: 0,
+        },
+        {
+          pilotId: 10001,
+          name: 'AI-HOSTILE',
+          factionId: 'reclaimers',
+          x: 8,
+          y: 2,
+          z: 0,
+          hostile: true,
+        },
+      ],
+    );
+    expect(cand).not.toBeNull();
+    expect(cand!.kind).toBe('ai_pilot_handshake');
+    expect(cand!.aiPilotId).toBe(10000);
+    expect(cand!.energyCost).toBe(0);
+    expect(cand!.promptText).toContain('AI-VEX');
+    expect(cand!.promptText).toContain('45S ESCORT WINGMAN');
+
+    const energyBefore = h.energyPool.energy;
+    const streamsBefore = h.dataStreamSystem.getStats().totalStreamsEmitted;
+    const res = executeSyncInteraction(cand!, {
+      nowSec: 20.0,
+      playerPos,
+      actorSystem: h.actorSystem,
+      sectorManager: h.sectorManager,
+      factionSystem: h.factionSystem,
+      energyPool: h.energyPool,
+      controller: h.controller,
+      dataStreamSystem: h.dataStreamSystem,
+      syncRingFx: h.syncRingFx,
+      audio: h.audio,
+      onboarding: h.onboarding,
+      state: h.syncState,
+      onAiWingmanHandshake: (pilotId, durationSec) => {
+        linkedCalls.push({ pilotId, durationSec });
+        return true;
+      },
+    });
+    expect(res.ok).toBe(true);
+    expect(res.kind).toBe('ai_pilot_handshake');
+    expect(h.energyPool.energy).toBe(energyBefore);
+    expect(linkedCalls).toEqual([{ pilotId: 10000, durationSec: 45 }]);
+    expect(h.syncRingFx.activeCount).toBeGreaterThan(0);
+    expect(h.dataStreamSystem.getStats().totalStreamsEmitted).toBeGreaterThan(streamsBefore);
+
+    // Repeating within 3s enforces per-target cooldown cleanly
+    const cdRes = executeSyncInteraction(cand!, {
+      nowSec: 21.0,
+      playerPos,
+      actorSystem: h.actorSystem,
+      sectorManager: h.sectorManager,
+      factionSystem: h.factionSystem,
+      energyPool: h.energyPool,
+      controller: h.controller,
+      state: h.syncState,
+      onAiWingmanHandshake: (pilotId, durationSec) => {
+        linkedCalls.push({ pilotId, durationSec });
+        return true;
+      },
+    });
+    expect(cdRes.ok).toBe(false);
+    expect(cdRes.reason).toBe('on_cooldown');
+    expect(linkedCalls).toHaveLength(1);
+  });
+
   it('executes AudioEngine.playSyncPulse across all 4 pulse kinds safely in headless Node', () => {
     const audio = new AudioEngine();
     expect(() => {

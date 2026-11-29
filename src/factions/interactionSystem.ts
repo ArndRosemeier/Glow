@@ -19,12 +19,25 @@ import {
 export type SyncTargetKind =
   | 'builder_overcharge'
   | 'actor_handshake'
+  | 'ai_pilot_handshake'
   | 'relay_gate_sync'
   | 'signal_delivery';
+
+export interface AiWingmanCandidate {
+  readonly pilotId: number;
+  readonly name: string;
+  readonly factionId: FactionId;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly isWingman?: boolean;
+  readonly hostile?: boolean;
+}
 
 export interface SyncCandidate {
   readonly kind: SyncTargetKind;
   readonly targetId: string;
+  readonly aiPilotId?: number;
   readonly label: string;
   readonly promptText: string;
   readonly factionId: FactionId;
@@ -73,11 +86,14 @@ export interface SyncInteractionContext {
   readonly audio?: AudioEngine;
   readonly onboarding?: OnboardingGuideOverlay;
   readonly state: SyncInteractionState;
+  readonly onAiWingmanHandshake?: (pilotId: number, durationSec: number) => boolean | void;
 }
 
 export const SIGNAL_DELIVERY_RADIUS = 28;
 export const BUILDER_OVERCHARGE_RADIUS = 30;
 export const RELAY_GATE_SYNC_RADIUS = 28;
+export const AI_PILOT_HANDSHAKE_RADIUS = 34;
+export const AI_WINGMAN_ESCORT_DURATION_SEC = 45;
 export const ACTOR_HANDSHAKE_RADIUS = 30;
 const MAX_VERTICAL_SYNC_REACH = 38;
 
@@ -126,7 +142,8 @@ function withinSyncReach(
  * 1. `signal_delivery` (<= 28m of active Data Courier destination Relay Gate)
  * 2. `builder_overcharge` (<= 30m of nearest non-hostile Builder Drone)
  * 3. `relay_gate_sync` (<= 28m of nearest live non-hostile Relay Gate)
- * 4. `actor_handshake` (<= 30m of nearest non-hostile Harvester or other friendly actor)
+ * 4. `ai_pilot_handshake` (<= 34m of nearest non-hostile AI Pilot for 45s Escort Wingman)
+ * 5. `actor_handshake` (<= 30m of nearest non-hostile Harvester or other friendly actor)
  */
 export function findNearestSyncCandidate(
   playerPos: THREE.Vector3,
@@ -134,6 +151,7 @@ export function findNearestSyncCandidate(
   sectorManager: SectorManager,
   factionSystem: FactionSystem,
   activeSignal: ActiveFactionSignal | null,
+  aiPilots?: readonly AiWingmanCandidate[],
 ): SyncCandidate | null {
   // Priority 1: Active Data Courier delivery at destination Relay Gate (<= 28m)
   if (activeSignal && activeSignal.kind === 'data_courier') {
@@ -219,7 +237,32 @@ export function findNearestSyncCandidate(
   }
   if (bestGate) return bestGate;
 
-  // Priority 4: Nearest non-hostile Harvester or other friendly actor (<= 30m)
+  // Priority 4: Nearest non-hostile autonomous AI Pilot (<= 34m -> 45s Escort Wingman!)
+  if (aiPilots && aiPilots.length > 0) {
+    let bestAi: SyncCandidate | null = null;
+    for (const ai of aiPilots) {
+      if (ai.hostile) continue;
+      if (factionSystem.getStance(ai.factionId) === 'hostile') continue;
+      const d = withinSyncReach(playerPos, ai.x, ai.y, ai.z, AI_PILOT_HANDSHAKE_RADIUS);
+      if (d === null) continue;
+      if (!bestAi || d < bestAi.distance) {
+        bestAi = {
+          kind: 'ai_pilot_handshake',
+          targetId: `ai_pilot:${ai.pilotId}`,
+          aiPilotId: ai.pilotId,
+          label: ai.name,
+          promptText: `[E] HANDSHAKE PING ${ai.name} (${AI_WINGMAN_ESCORT_DURATION_SEC}S ESCORT WINGMAN)`,
+          factionId: ai.factionId,
+          position: new THREE.Vector3(ai.x, ai.y + 1.5, ai.z),
+          distance: d,
+          energyCost: 0,
+        };
+      }
+    }
+    if (bestAi) return bestAi;
+  }
+
+  // Priority 5: Nearest non-hostile Harvester or other friendly actor (<= 30m)
   let bestFriendly: SyncCandidate | null = null;
   for (const actor of actors) {
     if (actor.role === 'enforcer' || actor.role === 'builder') continue;
@@ -476,16 +519,17 @@ export function executeSyncInteraction(
     };
   }
 
-  // 3. Actor Handshake Ping (0 Energy, 3s per-actor cooldown -> reveals nearest Shrine / Vault / Grand Plan!)
-  if (candidate.kind === 'actor_handshake') {
+  // 3. Handshake Pings (0 Energy, 3s per-target cooldown -> AI Escort Wingman or Actor POI scan)
+  if (candidate.kind === 'actor_handshake' || candidate.kind === 'ai_pilot_handshake') {
     const lastAt = ctx.state.handshakeLastAt.get(candidate.targetId);
+    const labelPrefix = candidate.kind === 'ai_pilot_handshake' ? candidate.label : def.shortCode;
     if (lastAt !== undefined && ctx.nowSec - lastAt < HANDSHAKE_COOLDOWN_SEC) {
       const rem = HANDSHAKE_COOLDOWN_SEC - (ctx.nowSec - lastAt);
       return {
         ok: false,
         kind: candidate.kind,
         reason: 'on_cooldown',
-        toastMessage: `${def.shortCode} HANDSHAKE COOLDOWN (${rem.toFixed(1)}S)`,
+        toastMessage: `${labelPrefix} HANDSHAKE COOLDOWN (${rem.toFixed(1)}S)`,
         accentColor: '#9ad8ea',
         standingDelta: 0,
         energyDelta: 0,
@@ -498,6 +542,51 @@ export function executeSyncInteraction(
     ctx.syncRingFx?.trigger(candidate.position, 'handshake', 0x2cf6ff);
     ctx.audio?.playSyncPulse('handshake');
     ctx.onboarding?.markCompleted('actor_sync');
+
+    if (candidate.kind === 'ai_pilot_handshake') {
+      const pilotId = candidate.aiPilotId;
+      if (pilotId === undefined) {
+        return {
+          ok: false,
+          kind: candidate.kind,
+          reason: 'target_missing',
+          toastMessage: 'AI PILOT OUT OF SYNC RANGE',
+          accentColor: '#ff942e',
+          standingDelta: 0,
+          energyDelta: 0,
+          integrityDelta: 0,
+        };
+      }
+      const linked = ctx.onAiWingmanHandshake?.(pilotId, AI_WINGMAN_ESCORT_DURATION_SEC);
+      if (linked === false) {
+        return {
+          ok: false,
+          kind: candidate.kind,
+          reason: 'target_missing',
+          toastMessage: `${candidate.label} UNAVAILABLE FOR ESCORT`,
+          accentColor: '#ff942e',
+          standingDelta: 0,
+          energyDelta: 0,
+          integrityDelta: 0,
+        };
+      }
+      ctx.dataStreamSystem?.emitStream(
+        ctx.playerPos.clone().add(new THREE.Vector3(0, 1.5, 0)),
+        candidate.position,
+        def.glowHex,
+        'builder_blueprint',
+        1.7,
+      );
+      return {
+        ok: true,
+        kind: candidate.kind,
+        toastMessage: `ESCORT WINGMAN LINKED · ${candidate.label} (${AI_WINGMAN_ESCORT_DURATION_SEC}S FORMATION)`,
+        accentColor: '#24ff9e',
+        standingDelta: 0,
+        energyDelta: 0,
+        integrityDelta: 0,
+      };
+    }
 
     const poi = findNearestRevealablePoi(ctx.playerPos, ctx.sectorManager);
     if (poi) {

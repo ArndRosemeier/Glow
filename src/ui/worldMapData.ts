@@ -1,5 +1,6 @@
 import type { MapActorSnapshot, RelayGateRuntimeState } from '../actors/actorSystem.ts';
 import { FACTION_DEFINITIONS, biomeToOwnerFaction, type FactionId } from '../factions/index.ts';
+import type { LightRunCheckpoint } from '../net/protocol.ts';
 import { FORM_ACCENT_CSS } from '../player/formShared.ts';
 import type { PlayerFormId } from '../player/types.ts';
 import {
@@ -1468,9 +1469,24 @@ export function drawPlayerArrow(
   ctx.restore();
 }
 
+export interface RemotePilotSymbolOptions {
+  readonly isAi?: boolean;
+  readonly factionId?: FactionId | null;
+  readonly isWingman?: boolean;
+  readonly hasCrown?: boolean;
+  readonly elapsedSec?: number;
+}
+
+export interface RimClampBounds {
+  readonly cx: number;
+  readonly cy: number;
+  readonly maxEdge: number;
+}
+
 /**
- * Shared vector renderer for remote multiplayer co-op pilots: crisp directional winged
- * pilot chevron in their active form accent color, subtle gold host halo, and optional callsign.
+ * Shared vector renderer for remote human & autonomous AI pilots: directional winged
+ * pilot chevron in active form accent color, faction outline, cyan orbit ring when
+ * escorting as a Wingman, golden Crown halo, host ring, and optional `[AI]` callsign tag.
  */
 export function drawRemotePilotSymbol(
   ctx: CanvasRenderingContext2D,
@@ -1481,15 +1497,44 @@ export function drawRemotePilotSymbol(
   label: string,
   isHost: boolean,
   scale = 1,
+  options: RemotePilotSymbolOptions = {},
 ): void {
   const accent = FORM_ACCENT_CSS[formId] ?? '#2cf6ff';
   const r = 6.2 * scale;
+  const elapsed = options.elapsedSec ?? 0;
+  const factionStroke = options.factionId
+    ? FACTION_DEFINITIONS[options.factionId].cssColor
+    : '#ffffff';
+
   ctx.save();
   ctx.translate(sx, sy);
 
+  // Golden pulsing Crown carrier halo
+  if (options.hasCrown) {
+    const pulse = 0.5 + 0.5 * Math.sin(elapsed * 5.2);
+    ctx.beginPath();
+    ctx.arc(0, 0, r * (1.72 + pulse * 0.25), 0, Math.PI * 2);
+    ctx.strokeStyle = '#ffbe2e';
+    ctx.lineWidth = 1.85 * scale;
+    ctx.stroke();
+  }
+
+  // Cyan orbiting Wingman escort ring
+  if (options.isWingman) {
+    ctx.save();
+    ctx.rotate(elapsed * 2.2);
+    ctx.setLineDash([4 * scale, 3 * scale]);
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 1.56, 0, Math.PI * 2);
+    ctx.strokeStyle = '#2cf6ff';
+    ctx.lineWidth = 1.45 * scale;
+    ctx.stroke();
+    ctx.restore();
+  }
+
   if (isHost) {
     ctx.beginPath();
-    ctx.arc(0, 0, r * 1.48, 0, Math.PI * 2);
+    ctx.arc(0, 0, r * 1.44, 0, Math.PI * 2);
     ctx.strokeStyle = 'rgba(255, 190, 46, 0.8)';
     ctx.lineWidth = 1.25 * scale;
     ctx.stroke();
@@ -1507,27 +1552,214 @@ export function drawRemotePilotSymbol(
   ctx.closePath();
   ctx.fillStyle = accent;
   ctx.fill();
-  ctx.strokeStyle = '#ffffff';
-  ctx.lineWidth = 1.15 * scale;
+  ctx.strokeStyle = factionStroke;
+  ctx.lineWidth = (options.factionId ? 1.5 : 1.15) * scale;
   ctx.stroke();
 
   ctx.beginPath();
   ctx.arc(0, -r * 0.32, 1.35 * scale, 0, Math.PI * 2);
-  ctx.fillStyle = '#ffffff';
+  ctx.fillStyle = options.hasCrown ? '#ffbe2e' : '#ffffff';
   ctx.fill();
   ctx.restore();
 
   if (label) {
+    const taggedLabel =
+      options.isAi && !label.includes('[AI]') ? `${label} [AI]` : label;
     ctx.font = `700 ${Math.max(8, Math.round(9 * scale))}px monospace`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'bottom';
-    const textY = -r * 1.6;
-    const width = ctx.measureText(label).width + 6;
+    const textY = -r * (options.hasCrown || options.isWingman ? 1.95 : 1.6);
+    const width = ctx.measureText(taggedLabel).width + 6;
     ctx.fillStyle = 'rgba(2, 6, 14, 0.85)';
     ctx.fillRect(-width * 0.5, textY - 10, width, 11);
-    ctx.fillStyle = isHost ? '#ffe39a' : accent;
-    ctx.fillText(label, 0, textY);
+    ctx.fillStyle = options.hasCrown
+      ? '#ffd978'
+      : options.isWingman
+        ? '#24ff9e'
+        : isHost
+          ? '#ffe39a'
+          : accent;
+    ctx.fillText(taggedLabel, 0, textY);
   }
+
+  ctx.restore();
+}
+
+/** Draws a pulsing rim-clamped off-radar directional arrow toward an offscreen objective. */
+export function drawRimClampedPointer(
+  ctx: CanvasRenderingContext2D,
+  targetX: number,
+  targetY: number,
+  bounds: RimClampBounds,
+  color: string,
+  elapsedSec: number,
+  scale = 1,
+): void {
+  const dx = targetX - bounds.cx;
+  const dy = targetY - bounds.cy;
+  const dist = Math.hypot(dx, dy);
+  if (dist <= bounds.maxEdge || dist < 1e-4) return;
+
+  const px = bounds.cx + (dx / dist) * bounds.maxEdge;
+  const py = bounds.cy + (dy / dist) * bounds.maxEdge;
+  const ang = Math.atan2(dy, dx);
+  const pulse = 1 + 0.14 * Math.sin(elapsedSec * 6.0);
+  const r = 6.2 * scale * pulse;
+
+  ctx.save();
+  ctx.translate(px, py);
+  ctx.rotate(ang);
+  ctx.beginPath();
+  ctx.moveTo(r, 0);
+  ctx.lineTo(-r * 0.72, -r * 0.65);
+  ctx.lineTo(-r * 0.32, 0);
+  ctx.lineTo(-r * 0.72, r * 0.65);
+  ctx.closePath();
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 1.0 * scale;
+  ctx.stroke();
+  ctx.restore();
+}
+
+/**
+ * Shared vector renderer for the Light-Run 9-checkpoint 3D Morph Circuit:
+ * dashed cyan closed loop + numbered checkpoint rings + pulsing golden active next-CP
+ * + optional rim-clamped off-radar directional arrow for the Corner Minimap.
+ */
+export function drawLightRunCircuitOverlay(
+  ctx: CanvasRenderingContext2D,
+  checkpoints: readonly LightRunCheckpoint[],
+  nextCheckpointIndex: number,
+  worldToScreen: (wx: number, wz: number) => readonly [number, number],
+  elapsedSec: number,
+  options: { scale?: number; clampBounds?: RimClampBounds } = {},
+): void {
+  if (checkpoints.length === 0) return;
+  const scale = options.scale ?? 1;
+  const screenPts = checkpoints.map((cp) => worldToScreen(cp.x, cp.z));
+  const safeNext = ((nextCheckpointIndex % checkpoints.length) + checkpoints.length) % checkpoints.length;
+  const previewIdx = (safeNext + 1) % checkpoints.length;
+
+  // 1. Dashed cyan closed circuit loop
+  ctx.save();
+  ctx.setLineDash([5 * scale, 4 * scale]);
+  ctx.strokeStyle = 'rgba(44, 246, 255, 0.56)';
+  ctx.lineWidth = 1.45 * scale;
+  ctx.beginPath();
+  for (let i = 0; i < screenPts.length; i++) {
+    const [x, y] = screenPts[i]!;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.stroke();
+  ctx.restore();
+
+  // 2. Numbered checkpoint rings (active next-CP pulses radiant gold)
+  const wave = (elapsedSec * 1.4) % 1;
+  for (let i = 0; i < screenPts.length; i++) {
+    const [sx, sy] = screenPts[i]!;
+    const isNext = i === safeNext;
+    const isPreview = i === previewIdx;
+    const r = (isNext ? 7.8 : isPreview ? 6.0 : 4.8) * scale;
+
+    ctx.save();
+    ctx.translate(sx, sy);
+
+    if (isNext) {
+      ctx.beginPath();
+      ctx.arc(0, 0, r * (1.15 + wave * 1.15), 0, Math.PI * 2);
+      ctx.strokeStyle = '#ffbe2e';
+      ctx.globalAlpha = (1 - wave) * 0.88;
+      ctx.lineWidth = 1.6 * scale;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fillStyle = isNext ? 'rgba(28, 20, 4, 0.94)' : 'rgba(4, 14, 28, 0.9)';
+    ctx.fill();
+    ctx.strokeStyle = isNext ? '#ffbe2e' : isPreview ? '#2cf6ff' : 'rgba(110, 210, 232, 0.65)';
+    ctx.lineWidth = (isNext ? 2.0 : 1.35) * scale;
+    ctx.stroke();
+
+    ctx.fillStyle = isNext ? '#fff3c4' : '#dffaff';
+    ctx.font = `700 ${Math.max(7, Math.round((isNext ? 9 : 8) * scale))}px monospace`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(i + 1), 0, 0.5);
+    ctx.restore();
+  }
+
+  // 3. Off-radar rim-clamped arrow pointing straight to active next-CP
+  if (options.clampBounds) {
+    const [nx, ny] = screenPts[safeNext]!;
+    drawRimClampedPointer(ctx, nx, ny, options.clampBounds, '#ffbe2e', elapsedSec, scale);
+  }
+}
+
+/**
+ * Shared vector renderer for the golden **Prism Crown** beacon:
+ * pulsing golden 3-point crown emblem + expanding sonar halo + optional rim-clamped pointer.
+ */
+export function drawPrismCrownSymbol(
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  elapsedSec: number,
+  scale = 1,
+  carried = false,
+  clampBounds?: RimClampBounds,
+): void {
+  if (clampBounds) {
+    const dist = Math.hypot(sx - clampBounds.cx, sy - clampBounds.cy);
+    if (dist > clampBounds.maxEdge) {
+      drawRimClampedPointer(ctx, sx, sy, clampBounds, '#ffbe2e', elapsedSec, scale * 1.08);
+      return;
+    }
+  }
+
+  const r = 7.4 * scale;
+  const wave = (elapsedSec * 1.35) % 1;
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  // Expanding golden sky-beacon sonar halo
+  ctx.beginPath();
+  ctx.arc(0, 0, r * (1.1 + wave * 1.55), 0, Math.PI * 2);
+  ctx.strokeStyle = '#ffbe2e';
+  ctx.globalAlpha = (1 - wave) * 0.9;
+  ctx.lineWidth = 1.75 * scale;
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+
+  // Obsidian backdrop disk
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 1.02, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(18, 12, 2, 0.92)';
+  ctx.fill();
+  ctx.strokeStyle = carried ? '#fff2b2' : '#ffbe2e';
+  ctx.lineWidth = 1.55 * scale;
+  ctx.stroke();
+
+  // Crisp 3-point golden Prism Crown silhouette
+  ctx.beginPath();
+  ctx.moveTo(-r * 0.66, r * 0.42);
+  ctx.lineTo(-r * 0.72, -r * 0.34);
+  ctx.lineTo(-r * 0.28, r * 0.02);
+  ctx.lineTo(0, -r * 0.66);
+  ctx.lineTo(r * 0.28, r * 0.02);
+  ctx.lineTo(r * 0.72, -r * 0.34);
+  ctx.lineTo(r * 0.66, r * 0.42);
+  ctx.closePath();
+  ctx.fillStyle = '#ffbe2e';
+  ctx.fill();
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 0.9 * scale;
+  ctx.stroke();
 
   ctx.restore();
 }

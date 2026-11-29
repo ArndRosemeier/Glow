@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { DestructionSystem, SectorDeltaLog } from '../src/destruction/index.ts';
+import { buildLightRunCircuit } from '../src/net/index.ts';
 import { createVectorSurfaceMaterial } from '../src/render/index.ts';
 import {
   DEFAULT_GLOW_SETTINGS,
@@ -9,6 +10,9 @@ import {
   WorldMapStore,
   computeSectorTopography,
   drawAnalyticalHighways,
+  drawLightRunCircuitOverlay,
+  drawPrismCrownSymbol,
+  drawRemotePilotSymbol,
   drawSectorTopography,
 } from '../src/ui/index.ts';
 import { SectorManager } from '../src/world/index.ts';
@@ -214,5 +218,78 @@ describe('v0.002 — Tactical World Map Store, Analytical Highways & Minimap Set
     // Invalid orientation falls back cleanly to default
     store.update({ minimapOrientation: 'invalid' as unknown as 'headingUp' });
     expect(store.get().minimapOrientation).toBe(DEFAULT_GLOW_SETTINGS.minimapOrientation);
+  });
+
+  it('draws AI pilot chevrons, Light-Run 9-CP circuit, and Prism Crown overlays cleanly without throws', () => {
+    const drawnTexts: string[] = [];
+    let arcCalls = 0;
+    let strokeCalls = 0;
+    let fillCalls = 0;
+
+    const mockCtx = {
+      save() {},
+      restore() {},
+      translate() {},
+      rotate() {},
+      setLineDash() {},
+      beginPath() {},
+      closePath() {},
+      moveTo() {},
+      lineTo() {},
+      arc() {
+        arcCalls++;
+      },
+      stroke() {
+        strokeCalls++;
+      },
+      fill() {
+        fillCalls++;
+      },
+      fillRect() {},
+      measureText(text: string) {
+        return { width: text.length * 6 };
+      },
+      fillText(text: string) {
+        drawnTexts.push(text);
+      },
+      strokeStyle: '',
+      fillStyle: '',
+      lineWidth: 1,
+      globalAlpha: 1,
+      font: '',
+      textAlign: 'center',
+      textBaseline: 'middle',
+    } as unknown as CanvasRenderingContext2D;
+
+    expect(() => {
+      drawRemotePilotSymbol(mockCtx, 90, 90, 0.4, 'delta_wing', 'AI-VEX', false, 1, {
+        isAi: true,
+        factionId: 'weavers',
+        isWingman: true,
+        hasCrown: true,
+        elapsedSec: 2.5,
+      });
+
+      const circuit = buildLightRunCircuit(42019);
+      drawLightRunCircuitOverlay(
+        mockCtx,
+        circuit,
+        2,
+        (wx, wz) => [90 + wx * 0.25, 90 + wz * 0.25],
+        3.2,
+        { scale: 1, clampBounds: { cx: 90, cy: 90, maxEdge: 78 } },
+      );
+
+      // Both in-bounds crown and off-radar rim-clamped pointer
+      drawPrismCrownSymbol(mockCtx, 110, 75, 4.1, 1, false, { cx: 90, cy: 90, maxEdge: 78 });
+      drawPrismCrownSymbol(mockCtx, 380, -140, 4.1, 1, true, { cx: 90, cy: 90, maxEdge: 78 });
+    }).not.toThrow();
+
+    expect(drawnTexts).toContain('AI-VEX [AI]');
+    expect(drawnTexts).toContain('1');
+    expect(drawnTexts).toContain('9');
+    expect(arcCalls).toBeGreaterThanOrEqual(12);
+    expect(strokeCalls).toBeGreaterThanOrEqual(12);
+    expect(fillCalls).toBeGreaterThanOrEqual(12);
   });
 });

@@ -1,3 +1,4 @@
+import type { FactionId } from '../factions/index.ts';
 import {
   buildInviteUrl,
   MAX_CALLSIGN_LENGTH,
@@ -5,6 +6,7 @@ import {
   sanitizeCallsign,
 } from '../net/config.ts';
 import type { RoomSummary } from '../net/gamehub.ts';
+import type { MatchModeId } from '../net/protocol.ts';
 import {
   parseGlowRoomMeta,
   type NetConnectionStatus,
@@ -16,6 +18,14 @@ import {
   GLOW_DESIGN_SYSTEM_STYLE_ID,
   injectStyleOnce,
 } from './designTokens.ts';
+
+export interface MatchSelectionConfig {
+  readonly matchMode: MatchModeId;
+  readonly aiPilotCount: number;
+  readonly pvpSparring: boolean;
+  readonly laps: 1 | 2 | 3;
+  readonly pledgedFactionId: FactionId;
+}
 
 export interface MultiplayerModalViewState {
   readonly status: NetConnectionStatus;
@@ -29,11 +39,26 @@ export interface MultiplayerModalViewState {
   readonly lobbyRooms: readonly RoomSummary[];
   readonly errorMessage?: string | null;
   readonly inviteUrl?: string | null;
+  readonly matchMode?: MatchModeId;
+  readonly aiPilotCount?: number;
+  readonly pvpSparring?: boolean;
+  readonly lightRunLaps?: 1 | 2 | 3;
+  readonly pledgedFactionId?: FactionId;
 }
 
 export interface MultiplayerModalCallbacks {
   onCallsignChange?: (callsign: string) => void;
-  onCreateRoom?: (opts: { name: string; isPublic: boolean; mode: GameMode }) => void;
+  onCreateRoom?: (opts: {
+    name: string;
+    isPublic: boolean;
+    mode: GameMode;
+    matchMode: MatchModeId;
+    aiPilotCount: number;
+    pvpSparring: boolean;
+    laps: 1 | 2 | 3;
+    pledgedFactionId: FactionId;
+  }) => void;
+  onApplyMatchConfig?: (config: MatchSelectionConfig) => void;
   onJoinRoom?: (roomCode: string) => void;
   onLeaveRoom?: () => void;
   onRefreshLobby?: () => void;
@@ -353,6 +378,39 @@ const MULTIPLAYER_MODAL_CSS = /* css */ `
   text-transform: uppercase;
 }
 
+.gvec-mp-match-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 14px;
+  background: linear-gradient(125deg, rgba(44, 246, 255, 0.08), rgba(6, 14, 28, 0.86) 58%);
+  border: 1px solid rgba(44, 246, 255, 0.36);
+  border-left: 3px solid var(--gvec-cyan);
+  clip-path: var(--gvec-chamfer-md);
+}
+
+.gvec-mp-match-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+}
+
+.gvec-mp-context-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+  border-top: 1px solid rgba(148, 200, 232, 0.12);
+}
+
+.gvec-mp-context-slot.hidden {
+  display: none;
+}
+
 .gvec-mp-foot {
   display: flex;
   align-items: center;
@@ -424,6 +482,11 @@ export class MultiplayerModal {
   private state: MultiplayerModalViewState = DEFAULT_VIEW_STATE;
   private createPublic = true;
   private createMode: GameMode = 'normal';
+  private selectedMatchMode: MatchModeId = 'free_roam';
+  private selectedAiPilotCount = 2;
+  private selectedPvpSparring = false;
+  private selectedLaps: 1 | 2 | 3 = 2;
+  private selectedPledgedFaction: FactionId = 'weavers';
   private copyResetTimer: ReturnType<typeof setTimeout> | null = null;
 
   private statusBadgeEl: HTMLSpanElement | null = null;
@@ -443,6 +506,11 @@ export class MultiplayerModal {
   private createBtnEl: HTMLButtonElement | null = null;
   private joinBtnEl: HTMLButtonElement | null = null;
   private refreshBtnEl: HTMLButtonElement | null = null;
+  private applyMatchBtnEl: HTMLButtonElement | null = null;
+  private contextFreeRoamEl: HTMLDivElement | null = null;
+  private contextLightRunEl: HTMLDivElement | null = null;
+  private contextFactionWarEl: HTMLDivElement | null = null;
+  private contextPrismCrownEl: HTMLDivElement | null = null;
   private lobbyListEl: HTMLDivElement | null = null;
 
   constructor(
@@ -453,6 +521,7 @@ export class MultiplayerModal {
     this.callbacks = callbacks;
     if (initialState) {
       this.state = { ...DEFAULT_VIEW_STATE, ...initialState };
+      this.adoptMatchDefaultsFromState(this.state);
     }
 
     if (typeof document !== 'undefined' && container) {
@@ -482,6 +551,7 @@ export class MultiplayerModal {
 
   open(): void {
     this._open = true;
+    this.adoptMatchDefaultsFromState(this.state);
     this.renderState();
     this.backdrop?.classList.remove('hidden');
   }
@@ -505,6 +575,9 @@ export class MultiplayerModal {
       roster: [...viewState.roster],
       lobbyRooms: [...viewState.lobbyRooms],
     };
+    if (!this._open) {
+      this.adoptMatchDefaultsFromState(this.state);
+    }
     this.renderState();
   }
 
@@ -517,13 +590,23 @@ export class MultiplayerModal {
     this.backdrop?.remove();
   }
 
+  private adoptMatchDefaultsFromState(viewState: MultiplayerModalViewState): void {
+    if (viewState.matchMode !== undefined) this.selectedMatchMode = viewState.matchMode;
+    if (viewState.aiPilotCount !== undefined) this.selectedAiPilotCount = viewState.aiPilotCount;
+    if (viewState.pvpSparring !== undefined) this.selectedPvpSparring = viewState.pvpSparring;
+    if (viewState.lightRunLaps !== undefined) this.selectedLaps = viewState.lightRunLaps;
+    if (viewState.pledgedFactionId !== undefined) {
+      this.selectedPledgedFaction = viewState.pledgedFactionId;
+    }
+  }
+
   private buildMarkup(): string {
     return /* html */ `
-      <div class="gvec-panel gvec-mp-panel" role="dialog" aria-label="Multiplayer Grid">
+      <div class="gvec-panel gvec-mp-panel" role="dialog" aria-label="Multiplayer & Match Modes">
         <div class="gvec-mp-head">
           <div>
-            <div style="font-family:var(--font-sans);font-size:18px;font-weight:700;letter-spacing:0.24em;text-shadow:0 0 18px rgba(44,246,255,0.45);">MULTIPLAYER GRID</div>
-            <div style="font-family:var(--font-mono);font-size:9.5px;letter-spacing:0.18em;color:var(--gvec-text-dim);margin-top:2px;">CO-OP VECTOR SESSIONS · LIVE LOBBY · HOST SYNC</div>
+            <div style="font-family:var(--font-sans);font-size:18px;font-weight:700;letter-spacing:0.24em;text-shadow:0 0 18px rgba(44,246,255,0.45);">MULTIPLAYER &amp; MATCH MODES</div>
+            <div style="font-family:var(--font-mono);font-size:9.5px;letter-spacing:0.18em;color:var(--gvec-text-dim);margin-top:2px;">4 ARENA MODES · 0–6 AUTONOMOUS AI PILOTS · LIVE CO-OP GRID</div>
           </div>
           <div class="gvec-mp-head-right">
             <span class="gvec-badge" data-ref="statusBadge">SOLO OFFLINE</span>
@@ -533,8 +616,8 @@ export class MultiplayerModal {
 
         <div class="gvec-mp-body gvec-scroll">
           <div class="gvec-mp-banner hidden" data-ref="offlineBanner">
-            <span>SINGLE-PLAYER GRID ACTIVE · SET VITE_GAMEHUB_KEY TO CONNECT</span>
-            <span class="gvec-badge gvec-badge-latest">OFFLINE</span>
+            <span>SOLO AI &amp; MATCH MODES READY OFFLINE · SET VITE_GAMEHUB_KEY FOR LIVE CO-OP</span>
+            <span class="gvec-badge gvec-badge-latest">SOLO</span>
           </div>
 
           <div class="gvec-mp-error hidden" data-ref="errorBanner"></div>
@@ -554,6 +637,66 @@ export class MultiplayerModal {
               </div>
             </div>
             <div class="gvec-mp-roster" data-ref="rosterContainer"></div>
+          </div>
+
+          <div class="gvec-mp-match-card">
+            <div class="gvec-mp-card-head">
+              <span class="gvec-mp-card-title">Match Mode &amp; AI Pilots</span>
+              <span class="gvec-mp-label">SOLO OFFLINE OR LIVE HOST</span>
+            </div>
+            <div class="gvec-mp-match-controls">
+              <div class="gvec-seg-group" data-seg="matchMode">
+                <button type="button" class="gvec-seg-btn active" data-val="free_roam">Free Roam</button>
+                <button type="button" class="gvec-seg-btn" data-val="light_run">Light Run</button>
+                <button type="button" class="gvec-seg-btn" data-val="faction_war">Faction War</button>
+                <button type="button" class="gvec-seg-btn" data-val="prism_crown">Prism Crown</button>
+              </div>
+              <div class="gvec-mp-field-row" style="gap:8px;">
+                <span class="gvec-mp-label">AI Pilots</span>
+                <div class="gvec-seg-group" data-seg="aiPilotCount">
+                  <button type="button" class="gvec-seg-btn" data-val="0">0</button>
+                  <button type="button" class="gvec-seg-btn active" data-val="2">2</button>
+                  <button type="button" class="gvec-seg-btn" data-val="4">4</button>
+                  <button type="button" class="gvec-seg-btn" data-val="6">6</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="gvec-mp-context-row">
+              <div class="gvec-mp-field-row gvec-mp-context-slot" data-ref="contextFreeRoam">
+                <span class="gvec-mp-label">PvP Sparring</span>
+                <div class="gvec-seg-group" data-seg="pvpSparring">
+                  <button type="button" class="gvec-seg-btn active" data-val="off">Off</button>
+                  <button type="button" class="gvec-seg-btn" data-val="on">On</button>
+                </div>
+              </div>
+
+              <div class="gvec-mp-field-row gvec-mp-context-slot hidden" data-ref="contextLightRun">
+                <span class="gvec-mp-label">Circuit Laps</span>
+                <div class="gvec-seg-group" data-seg="lightRunLaps">
+                  <button type="button" class="gvec-seg-btn" data-val="1">1</button>
+                  <button type="button" class="gvec-seg-btn active" data-val="2">2</button>
+                  <button type="button" class="gvec-seg-btn" data-val="3">3</button>
+                </div>
+              </div>
+
+              <div class="gvec-mp-field-row gvec-mp-context-slot hidden" data-ref="contextFactionWar">
+                <span class="gvec-mp-label">Faction Pledge</span>
+                <div class="gvec-seg-group" data-seg="pledgedFaction">
+                  <button type="button" class="gvec-seg-btn" data-val="architects">ARC</button>
+                  <button type="button" class="gvec-seg-btn" data-val="reclaimers">REC</button>
+                  <button type="button" class="gvec-seg-btn active" data-val="weavers">WVR</button>
+                  <button type="button" class="gvec-seg-btn" data-val="archivists">ARV</button>
+                </div>
+              </div>
+
+              <div class="gvec-mp-field-row gvec-mp-context-slot hidden" data-ref="contextPrismCrown">
+                <span class="gvec-mp-label">Prism Crown</span>
+                <span class="gvec-badge gvec-badge-latest">180 PTS · BANK-SHOT INSTANT DROP</span>
+              </div>
+
+              <button type="button" class="gvec-btn" style="padding:7px 14px;" data-action="applyMatch" data-ref="applyMatchBtn">APPLY SOLO MODE</button>
+            </div>
           </div>
 
           <div class="gvec-mp-grid">
@@ -647,7 +790,7 @@ export class MultiplayerModal {
         </div>
 
         <div class="gvec-mp-foot">
-          <span class="gvec-mp-foot-hint">20HZ POSE SYNC · 10HZ WORLD DELTAS · AUTO HOST MIGRATION</span>
+          <span class="gvec-mp-foot-hint">20HZ POSE SYNC · 18HZ AI BATCH · 4 PLAYABLE MATCH MODES</span>
           <button type="button" class="gvec-btn gvec-btn-ghost" style="padding:7px 14px;" data-action="close">CLOSE</button>
         </div>
       </div>
@@ -674,6 +817,11 @@ export class MultiplayerModal {
     this.createBtnEl = root.querySelector('[data-ref="createBtn"]');
     this.joinBtnEl = root.querySelector('[data-ref="joinBtn"]');
     this.refreshBtnEl = root.querySelector('[data-ref="refreshBtn"]');
+    this.applyMatchBtnEl = root.querySelector('[data-ref="applyMatchBtn"]');
+    this.contextFreeRoamEl = root.querySelector('[data-ref="contextFreeRoam"]');
+    this.contextLightRunEl = root.querySelector('[data-ref="contextLightRun"]');
+    this.contextFactionWarEl = root.querySelector('[data-ref="contextFactionWar"]');
+    this.contextPrismCrownEl = root.querySelector('[data-ref="contextPrismCrown"]');
     this.lobbyListEl = root.querySelector('[data-ref="lobbyList"]');
   }
 
@@ -708,6 +856,51 @@ export class MultiplayerModal {
           this.callbacks.onUiInteract?.();
           return;
         }
+        if (
+          seg === 'matchMode' &&
+          (val === 'free_roam' ||
+            val === 'light_run' ||
+            val === 'faction_war' ||
+            val === 'prism_crown')
+        ) {
+          this.selectedMatchMode = val;
+          this.syncSegmentControls();
+          this.callbacks.onUiInteract?.();
+          return;
+        }
+        if (seg === 'aiPilotCount' && val !== undefined) {
+          const parsed = Number(val);
+          if (parsed === 0 || parsed === 2 || parsed === 4 || parsed === 6) {
+            this.selectedAiPilotCount = parsed;
+            this.syncSegmentControls();
+            this.callbacks.onUiInteract?.();
+            return;
+          }
+        }
+        if (seg === 'pvpSparring' && (val === 'on' || val === 'off')) {
+          this.selectedPvpSparring = val === 'on';
+          this.syncSegmentControls();
+          this.callbacks.onUiInteract?.();
+          return;
+        }
+        if (seg === 'lightRunLaps' && (val === '1' || val === '2' || val === '3')) {
+          this.selectedLaps = Number(val) as 1 | 2 | 3;
+          this.syncSegmentControls();
+          this.callbacks.onUiInteract?.();
+          return;
+        }
+        if (
+          seg === 'pledgedFaction' &&
+          (val === 'architects' ||
+            val === 'reclaimers' ||
+            val === 'weavers' ||
+            val === 'archivists')
+        ) {
+          this.selectedPledgedFaction = val;
+          this.syncSegmentControls();
+          this.callbacks.onUiInteract?.();
+          return;
+        }
       }
 
       const joinLobbyBtn = target.closest<HTMLButtonElement>('[data-join-room]');
@@ -731,6 +924,9 @@ export class MultiplayerModal {
           break;
         case 'createRoom':
           this.handleCreateRoom();
+          break;
+        case 'applyMatch':
+          this.handleApplyMatch();
           break;
         case 'joinCode':
           this.handleJoinByCode();
@@ -790,6 +986,19 @@ export class MultiplayerModal {
     this.callbacks.onCallsignChange?.(sanitized);
   }
 
+  private handleApplyMatch(): void {
+    const inRoom = Boolean(this.state.roomCode);
+    if (inRoom && !this.state.isHost) return;
+    this.callbacks.onApplyMatchConfig?.({
+      matchMode: this.selectedMatchMode,
+      aiPilotCount: this.selectedAiPilotCount,
+      pvpSparring: this.selectedPvpSparring,
+      laps: this.selectedLaps,
+      pledgedFactionId: this.selectedPledgedFaction,
+    });
+    this.close();
+  }
+
   private handleCreateRoom(): void {
     if (!this.state.configured) return;
     this.commitCallsign();
@@ -798,6 +1007,11 @@ export class MultiplayerModal {
       name,
       isPublic: this.createPublic,
       mode: this.createMode,
+      matchMode: this.selectedMatchMode,
+      aiPilotCount: this.selectedAiPilotCount,
+      pvpSparring: this.selectedPvpSparring,
+      laps: this.selectedLaps,
+      pledgedFactionId: this.selectedPledgedFaction,
     });
   }
 
@@ -832,20 +1046,27 @@ export class MultiplayerModal {
     }
   }
 
+  private setSegmentActive(segName: string, activeVal: string): void {
+    const group = this.backdrop?.querySelector(`[data-seg="${segName}"]`);
+    group?.querySelectorAll<HTMLButtonElement>('.gvec-seg-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset['val'] === activeVal);
+    });
+  }
+
   private syncSegmentControls(): void {
-    const root = this.backdrop;
-    if (!root) return;
+    if (!this.backdrop) return;
+    this.setSegmentActive('visibility', this.createPublic ? 'public' : 'private');
+    this.setSegmentActive('mode', this.createMode);
+    this.setSegmentActive('matchMode', this.selectedMatchMode);
+    this.setSegmentActive('aiPilotCount', String(this.selectedAiPilotCount));
+    this.setSegmentActive('pvpSparring', this.selectedPvpSparring ? 'on' : 'off');
+    this.setSegmentActive('lightRunLaps', String(this.selectedLaps));
+    this.setSegmentActive('pledgedFaction', this.selectedPledgedFaction);
 
-    const visGroup = root.querySelector('[data-seg="visibility"]');
-    visGroup?.querySelectorAll<HTMLButtonElement>('.gvec-seg-btn').forEach((btn) => {
-      const want = this.createPublic ? 'public' : 'private';
-      btn.classList.toggle('active', btn.dataset['val'] === want);
-    });
-
-    const modeGroup = root.querySelector('[data-seg="mode"]');
-    modeGroup?.querySelectorAll<HTMLButtonElement>('.gvec-seg-btn').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset['val'] === this.createMode);
-    });
+    this.contextFreeRoamEl?.classList.toggle('hidden', this.selectedMatchMode !== 'free_roam');
+    this.contextLightRunEl?.classList.toggle('hidden', this.selectedMatchMode !== 'light_run');
+    this.contextFactionWarEl?.classList.toggle('hidden', this.selectedMatchMode !== 'faction_war');
+    this.contextPrismCrownEl?.classList.toggle('hidden', this.selectedMatchMode !== 'prism_crown');
   }
 
   private renderState(): void {
@@ -890,6 +1111,19 @@ export class MultiplayerModal {
             return `<span class="gvec-mp-pilot-chip${pilot.isHost ? ' is-host' : ''}">${escapeHtml(pilot.name)}${tags.join('')}</span>`;
           })
           .join('');
+      }
+    }
+
+    if (this.applyMatchBtnEl) {
+      if (!inRoom) {
+        this.applyMatchBtnEl.textContent = 'APPLY SOLO MODE';
+        this.applyMatchBtnEl.disabled = false;
+      } else if (s.isHost) {
+        this.applyMatchBtnEl.textContent = 'APPLY ROOM MODE';
+        this.applyMatchBtnEl.disabled = false;
+      } else {
+        this.applyMatchBtnEl.textContent = 'HOST CONTROLS MODE';
+        this.applyMatchBtnEl.disabled = true;
       }
     }
 

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { FactionId } from '../factions/index.ts';
 import { createDeltaWingFormDefinition } from '../player/deltaWingForm.ts';
 import type { PlayerFormDefinition, PlayerFormVisual } from '../player/formRegistry.ts';
 import { FORM_ACCENT_CSS, FORM_ACCENT_HEX } from '../player/formShared.ts';
@@ -13,10 +14,19 @@ import {
   type PlayerFormId,
 } from '../player/types.ts';
 import { createVectorCycleFormDefinition } from '../player/vectorCycleForm.ts';
-import { netClockNow, wrapSignedAngle, type PosePacket } from './protocol.ts';
+import {
+  isAiPilotId,
+  MAX_AI_PILOTS,
+  netClockNow,
+  wrapSignedAngle,
+  type PosePacket,
+} from './protocol.ts';
 
-/** Maximum simultaneous remote pilot slots pre-allocated in the pool (8 total players = 1 local + 7 remote). */
+/** Maximum simultaneous remote human pilot slots (8 total humans = 1 local + 7 remote). */
 export const MAX_REMOTE_SLOTS = 7;
+
+/** Total pre-allocated remote + AI pilot slots (`7` human + `6` autonomous AI = `13`). */
+export const MAX_TOTAL_REMOTE_SLOTS = MAX_REMOTE_SLOTS + MAX_AI_PILOTS;
 
 /** Buffered interpolation delay in milliseconds for smooth jitter absorption. */
 export const REMOTE_INTERP_DELAY_MS = 80;
@@ -27,10 +37,22 @@ const MAX_SAMPLE_BUFFER = 16;
 const SAMPLE_RETENTION_MS = 1500;
 const LABEL_HEIGHT_OFFSET = 2.8;
 
+export interface RemotePilotMetaPatch {
+  readonly name?: string;
+  readonly isAi?: boolean;
+  readonly factionId?: FactionId | null;
+  readonly isWingman?: boolean;
+  readonly hasCrown?: boolean;
+}
+
 export interface RemoteMapPilot {
   readonly playerId: number;
   readonly name: string;
   readonly isHost: boolean;
+  readonly isAi: boolean;
+  readonly factionId: FactionId | null;
+  readonly isWingman: boolean;
+  readonly hasCrown: boolean;
   readonly formId: PlayerFormId;
   readonly x: number;
   readonly y: number;
@@ -44,6 +66,10 @@ export interface ProjectedRemoteLabel {
   readonly playerId: number;
   readonly name: string;
   readonly isHost: boolean;
+  readonly isAi: boolean;
+  readonly factionId: FactionId | null;
+  readonly isWingman: boolean;
+  readonly hasCrown: boolean;
   readonly formId: PlayerFormId;
   readonly screenX: number;
   readonly screenY: number;
@@ -56,6 +82,10 @@ export interface RemotePlayerSnapshot {
   readonly playerId: number;
   readonly name: string;
   readonly isHost: boolean;
+  readonly isAi: boolean;
+  readonly factionId: FactionId | null;
+  readonly isWingman: boolean;
+  readonly hasCrown: boolean;
   readonly formId: PlayerFormId;
   readonly position: THREE.Vector3;
   readonly yaw: number;
@@ -83,6 +113,11 @@ interface RemoteSlot {
   playerId: number;
   name: string;
   isHost: boolean;
+  isAi: boolean;
+  factionId: FactionId | null;
+  isWingman: boolean;
+  hasCrown: boolean;
+  directLocal: boolean;
   hasPose: boolean;
   activeFormId: PlayerFormId;
   readonly visuals: Record<PlayerFormId, PlayerFormVisual>;
@@ -126,7 +161,7 @@ function hermiteScalar(p0: number, v0: number, p1: number, v1: number, dtSec: nu
 }
 
 /**
- * Pre-allocated pool of remote player avatars (`MAX_REMOTE_SLOTS = 7`).
+ * Pre-allocated pool of remote human + AI pilot avatars (`MAX_TOTAL_REMOTE_SLOTS = 13`: 7 human + 6 AI).
  * Each slot pre-builds all 4 `PlayerFormVisual` instances plus a `MorphFlashEffect` using
  * canonical `pipeline.vectorSurfaceMaterial` & tracked `tronRibbonEffect` shaders so joining,
  * morphing, and leaving cause **zero** shader compiles and **zero** runtime geometry allocations.
@@ -141,7 +176,7 @@ export class RemotePlayerManager {
   private readonly tmpProjectPos = new THREE.Vector3();
 
   constructor(options: RemotePlayerManagerOptions) {
-    const maxSlots = Math.max(1, Math.floor(options.maxSlots ?? MAX_REMOTE_SLOTS));
+    const maxSlots = Math.max(1, Math.floor(options.maxSlots ?? MAX_TOTAL_REMOTE_SLOTS));
     this.interpDelayMs = Math.max(0, options.interpDelayMs ?? REMOTE_INTERP_DELAY_MS);
     this.now = options.now ?? defaultNow;
 
@@ -181,6 +216,11 @@ export class RemotePlayerManager {
         playerId: -1,
         name: '',
         isHost: false,
+        isAi: false,
+        factionId: null,
+        isWingman: false,
+        hasCrown: false,
+        directLocal: false,
         hasPose: false,
         activeFormId: 'cycle',
         visuals,
@@ -213,11 +253,17 @@ export class RemotePlayerManager {
     return this.playerSlotMap.size;
   }
 
-  onPlayerJoined(playerId: number, name: string, isHost = false): boolean {
+  onPlayerJoined(
+    playerId: number,
+    name: string,
+    isHost = false,
+    meta?: RemotePilotMetaPatch,
+  ): boolean {
     const existing = this.playerSlotMap.get(playerId);
     if (existing) {
       existing.name = name;
       existing.isHost = isHost;
+      this.applyMetaPatch(existing, meta);
       return true;
     }
 
@@ -228,6 +274,11 @@ export class RemotePlayerManager {
     freeSlot.playerId = playerId;
     freeSlot.name = name;
     freeSlot.isHost = isHost;
+    freeSlot.isAi = meta?.isAi ?? isAiPilotId(playerId);
+    freeSlot.factionId = meta?.factionId ?? null;
+    freeSlot.isWingman = meta?.isWingman ?? false;
+    freeSlot.hasCrown = meta?.hasCrown ?? false;
+    freeSlot.directLocal = false;
     freeSlot.hasPose = false;
     freeSlot.activeFormId = 'cycle';
     freeSlot.samples.length = 0;
@@ -254,6 +305,13 @@ export class RemotePlayerManager {
     return true;
   }
 
+  setSlotMeta(playerId: number, meta: RemotePilotMetaPatch): boolean {
+    const slot = this.playerSlotMap.get(playerId);
+    if (!slot) return false;
+    this.applyMetaPatch(slot, meta);
+    return true;
+  }
+
   onPlayerLeft(playerId: number): void {
     const slot = this.playerSlotMap.get(playerId);
     if (!slot) return;
@@ -267,13 +325,64 @@ export class RemotePlayerManager {
     }
   }
 
+  /**
+   * Writes a locally simulated pilot's pose (e.g. Solo/Host AI Pilots) directly onto its slot,
+   * bypassing the 80ms network interpolation buffer while driving all 4 `PlayerFormVisual`s,
+   * `MorphFlashEffect`, minimap dots, and projected screen labels with zero latency.
+   */
+  setDirectLocalPose(
+    pilotId: number,
+    pose: PosePacket,
+    meta?: RemotePilotMetaPatch,
+  ): boolean {
+    let slot = this.playerSlotMap.get(pilotId);
+    if (!slot) {
+      const defaultName = meta?.name ?? (isAiPilotId(pilotId) ? `AI-${pilotId}` : `PILOT-${pilotId}`);
+      const allocated = this.onPlayerJoined(pilotId, defaultName, false, {
+        isAi: isAiPilotId(pilotId),
+        ...meta,
+      });
+      if (!allocated) return false;
+      slot = this.playerSlotMap.get(pilotId)!;
+    } else if (meta) {
+      this.applyMetaPatch(slot, meta);
+    }
+
+    const hadPose = slot.hasPose;
+    slot.directLocal = true;
+    slot.hasPose = true;
+    slot.samples.length = 0;
+
+    slot.position.set(pose.x, pose.y, pose.z);
+    slot.velocity.set(pose.vx, pose.vy, pose.vz);
+    slot.yaw = pose.yaw;
+    slot.aimYaw = pose.aimYaw;
+    slot.pitchAngle = pose.pitchAngle;
+    slot.bankAngle = pose.bankAngle;
+    this.applyFlagsFromPose(slot, pose);
+
+    if (!hadPose) {
+      this.activateForm(slot, pose.formId, false);
+    } else if (pose.formId !== slot.activeFormId) {
+      this.activateForm(slot, pose.formId, true);
+    }
+    return true;
+  }
+
   onPoseReceived(playerId: number, pose: PosePacket, receivedAtMs = this.now()): void {
     let slot = this.playerSlotMap.get(playerId);
     if (!slot) {
-      const allocated = this.onPlayerJoined(playerId, `PILOT-${playerId}`, false);
+      const allocated = this.onPlayerJoined(
+        playerId,
+        isAiPilotId(playerId) ? `AI-${playerId}` : `PILOT-${playerId}`,
+        false,
+        { isAi: isAiPilotId(playerId) },
+      );
       if (!allocated) return;
       slot = this.playerSlotMap.get(playerId)!;
     }
+
+    slot.directLocal = false;
 
     // Keep sample timestamps monotonic even if a clock tick duplicates
     const last = slot.samples[slot.samples.length - 1];
@@ -294,12 +403,7 @@ export class RemotePlayerManager {
       slot.aimYaw = pose.aimYaw;
       slot.pitchAngle = pose.pitchAngle;
       slot.bankAngle = pose.bankAngle;
-      slot.grounded = pose.grounded;
-      slot.boosting = pose.boosting;
-      slot.firingBeam = pose.firingBeam;
-      slot.abyssSlingshotActive = pose.abyssSlingshotActive;
-      slot.isGameOver = pose.isGameOver;
-      slot.integrityPct = pose.integrityPct;
+      this.applyFlagsFromPose(slot, pose);
       this.activateForm(slot, pose.formId, false);
     } else if (pose.formId !== slot.activeFormId) {
       this.activateForm(slot, pose.formId, true);
@@ -337,11 +441,13 @@ export class RemotePlayerManager {
     for (const slot of this.playerSlotMap.values()) {
       slot.morphFlash.update(safeDt, elapsedSec);
 
-      if (!slot.hasPose || slot.samples.length === 0) {
+      if (!slot.hasPose) {
         continue;
       }
-
-      this.sampleSlotPose(slot, renderTimeMs, damp);
+      if (!slot.directLocal) {
+        if (slot.samples.length === 0) continue;
+        this.sampleSlotPose(slot, renderTimeMs, damp);
+      }
 
       const sinY = Math.sin(slot.yaw);
       const cosY = Math.cos(slot.yaw);
@@ -398,6 +504,10 @@ export class RemotePlayerManager {
       playerId: slot.playerId,
       name: slot.name,
       isHost: slot.isHost,
+      isAi: slot.isAi,
+      factionId: slot.factionId,
+      isWingman: slot.isWingman,
+      hasCrown: slot.hasCrown,
       formId: slot.activeFormId,
       position: slot.position.clone(),
       yaw: slot.yaw,
@@ -414,6 +524,10 @@ export class RemotePlayerManager {
         playerId: slot.playerId,
         name: slot.name,
         isHost: slot.isHost,
+        isAi: slot.isAi,
+        factionId: slot.factionId,
+        isWingman: slot.isWingman,
+        hasCrown: slot.hasCrown,
         formId: slot.activeFormId,
         x: slot.position.x,
         y: slot.position.y,
@@ -460,6 +574,10 @@ export class RemotePlayerManager {
         playerId: slot.playerId,
         name: slot.name,
         isHost: slot.isHost,
+        isAi: slot.isAi,
+        factionId: slot.factionId,
+        isWingman: slot.isWingman,
+        hasCrown: slot.hasCrown,
         formId: slot.activeFormId,
         screenX,
         screenY,
@@ -570,6 +688,15 @@ export class RemotePlayerManager {
     this.applyFlagsFromPose(slot, t >= 0.5 ? b.pose : a.pose);
   }
 
+  private applyMetaPatch(slot: RemoteSlot, meta?: RemotePilotMetaPatch): void {
+    if (!meta) return;
+    if (meta.name !== undefined) slot.name = meta.name;
+    if (meta.isAi !== undefined) slot.isAi = meta.isAi;
+    if (meta.factionId !== undefined) slot.factionId = meta.factionId;
+    if (meta.isWingman !== undefined) slot.isWingman = meta.isWingman;
+    if (meta.hasCrown !== undefined) slot.hasCrown = meta.hasCrown;
+  }
+
   private applyFlagsFromPose(slot: RemoteSlot, pose: PosePacket): void {
     slot.grounded = pose.grounded;
     slot.boosting = pose.boosting;
@@ -577,6 +704,8 @@ export class RemotePlayerManager {
     slot.abyssSlingshotActive = pose.abyssSlingshotActive;
     slot.isGameOver = pose.isGameOver;
     slot.integrityPct = pose.integrityPct;
+    if (pose.hasCrown !== undefined) slot.hasCrown = pose.hasCrown;
+    if (pose.isWingman !== undefined) slot.isWingman = pose.isWingman;
   }
 
   private activateForm(slot: RemoteSlot, nextFormId: PlayerFormId, triggerFlash: boolean): void {
@@ -610,6 +739,11 @@ export class RemotePlayerManager {
     slot.playerId = -1;
     slot.name = '';
     slot.isHost = false;
+    slot.isAi = false;
+    slot.factionId = null;
+    slot.isWingman = false;
+    slot.hasCrown = false;
+    slot.directLocal = false;
     slot.hasPose = false;
     slot.activeFormId = 'cycle';
     slot.samples.length = 0;
