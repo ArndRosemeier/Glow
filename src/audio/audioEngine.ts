@@ -257,6 +257,7 @@ export class AudioEngine {
   private _engineHumEnabled = true;
   private masterVolumeLevel = 0.85;
   private pitchCounter = 0;
+  private lastDataChatterAt = -10;
 
   constructor(options: AudioEngineOptions = {}) {
     this.basePath = (options.basePath ?? './audio').replace(/\/+$/, '');
@@ -637,6 +638,44 @@ export class AudioEngine {
         gain.connect(this.masterGain);
         osc.start(t0);
         osc.stop(t0 + dur + 0.02);
+      }
+    } catch {
+      // Never throw on Web Audio synthesis errors.
+    }
+  }
+
+  /**
+   * Pure Web Audio ultra-delicate telemetry micro-chirp (2–3 crystalline 35ms pips
+   * between 1480–2640 Hz, peak <= 0.028 * proximity, throttled >= 1.8s cooldown)
+   * when a nearby actor data stream zips past or a Grand Plan stage materializes.
+   */
+  playDataChatter(proximity = 0.6, pitchTier = 0): void {
+    if (this._muted || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    if (!Number.isFinite(now) || now - this.lastDataChatterAt < 1.8) return;
+    this.lastDataChatterAt = now;
+
+    const prox = clampFinite(proximity, 0.1, 1.0, 0.6);
+    const tier = Math.max(0, Math.min(3, Math.floor(pitchTier)));
+    const baseHz = 1480 + tier * 240;
+    const pipCount = tier >= 2 ? 3 : 2;
+    const peakGain = Math.max(0.0005, 0.028 * prox);
+
+    try {
+      const pipFreqs = [baseHz, baseHz * 1.22, Math.min(2640, baseHz * 1.44)];
+      for (let i = 0; i < pipCount; i++) {
+        const startAt = now + i * 0.045;
+        const pipOsc = this.ctx.createOscillator();
+        const pipGain = this.ctx.createGain();
+        pipOsc.type = 'sine';
+        pipOsc.frequency.setValueAtTime(pipFreqs[i]!, startAt);
+        pipGain.gain.setValueAtTime(0.0001, startAt);
+        pipGain.gain.linearRampToValueAtTime(peakGain, startAt + 0.006);
+        pipGain.gain.exponentialRampToValueAtTime(0.0001, startAt + 0.035);
+        pipOsc.connect(pipGain);
+        pipGain.connect(this.masterGain);
+        pipOsc.start(startAt);
+        pipOsc.stop(startAt + 0.042);
       }
     } catch {
       // Never throw on Web Audio synthesis errors.

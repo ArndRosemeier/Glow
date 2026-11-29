@@ -842,3 +842,25 @@ export function createUnitBeamGeometry(width = 1.0): THREE.BufferGeometry {
   geom.computeBoundingSphere();
   return geom;
 }
+
+/**
+ * Orients a crossed dual-quad unit beam mesh from `start` to `end` with cross-section `width`,
+ * hiding the mesh cleanly when endpoints are non-finite or closer than `minLength`.
+ */
+export function orientUnitBeamMesh(
+  mesh: THREE.Mesh,
+  start: THREE.Vector3,
+  end: THREE.Vector3,
+  width: number,
+  minLength = 0.05,
+): void {
+  const dist = start.distanceTo(end);
+  if (!Number.isFinite(dist) || dist < minLength) {
+    mesh.visible = false;
+    return;
+  }
+  mesh.position.copy(start);
+  mesh.lookAt(end);
+  mesh.scale.set(width, width, dist);
+  mesh.visible = true;
+}

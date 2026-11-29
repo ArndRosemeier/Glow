@@ -27,6 +27,7 @@ import {
   type WallBayVariant,
 } from './primitives3D.ts';
 import { emitElevatedSkywaySpan, emitExternalWrapRoofRamp } from './skywayConnector.ts';
+import { resolveInitialMegastructureStage } from './grandPlanSystem.ts';
 
 interface GroundedSiteCandidate {
   readonly x: number;
@@ -1301,6 +1302,8 @@ export function compileMegastructure(
     partParcelId,
   );
 
+  const initialStage = resolveInitialMegastructureStage(ctx.sx, ctx.sz, ctx.seed);
+
   return {
     id: megastructureId,
     sx: ctx.sx,
@@ -1310,6 +1313,9 @@ export function compileMegastructure(
     biomeId: dna.biomeId,
     dna,
     portalEntries,
+    initialStage,
+    currentStage: initialStage,
+    graftCount: 0,
   };
 }
 

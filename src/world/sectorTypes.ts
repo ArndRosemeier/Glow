@@ -262,6 +262,8 @@ export interface SectorRecord {
   abyssMesh: THREE.Mesh | null;
   landmarkMeshes: Array<{ landmark: AnimatedLandmark; mesh: THREE.Mesh }>;
   destructibleParts: Map<string, MountedDestructiblePart>;
+  pendingGrandPlanParts: DestructiblePartSpec[];
+  pendingGrandPlanPlates: PlateCollider[];
   parcels: SpatialParcel[];
   structuralNodes: StructuralNode[];
   plateColliders: PlateCollider[];

@@ -4,7 +4,11 @@ import {
   buildRelayGateGeometry,
   getFactionBlueprintSpec,
 } from '../actors/actorGeometry.ts';
-import { SectorDeltaLog, type BuiltStructureRecord } from '../destruction/sectorDelta.ts';
+import {
+  SectorDeltaLog,
+  type BuiltStructureRecord,
+  type GraftedAdditionRecord,
+} from '../destruction/sectorDelta.ts';
 import {
   FACTION_DEFINITIONS,
   biomeToOwnerFaction,
@@ -29,8 +33,16 @@ import {
   sampleBiomeWeights,
 } from './biomeField.ts';
 import {
+  GRAFT_KIND_LABELS,
+  MAX_GRAFTS_PER_HOST,
+  buildCrossFactionGraftPart,
+  computeGraftAttachment,
   emitSectorMegastructure,
+  formatMegastructureLabel,
+  recolorGeometryGlowForFaction,
+  type GrandPlanTarget,
   type MegastructureMeta,
+  type StageAdvanceResult,
 } from './architecture/index.ts';
 import { emitMirrorMonoliths, emitSectorRelayGate } from './biomes/biomeHelpers.ts';
 import { getBiomeGenerator } from './biomes/registry.ts';
@@ -716,20 +728,34 @@ export class SectorManager {
       }
     }
 
-    // Filter out destroyed structural nodes & plate colliders recorded in SectorDeltaLog
-    const liveNodes = data.structuralNodes.filter(
-      (node) => !this.deltaLog.isNodeDestroyed(sx, sz, node.id),
-    );
-    const livePlates = data.plateColliders.filter((plate) => {
-      if (!plate.plateId) return true;
-      return (
-        !this.deltaLog.isPlateDestroyed(sx, sz, plate.plateId) &&
-        !this.deltaLog.isNodeDestroyed(sx, sz, plate.plateId)
-      );
-    });
+    // Resolve effective Grand Plan buildStage for each megastructure from deterministic initial stage + SectorDeltaLog
+    const stageCapByMega = new Map<string, 1 | 2 | 3 | 4>();
+    const initialStageByMega = new Map<string, 1 | 2 | 3 | 4>();
+    const adoptingByMega = new Map<string, FactionId>();
+    for (const mega of data.megastructures) {
+      const savedStage = this.deltaLog.getGrandPlanStage(mega.id);
+      const effectiveStage = Math.min(
+        4,
+        Math.max(mega.initialStage, savedStage ?? mega.initialStage),
+      ) as 1 | 2 | 3 | 4;
+      mega.currentStage = effectiveStage;
+      mega.graftCount = 0;
+      stageCapByMega.set(mega.id, effectiveStage);
+      initialStageByMega.set(mega.id, mega.initialStage);
+      const adopter = this.deltaLog.getGrandPlanAdoptingFaction(mega.id);
+      if (adopter && adopter !== biomeToOwnerFaction(mega.biomeId)) {
+        mega.hybridFactionId = adopter;
+        adoptingByMega.set(mega.id, adopter);
+      }
+    }
 
-    // Mount live destructible meshes sharing the exact ONE canonical tronVectorSurface material
+    // Mount live destructible meshes sharing the exact ONE canonical tronVectorSurface material,
+    // deferring stages > effectiveStage into pendingGrandPlanParts for live Builder progression.
     const destructibleParts = new Map<string, MountedDestructiblePart>();
+    const pendingGrandPlanParts: DestructiblePartSpec[] = [];
+    const pendingPartIds = new Set<string>();
+    const pendingPlateIds = new Set<string>();
+
     for (const part of data.destructibleParts) {
       const alreadyDestroyed =
         this.deltaLog.isNodeDestroyed(sx, sz, part.id) ||
@@ -738,23 +764,52 @@ export class SectorManager {
         part.geometry.dispose();
         continue;
       }
-      const mesh = new THREE.Mesh(part.geometry, this.surfaceMaterial);
-      mesh.name = part.id;
-      mesh.position.set(part.position[0], part.position[1], part.position[2]);
-      mesh.rotation.set(part.rotation[0], part.rotation[1], part.rotation[2]);
-      group.add(mesh);
-      const wallCollider = MeshWallCollider.fromMesh(mesh, part.id);
-      if (!wallCollider.worldBounds.isEmpty()) {
-        part.bounds.copy(wallCollider.worldBounds);
+
+      const stageCap = part.megastructureId ? stageCapByMega.get(part.megastructureId) : undefined;
+      const partStage = part.buildStage ?? 0;
+      if (stageCap !== undefined && partStage > stageCap) {
+        pendingGrandPlanParts.push(part);
+        pendingPartIds.add(part.id);
+        if (part.plateId) pendingPlateIds.add(part.plateId);
+        continue;
       }
-      destructibleParts.set(part.id, {
-        spec: part,
-        mesh,
-        wallCollider,
-        sx,
-        sz,
-        destroyed: false,
-      });
+
+      // Preserve cross-faction adopting Builder tint across sector reloads for completed hybrid stages
+      if (part.megastructureId) {
+        const initStage = initialStageByMega.get(part.megastructureId) ?? 4;
+        const adopter = adoptingByMega.get(part.megastructureId);
+        if (adopter && partStage > initStage) {
+          recolorGeometryGlowForFaction(part.geometry, adopter);
+          part.factionId = adopter;
+          part.baseColor = FACTION_DEFINITIONS[adopter].baseColor;
+          part.glowColor = FACTION_DEFINITIONS[adopter].glowColor;
+        }
+      }
+
+      const mounted = this.createMountedDestructiblePart(group, part, sx, sz);
+      destructibleParts.set(part.id, mounted);
+    }
+
+    // Filter out destroyed and not-yet-built staged structural nodes & plate colliders
+    const liveNodes = data.structuralNodes.filter(
+      (node) => !this.deltaLog.isNodeDestroyed(sx, sz, node.id) && !pendingPartIds.has(node.id),
+    );
+    const livePlates: PlateCollider[] = [];
+    const pendingGrandPlanPlates: PlateCollider[] = [];
+    for (const plate of data.plateColliders) {
+      if (plate.plateId) {
+        if (
+          this.deltaLog.isPlateDestroyed(sx, sz, plate.plateId) ||
+          this.deltaLog.isNodeDestroyed(sx, sz, plate.plateId)
+        ) {
+          continue;
+        }
+        if (pendingPlateIds.has(plate.plateId)) {
+          pendingGrandPlanPlates.push(plate);
+          continue;
+        }
+      }
+      livePlates.push(plate);
     }
 
     const landmarkMeshes: Array<{ landmark: AnimatedLandmark; mesh: THREE.Mesh }> = [];
@@ -782,6 +837,8 @@ export class SectorManager {
       abyssMesh,
       landmarkMeshes,
       destructibleParts,
+      pendingGrandPlanParts,
+      pendingGrandPlanPlates,
       parcels: data.parcels,
       structuralNodes: liveNodes,
       plateColliders: livePlates,
@@ -796,7 +853,39 @@ export class SectorManager {
       }
     }
 
+    // Reconstruct persisted v0.004 cross-faction architectural grafts whose hosts are still live
+    for (const graft of this.deltaLog.getGraftedAdditions(sx, sz)) {
+      if (!this.deltaLog.isNodeDestroyed(sx, sz, graft.graftId)) {
+        this.mountGraftIntoSector(record, graft);
+      }
+    }
+
     return record;
+  }
+
+  private createMountedDestructiblePart(
+    group: THREE.Group,
+    part: DestructiblePartSpec,
+    sx: number,
+    sz: number,
+  ): MountedDestructiblePart {
+    const mesh = new THREE.Mesh(part.geometry, this.surfaceMaterial);
+    mesh.name = part.id;
+    mesh.position.set(part.position[0], part.position[1], part.position[2]);
+    mesh.rotation.set(part.rotation[0], part.rotation[1], part.rotation[2]);
+    group.add(mesh);
+    const wallCollider = MeshWallCollider.fromMesh(mesh, part.id);
+    if (!wallCollider.worldBounds.isEmpty()) {
+      part.bounds.copy(wallCollider.worldBounds);
+    }
+    return {
+      spec: part,
+      mesh,
+      wallCollider,
+      sx,
+      sz,
+      destroyed: false,
+    };
   }
 
   private resolveBlueprintId(record: BuiltStructureRecord): FactionStructureBlueprintId {
@@ -912,6 +1001,28 @@ export class SectorManager {
     return mounted;
   }
 
+  private mountPersistedRecord(
+    sx: number,
+    sz: number,
+    entry:
+      | { kind: 'built'; record: BuiltStructureRecord }
+      | { kind: 'graft'; record: GraftedAdditionRecord },
+    persist: boolean,
+  ): MountedDestructiblePart | null {
+    const nodeId = entry.kind === 'built' ? entry.record.id : entry.record.graftId;
+    if (persist) {
+      if (entry.kind === 'built') this.deltaLog.recordBuiltStructure(sx, sz, entry.record);
+      else this.deltaLog.recordGraftedAddition(sx, sz, entry.record);
+    }
+    const sector = this.activeSectors.get(sectorKey(sx, sz));
+    if (!sector || this.deltaLog.isNodeDestroyed(sx, sz, nodeId)) {
+      return null;
+    }
+    return entry.kind === 'built'
+      ? this.mountBuiltStructureIntoSector(sector, entry.record)
+      : this.mountGraftIntoSector(sector, entry.record);
+  }
+
   /**
    * Materializes a newly built faction structure into an active sector (if loaded)
    * and persists it in SectorDeltaLog so it survives streaming unload/reload.
@@ -922,14 +1033,389 @@ export class SectorManager {
     built: BuiltStructureRecord,
     persist = true,
   ): MountedDestructiblePart | null {
-    if (persist) {
-      this.deltaLog.recordBuiltStructure(sx, sz, built);
+    return this.mountPersistedRecord(sx, sz, { kind: 'built', record: built }, persist);
+  }
+
+  private countLiveGraftsForHost(sector: SectorRecord, hostKey: string): number {
+    let count = 0;
+    for (const part of sector.destructibleParts.values()) {
+      if (part.destroyed || !part.spec.id.startsWith('graft_')) continue;
+      if (
+        part.spec.supportParentId === hostKey ||
+        part.spec.megastructureId === hostKey ||
+        (part.spec.supportParentIds?.includes(hostKey) ?? false)
+      ) {
+        count++;
+      }
     }
-    const sector = this.activeSectors.get(sectorKey(sx, sz));
-    if (!sector || this.deltaLog.isNodeDestroyed(sx, sz, built.id)) {
+    return count;
+  }
+
+  private mountGraftIntoSector(
+    sector: SectorRecord,
+    graft: GraftedAdditionRecord,
+  ): MountedDestructiblePart | null {
+    if (sector.destructibleParts.has(graft.graftId)) {
+      return sector.destructibleParts.get(graft.graftId) ?? null;
+    }
+    // Never mount an orphaned graft if its host column/tower has already been destroyed
+    if (!this.isSupportNodeLive(sector, graft.hostNodeId)) {
       return null;
     }
-    return this.mountBuiltStructureIntoSector(sector, built);
+
+    const safeScale = Math.max(0.45, Math.min(2.0, graft.scale || 1.0));
+    const normalized: GraftedAdditionRecord =
+      safeScale === graft.scale ? graft : { ...graft, scale: safeScale };
+    const built = buildCrossFactionGraftPart(normalized);
+
+    const mesh = new THREE.Mesh(built.geometry, this.surfaceMaterial);
+    mesh.name = graft.graftId;
+    mesh.position.set(graft.position[0], graft.position[1], graft.position[2]);
+    mesh.rotation.set(0, graft.yaw, 0);
+    mesh.scale.setScalar(safeScale);
+    sector.group.add(mesh);
+
+    const wallCollider = MeshWallCollider.fromMesh(mesh, graft.graftId);
+    const bounds = !wallCollider.worldBounds.isEmpty()
+      ? wallCollider.worldBounds.clone()
+      : computeMeshWorldBounds(mesh);
+
+    const hasPlates = built.worldPlatePolygons.length > 0;
+    const plateId = hasPlates ? graft.graftId : null;
+    for (const poly of built.worldPlatePolygons) {
+      const col = createPlateCollider(poly, 'plate', sector.biomeId, graft.graftId);
+      if (col) {
+        sector.plateColliders.push(col);
+      }
+    }
+
+    const partSpec: DestructiblePartSpec = {
+      id: graft.graftId,
+      kind: built.kind,
+      geometry: built.geometry,
+      position: [graft.position[0], graft.position[1], graft.position[2]],
+      rotation: [0, graft.yaw, 0],
+      bounds,
+      maxHp: built.maxHp,
+      supportParentId: graft.hostNodeId,
+      supportParentIds: [graft.hostNodeId],
+      minSupportsRequired: 1,
+      buildStage: 4,
+      megastructureId: graft.hostMegastructureId,
+      parcelId: null,
+      plateId,
+      factionId: graft.factionId,
+      baseColor: built.baseColor,
+      glowColor: built.glowColor,
+    };
+
+    const mounted: MountedDestructiblePart = {
+      spec: partSpec,
+      mesh,
+      wallCollider,
+      sx: sector.sx,
+      sz: sector.sz,
+      destroyed: false,
+    };
+
+    sector.destructibleParts.set(graft.graftId, mounted);
+    sector.structuralNodes.push({
+      id: graft.graftId,
+      kind: built.kind,
+      bounds,
+      supportParentId: graft.hostNodeId,
+      supportParentIds: [graft.hostNodeId],
+      minSupportsRequired: 1,
+      buildStage: 4,
+      megastructureId: graft.hostMegastructureId,
+    });
+
+    if (graft.hostMegastructureId) {
+      const mega = sector.megastructures.find((m) => m.id === graft.hostMegastructureId);
+      if (mega) {
+        mega.graftCount = this.countLiveGraftsForHost(sector, mega.id);
+      }
+    }
+
+    return mounted;
+  }
+
+  /**
+   * Mounts a live cross-faction architectural graft (`cantilever_wing`, `buttress_fin_array`,
+   * `overlook_deck_ramp`, or `faction_spire_crown`) onto a host column/tower, wires its
+   * `MeshWallCollider`, `PlateCollider`s, and `supportParentIds`, and persists it in `SectorDeltaLog`.
+   */
+  mountGrandPlanAddition(
+    sx: number,
+    sz: number,
+    record: GraftedAdditionRecord,
+    persist = true,
+  ): MountedDestructiblePart | null {
+    return this.mountPersistedRecord(sx, sz, { kind: 'graft', record }, persist);
+  }
+
+  /**
+   * Advances a staged enterable megastructure (`currentStage < 4`) by one stage (`nextStage`),
+   * mounting all pending `DestructiblePartSpec`s & `PlateCollider`s live with exact
+   * `MeshWallCollider`s, optional cross-faction glow tinting, and `SectorDeltaLog` persistence.
+   */
+  advanceMegastructureStage(
+    megastructureId: string,
+    builderFactionId?: FactionId,
+  ): StageAdvanceResult {
+    let targetSector: SectorRecord | null = null;
+    let targetMega: MegastructureMeta | null = null;
+    for (const sector of this.activeSectors.values()) {
+      const found = sector.megastructures.find((m) => m.id === megastructureId);
+      if (found) {
+        targetSector = sector;
+        targetMega = found;
+        break;
+      }
+    }
+
+    if (!targetSector || !targetMega || targetMega.currentStage >= 4) {
+      const stage = targetMega?.currentStage ?? 4;
+      return {
+        advanced: false,
+        megastructureId,
+        previousStage: stage,
+        newStage: stage,
+        mountedPartIds: [],
+        mountedPlateCount: 0,
+      };
+    }
+
+    const previousStage = targetMega.currentStage;
+    const nextStage = Math.min(4, previousStage + 1) as 2 | 3 | 4;
+    const nativeFaction = biomeToOwnerFaction(targetMega.biomeId);
+    const isCrossFaction = Boolean(builderFactionId && builderFactionId !== nativeFaction);
+    const mountedPartIds: string[] = [];
+    const mountedPlateIds = new Set<string>();
+
+    const remainingPending: DestructiblePartSpec[] = [];
+    const stageBatch: DestructiblePartSpec[] = [];
+    for (const part of targetSector.pendingGrandPlanParts) {
+      if (part.megastructureId === megastructureId && (part.buildStage ?? 0) <= nextStage) {
+        stageBatch.push(part);
+      } else {
+        remainingPending.push(part);
+      }
+    }
+    targetSector.pendingGrandPlanParts = remainingPending;
+
+    for (const part of stageBatch) {
+      if (this.deltaLog.isNodeDestroyed(targetSector.sx, targetSector.sz, part.id)) {
+        part.geometry.dispose();
+        continue;
+      }
+
+      // Skip floating roof/deck parts if their required lower-tier supports were already demolished
+      const parents = part.supportParentIds;
+      if (parents && parents.length > 0) {
+        let liveSupports = 0;
+        for (const pid of parents) {
+          if (this.isSupportNodeLive(targetSector, pid)) liveSupports++;
+        }
+        const required = Math.max(1, Math.min(part.minSupportsRequired ?? 1, parents.length));
+        if (liveSupports < required) {
+          part.geometry.dispose();
+          continue;
+        }
+      }
+
+      if (isCrossFaction && builderFactionId) {
+        recolorGeometryGlowForFaction(part.geometry, builderFactionId);
+        part.factionId = builderFactionId;
+        part.baseColor = FACTION_DEFINITIONS[builderFactionId].baseColor;
+        part.glowColor = FACTION_DEFINITIONS[builderFactionId].glowColor;
+      }
+
+      const mounted = this.createMountedDestructiblePart(
+        targetSector.group,
+        part,
+        targetSector.sx,
+        targetSector.sz,
+      );
+      targetSector.destructibleParts.set(part.id, mounted);
+      targetSector.structuralNodes.push({
+        id: part.id,
+        kind: part.kind,
+        bounds: part.bounds,
+        supportParentId: part.supportParentId,
+        supportParentIds: part.supportParentIds,
+        minSupportsRequired: part.minSupportsRequired,
+        buildStage: part.buildStage,
+        megastructureId: part.megastructureId,
+      });
+      mountedPartIds.push(part.id);
+      if (part.plateId) {
+        mountedPlateIds.add(part.plateId);
+      }
+    }
+
+    // Move matching PlateColliders for newly materialized decks/ramps into live sector plates
+    let mountedPlateCount = 0;
+    if (mountedPlateIds.size > 0) {
+      const stillPendingPlates: PlateCollider[] = [];
+      for (const plate of targetSector.pendingGrandPlanPlates) {
+        if (plate.plateId && mountedPlateIds.has(plate.plateId)) {
+          targetSector.plateColliders.push(plate);
+          mountedPlateCount++;
+        } else {
+          stillPendingPlates.push(plate);
+        }
+      }
+      targetSector.pendingGrandPlanPlates = stillPendingPlates;
+    }
+
+    targetMega.currentStage = nextStage;
+    if (isCrossFaction && builderFactionId) {
+      targetMega.hybridFactionId = builderFactionId;
+    }
+    this.deltaLog.setGrandPlanStage(megastructureId, nextStage, builderFactionId);
+
+    return {
+      advanced: true,
+      megastructureId,
+      previousStage,
+      newStage: nextStage,
+      mountedPartIds,
+      mountedPlateCount,
+      hybridFactionId: targetMega.hybridFactionId,
+    };
+  }
+
+  /**
+   * Lists all actionable Grand Plan targets across currently loaded sectors:
+   * 1. Staged megastructures with `currentStage < 4` (ready for next-stage construction).
+   * 2. Existing megastructures & tall standing towers eligible for a Cross-Faction Graft
+   *    (capped at `MAX_GRAFTS_PER_HOST = 2` grafts per host to keep skylines sculptural).
+   */
+  getGrandPlanTargetsInActiveSectors(): GrandPlanTarget[] {
+    const out: GrandPlanTarget[] = [];
+
+    for (const sector of this.activeSectors.values()) {
+      const nativeFactionId = biomeToOwnerFaction(sector.biomeId);
+
+      // 1. Staged megastructures with remaining pending stages (1..3 -> 4)
+      for (const mega of sector.megastructures) {
+        const liveGrafts = this.countLiveGraftsForHost(sector, mega.id);
+        mega.graftCount = liveGrafts;
+
+        if (mega.currentStage < 4) {
+          const nextStage = Math.min(4, mega.currentStage + 1) as 2 | 3 | 4;
+          const nextParts = sector.pendingGrandPlanParts.filter(
+            (p) => p.megastructureId === mega.id && (p.buildStage ?? 0) <= nextStage,
+          );
+          if (nextParts.length > 0) {
+            let sumX = 0;
+            let sumY = 0;
+            let sumZ = 0;
+            for (const p of nextParts) {
+              sumX += p.position[0];
+              sumY += p.position[1];
+              sumZ += p.position[2];
+            }
+            const inv = 1 / nextParts.length;
+            out.push({
+              id: mega.id,
+              kind: 'stage_expansion',
+              sx: sector.sx,
+              sz: sector.sz,
+              biomeId: mega.biomeId,
+              nativeFactionId,
+              megastructureId: mega.id,
+              currentStage: mega.currentStage,
+              nextStage,
+              existingGraftCount: liveGrafts,
+              anchorPosition: [sumX * inv, sumY * inv, sumZ * inv],
+              yaw: mega.dna.yaw,
+              label: `${formatMegastructureLabel(mega.dna)} · STAGE ${mega.currentStage}/4`,
+            });
+          }
+        }
+
+        // 2a. Graftable existing megastructures (bolting onto a live Stage-0 outer structural pillar)
+        if (liveGrafts < MAX_GRAFTS_PER_HOST) {
+          const hostPillars = Array.from(sector.destructibleParts.values()).filter(
+            (p) =>
+              !p.destroyed &&
+              p.spec.megastructureId === mega.id &&
+              p.spec.kind === 'pillar' &&
+              p.spec.buildStage === 0,
+          );
+          if (hostPillars.length > 0) {
+            const picked = hostPillars[liveGrafts % hostPillars.length]!;
+            const placement = computeGraftAttachment(
+              picked.spec.bounds,
+              mega.biomeId,
+              liveGrafts,
+              mixHash32(this.seed ^ (sector.sx * 73856093) ^ (sector.sz * 19349663) ^ liveGrafts),
+            );
+            out.push({
+              id: `graft_slot_${picked.spec.id}_${liveGrafts}`,
+              kind: 'cross_faction_graft',
+              sx: sector.sx,
+              sz: sector.sz,
+              biomeId: mega.biomeId,
+              nativeFactionId,
+              megastructureId: mega.id,
+              hostNodeId: picked.spec.id,
+              graftKind: placement.graftKind,
+              existingGraftCount: liveGrafts,
+              anchorPosition: placement.position,
+              yaw: placement.yaw,
+              label: `${GRAFT_KIND_LABELS[placement.graftKind]} · ${formatMegastructureLabel(mega.dna)}`,
+            });
+          }
+        }
+      }
+
+      // 2b. Graftable standing skyline towers/monoliths (1 representative candidate per sector)
+      let addedTowerTarget = false;
+      for (const part of sector.destructibleParts.values()) {
+        if (addedTowerTarget) break;
+        if (part.destroyed || part.spec.megastructureId) continue;
+        if (part.spec.id.startsWith('graft_')) continue;
+        if (
+          part.spec.kind !== 'tower' &&
+          part.spec.kind !== 'monolith' &&
+          part.spec.kind !== 'pylon'
+        ) {
+          continue;
+        }
+        const height = part.spec.bounds.max.y - part.spec.bounds.min.y;
+        if (height < 11.5) continue;
+
+        const hostGrafts = this.countLiveGraftsForHost(sector, part.spec.id);
+        if (hostGrafts >= MAX_GRAFTS_PER_HOST) continue;
+
+        const placement = computeGraftAttachment(
+          part.spec.bounds,
+          sector.biomeId,
+          hostGrafts,
+          mixHash32(this.seed ^ (sector.sx * 19349663) ^ (sector.sz * 83492791) ^ hostGrafts),
+        );
+        out.push({
+          id: `graft_slot_${part.spec.id}_${hostGrafts}`,
+          kind: 'cross_faction_graft',
+          sx: sector.sx,
+          sz: sector.sz,
+          biomeId: sector.biomeId,
+          nativeFactionId: part.spec.factionId ?? nativeFactionId,
+          hostNodeId: part.spec.id,
+          graftKind: placement.graftKind,
+          existingGraftCount: hostGrafts,
+          anchorPosition: placement.position,
+          yaw: placement.yaw,
+          label: `${GRAFT_KIND_LABELS[placement.graftKind]} · SKYLINE`,
+        });
+        addedTowerTarget = true;
+      }
+    }
+
+    return out;
   }
 
   private disposeSectorRecord(record: SectorRecord): void {
@@ -943,6 +1429,11 @@ export class SectorManager {
       part.mesh.geometry.dispose();
     }
     record.destructibleParts.clear();
+    for (const pending of record.pendingGrandPlanParts) {
+      pending.geometry.dispose();
+    }
+    record.pendingGrandPlanParts.length = 0;
+    record.pendingGrandPlanPlates.length = 0;
   }
 
   private updateMotes(elapsedTime: number, playerPos: THREE.Vector3): void {

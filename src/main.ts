@@ -17,6 +17,7 @@ import {
   biomeToOwnerFaction,
   type FactionStandingEntry,
 } from './factions/index.ts';
+import { DataStreamSystem } from './fx/index.ts';
 import {
   CameraRig,
   CycleController,
@@ -107,6 +108,11 @@ export interface GlowDebugStats {
   exploredSectors: number;
   totalRicochets: number;
   activeMegastructures: number;
+  activeGrandPlans: number;
+  graftedAdditions: number;
+  activeDataStreams: number;
+  totalDataStreamsEmitted: number;
+  ambientSkyBusPackets: number;
 }
 
 export interface DebugDestructibleTarget {
@@ -173,6 +179,15 @@ export interface GlowDebugHook {
     targetSx?: number,
     targetSz?: number,
   ): { megastructureId: string; blastedColumns: number; totalCascaded: number } | null;
+  stageGrandPlanAndDataStreamDemo(
+    targetSx?: number,
+    targetSz?: number,
+  ): {
+    megastructureId: string;
+    builderId: string;
+    graftId: string | null;
+    streamsEmitted: number;
+  } | null;
   getActorStats(): ActorSystemStats;
   getFactionStandings(): FactionStandingEntry[];
   getStats(): GlowDebugStats;
@@ -518,6 +533,12 @@ function bootstrap(): void {
     },
   });
 
+  const dataStreamSystem = new DataStreamSystem({
+    scene,
+    onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
+    seed: WORLD_SEED,
+  });
+
   const actorSystem = new ActorSystem({
     scene,
     sectorManager,
@@ -525,6 +546,7 @@ function bootstrap(): void {
     factionSystem,
     quantaSystem,
     surfaceMaterial: pipeline.vectorSurfaceMaterial,
+    dataStreamSystem,
     onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
     onStructureBuilt: (event) => {
       const def = FACTION_DEFINITIONS[event.factionId];
@@ -533,6 +555,28 @@ function bootstrap(): void {
         def.cssColor,
       );
       audio.playSfx('ui_chime', { volume: 0.48, playbackRate: 1.08 });
+    },
+    onGrandPlanProgress: (event) => {
+      const def = FACTION_DEFINITIONS[event.factionId];
+      const dist = controller.getState().position.distanceTo(event.position);
+      const proximity = Math.max(0.25, 1 - dist / 220);
+      audio.playDataChatter(proximity, event.kind === 'stage_expansion' ? 2 : 1);
+      hud.notifyWorldEvent(
+        `${def.displayName.toUpperCase()} · ${event.label}`,
+        def.cssColor,
+      );
+    },
+    onDataStreamEmit: (kind, from, to) => {
+      const midX = (from.x + to.x) * 0.5;
+      const midY = (from.y + to.y) * 0.5;
+      const midZ = (from.z + to.z) * 0.5;
+      const pos = controller.getState().position;
+      const dist = Math.hypot(midX - pos.x, midY - pos.y, midZ - pos.z);
+      if (dist < 140) {
+        const proximity = Math.max(0.2, 1 - dist / 140);
+        const tier = kind === 'enforcer_alert' ? 3 : kind === 'builder_blueprint' ? 1 : 0;
+        audio.playDataChatter(proximity, tier);
+      }
     },
     onActorDestroyed: (event) => {
       const def = FACTION_DEFINITIONS[event.factionId];
@@ -778,6 +822,7 @@ function bootstrap(): void {
     controller.teleport(spawnPos, spawnYaw, spawnSurface);
     cycleForm.resetTrail();
     boltSystem.reset();
+    dataStreamSystem.reset(false);
     actorSystem.reset(true);
     quantaSystem.reset();
     factionSystem.reset();
@@ -1311,11 +1356,51 @@ function bootstrap(): void {
       updateHudState(controller.getState());
       return { megastructureId: mega.id, blastedColumns, totalCascaded };
     },
+    stageGrandPlanAndDataStreamDemo: (targetSx = 1, targetSz = 0) => {
+      sectorManager.warmupAround(targetSx * 160, targetSz * 160, 1);
+      const megas = sectorManager.getMegastructuresInActiveSectors();
+      const mega =
+        megas.find((m) => m.sx === targetSx && m.sz === targetSz) ??
+        megas.find((m) => m.currentStage < 4) ??
+        megas[0];
+      if (!mega) return null;
+
+      // Position player at a clear grounded scenic vantage ~60m away facing the Grand Plan megastructure
+      const vantageDist = Math.max(54, mega.radius + 32);
+      const vx = mega.center[0] - Math.sin(mega.dna.yaw + 0.55) * vantageDist;
+      const vz = mega.center[2] + Math.cos(mega.dna.yaw + 0.55) * vantageDist;
+      const aimYaw = Math.atan2(-(mega.center[0] - vx), -(mega.center[2] - vz));
+      window.__GLOW_DEBUG__?.teleportTo(vx, vz, aimYaw);
+      cameraRig.setZoomImmediate(0.84);
+      settingsStore.update({ showTelemetry: false });
+
+      const state = controller.getState();
+      const anchor = new THREE.Vector3(mega.center[0], mega.center[1] + 5.5, mega.center[2]);
+      const staged = actorSystem.stageGrandPlanAndDataStreamDemo(
+        mega.id,
+        mega.sx,
+        mega.sz,
+        anchor,
+        state.position,
+      );
+
+      // Advance data streams briefly so bright light-packet dashes shine mid-flight along 90° corners
+      const atmo = sectorManager.getBlendedAtmosphere(state.position.x, state.position.z);
+      dataStreamSystem.update(0.32, elapsedSec + 0.32, state.position, atmo.auroraColor);
+      cameraRig.update(0, state, sectorManager, cycleForm);
+      updateHudState(state);
+
+      return staged;
+    },
     getActorStats: () => actorSystem.getStats(),
     getFactionStandings: () => factionSystem.getAllStandings(),
     getStats: (): GlowDebugStats => {
       const state = controller.getState();
       const m = sampleEngineMetrics(state);
+      const dsStats = dataStreamSystem.getStats();
+      const activeGrandPlans = sectorManager
+        .getMegastructuresInActiveSectors()
+        .filter((mg) => mg.currentStage < 4).length;
       return {
         version: APP_VERSION,
         bootReady,
@@ -1368,6 +1453,11 @@ function bootstrap(): void {
         exploredSectors: worldMapStore.exploredCount,
         totalRicochets: boltSystem.totalRicochets,
         activeMegastructures: sectorManager.getMegastructuresInActiveSectors().length,
+        activeGrandPlans,
+        graftedAdditions: m.aStats.graftedAdditions,
+        activeDataStreams: dsStats.activeStreams,
+        totalDataStreamsEmitted: dsStats.totalStreamsEmitted,
+        ambientSkyBusPackets: dsStats.ambientPackets,
       };
     },
   };
@@ -1432,6 +1522,8 @@ function bootstrap(): void {
     );
     destruction.update(dt, sectorManager);
     actorSystem.update(dt, elapsedSec, state.position, activePlay);
+    const frameAtmo = sectorManager.getBlendedAtmosphere(state.position.x, state.position.z);
+    dataStreamSystem.update(dt, elapsedSec, state.position, frameAtmo.auroraColor);
     quantaSystem.update(dt, elapsedSec, state.position);
     latestTargetingHud = targetingSystem.update(
       camera,

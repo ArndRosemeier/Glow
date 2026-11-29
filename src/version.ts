@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.003';
+export const APP_VERSION = '0.004';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,17 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.004',
+    title: 'Grand Plan Incremental Builders, Cross-Faction Architectural Grafting & Visible Data Streams',
+    date: '2026-11-29',
+    highlights: [
+      'Grand Plan Incremental Megastructures: ~35% of sectors (including adjacent sectors near spawn) now begin in staged construction (Stages 1–2 of 4). Autonomous Builder Drones fly to active Grand Plan anchors, project faction-colored wireframe scaffolds, and assemble real next-stage decks, vaulted ribs, and crowns live with exact MeshWallCollider & PlateCollider generation persisted in SectorDeltaLog.',
+      'Cross-Faction Architectural Grafting: competing Builders bolt procedural faction wings, splayed buttress fin arrays, drivable overlook deck-ramps, and glowing spire crowns onto existing megastructures and skyline towers — creating true palimpsest skylines wired directly into the multi-support destruction DAG so blasting the host drops grafted additions in a real collapse cascade.',
+      'Visible 90° Orthogonal Data Streams & Ambient Sky-Bus Data Noise: Relay Gate dispatches, Harvester→Builder handoffs, Builder blueprint links, and crimson Enforcer alerts now flash across the skyline as crisp right-angle Tron bus paths with traveling light-packet dashes, framed by 20 high-altitude biome-tinted sky-bus packet trains (zero new shaders, zero runtime compiles).',
+      'Grand Plan Tactical Map POIs & Telemetry Micro-Chirps: Corner Minimap and Tactical World Map (M Key) display pulsing 4-point blueprint star markers, legend swatches, and hover readouts for every active Grand Plan site and cross-faction graft, paired with subtle Web Audio telemetry micro-chirps.',
+    ],
+  },
   {
     version: '0.003',
     title: 'True 3D Multi-Level Physics, Combinatorial Enterable Megastructures & Full Destructible Skyline',

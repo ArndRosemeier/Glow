@@ -1,6 +1,10 @@
 import * as THREE from 'three';
 import type { DestructionSystem } from '../destruction/destructionSystem.ts';
-import type { BuiltStructureRecord } from '../destruction/sectorDelta.ts';
+import type {
+  BuiltStructureRecord,
+  GraftKind,
+  GraftedAdditionRecord,
+} from '../destruction/sectorDelta.ts';
 import {
   ALL_FACTION_IDS,
   FACTION_DEFINITIONS,
@@ -10,13 +14,17 @@ import {
   type FactionId,
   type FactionStructureBlueprintId,
 } from '../factions/index.ts';
+import type { DataStreamKind, DataStreamSystem } from '../fx/index.ts';
 import { SeededRandom, mixHash32 } from '../geometry/index.ts';
 import { createRibbonEffectMaterial } from '../render/index.ts';
 import {
   ABYSS_Y,
+  GRAFT_KIND_LABELS,
   SECTOR_SIZE,
   getDominantBiome,
   worldToSectorCoord,
+  type BiomeId,
+  type GrandPlanTarget,
   type SectorManager,
   type SpatialParcel,
 } from '../world/index.ts';
@@ -27,6 +35,7 @@ import {
   buildWireframeScaffoldGeometry,
   createUnitBeamGeometry,
   getFactionBlueprintSpec,
+  orientUnitBeamMesh,
 } from './actorGeometry.ts';
 import type { TargetableEntity } from '../player/targetingSystem.ts';
 import type { QuantaSystem } from './quantaSystem.ts';
@@ -56,6 +65,16 @@ export interface StructureBuiltEvent {
   readonly blueprintId: FactionStructureBlueprintId;
   readonly label: string;
   readonly parcelId: string;
+  readonly position: THREE.Vector3;
+}
+
+export interface GrandPlanProgressEvent {
+  readonly kind: 'stage_expansion' | 'cross_faction_graft';
+  readonly factionId: FactionId;
+  readonly megastructureId?: string;
+  readonly stage?: number;
+  readonly graftKind?: GraftKind;
+  readonly label: string;
   readonly position: THREE.Vector3;
 }
 
@@ -118,6 +137,8 @@ export interface ActorSystemStats {
   readonly liveRelayGates: number;
   readonly destroyedRelayGates: number;
   readonly activeDispatches: number;
+  readonly grandPlanStagesAdvanced: number;
+  readonly graftedAdditions: number;
 }
 
 export interface ActorSystemOptions {
@@ -128,9 +149,13 @@ export interface ActorSystemOptions {
   quantaSystem: QuantaSystem;
   /** Shared canonical tronVectorSurface ShaderMaterial (zero new shaders). */
   surfaceMaterial: THREE.ShaderMaterial;
+  /** Optional visible 90-degree orthogonal data stream FX system. */
+  dataStreamSystem?: DataStreamSystem;
   /** Registers tronRibbonEffect beam/bolt materials with RendererPipeline before prewarm(). */
   onMaterialCreated?: (material: THREE.ShaderMaterial) => void;
   onStructureBuilt?: (event: StructureBuiltEvent) => void;
+  onGrandPlanProgress?: (event: GrandPlanProgressEvent) => void;
+  onDataStreamEmit?: (kind: DataStreamKind, from: THREE.Vector3, to: THREE.Vector3) => void;
   onActorDestroyed?: (event: ActorDestroyedEvent) => void;
   onPlayerHit?: (damage: number, factionId: FactionId, point: THREE.Vector3) => void;
   onGateDispatchStart?: (event: GateDispatchEvent) => void;
@@ -140,6 +165,8 @@ export interface ActorSystemOptions {
   builderDurationSec?: number;
   abstractReuseIntervalSec?: number;
 }
+
+type BuilderTaskKind = 'parcel' | 'stage_expansion' | 'cross_faction_graft' | null;
 
 interface ActorEntity {
   id: string;
@@ -163,18 +190,26 @@ interface ActorEntity {
   beamEnd: THREE.Vector3;
   cutTickTimer: number;
   // Builder fields
+  builderTaskKind: BuilderTaskKind;
   targetParcelId: string | null;
+  grandPlanTargetId: string | null;
+  grandPlanMegaId: string | null;
+  grandPlanHostNodeId: string | null;
+  grandPlanGraftKind: GraftKind | null;
+  grandPlanYaw: number;
   targetSectorSX: number;
   targetSectorSZ: number;
   parcelGroundPos: THREE.Vector3;
   blueprintId: FactionStructureBlueprintId;
   buildProgress: number;
   buildDuration: number;
+  blueprintStreamTimer: number;
   scaffoldMesh: THREE.Mesh | null;
   projBeamA: THREE.Mesh | null;
   projBeamB: THREE.Mesh | null;
   // Enforcer fields
   fireCooldown: number;
+  enforcerAlertCooldown: number;
   // Demo freeze timer (briefly holds staged tableau steady for inspection)
   demoLockTimer: number;
 }
@@ -234,8 +269,15 @@ export class ActorSystem {
   private readonly factionSystem: FactionSystem;
   private readonly quantaSystem: QuantaSystem;
   private readonly surfaceMaterial: THREE.ShaderMaterial;
+  private readonly dataStreamSystem?: DataStreamSystem;
 
   private readonly onStructureBuilt?: (event: StructureBuiltEvent) => void;
+  private readonly onGrandPlanProgress?: (event: GrandPlanProgressEvent) => void;
+  private readonly onDataStreamEmit?: (
+    kind: DataStreamKind,
+    from: THREE.Vector3,
+    to: THREE.Vector3,
+  ) => void;
   private readonly onActorDestroyed?: (event: ActorDestroyedEvent) => void;
   private readonly onPlayerHit?: (damage: number, factionId: FactionId, point: THREE.Vector3) => void;
   private readonly onGateDispatchStart?: (event: GateDispatchEvent) => void;
@@ -262,6 +304,10 @@ export class ActorSystem {
   private readonly hostileBolts: HostileBolt[] = [];
   private readonly dispatchBeams: DispatchBeamSlot[] = [];
   private readonly relayGates = new Map<string, RelayGateRuntimeState>();
+  private readonly knownStagedMegas = new Map<
+    string,
+    { sx: number; sz: number; biomeId: BiomeId; currentStage: number }
+  >();
   private readonly rng = new SeededRandom(0x4b1d9e3f);
 
   private nextActorSeq = 1;
@@ -269,6 +315,7 @@ export class ActorSystem {
   private spawnCheckTimer = 0.4;
   private abstractReuseTimer = 0;
   private distantTransforms = 0;
+  private grandPlanStagesAdvanced = 0;
 
   private readonly tmpVecA = new THREE.Vector3();
   private readonly tmpVecB = new THREE.Vector3();
@@ -282,7 +329,10 @@ export class ActorSystem {
     this.factionSystem = options.factionSystem;
     this.quantaSystem = options.quantaSystem;
     this.surfaceMaterial = options.surfaceMaterial;
+    this.dataStreamSystem = options.dataStreamSystem;
     this.onStructureBuilt = options.onStructureBuilt;
+    this.onGrandPlanProgress = options.onGrandPlanProgress;
+    this.onDataStreamEmit = options.onDataStreamEmit;
     this.onActorDestroyed = options.onActorDestroyed;
     this.onPlayerHit = options.onPlayerHit;
     this.onGateDispatchStart = options.onGateDispatchStart;
@@ -387,15 +437,7 @@ export class ActorSystem {
   }
 
   private orientBeam(mesh: THREE.Mesh, start: THREE.Vector3, end: THREE.Vector3, width: number): void {
-    const dist = start.distanceTo(end);
-    if (dist < 0.05) {
-      mesh.visible = false;
-      return;
-    }
-    mesh.position.copy(start);
-    mesh.lookAt(end);
-    mesh.scale.set(width, width, dist);
-    mesh.visible = true;
+    orientUnitBeamMesh(mesh, start, end, width, 0.05);
   }
 
   private createActor(role: ActorRole, factionId: FactionId, pos: THREE.Vector3): ActorEntity {
@@ -464,22 +506,43 @@ export class ActorSystem {
       beamMesh,
       beamEnd: new THREE.Vector3(),
       cutTickTimer: 0,
+      builderTaskKind: null,
       targetParcelId: null,
+      grandPlanTargetId: null,
+      grandPlanMegaId: null,
+      grandPlanHostNodeId: null,
+      grandPlanGraftKind: null,
+      grandPlanYaw: 0,
       targetSectorSX: 0,
       targetSectorSZ: 0,
       parcelGroundPos: new THREE.Vector3(),
       blueprintId: FACTION_DEFINITIONS[factionId].blueprintId,
       buildProgress: 0,
       buildDuration: this.builderDurationSec,
+      blueprintStreamTimer: 0.4,
       scaffoldMesh,
       projBeamA,
       projBeamB,
       fireCooldown: this.rng.range(0.9, 1.8),
+      enforcerAlertCooldown: 0.5,
       demoLockTimer: 0,
     };
 
     this.actors.push(entity);
     return entity;
+  }
+
+  private emitActorDataStream(
+    from: THREE.Vector3,
+    to: THREE.Vector3,
+    colorHex: number,
+    kind: DataStreamKind,
+    durationOverride?: number,
+  ): void {
+    const emitted = this.dataStreamSystem?.emitStream(from, to, colorHex, kind, durationOverride);
+    if (emitted || !this.dataStreamSystem) {
+      this.onDataStreamEmit?.(kind, from, to);
+    }
   }
 
   private setBuilderFaction(actor: ActorEntity, factionId: FactionId): void {
@@ -713,10 +776,23 @@ export class ActorSystem {
                 spawned.state = 'pursue';
                 gate.waveRemaining = Math.max(0, gate.waveRemaining - 1);
                 gate.activeEnforcerIds.push(spawned.id);
+                this.emitActorDataStream(spawnVec, playerPos, 0xff2c58, 'gate_dispatch');
               } else if (role === 'builder') {
                 this.pickBuilderParcel(spawned, playerPos);
+                this.emitActorDataStream(
+                  spawnVec,
+                  spawned.targetPos,
+                  FACTION_DEFINITIONS[spawned.factionId].glowHex,
+                  'gate_dispatch',
+                );
               } else {
                 this.pickHarvesterTarget(spawned, playerPos);
+                this.emitActorDataStream(
+                  spawnVec,
+                  spawned.targetPos,
+                  FACTION_DEFINITIONS[spawned.factionId].glowHex,
+                  'gate_dispatch',
+                );
               }
             }
           }
@@ -749,6 +825,7 @@ export class ActorSystem {
     const groundY = this.resolveParcelGroundY(parcel);
     const hoverPos = new THREE.Vector3(parcel.center[0], groundY + 17.5, parcel.center[2]);
     const actor = this.createActor('builder', factionId, hoverPos);
+    actor.builderTaskKind = 'parcel';
     actor.targetParcelId = parcel.id;
     actor.targetSectorSX = sx;
     actor.targetSectorSZ = sz;
@@ -951,12 +1028,15 @@ export class ActorSystem {
         if (actor.cutTickTimer <= 0) {
           actor.cutTickTimer = HARVESTER_CUT_INTERVAL;
           this.tmpVecC.subVectors(actor.beamEnd, this.tmpVecB).normalize();
-          this.destructionSystem.applyHit(
+          const cutRes = this.destructionSystem.applyHit(
             part.spec.id,
             actor.beamEnd,
             this.tmpVecC,
             HARVESTER_CUT_DAMAGE,
           );
+          if (cutRes.destroyed) {
+            this.emitHarvesterHandoffStream(actor);
+          }
         }
       }
     } else if (actor.beamMesh) {
@@ -964,55 +1044,158 @@ export class ActorSystem {
     }
   }
 
-  private pickBuilderParcel(actor: ActorEntity, playerPos: THREE.Vector3): void {
-    const claimed = new Set<string>();
+  private emitHarvesterHandoffStream(harvester: ActorEntity): void {
+    let bestTarget: THREE.Vector3 | null = null;
+    let bestDist = Infinity;
     for (const other of this.actors) {
-      if (other !== actor && other.role === 'builder' && other.targetParcelId) {
-        claimed.add(other.targetParcelId);
+      if (other.role !== 'builder') continue;
+      const d = harvester.position.distanceTo(other.position);
+      if (d < bestDist && d > 1.0) {
+        bestDist = d;
+        bestTarget = other.position;
+      }
+    }
+    if (!bestTarget) {
+      const gate = this.pickNearestLiveUtilityGate(harvester.position);
+      if (gate) {
+        bestTarget = this.tmpVecC.set(gate.spawnPoint[0], gate.spawnPoint[1], gate.spawnPoint[2]);
+      }
+    }
+    if (bestTarget) {
+      this.emitActorDataStream(harvester.position, bestTarget, 0xff942e, 'harvester_handoff');
+    }
+  }
+
+  private clearBuilderTask(actor: ActorEntity): void {
+    Object.assign(actor, {
+      builderTaskKind: null,
+      targetParcelId: null,
+      grandPlanTargetId: null,
+      grandPlanMegaId: null,
+      grandPlanHostNodeId: null,
+      grandPlanGraftKind: null,
+      buildProgress: 0,
+    });
+  }
+
+  private pickBuilderParcel(actor: ActorEntity, playerPos: THREE.Vector3): void {
+    const claimedParcels = new Set<string>();
+    const claimedGrandPlans = new Set<string>();
+    for (const other of this.actors) {
+      if (other !== actor && other.role === 'builder') {
+        if (other.targetParcelId) claimedParcels.add(other.targetParcelId);
+        if (other.grandPlanTargetId) claimedGrandPlans.add(other.grandPlanTargetId);
       }
     }
 
+    // Role 1 (Highest priority): Reclaim cleared spatial parcels (preserves Relay Gate rebuilds & space reuse)
     const cleared = this.sectorManager.getClearedParcelsInActiveSectors(false);
-    let best: { sx: number; sz: number; parcel: SpatialParcel } | null = null;
-    let bestDist = Infinity;
+    let bestParcel: { sx: number; sz: number; parcel: SpatialParcel } | null = null;
+    let bestParcelDist = Infinity;
 
     for (const entry of cleared) {
-      if (claimed.has(entry.parcel.id)) continue;
+      if (claimedParcels.has(entry.parcel.id)) continue;
       const dist = Math.hypot(
         entry.parcel.center[0] - playerPos.x,
         entry.parcel.center[2] - playerPos.z,
       );
       if (dist > 180) continue;
-      if (dist < bestDist) {
-        bestDist = dist;
-        best = { sx: entry.sector.sx, sz: entry.sector.sz, parcel: entry.parcel };
+      if (dist < bestParcelDist) {
+        bestParcelDist = dist;
+        bestParcel = { sx: entry.sector.sx, sz: entry.sector.sz, parcel: entry.parcel };
       }
     }
 
-    if (best) {
+    if (bestParcel) {
       const competing = pickCompetingFaction(
-        best.parcel.biomeId,
-        this.nextBuiltSeq + best.sx * 13 + best.sz * 29,
+        bestParcel.parcel.biomeId,
+        this.nextBuiltSeq + bestParcel.sx * 13 + bestParcel.sz * 29,
       );
       this.setBuilderFaction(actor, competing);
-      const groundY = this.resolveParcelGroundY(best.parcel);
-      actor.targetParcelId = best.parcel.id;
-      actor.targetSectorSX = best.sx;
-      actor.targetSectorSZ = best.sz;
-      actor.parcelGroundPos.set(best.parcel.center[0], groundY, best.parcel.center[2]);
-      actor.targetPos.set(best.parcel.center[0], groundY + 17.5, best.parcel.center[2]);
-      actor.buildProgress = 0;
+      const groundY = this.resolveParcelGroundY(bestParcel.parcel);
+      this.clearBuilderTask(actor);
+      actor.builderTaskKind = 'parcel';
+      actor.targetParcelId = bestParcel.parcel.id;
+      actor.targetSectorSX = bestParcel.sx;
+      actor.targetSectorSZ = bestParcel.sz;
+      actor.parcelGroundPos.set(bestParcel.parcel.center[0], groundY, bestParcel.parcel.center[2]);
+      actor.targetPos.set(bestParcel.parcel.center[0], groundY + 17.5, bestParcel.parcel.center[2]);
       actor.state = 'approach';
-    } else {
-      actor.targetParcelId = null;
-      actor.state = 'patrol';
-      const ang = this.rng.range(0, Math.PI * 2);
-      actor.targetPos.set(
-        playerPos.x + Math.cos(ang) * 68,
-        Math.max(playerPos.y + 16, 16),
-        playerPos.z + Math.sin(ang) * 68,
-      );
+      return;
     }
+
+    // Role 2 & 3: Grand Plan Incremental Megastructure Stage Expansion & Cross-Faction Architectural Grafting
+    const gpTargets = this.sectorManager.getGrandPlanTargetsInActiveSectors();
+    let bestStageTarget: GrandPlanTarget | null = null;
+    let bestStageDist = Infinity;
+    let bestGraftTarget: GrandPlanTarget | null = null;
+    let bestGraftDist = Infinity;
+
+    for (const target of gpTargets) {
+      if (claimedGrandPlans.has(target.id)) continue;
+      const dist = Math.hypot(
+        target.anchorPosition[0] - playerPos.x,
+        target.anchorPosition[2] - playerPos.z,
+      );
+      if (dist > 220) continue;
+      if (target.kind === 'stage_expansion') {
+        if (dist < bestStageDist) {
+          bestStageDist = dist;
+          bestStageTarget = target;
+        }
+      } else if (target.kind === 'cross_faction_graft') {
+        if (dist < bestGraftDist) {
+          bestGraftDist = dist;
+          bestGraftTarget = target;
+        }
+      }
+    }
+
+    const chosenTarget = bestStageTarget ?? bestGraftTarget;
+    if (chosenTarget) {
+      const adoptingFaction =
+        chosenTarget.kind === 'cross_faction_graft'
+          ? pickCompetingFaction(
+              chosenTarget.biomeId,
+              this.nextBuiltSeq + chosenTarget.sx * 19 + chosenTarget.sz * 37,
+            )
+          : pickCompetingFaction(
+              chosenTarget.biomeId,
+              this.nextBuiltSeq + chosenTarget.sx * 11 + chosenTarget.sz * 23,
+            );
+      this.setBuilderFaction(actor, adoptingFaction);
+      this.clearBuilderTask(actor);
+      actor.builderTaskKind = chosenTarget.kind;
+      actor.grandPlanTargetId = chosenTarget.id;
+      actor.grandPlanMegaId = chosenTarget.megastructureId ?? null;
+      actor.grandPlanHostNodeId = chosenTarget.hostNodeId ?? null;
+      actor.grandPlanGraftKind = chosenTarget.graftKind ?? null;
+      actor.grandPlanYaw = chosenTarget.yaw;
+      actor.targetSectorSX = chosenTarget.sx;
+      actor.targetSectorSZ = chosenTarget.sz;
+      actor.parcelGroundPos.set(
+        chosenTarget.anchorPosition[0],
+        chosenTarget.anchorPosition[1],
+        chosenTarget.anchorPosition[2],
+      );
+      actor.targetPos.set(
+        chosenTarget.anchorPosition[0],
+        chosenTarget.anchorPosition[1] + 15.5,
+        chosenTarget.anchorPosition[2],
+      );
+      actor.blueprintStreamTimer = 0.25;
+      actor.state = 'approach';
+      return;
+    }
+
+    this.clearBuilderTask(actor);
+    actor.state = 'patrol';
+    const ang = this.rng.range(0, Math.PI * 2);
+    actor.targetPos.set(
+      playerPos.x + Math.cos(ang) * 68,
+      Math.max(playerPos.y + 16, 16),
+      playerPos.z + Math.sin(ang) * 68,
+    );
   }
 
   private hideBuilderProjections(actor: ActorEntity): void {
@@ -1021,19 +1204,40 @@ export class ActorSystem {
     if (actor.projBeamB) actor.projBeamB.visible = false;
   }
 
+  private emitBuilderBlueprintStreams(actor: ActorEntity): void {
+    const colorHex = FACTION_DEFINITIONS[actor.factionId].glowHex;
+    // Stream from Builder drone down to the Grand Plan / parcel construction anchor
+    this.emitActorDataStream(actor.position, actor.parcelGroundPos, colorHex, 'builder_blueprint');
+
+    // Collaborating Builder peer-to-peer blueprint handshake if another Builder is nearby
+    for (const other of this.actors) {
+      if (other !== actor && other.role === 'builder') {
+        const d = actor.position.distanceTo(other.position);
+        if (d > 4 && d < 85) {
+          this.emitActorDataStream(actor.position, other.position, colorHex, 'builder_blueprint');
+          break;
+        }
+      }
+    }
+  }
+
   private updateBuilder(
     actor: ActorEntity,
     dt: number,
     elapsedSec: number,
     playerPos: THREE.Vector3,
   ): void {
-    if (!actor.targetParcelId) {
+    const hasTask = Boolean(actor.builderTaskKind && (actor.targetParcelId || actor.grandPlanTargetId));
+    if (!hasTask) {
       this.hideBuilderProjections(actor);
       if (actor.demoLockTimer <= 0 && actor.position.distanceTo(actor.targetPos) < 8) {
         this.pickBuilderParcel(actor, playerPos);
       } else if (actor.demoLockTimer <= 0) {
-        // Also immediately notice newly cleared parcels while patrolling
-        if (this.sectorManager.getClearedParcelsInActiveSectors(false).length > 0) {
+        // Immediately notice newly cleared parcels or Grand Plan targets while patrolling
+        if (
+          this.sectorManager.getClearedParcelsInActiveSectors(false).length > 0 ||
+          this.sectorManager.getGrandPlanTargetsInActiveSectors().length > 0
+        ) {
           this.pickBuilderParcel(actor, playerPos);
         }
       }
@@ -1052,12 +1256,15 @@ export class ActorSystem {
       );
       if (horizDist < 4.5 && Math.abs(actor.position.y - actor.targetPos.y) < 4.5) {
         actor.state = 'working';
+        actor.blueprintStreamTimer = 0.05;
       }
       return;
     }
 
-    // Working state: hover over parcel, project glowing wireframe scaffold & twin holographic beams
-    const hoverY = actor.parcelGroundPos.y + 17.5 + Math.sin(elapsedSec * 2.1 + actor.phase) * 0.45;
+    // Working state: hover over parcel or Grand Plan anchor, project glowing wireframe scaffold & twin beams
+    const hoverOffset = actor.builderTaskKind === 'parcel' ? 17.5 : 15.5;
+    const hoverY =
+      actor.parcelGroundPos.y + hoverOffset + Math.sin(elapsedSec * 2.1 + actor.phase) * 0.45;
     actor.position.set(actor.parcelGroundPos.x, hoverY, actor.parcelGroundPos.z);
     actor.mesh.position.copy(actor.position);
     actor.mesh.rotation.y = elapsedSec * 1.25 + actor.phase;
@@ -1066,10 +1273,17 @@ export class ActorSystem {
       actor.buildProgress = Math.min(1, actor.buildProgress + dt / actor.buildDuration);
     }
 
+    actor.blueprintStreamTimer -= dt;
+    if (actor.blueprintStreamTimer <= 0) {
+      actor.blueprintStreamTimer = 1.35;
+      this.emitBuilderBlueprintStreams(actor);
+    }
+
     const scaffoldScaleY = 0.14 + actor.buildProgress * 0.86;
+    const scaffoldWidthScale = actor.builderTaskKind === 'stage_expansion' ? 1.35 : 1.0;
     if (actor.scaffoldMesh) {
       actor.scaffoldMesh.position.copy(actor.parcelGroundPos);
-      actor.scaffoldMesh.scale.set(1, scaffoldScaleY, 1);
+      actor.scaffoldMesh.scale.set(scaffoldWidthScale, scaffoldScaleY, scaffoldWidthScale);
       actor.scaffoldMesh.rotation.y = elapsedSec * 0.22 + actor.phase;
       actor.scaffoldMesh.visible = true;
     }
@@ -1077,6 +1291,7 @@ export class ActorSystem {
     // Twin downward projection beams from +/-X projector prongs to scaffold base corners
     const prongSin = Math.sin(actor.mesh.rotation.y);
     const prongCos = Math.cos(actor.mesh.rotation.y);
+    const footSpread = 4.2 * scaffoldWidthScale;
     if (actor.projBeamA) {
       this.tmpVecA.set(
         actor.position.x + prongCos * 1.15,
@@ -1084,9 +1299,9 @@ export class ActorSystem {
         actor.position.z - prongSin * 1.15,
       );
       this.tmpVecB.set(
-        actor.parcelGroundPos.x + prongCos * 4.2,
+        actor.parcelGroundPos.x + prongCos * footSpread,
         actor.parcelGroundPos.y + 0.5,
-        actor.parcelGroundPos.z - prongSin * 4.2,
+        actor.parcelGroundPos.z - prongSin * footSpread,
       );
       this.orientBeam(actor.projBeamA, this.tmpVecA, this.tmpVecB, 0.42);
     }
@@ -1097,49 +1312,102 @@ export class ActorSystem {
         actor.position.z + prongSin * 1.15,
       );
       this.tmpVecB.set(
-        actor.parcelGroundPos.x - prongCos * 4.2,
+        actor.parcelGroundPos.x - prongCos * footSpread,
         actor.parcelGroundPos.y + 0.5,
-        actor.parcelGroundPos.z + prongSin * 4.2,
+        actor.parcelGroundPos.z + prongSin * footSpread,
       );
       this.orientBeam(actor.projBeamB, this.tmpVecA, this.tmpVecB, 0.42);
     }
 
-    // Construction finished -> materialize brand-new competing faction structure!
+    // Construction finished -> materialize new parcel structure, next megastructure stage, or cross-faction graft!
     if (actor.buildProgress >= 1.0 && actor.demoLockTimer <= 0) {
       this.completeBuilderConstruction(actor);
     }
   }
 
   private completeBuilderConstruction(actor: ActorEntity): void {
+    const taskKind = actor.builderTaskKind ?? 'parcel';
     const def = FACTION_DEFINITIONS[actor.factionId];
-    const bpSpec = getFactionBlueprintSpec(actor.blueprintId);
-    const builtId = `built_${actor.targetSectorSX}_${actor.targetSectorSZ}_${this.nextBuiltSeq++}`;
-    const record: BuiltStructureRecord = {
-      id: builtId,
-      parcelId: actor.targetParcelId ?? '',
-      kind: bpSpec.kind,
-      factionId: actor.factionId,
-      blueprintId: actor.blueprintId,
-      position: [actor.parcelGroundPos.x, actor.parcelGroundPos.y, actor.parcelGroundPos.z],
-      rotation: [0, actor.phase, 0],
-      scale: [1, 1, 1],
-      createdAt: Date.now(),
-    };
 
-    this.sectorManager.spawnBuiltStructure(actor.targetSectorSX, actor.targetSectorSZ, record, true);
-    this.factionSystem.recordParcelTransformed(actor.factionId);
-    this.onStructureBuilt?.({
-      id: builtId,
-      factionId: actor.factionId,
-      blueprintId: actor.blueprintId,
-      label: bpSpec.label,
-      parcelId: record.parcelId,
-      position: actor.parcelGroundPos.clone(),
-    });
+    if (taskKind === 'stage_expansion' && actor.grandPlanMegaId) {
+      const res = this.sectorManager.advanceMegastructureStage(
+        actor.grandPlanMegaId,
+        actor.factionId,
+      );
+      if (res.advanced) {
+        this.grandPlanStagesAdvanced++;
+        this.factionSystem.recordParcelTransformed(actor.factionId, 5);
+        this.emitBuilderBlueprintStreams(actor);
+        this.onGrandPlanProgress?.({
+          kind: 'stage_expansion',
+          factionId: actor.factionId,
+          megastructureId: res.megastructureId,
+          stage: res.newStage,
+          label: `GRAND PLAN STAGE ${res.newStage}/4`,
+          position: actor.parcelGroundPos.clone(),
+        });
+      }
+    } else if (taskKind === 'cross_faction_graft' && actor.grandPlanHostNodeId) {
+      const graftKind: GraftKind = actor.grandPlanGraftKind ?? 'cantilever_wing';
+      const graftId = `graft_${actor.targetSectorSX}_${actor.targetSectorSZ}_${this.nextBuiltSeq++}`;
+      const record: GraftedAdditionRecord = {
+        graftId,
+        hostNodeId: actor.grandPlanHostNodeId,
+        hostMegastructureId: actor.grandPlanMegaId ?? undefined,
+        factionId: actor.factionId,
+        graftKind,
+        position: [actor.parcelGroundPos.x, actor.parcelGroundPos.y, actor.parcelGroundPos.z],
+        yaw: actor.grandPlanYaw,
+        scale: 1.0,
+        timestamp: Date.now(),
+      };
+      const mounted = this.sectorManager.mountGrandPlanAddition(
+        actor.targetSectorSX,
+        actor.targetSectorSZ,
+        record,
+        true,
+      );
+      if (mounted) {
+        this.factionSystem.recordParcelTransformed(actor.factionId, 4);
+        this.emitBuilderBlueprintStreams(actor);
+        this.onGrandPlanProgress?.({
+          kind: 'cross_faction_graft',
+          factionId: actor.factionId,
+          megastructureId: record.hostMegastructureId,
+          graftKind,
+          label: `GRAFTED ${GRAFT_KIND_LABELS[graftKind]}`,
+          position: actor.parcelGroundPos.clone(),
+        });
+      }
+    } else {
+      const bpSpec = getFactionBlueprintSpec(actor.blueprintId);
+      const builtId = `built_${actor.targetSectorSX}_${actor.targetSectorSZ}_${this.nextBuiltSeq++}`;
+      const record: BuiltStructureRecord = {
+        id: builtId,
+        parcelId: actor.targetParcelId ?? '',
+        kind: bpSpec.kind,
+        factionId: actor.factionId,
+        blueprintId: actor.blueprintId,
+        position: [actor.parcelGroundPos.x, actor.parcelGroundPos.y, actor.parcelGroundPos.z],
+        rotation: [0, actor.phase, 0],
+        scale: [1, 1, 1],
+        createdAt: Date.now(),
+      };
+
+      this.sectorManager.spawnBuiltStructure(actor.targetSectorSX, actor.targetSectorSZ, record, true);
+      this.factionSystem.recordParcelTransformed(actor.factionId);
+      this.onStructureBuilt?.({
+        id: builtId,
+        factionId: actor.factionId,
+        blueprintId: actor.blueprintId,
+        label: bpSpec.label,
+        parcelId: record.parcelId,
+        position: actor.parcelGroundPos.clone(),
+      });
+    }
 
     this.hideBuilderProjections(actor);
-    actor.targetParcelId = null;
-    actor.buildProgress = 0;
+    this.clearBuilderTask(actor);
     actor.state = 'patrol';
     actor.targetPos.set(
       actor.position.x + this.rng.range(-45, 45),
@@ -1209,6 +1477,15 @@ export class ActorSystem {
       actor.mesh.lookAt(actor.homePos.x, actor.homePos.y, actor.homePos.z);
       // Dock cleanly inside the Relay Gate portal cradle and despawn
       return actor.position.distanceTo(actor.homePos) < 7.5;
+    }
+
+    // Razor crimson Enforcer -> home Relay Gate handshake ping upon spotting the player
+    actor.enforcerAlertCooldown -= dt;
+    if (actor.enforcerAlertCooldown <= 0 && playerDistFromSelf < 115) {
+      actor.enforcerAlertCooldown = 6.5;
+      if (actor.position.distanceTo(actor.homePos) > 2.5) {
+        this.emitActorDataStream(actor.position, actor.homePos, 0xff2c58, 'enforcer_alert');
+      }
     }
 
     // Smooth readable swooping strafe passes at reachable elevation (8.5m-13m above cycle)
@@ -1396,6 +1673,54 @@ export class ActorSystem {
     return transformed;
   }
 
+  /** Records currently loaded staged megastructures so off-screen progression can advance them later. */
+  private recordKnownStagedMegastructures(): void {
+    for (const mega of this.sectorManager.getMegastructuresInActiveSectors()) {
+      if (mega.currentStage < 4) {
+        this.knownStagedMegas.set(mega.id, {
+          sx: mega.sx,
+          sz: mega.sz,
+          biomeId: mega.biomeId,
+          currentStage: mega.currentStage,
+        });
+      } else {
+        this.knownStagedMegas.delete(mega.id);
+      }
+    }
+  }
+
+  /**
+   * Distant Grand Plan Progression Tick:
+   * Subtly advances unloaded staged megastructures in `SectorDeltaLog` so returning to earlier
+   * sectors reveals newly completed vaulted roofs, upper wings, and cross-faction hybrid trims.
+   */
+  tickDistantGrandPlans(force = false): number {
+    let advanced = 0;
+    for (const [megaId, info] of this.knownStagedMegas) {
+      if (this.sectorManager.getSector(info.sx, info.sz)) continue;
+      const recorded = this.sectorManager.deltaLog.getGrandPlanStage(megaId) ?? info.currentStage;
+      if (recorded >= 4) {
+        this.knownStagedMegas.delete(megaId);
+        continue;
+      }
+      if (!force && this.rng.next() > 0.35) continue;
+
+      const nextStage = Math.min(4, recorded + 1);
+      const adopting = pickCompetingFaction(
+        info.biomeId,
+        mixHash32(info.sx * 73856093 ^ info.sz * 19349663 ^ nextStage),
+      );
+      this.sectorManager.deltaLog.setGrandPlanStage(megaId, nextStage, adopting);
+      info.currentStage = nextStage;
+      this.grandPlanStagesAdvanced++;
+      advanced++;
+      if (nextStage >= 4) {
+        this.knownStagedMegas.delete(megaId);
+      }
+    }
+    return advanced;
+  }
+
   /** Raycasts against all active autonomous actors so player bolts can shoot them down. */
   raycastActors(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number): ActorHit | null {
     const dirLen = dir.length();
@@ -1495,7 +1820,9 @@ export class ActorSystem {
     this.abstractReuseTimer += safeDt;
     if (this.abstractReuseTimer >= this.abstractReuseIntervalSec) {
       this.abstractReuseTimer = 0;
+      this.recordKnownStagedMegastructures();
       this.tickAbstractSpaceReuse(false);
+      this.tickDistantGrandPlans(false);
     }
 
     for (let i = this.actors.length - 1; i >= 0; i--) {
@@ -1667,6 +1994,7 @@ export class ActorSystem {
 
     const builderHover = new THREE.Vector3(rightAnchor.x, rightGroundY + 17.0, rightAnchor.z);
     const builder = this.createActor('builder', 'weavers', builderHover);
+    builder.builderTaskKind = 'parcel';
     builder.targetParcelId = `demo_cleared_parcel_${this.nextBuiltSeq}`;
     builder.targetSectorSX = sxRight;
     builder.targetSectorSZ = szRight;
@@ -1732,6 +2060,149 @@ export class ActorSystem {
     };
   }
 
+  /**
+   * Stages a vivid v0.004 Grand Plan + Cross-Faction Grafting + 90° Orthogonal Data Stream tableau
+   * around the target megastructure (defaulting to the Stage-2 Grand Plan hall in sector `(1, 0)`):
+   * - Mounts a dramatic competing-faction cantilever wing + spire crown graft onto the megastructure
+   * - Hovers a Weaver Builder projecting a glowing wireframe Grand Plan expansion scaffold overhead
+   * - Positions a collaborating Architect Builder & Reclaimer Harvester emitting crisp 90° bus streams
+   */
+  stageGrandPlanAndDataStreamDemo(
+    megaId: string,
+    sx: number,
+    sz: number,
+    anchor: THREE.Vector3,
+    playerPos: THREE.Vector3,
+  ): {
+    megastructureId: string;
+    builderId: string;
+    graftId: string | null;
+    streamsEmitted: number;
+  } {
+    this.reset(false);
+    const sector = this.sectorManager.getSector(sx, sz);
+    const nativeFaction = sector ? biomeToOwnerFaction(sector.biomeId) : 'architects';
+    const adoptingFaction: FactionId = nativeFaction === 'weavers' ? 'architects' : 'weavers';
+    const secondFaction: FactionId = adoptingFaction === 'weavers' ? 'archivists' : 'weavers';
+
+    // 1. Mount a visible cross-faction architectural graft onto a flanking pillar of the megastructure
+    let graftId: string | null = null;
+    if (sector) {
+      const pillars = Array.from(sector.destructibleParts.values()).filter(
+        (p) =>
+          !p.destroyed &&
+          p.spec.megastructureId === megaId &&
+          p.spec.kind === 'pillar' &&
+          p.spec.buildStage === 0,
+      );
+      const host = pillars[0];
+      if (host) {
+        const gId = `graft_demo_${sx}_${sz}_${this.nextBuiltSeq++}`;
+        const hCenter = host.spec.bounds.getCenter(new THREE.Vector3());
+        const outYaw = Math.atan2(playerPos.x - hCenter.x, playerPos.z - hCenter.z);
+        const mounted = this.sectorManager.mountGrandPlanAddition(
+          sx,
+          sz,
+          {
+            graftId: gId,
+            hostNodeId: host.spec.id,
+            hostMegastructureId: megaId,
+            factionId: adoptingFaction,
+            graftKind: 'cantilever_wing',
+            position: [hCenter.x, host.spec.bounds.max.y - 2.6, hCenter.z],
+            yaw: outYaw,
+            scale: 1.15,
+            timestamp: Date.now(),
+          },
+          true,
+        );
+        if (mounted) graftId = mounted.spec.id;
+
+        const crownHost = pillars[1] ?? host;
+        const cCenter = crownHost.spec.bounds.getCenter(new THREE.Vector3());
+        this.sectorManager.mountGrandPlanAddition(
+          sx,
+          sz,
+          {
+            graftId: `graft_crown_demo_${sx}_${sz}_${this.nextBuiltSeq++}`,
+            hostNodeId: crownHost.spec.id,
+            hostMegastructureId: megaId,
+            factionId: secondFaction,
+            graftKind: 'faction_spire_crown',
+            position: [cCenter.x, crownHost.spec.bounds.max.y - 0.15, cCenter.z],
+            yaw: outYaw + 0.4,
+            scale: 1.0,
+            timestamp: Date.now(),
+          },
+          true,
+        );
+      }
+    }
+
+    // 2. Primary Builder hovering over the Grand Plan expansion projecting its glowing wireframe scaffold
+    const scaffoldBase = new THREE.Vector3(anchor.x, anchor.y + 4.5, anchor.z);
+    const primaryHover = new THREE.Vector3(anchor.x, anchor.y + 20.0, anchor.z);
+    const builderA = this.createActor('builder', adoptingFaction, primaryHover);
+    builderA.builderTaskKind = 'stage_expansion';
+    builderA.grandPlanTargetId = megaId;
+    builderA.grandPlanMegaId = megaId;
+    builderA.targetSectorSX = sx;
+    builderA.targetSectorSZ = sz;
+    builderA.parcelGroundPos.copy(scaffoldBase);
+    builderA.targetPos.copy(primaryHover);
+    builderA.state = 'working';
+    builderA.buildProgress = 0.78;
+    builderA.demoLockTimer = 16;
+
+    // 3. Collaborating second Builder & nearby Harvester framing crisp orthogonal 90° bus data streams
+    const rightDir = new THREE.Vector3(
+      -(playerPos.z - anchor.z),
+      0,
+      playerPos.x - anchor.x,
+    ).normalize();
+    const peerPos = primaryHover
+      .clone()
+      .addScaledVector(rightDir, 22)
+      .add(new THREE.Vector3(0, 5.5, 0));
+    const builderB = this.createActor('builder', secondFaction, peerPos);
+    builderB.targetPos.copy(peerPos);
+    builderB.state = 'patrol';
+    builderB.demoLockTimer = 16;
+
+    const harvesterPos = primaryHover
+      .clone()
+      .addScaledVector(rightDir, -24)
+      .add(new THREE.Vector3(0, 3.0, 0));
+    const harvester = this.createActor('harvester', 'reclaimers', harvesterPos);
+    harvester.targetPos.copy(harvesterPos);
+    harvester.state = 'patrol';
+    harvester.demoLockTimer = 16;
+
+    // 4. Emit vivid 90° orthogonal data bus streams across the construction vista
+    const adoptingHex = FACTION_DEFINITIONS[adoptingFaction].glowHex;
+    const secondHex = FACTION_DEFINITIONS[secondFaction].glowHex;
+    const relayOrigin = primaryHover
+      .clone()
+      .addScaledVector(rightDir, -14)
+      .add(new THREE.Vector3(0, 14, -18));
+
+    this.emitActorDataStream(primaryHover, scaffoldBase, adoptingHex, 'builder_blueprint', 2.2);
+    this.emitActorDataStream(primaryHover, peerPos, adoptingHex, 'builder_blueprint', 2.2);
+    this.emitActorDataStream(harvesterPos, primaryHover, 0xff942e, 'harvester_handoff', 2.2);
+    this.emitActorDataStream(relayOrigin, peerPos, secondHex, 'gate_dispatch', 2.2);
+    this.emitActorDataStream(peerPos, relayOrigin, 0xff2c58, 'enforcer_alert', 2.2);
+
+    // Step one small visual frame so scaffolds & twin beams orient immediately
+    this.update(0.016, 1.4, playerPos, false);
+
+    return {
+      megastructureId: megaId,
+      builderId: builderA.id,
+      graftId,
+      streamsEmitted: 5,
+    };
+  }
+
   getStats(): ActorSystemStats {
     let harvesters = 0;
     let builders = 0;
@@ -1767,6 +2238,8 @@ export class ActorSystem {
       liveRelayGates,
       destroyedRelayGates,
       activeDispatches,
+      grandPlanStagesAdvanced: this.grandPlanStagesAdvanced,
+      graftedAdditions: this.sectorManager.deltaLog.getTotalGraftedAdditionCount(),
     };
   }
 
@@ -1788,6 +2261,8 @@ export class ActorSystem {
     this.abstractReuseTimer = 0;
     if (resetCounters) {
       this.distantTransforms = 0;
+      this.grandPlanStagesAdvanced = 0;
+      this.knownStagedMegas.clear();
     }
   }
 

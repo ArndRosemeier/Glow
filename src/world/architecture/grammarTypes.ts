@@ -191,6 +191,14 @@ export interface MegastructureMeta {
   readonly biomeId: BiomeId;
   readonly dna: MegastructureDNA;
   readonly portalEntries: readonly PortalEntry[];
+  /** Deterministic initial buildStage (1..4) when first streamed in. */
+  readonly initialStage: 1 | 2 | 3 | 4;
+  /** Current live completed buildStage (1..4). */
+  currentStage: 1 | 2 | 3 | 4;
+  /** Adopting Builder faction when a different faction advances stages on this megastructure. */
+  hybridFactionId?: 'architects' | 'reclaimers' | 'weavers' | 'archivists';
+  /** Number of live cross-faction grafted additions mounted onto this megastructure. */
+  graftCount: number;
 }
 
 export const BIOME_SHORT_CODES: Readonly<Record<BiomeId, string>> = {

@@ -2,6 +2,7 @@ import type { MapActorSnapshot, RelayGateRuntimeState } from '../actors/actorSys
 import { FACTION_DEFINITIONS, biomeToOwnerFaction, type FactionId } from '../factions/index.ts';
 import {
   CIRCULATION_LABELS,
+  GRAFT_KIND_LABELS,
   HIGHWAY_SPACING,
   SECTOR_SIZE,
   TOPOLOGY_LABELS,
@@ -19,7 +20,7 @@ import { TERRAIN_CELL_SIZE, isChasmAt } from '../world/terrainBase.ts';
  * Forward-compatible POI taxonomy for the Tactical World Map & Minimap:
  * - `relay_gate` & `landmark`: active in v0.002+
  * - `megastructure_interior`: active in v0.003 enterable indoor megastructures
- * - `grand_plan_site`: reserved for v0.004 faction megaproject sites
+ * - `grand_plan_site`: active in v0.004 staged megastructure expansions & cross-faction grafts
  */
 export type WorldMapPoiKind =
   | 'relay_gate'
@@ -35,6 +36,10 @@ export interface WorldMapMarker {
   readonly topologyLabel?: string;
   readonly vaultLabel?: string;
   readonly circulationLabel?: string;
+  readonly grandPlanStatus?: 'staged' | 'grafted';
+  readonly stage?: number;
+  readonly maxStage?: number;
+  readonly graftKindLabel?: string;
   readonly x: number;
   readonly z: number;
   readonly live: boolean;
@@ -166,6 +171,36 @@ export class WorldMapStore {
           circulationLabel: CIRCULATION_LABELS[mega.dna.circulation],
           x: mega.center[0],
           z: mega.center[2],
+          live: true,
+        });
+        if (mega.currentStage < 4) {
+          markers.push({
+            id: `gp_${mega.id}`,
+            kind: 'grand_plan_site',
+            label: `GRAND PLAN · STAGE ${mega.currentStage}/4`,
+            factionId: mega.hybridFactionId ?? biomeToOwnerFaction(mega.biomeId),
+            topologyLabel: TOPOLOGY_LABELS[mega.dna.topology],
+            grandPlanStatus: 'staged',
+            stage: mega.currentStage,
+            maxStage: 4,
+            x: mega.center[0],
+            z: mega.center[2],
+            live: true,
+          });
+        }
+      }
+      for (const graft of sectorManager.deltaLog.getGraftedAdditions(sector.sx, sector.sz)) {
+        if (sectorManager.deltaLog.isNodeDestroyed(sector.sx, sector.sz, graft.graftId)) continue;
+        const gDef = FACTION_DEFINITIONS[graft.factionId];
+        markers.push({
+          id: `gp_${graft.graftId}`,
+          kind: 'grand_plan_site',
+          label: `GRAFT EXPANSION · ${gDef.shortCode}`,
+          factionId: graft.factionId,
+          grandPlanStatus: 'grafted',
+          graftKindLabel: GRAFT_KIND_LABELS[graft.graftKind],
+          x: graft.position[0],
+          z: graft.position[2],
           live: true,
         });
       }
@@ -423,6 +458,64 @@ export function drawMegastructureSymbol(
   ctx.strokeStyle = '#e8fdff';
   ctx.lineWidth = 1.0 * scale;
   ctx.stroke();
+
+  ctx.restore();
+}
+
+/**
+ * Shared vector renderer for active `grand_plan_site` POIs (staged megastructure builds &
+ * cross-faction architectural grafts): crisp pulsing chamfered 4-point blueprint star + ring.
+ */
+export function drawGrandPlanSymbol(
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  accentColor: string,
+  elapsedSec: number,
+  scale = 1,
+  isStaged = true,
+): void {
+  const pulse = 0.5 + 0.5 * Math.sin(elapsedSec * 3.6);
+  const ringR = (isStaged ? 8.2 : 6.8) * scale + pulse * 1.9 * scale;
+  const outerStar = (isStaged ? 5.8 : 4.8) * scale;
+  const innerStar = outerStar * 0.42;
+
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  // Expanding dashed blueprint pulse ring
+  ctx.beginPath();
+  ctx.arc(0, 0, ringR, 0, Math.PI * 2);
+  ctx.strokeStyle = accentColor;
+  ctx.globalAlpha = 0.35 + (1 - pulse) * 0.55;
+  ctx.lineWidth = 1.25 * scale;
+  ctx.setLineDash([3.2 * scale, 2.2 * scale]);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.globalAlpha = 1;
+
+  // Crisp 4-point blueprint star core
+  ctx.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const rad = i % 2 === 0 ? outerStar : innerStar;
+    const ang = (i / 8) * Math.PI * 2 - Math.PI * 0.5;
+    const px = Math.cos(ang) * rad;
+    const py = Math.sin(ang) * rad;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(4, 12, 24, 0.9)';
+  ctx.fill();
+  ctx.strokeStyle = accentColor;
+  ctx.lineWidth = 1.55 * scale;
+  ctx.stroke();
+
+  // Luminous center pip
+  ctx.beginPath();
+  ctx.arc(0, 0, 1.5 * scale, 0, Math.PI * 2);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
 
   ctx.restore();
 }

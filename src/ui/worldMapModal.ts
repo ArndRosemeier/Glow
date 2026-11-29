@@ -7,6 +7,7 @@ import {
   BIOME_MAP_PALETTE,
   drawActorSymbol,
   drawAnalyticalHighways,
+  drawGrandPlanSymbol,
   drawMegastructureSymbol,
   drawPlayerArrow,
   drawRelayGateSymbol,
@@ -174,7 +175,7 @@ export class WorldMapModal {
           <div style="min-width:0;">
             <div style="font-family:var(--font-sans);font-size:18px;font-weight:700;letter-spacing:0.26em;text-shadow:0 0 18px rgba(44,246,255,0.45);">TACTICAL WORLD MAP</div>
             <div style="font-family:var(--font-mono);font-size:9.5px;letter-spacing:0.11em;color:var(--gvec-text-dim);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-              DRAG PAN &middot; WHEEL ZOOM &middot; <span data-ref="mapStats">0 SECTORS</span>
+              PAN / ZOOM &middot; <span data-ref="mapStats">0 SECTORS</span>
             </div>
           </div>
           <div class="glow-worldmap-controls">
@@ -196,6 +197,7 @@ export class WorldMapModal {
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="height:2px;background:#2cf6ff;"></span>Highway</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #2cf6ff;transform:rotate(45deg);"></span>Active Gate</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #2cf6ff;clip-path:polygon(30% 0,70% 0,100% 30%,100% 70%,70% 100%,30% 100%,0 70%,0 30%);background:rgba(44,246,255,0.22);"></span>Megastructure</span>
+            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#ffbe2e;clip-path:polygon(50% 0,65% 35%,100% 50%,65% 65%,50% 100%,35% 65%,0 50%,35% 35%);"></span>Grand Plan</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:rgba(255,58,92,0.5);border:1.5px solid #ff3a5c;border-radius:50%;"></span>Dispatching</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1px solid rgba(148,176,198,0.6);transform:rotate(45deg);"></span>Silenced Gate</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:rgba(255,42,118,0.55);"></span>Fault Rift</span>
@@ -379,11 +381,16 @@ export class WorldMapModal {
     let liveGates = 0;
     let silencedGates = 0;
     let megaCount = 0;
+    let grandPlanCount = 0;
     const liveGateMap = indexRelayGateStates(state.gateStates);
     for (const sec of explored) {
       for (const m of sec.markers) {
         if (m.kind === 'megastructure_interior') {
           megaCount++;
+          continue;
+        }
+        if (m.kind === 'grand_plan_site') {
+          grandPlanCount++;
           continue;
         }
         if (m.kind !== 'relay_gate') continue;
@@ -394,7 +401,7 @@ export class WorldMapModal {
     }
     if (this.statsEl) {
       this.statsEl.textContent =
-        `${explored.length} SECTORS · ${megaCount} HALLS · ${liveGates} LIVE GATES · ${silencedGates} SILENCED · ${Math.round(this.zoomPxPerMeter * 100)}%`;
+        `${explored.length} SECTORS · ${megaCount} HALLS · ${grandPlanCount} GRAND PLANS · ${liveGates} GATES · ${silencedGates} SILENCED · ${Math.round(this.zoomPxPerMeter * 100)}%`;
     }
 
     const ctx = this.ctx;
@@ -516,6 +523,17 @@ export class WorldMapModal {
           );
         } else if (m.kind === 'megastructure_interior') {
           drawMegastructureSymbol(ctx, mx, my, BIOME_MAP_PALETTE[sec.biomeId].accent, symbolScale);
+        } else if (m.kind === 'grand_plan_site') {
+          const gpColor = m.factionId ? FACTION_DEFINITIONS[m.factionId].cssColor : '#ffbe2e';
+          drawGrandPlanSymbol(
+            ctx,
+            mx,
+            my,
+            gpColor,
+            state.elapsedSec,
+            symbolScale,
+            m.grandPlanStatus !== 'grafted',
+          );
         } else if (m.kind === 'landmark') {
           ctx.save();
           ctx.translate(mx, my);
@@ -562,7 +580,7 @@ export class WorldMapModal {
 
     ctx.restore();
 
-    // 8. Hover tooltip for Relay Gates, Megastructure Interiors & explored sectors
+    // 8. Hover tooltip for Relay Gates, Grand Plans, Megastructure Interiors & explored sectors
     this.updateHoverTooltip(cssW, cssH, screenToWorld, worldToScreen, state, liveGateMap);
   }
 
@@ -586,11 +604,26 @@ export class WorldMapModal {
     const sz = worldToSectorCoord(wz);
     const sec: ExploredSectorSnapshot | undefined = state.store.getSector(sx, sz);
 
-    // Check proximity to Relay Gates and Enterable Megastructures first
+    // Check proximity to Grand Plans, Relay Gates, and Enterable Megastructures first
     let html = '';
     for (const s of state.store.getExploredSectors()) {
       for (const m of s.markers) {
-        if (m.kind === 'relay_gate' && m.factionId) {
+        if (m.kind === 'grand_plan_site') {
+          const [gx, gy] = worldToScreen(m.x, m.z);
+          if (Math.hypot(gx - hx, gy - hy) <= 15) {
+            const def = m.factionId ? FACTION_DEFINITIONS[m.factionId] : undefined;
+            const accent = def?.cssColor ?? '#ffbe2e';
+            const detail =
+              m.grandPlanStatus === 'grafted'
+                ? `${m.graftKindLabel ?? 'CROSS-FACTION GRAFT'} · ${def?.displayName.toUpperCase() ?? 'FACTION'}`
+                : `${m.topologyLabel ?? 'MEGASTRUCTURE'} · ACTIVE CONSTRUCTION`;
+            html =
+              `<div style="color:${accent};font-weight:700;">${m.label}</div>` +
+              `<div>${detail}</div>` +
+              `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)}</div>`;
+            break;
+          }
+        } else if (m.kind === 'relay_gate' && m.factionId) {
           const [gx, gy] = worldToScreen(m.x, m.z);
           if (Math.hypot(gx - hx, gy - hy) <= 14) {
             const def = FACTION_DEFINITIONS[m.factionId];

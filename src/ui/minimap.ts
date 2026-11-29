@@ -1,4 +1,5 @@
 import type { MapActorSnapshot, RelayGateRuntimeState } from '../actors/actorSystem.ts';
+import { FACTION_DEFINITIONS } from '../factions/index.ts';
 import { SECTOR_SIZE, worldToSectorCoord } from '../world/index.ts';
 import { TERRAIN_CELL_SIZE } from '../world/terrainBase.ts';
 import { injectStyleOnce } from './designTokens.ts';
@@ -7,6 +8,7 @@ import {
   BIOME_MAP_PALETTE,
   drawActorSymbol,
   drawAnalyticalHighways,
+  drawGrandPlanSymbol,
   drawMegastructureSymbol,
   drawPlayerArrow,
   drawRelayGateSymbol,
@@ -304,6 +306,19 @@ export class VectorMinimap {
           );
         } else if (marker.kind === 'megastructure_interior') {
           drawMegastructureSymbol(ctx, mx, my, BIOME_MAP_PALETTE[sec.biomeId].accent, 0.9);
+        } else if (marker.kind === 'grand_plan_site') {
+          const gpColor = marker.factionId
+            ? FACTION_DEFINITIONS[marker.factionId].cssColor
+            : '#ffbe2e';
+          drawGrandPlanSymbol(
+            ctx,
+            mx,
+            my,
+            gpColor,
+            state.elapsedSec,
+            0.95,
+            marker.grandPlanStatus !== 'grafted',
+          );
         } else if (marker.kind === 'landmark') {
           ctx.save();
           ctx.translate(mx, my);

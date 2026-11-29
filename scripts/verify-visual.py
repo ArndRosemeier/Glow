@@ -511,13 +511,36 @@ def main() -> int:
             wait_frames(page, 10)
             s15_path = OUT_DIR / "15_indoor_upper_tier_and_collapse.png"
             page.screenshot(path=str(s15_path))
-            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            s15_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
                     "shot": "15_indoor_upper_tier_and_collapse",
                     "png": inspect_png(s15_path),
-                    "stats": final_stats,
+                    "stats": s15_stats,
                     "collapse": s15_collapse,
+                }
+            )
+
+            # Shot 16: Grand Plan Incremental Builder + Cross-Faction Grafted Wings & Spire Crown +
+            # Glowing 90-degree Orthogonal Data Streams + Ambient Sky-Bus Trains + Pulsing Minimap Grand Plan Icon
+            s16_gp = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    return d.stageGrandPlanAndDataStreamDemo(1, 0);
+                }"""
+            )
+            if not s16_gp:
+                raise AssertionError("Shot 16 Grand Plan & Data Streams staging failed.")
+            wait_frames(page, 4)
+            s16_path = OUT_DIR / "16_grand_plan_and_data_streams.png"
+            page.screenshot(path=str(s16_path))
+            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "16_grand_plan_and_data_streams",
+                    "png": inspect_png(s16_path),
+                    "stats": final_stats,
+                    "grandPlanDemo": s16_gp,
                 }
             )
 
@@ -535,8 +558,8 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.003", (
-            f"Expected version === '0.003', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.004", (
+            f"Expected version === '0.004', got {final_stats.get('version')}"
         )
         assert final_stats.get("registeredShaders") == 4, (
             f"Expected registeredShaders === 4, got {final_stats.get('registeredShaders')}"
@@ -607,11 +630,17 @@ def main() -> int:
         assert s15_collapse.get("blastedColumns", 0) >= 2 and s15_collapse.get("totalCascaded", 0) >= 2, (
             f"Expected indoor multi-support collapse cascade in Shot 15: {s15_collapse}"
         )
-        assert len(shot_reports) == 15, f"Expected 15 screenshots, got {len(shot_reports)}"
+        assert (
+            final_stats.get("activeGrandPlans", 0) >= 1
+            and final_stats.get("graftedAdditions", 0) >= 1
+            and final_stats.get("activeDataStreams", 0) >= 3
+            and final_stats.get("ambientSkyBusPackets", 0) >= 20
+        ), f"Expected active Grand Plan, cross-faction graft, and data streams in Shot 16: {final_stats}"
+        assert len(shot_reports) == 16, f"Expected 16 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 15/15 screenshots captured, 0 errors, v0.003, 4 shaders, "
-            "0 runtime compiles, Combinatorial Enterable Megastructures & Multi-Support Collapse verified."
+            "\nVISUAL VERIFICATION PASSED: 16/16 screenshots captured, 0 errors, v0.004, 4 shaders, "
+            "0 runtime compiles, Grand Plan Incremental Builders, Cross-Faction Grafting & Data Streams verified."
         )
         return 0
     finally:
