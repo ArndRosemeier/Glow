@@ -1,10 +1,13 @@
+import type { FactionId, FactionStructureBlueprintId } from '../factions/index.ts';
 import { sectorKey } from '../world/sectorTypes.ts';
 
-/** Forward hook for Milestone 3 NPC Builders recording constructed structures per sector. */
+/** Milestone 3 NPC Builder record of constructed faction architecture per sector. */
 export interface BuiltStructureRecord {
   id: string;
   parcelId: string;
   kind: string;
+  factionId?: FactionId;
+  blueprintId?: FactionStructureBlueprintId;
   position: [number, number, number];
   rotation: [number, number, number];
   scale: [number, number, number];
@@ -13,6 +16,8 @@ export interface BuiltStructureRecord {
 
 /** Per-sector persistent mutation record surviving streaming unloads & reloads. */
 export interface SectorDeltaEntry {
+  readonly sx: number;
+  readonly sz: number;
   readonly destroyedNodes: Set<string>;
   readonly destroyedPlates: Set<string>;
   readonly clearedParcels: Set<string>;
@@ -22,7 +27,7 @@ export interface SectorDeltaEntry {
 /**
  * Persistent world mutation log keyed by `sectorKey(sx, sz)`.
  * Ensures destroyed spires, sheared cantilevered plates, cleared build parcels,
- * and future M3 builder structures survive sector streaming unloads/reloads.
+ * and M3 builder structures survive sector streaming unloads/reloads.
  */
 export class SectorDeltaLog {
   private readonly sectors = new Map<string, SectorDeltaEntry>();
@@ -32,6 +37,8 @@ export class SectorDeltaLog {
     let entry = this.sectors.get(key);
     if (!entry) {
       entry = {
+        sx,
+        sz,
         destroyedNodes: new Set<string>(),
         destroyedPlates: new Set<string>(),
         clearedParcels: new Set<string>(),
@@ -75,12 +82,22 @@ export class SectorDeltaLog {
     return true;
   }
 
+  unmarkParcelCleared(sx: number, sz: number, parcelId: string): boolean {
+    return this.get(sx, sz)?.clearedParcels.delete(parcelId) ?? false;
+  }
+
   isParcelCleared(sx: number, sz: number, parcelId: string): boolean {
     return this.get(sx, sz)?.clearedParcels.has(parcelId) ?? false;
   }
 
   recordBuiltStructure(sx: number, sz: number, record: BuiltStructureRecord): void {
-    this.getOrCreate(sx, sz).builtStructures.push(record);
+    const entry = this.getOrCreate(sx, sz);
+    if (!entry.builtStructures.some((item) => item.id === record.id)) {
+      entry.builtStructures.push(record);
+    }
+    if (record.parcelId) {
+      entry.clearedParcels.delete(record.parcelId);
+    }
   }
 
   getBuiltStructures(sx: number, sz: number): readonly BuiltStructureRecord[] {
@@ -89,6 +106,24 @@ export class SectorDeltaLog {
 
   getSectorEntry(sx: number, sz: number): SectorDeltaEntry | undefined {
     return this.get(sx, sz);
+  }
+
+  /** Lists all sectors that have recorded persistent mutations. */
+  listMutatedSectors(): SectorDeltaEntry[] {
+    return Array.from(this.sectors.values());
+  }
+
+  /** Total live (non-destroyed) builder-constructed structures across all sectors. */
+  getTotalBuiltStructureCount(): number {
+    let total = 0;
+    for (const entry of this.sectors.values()) {
+      for (const rec of entry.builtStructures) {
+        if (!entry.destroyedNodes.has(rec.id)) {
+          total++;
+        }
+      }
+    }
+    return total;
   }
 
   /** Total unique destroyed structures/plates recorded across all mutated sectors. */

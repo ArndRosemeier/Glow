@@ -260,6 +260,28 @@ export class DestructionSystem {
     return { handled: false, destroyed: false, remainingHp: 0, cascadedCount: 0, clearedParcelIds: [] };
   }
 
+  /** Triggers a pooled molten-edged vector shard shatter burst when an autonomous actor is destroyed. */
+  spawnActorShatterBurst(
+    origin: THREE.Vector3,
+    hitDir: THREE.Vector3,
+    baseColor: RgbTuple,
+    glowColor: RgbTuple,
+  ): void {
+    const normDir = this.tmpDir.copy(hitDir);
+    if (normDir.lengthSq() < 1e-6) {
+      normDir.set(0, 1, 0);
+    } else {
+      normDir.normalize();
+    }
+    this.spawnShardBurst(origin, normDir, 12, baseColor, glowColor, {
+      scaleMin: 0.45,
+      scaleMax: 1.15,
+      speedMin: 10,
+      speedMax: 24,
+      spreadRadius: 1.8,
+    });
+  }
+
   private applyDamageToPart(
     nodeId: string,
     hitPoint: THREE.Vector3,

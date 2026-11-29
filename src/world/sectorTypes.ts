@@ -67,6 +67,7 @@ export interface DestructiblePartSpec {
   supportParentId: string | null;
   parcelId: string | null;
   plateId?: string | null;
+  factionId?: 'architects' | 'reclaimers' | 'weavers' | 'archivists';
   baseColor: RgbTuple;
   glowColor: RgbTuple;
 }
@@ -82,6 +83,7 @@ export interface DestructiblePartInput {
   supportParentId?: string | null;
   parcelId?: string | null;
   plateId?: string | null;
+  factionId?: 'architects' | 'reclaimers' | 'weavers' | 'archivists';
   baseColor: RgbTuple;
   glowColor: RgbTuple;
 }

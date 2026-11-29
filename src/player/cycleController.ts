@@ -22,6 +22,7 @@ export interface DerezzEvent {
 export interface CycleControllerCallbacks {
   onBoostStart?: () => void;
   onJump?: () => void;
+  onDamage?: (amount: number, remainingIntegrity: number) => void;
   onDerezz?: (event: DerezzEvent) => void;
   onRogueGameOver?: (summary: RunTelemetrySummary) => void;
   onBiomeChange?: (biomeId: string) => void;
@@ -51,11 +52,14 @@ const COYOTE_TIME_SEC = 0.14;
 const GRAVITY = 38;
 const MAX_BANK_ANGLE = 0.42;
 const SAFE_RECORD_INTERVAL_SEC = 0.35;
+const MAX_INTEGRITY = 100;
+const INTEGRITY_REGEN_DELAY_SEC = 4.0;
+const INTEGRITY_REGEN_RATE = 10;
 
 /**
  * Arcade-weighty driving physics controller for the autonomous Vector Cycle.
  * Handles surface alignment, coyote-time electromagnetic jump, boost energy drain,
- * Sandbox recompile vs. Rogue permadeath, and run telemetry tracking.
+ * combat hull integrity, Sandbox recompile vs. Rogue permadeath, and run telemetry tracking.
  */
 export class CycleController {
   readonly energyPool: EnergyPool;
@@ -87,6 +91,9 @@ export class CycleController {
   private _jumpConsumed = false;
   private _safeRecordTimer = 0;
   private _respawnFlash = 0;
+  private _integrity = MAX_INTEGRITY;
+  private _combatRegenDelay = 0;
+  private _damageFlash = 0;
   private _isGameOver = false;
   private _derezzCount = 0;
   private _surfaceType: SurfaceSample['surfaceType'] = 'highway';
@@ -144,8 +151,32 @@ export class CycleController {
     return BOOST_MAX_SPEED;
   }
 
+  get integrity(): number {
+    return this._integrity;
+  }
+
+  get maxIntegrity(): number {
+    return MAX_INTEGRITY;
+  }
+
   setMode(mode: GameMode): void {
     this._mode = mode;
+  }
+
+  /** Applies hostile Enforcer combat damage (0..100). Triggers recompile or Rogue permadeath at 0. */
+  applyDamage(amount: number): boolean {
+    if (this._isGameOver || !Number.isFinite(amount) || amount <= 0) {
+      return false;
+    }
+    this._integrity = Math.max(0, this._integrity - amount);
+    this._combatRegenDelay = INTEGRITY_REGEN_DELAY_SEC;
+    this._damageFlash = 1.0;
+    this.callbacks.onDamage?.(amount, this._integrity);
+    if (this._integrity <= 0) {
+      this.handleDerezz();
+      return true;
+    }
+    return false;
   }
 
   /** Records an energy bolt launch in run telemetry. */
@@ -208,17 +239,23 @@ export class CycleController {
     target.y += 0.25;
     this.snapMotionPose(target, this._lastSafeYaw);
     this._respawnFlash = 1.0;
+    this._integrity = MAX_INTEGRITY;
+    this._combatRegenDelay = 0;
+    this._damageFlash = 0;
     this.energyPool.reset();
     return true;
   }
 
-  /** Resets position, physics state, energy pool, and run telemetry cleanly. */
+  /** Resets position, physics state, energy pool, integrity, and run telemetry cleanly. */
   resetRun(spawnPos: THREE.Vector3 = this.spawnPosition, spawnYaw: number = this.spawnYaw): void {
     this.snapMotionPose(spawnPos, spawnYaw);
     this.lastSafePosition.copy(spawnPos);
     this._lastSafeYaw = spawnYaw;
     this._safeRecordTimer = 0;
     this._respawnFlash = 0;
+    this._integrity = MAX_INTEGRITY;
+    this._combatRegenDelay = 0;
+    this._damageFlash = 0;
     this._isGameOver = false;
     this._derezzCount = 0;
     this._surfaceType = 'highway';
@@ -233,7 +270,7 @@ export class CycleController {
     this.telemetry.currentBiomeId = '';
   }
 
-  /** Advances cycle physics, energy regen, surface tracking, and derezz checks by dt seconds. */
+  /** Advances cycle physics, energy regen, integrity regen, surface tracking, and derezz checks by dt seconds. */
   update(dt: number, input: PlayerInputState, world: WorldQuery): CycleMotionState {
     const safeDt = clampScalar(dt, 0, 0.05);
     if (safeDt <= 0 || this._isGameOver) {
@@ -243,6 +280,14 @@ export class CycleController {
     this.telemetry.elapsedSeconds += safeDt;
     if (this._respawnFlash > 0) {
       this._respawnFlash = Math.max(0, this._respawnFlash - safeDt * 1.5);
+    }
+    if (this._damageFlash > 0) {
+      this._damageFlash = Math.max(0, this._damageFlash - safeDt * 2.4);
+    }
+    if (this._combatRegenDelay > 0) {
+      this._combatRegenDelay = Math.max(0, this._combatRegenDelay - safeDt);
+    } else if (this._integrity < MAX_INTEGRITY) {
+      this._integrity = Math.min(MAX_INTEGRITY, this._integrity + INTEGRITY_REGEN_RATE * safeDt);
     }
 
     this.prevPosition.copy(this.position);
@@ -421,6 +466,9 @@ export class CycleController {
       target.y += 0.25;
       this.snapMotionPose(target, this._lastSafeYaw);
       this._respawnFlash = 1.0;
+      this._integrity = MAX_INTEGRITY;
+      this._combatRegenDelay = 0;
+      this._damageFlash = 0;
       this.energyPool.reset();
 
       this.callbacks.onDerezz?.({
@@ -470,6 +518,9 @@ export class CycleController {
       boosting: this._boosting,
       airtime: this._airtime,
       respawnFlash: this._respawnFlash,
+      integrity: this._integrity,
+      maxIntegrity: MAX_INTEGRITY,
+      damageFlash: this._damageFlash,
       surfaceType: this._surfaceType,
       biomeId: this.telemetry.currentBiomeId,
       mode: this._mode,

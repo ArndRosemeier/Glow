@@ -1,5 +1,15 @@
 import * as THREE from 'three';
-import { SectorDeltaLog } from '../destruction/sectorDelta.ts';
+import {
+  buildFactionStructureGeometry,
+  getFactionBlueprintSpec,
+} from '../actors/actorGeometry.ts';
+import { SectorDeltaLog, type BuiltStructureRecord } from '../destruction/sectorDelta.ts';
+import {
+  FACTION_DEFINITIONS,
+  biomeToOwnerFaction,
+  type FactionId,
+  type FactionStructureBlueprintId,
+} from '../factions/index.ts';
 import {
   SeededRandom,
   VectorMeshBuilder,
@@ -644,7 +654,137 @@ export class SectorManager {
       plateColliders: livePlates,
     };
     this.activeSectors.set(key, record);
+
+    // Reconstruct persisted Milestone 3 builder structures surviving unload/reload
+    for (const built of this.deltaLog.getBuiltStructures(sx, sz)) {
+      if (!this.deltaLog.isNodeDestroyed(sx, sz, built.id)) {
+        this.mountBuiltStructureIntoSector(record, built);
+      }
+    }
+
     return record;
+  }
+
+  private resolveBlueprintId(record: BuiltStructureRecord): FactionStructureBlueprintId {
+    if (record.blueprintId) return record.blueprintId;
+    if (record.factionId) return FACTION_DEFINITIONS[record.factionId].blueprintId;
+    if (
+      record.kind === 'cyan_relay_dome' ||
+      record.kind === 'amber_collector_pylon' ||
+      record.kind === 'violet_fractal_cluster' ||
+      record.kind === 'gold_ring_obelisk'
+    ) {
+      return record.kind;
+    }
+    return 'cyan_relay_dome';
+  }
+
+  private mountBuiltStructureIntoSector(
+    sector: SectorRecord,
+    built: BuiltStructureRecord,
+  ): MountedDestructiblePart | null {
+    if (sector.destructibleParts.has(built.id)) {
+      return sector.destructibleParts.get(built.id) ?? null;
+    }
+
+    const blueprintId = this.resolveBlueprintId(built);
+    const bpSpec = getFactionBlueprintSpec(blueprintId);
+    const factionId: FactionId = built.factionId ?? bpSpec.factionId;
+
+    // Resolve parcel ground position when a distant abstract record deferred coordinates
+    const parcel = built.parcelId
+      ? sector.parcels.find((p) => p.id === built.parcelId) ?? null
+      : null;
+    let px = built.position[0];
+    let py = built.position[1];
+    let pz = built.position[2];
+    if (parcel && px === 0 && py === 0 && pz === 0) {
+      px = parcel.center[0];
+      pz = parcel.center[2];
+      const surface = this.sampleSurface(px, pz);
+      py =
+        surface.surfaceType !== 'abyss'
+          ? surface.height
+          : Math.max(ABYSS_Y + 8, parcel.center[1] - parcel.halfExtents[1]);
+      built.position = [px, py, pz];
+    }
+
+    const sxScale = Math.max(0.25, built.scale[0] || 1);
+    const syScale = Math.max(0.25, built.scale[1] || 1);
+    const szScale = Math.max(0.25, built.scale[2] || 1);
+
+    const geometry = buildFactionStructureGeometry(blueprintId);
+    const hx = bpSpec.halfExtents[0] * sxScale;
+    const hy = bpSpec.height * syScale;
+    const hz = bpSpec.halfExtents[2] * szScale;
+    const bounds = new THREE.Box3(
+      new THREE.Vector3(px - hx, py, pz - hz),
+      new THREE.Vector3(px + hx, py + hy, pz + hz),
+    );
+
+    const partSpec: DestructiblePartSpec = {
+      id: built.id,
+      kind: bpSpec.kind,
+      geometry,
+      position: [px, py, pz],
+      rotation: [built.rotation[0], built.rotation[1], built.rotation[2]],
+      bounds,
+      maxHp: bpSpec.maxHp,
+      supportParentId: null,
+      parcelId: built.parcelId || null,
+      plateId: null,
+      factionId,
+      baseColor: bpSpec.baseColor,
+      glowColor: bpSpec.glowColor,
+    };
+
+    const mesh = new THREE.Mesh(geometry, this.surfaceMaterial);
+    mesh.name = built.id;
+    mesh.position.set(px, py, pz);
+    mesh.rotation.set(built.rotation[0], built.rotation[1], built.rotation[2]);
+    mesh.scale.set(sxScale, syScale, szScale);
+    sector.group.add(mesh);
+
+    const mounted: MountedDestructiblePart = {
+      spec: partSpec,
+      mesh,
+      sx: sector.sx,
+      sz: sector.sz,
+      destroyed: false,
+    };
+    sector.destructibleParts.set(built.id, mounted);
+    sector.structuralNodes.push({
+      id: built.id,
+      kind: bpSpec.kind,
+      bounds,
+      supportParentId: null,
+    });
+
+    if (parcel) {
+      parcel.state = 'occupied';
+    }
+
+    return mounted;
+  }
+
+  /**
+   * Materializes a newly built faction structure into an active sector (if loaded)
+   * and persists it in SectorDeltaLog so it survives streaming unload/reload.
+   */
+  spawnBuiltStructure(
+    sx: number,
+    sz: number,
+    built: BuiltStructureRecord,
+    persist = true,
+  ): MountedDestructiblePart | null {
+    if (persist) {
+      this.deltaLog.recordBuiltStructure(sx, sz, built);
+    }
+    const sector = this.activeSectors.get(sectorKey(sx, sz));
+    if (!sector || this.deltaLog.isNodeDestroyed(sx, sz, built.id)) {
+      return null;
+    }
+    return this.mountBuiltStructureIntoSector(sector, built);
   }
 
   private disposeSectorRecord(record: SectorRecord): void {
@@ -927,6 +1067,51 @@ export class SectorManager {
 
   getSector(sx: number, sz: number): SectorRecord | undefined {
     return this.activeSectors.get(sectorKey(sx, sz));
+  }
+
+  getActiveSectors(): IterableIterator<SectorRecord> {
+    return this.activeSectors.values();
+  }
+
+  /** Lists all live destructible parts across active sectors with their sector reference. */
+  getLiveDestructiblesInActiveSectors(): Array<{ sector: SectorRecord; part: MountedDestructiblePart }> {
+    const out: Array<{ sector: SectorRecord; part: MountedDestructiblePart }> = [];
+    for (const sector of this.activeSectors.values()) {
+      for (const part of sector.destructibleParts.values()) {
+        if (!part.destroyed) {
+          out.push({ sector, part });
+        }
+      }
+    }
+    return out;
+  }
+
+  /** Lists all cleared (or optional anchor) parcels across active sectors. */
+  getClearedParcelsInActiveSectors(
+    includeAnchors = false,
+  ): Array<{ sector: SectorRecord; parcel: SpatialParcel }> {
+    const out: Array<{ sector: SectorRecord; parcel: SpatialParcel }> = [];
+    for (const sector of this.activeSectors.values()) {
+      for (const parcel of sector.parcels) {
+        if (parcel.state === 'cleared' || (includeAnchors && parcel.state === 'anchor')) {
+          out.push({ sector, parcel });
+        }
+      }
+    }
+    return out;
+  }
+
+  /** Resolves the owning faction of a live destructible part or animated landmark. */
+  getStructureOwnerFaction(nodeId: string): FactionId | null {
+    const foundPart = this.findDestructibleById(nodeId);
+    if (foundPart) {
+      return foundPart.part.spec.factionId ?? biomeToOwnerFaction(foundPart.sector.biomeId);
+    }
+    const foundLm = this.findLandmarkByNodeId(nodeId);
+    if (foundLm) {
+      return biomeToOwnerFaction(foundLm.sector.biomeId);
+    }
+    return null;
   }
 
   private countInSectors(pick: (sector: SectorRecord) => readonly unknown[]): number {

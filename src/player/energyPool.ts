@@ -110,6 +110,14 @@ export class EnergyPool {
     }
   }
 
+  /** Instantly restores energy (e.g., from collecting Quanta Shards), clamped to maxEnergy. */
+  restore(amount: number): number {
+    if (!Number.isFinite(amount) || amount <= 0) return 0;
+    const prev = this._energy;
+    this._energy = Math.min(this.maxEnergy, this._energy + amount);
+    return this._energy - prev;
+  }
+
   /** Restores full energy and clears any active regeneration lockout. */
   reset(): void {
     this._energy = this.maxEnergy;

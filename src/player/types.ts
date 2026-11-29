@@ -9,12 +9,13 @@ export interface SurfaceSample {
   biomeId: string;
 }
 
-/** Shared world raycast hit result against solid world geometry and structures. */
+/** Shared world raycast hit result against solid world geometry, structures, and actors. */
 export interface WorldHit {
   point: THREE.Vector3;
   normal: THREE.Vector3;
   distance: number;
   structureId?: string;
+  actorId?: string;
 }
 
 /** Shared contract implemented by SectorManager so player systems stay decoupled from world generation. */
@@ -75,6 +76,9 @@ export interface CycleMotionState {
   readonly boosting: boolean;
   readonly airtime: number;
   readonly respawnFlash: number;
+  readonly integrity?: number;
+  readonly maxIntegrity?: number;
+  readonly damageFlash?: number;
   readonly surfaceType: SurfaceSample['surfaceType'];
   readonly biomeId: string;
   readonly mode: GameMode;

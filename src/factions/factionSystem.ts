@@ -1,0 +1,245 @@
+import { PALETTE_BASE, PALETTE_GLOW, type RgbTuple } from '../geometry/index.ts';
+import type { BiomeId } from '../world/sectorTypes.ts';
+
+export type FactionId = 'architects' | 'reclaimers' | 'weavers' | 'archivists';
+export type FactionRole = 'builder' | 'destroyer';
+export type FactionStance = 'hostile' | 'neutral' | 'allied';
+export type FactionStructureBlueprintId =
+  | 'cyan_relay_dome'
+  | 'amber_collector_pylon'
+  | 'violet_fractal_cluster'
+  | 'gold_ring_obelisk';
+
+export const ALL_FACTION_IDS: readonly FactionId[] = [
+  'architects',
+  'reclaimers',
+  'weavers',
+  'archivists',
+];
+
+export const HOSTILE_THRESHOLD = -25;
+export const ALLIED_THRESHOLD = 35;
+
+export interface FactionDefinition {
+  readonly id: FactionId;
+  readonly displayName: string;
+  readonly shortCode: 'ARC' | 'REC' | 'WVR' | 'ARV';
+  readonly glowColor: RgbTuple;
+  readonly glowHex: number;
+  readonly cssColor: string;
+  readonly baseColor: RgbTuple;
+  readonly homeBiome: BiomeId;
+  readonly rival: FactionId;
+  readonly role: FactionRole;
+  readonly blueprintId: FactionStructureBlueprintId;
+  readonly blueprintLabel: string;
+}
+
+export const FACTION_DEFINITIONS: Readonly<Record<FactionId, FactionDefinition>> = {
+  architects: {
+    id: 'architects',
+    displayName: 'The Architects',
+    shortCode: 'ARC',
+    glowColor: PALETTE_GLOW.cyan,
+    glowHex: 0x2cf6ff,
+    cssColor: '#2cf6ff',
+    baseColor: PALETTE_BASE.obsidian,
+    homeBiome: 'lattice',
+    rival: 'reclaimers',
+    role: 'builder',
+    blueprintId: 'cyan_relay_dome',
+    blueprintLabel: 'RELAY DOME',
+  },
+  reclaimers: {
+    id: 'reclaimers',
+    displayName: 'The Reclaimers',
+    shortCode: 'REC',
+    glowColor: PALETTE_GLOW.amber,
+    glowHex: 0xff861a,
+    cssColor: '#ff861a',
+    baseColor: PALETTE_BASE.charcoal,
+    homeBiome: 'overclockForge',
+    rival: 'architects',
+    role: 'destroyer',
+    blueprintId: 'amber_collector_pylon',
+    blueprintLabel: 'COLLECTOR PYLON',
+  },
+  weavers: {
+    id: 'weavers',
+    displayName: 'The Weavers',
+    shortCode: 'WVR',
+    glowColor: PALETTE_GLOW.magenta,
+    glowHex: 0xff2e97,
+    cssColor: '#ff3ea5',
+    baseColor: PALETTE_BASE.slate,
+    homeBiome: 'origamiReach',
+    rival: 'archivists',
+    role: 'builder',
+    blueprintId: 'violet_fractal_cluster',
+    blueprintLabel: 'FRACTAL CLUSTER',
+  },
+  archivists: {
+    id: 'archivists',
+    displayName: 'The Archivists',
+    shortCode: 'ARV',
+    glowColor: PALETTE_GLOW.gold,
+    glowHex: 0xffbe2e,
+    cssColor: '#ffbe2e',
+    baseColor: PALETTE_BASE.alabaster,
+    homeBiome: 'alabasterArchive',
+    rival: 'weavers',
+    role: 'builder',
+    blueprintId: 'gold_ring_obelisk',
+    blueprintLabel: 'RING OBELISK',
+  },
+};
+
+const BIOME_FACTION_MAP: Readonly<Record<BiomeId, FactionId>> = {
+  lattice: 'architects',
+  overclockForge: 'reclaimers',
+  origamiReach: 'weavers',
+  alabasterArchive: 'archivists',
+};
+
+/** Maps a biome's native procedural architecture to its owning faction. */
+export function biomeToOwnerFaction(biomeId: BiomeId | string): FactionId {
+  return (BIOME_FACTION_MAP as Record<string, FactionId>)[biomeId] ?? 'architects';
+}
+
+/**
+ * Selects a competing faction different from the parcel's original biome owner
+ * so cleared space is reclaimed by visibly distinct faction architecture.
+ */
+export function pickCompetingFaction(originalBiomeId: BiomeId | string, seed: number): FactionId {
+  const nativeFaction = biomeToOwnerFaction(originalBiomeId);
+  const candidates = ALL_FACTION_IDS.filter((id) => id !== nativeFaction);
+  const idx = Math.abs(Math.floor(seed)) % candidates.length;
+  return candidates[idx]!;
+}
+
+/** Computes diplomatic stance from a numeric standing value in [-100, +100]. */
+export function computeFactionStance(standing: number): FactionStance {
+  if (standing <= HOSTILE_THRESHOLD) return 'hostile';
+  if (standing >= ALLIED_THRESHOLD) return 'allied';
+  return 'neutral';
+}
+
+export interface FactionStanceChangeEvent {
+  readonly factionId: FactionId;
+  readonly previousStance: FactionStance;
+  readonly stance: FactionStance;
+  readonly standing: number;
+}
+
+export interface FactionStandingEntry {
+  readonly factionId: FactionId;
+  readonly shortCode: FactionDefinition['shortCode'];
+  readonly displayName: string;
+  readonly cssColor: string;
+  readonly standing: number;
+  readonly stance: FactionStance;
+}
+
+export interface FactionSystemOptions {
+  onStanceChange?: (event: FactionStanceChangeEvent) => void;
+}
+
+function clampStanding(value: number): number {
+  return Math.max(-100, Math.min(100, Math.round(value)));
+}
+
+/**
+ * Tracks live player diplomatic standing (-100..+100) and stance across all 4 Glow factions,
+ * including rival ripple effects when structures or autonomous actors are destroyed.
+ */
+export class FactionSystem {
+  private readonly standings = new Map<FactionId, number>();
+  private readonly onStanceChange?: (event: FactionStanceChangeEvent) => void;
+  private parcelsTransformed = 0;
+
+  constructor(options: FactionSystemOptions = {}) {
+    this.onStanceChange = options.onStanceChange;
+    this.reset();
+  }
+
+  getStanding(factionId: FactionId): number {
+    return this.standings.get(factionId) ?? 0;
+  }
+
+  getStance(factionId: FactionId): FactionStance {
+    return computeFactionStance(this.getStanding(factionId));
+  }
+
+  getParcelsTransformedCount(): number {
+    return this.parcelsTransformed;
+  }
+
+  getHostileFactions(): FactionId[] {
+    return ALL_FACTION_IDS.filter((id) => this.getStance(id) === 'hostile');
+  }
+
+  getAllStandings(): FactionStandingEntry[] {
+    return ALL_FACTION_IDS.map((factionId) => {
+      const def = FACTION_DEFINITIONS[factionId];
+      const standing = this.getStanding(factionId);
+      return {
+        factionId,
+        shortCode: def.shortCode,
+        displayName: def.displayName,
+        cssColor: def.cssColor,
+        standing,
+        stance: computeFactionStance(standing),
+      };
+    });
+  }
+
+  adjustStanding(factionId: FactionId, delta: number): FactionStanceChangeEvent | null {
+    if (!Number.isFinite(delta) || delta === 0) return null;
+    const prevStanding = this.getStanding(factionId);
+    const previousStance = computeFactionStance(prevStanding);
+    const nextStanding = clampStanding(prevStanding + delta);
+    this.standings.set(factionId, nextStanding);
+
+    const stance = computeFactionStance(nextStanding);
+    if (stance !== previousStance) {
+      const event: FactionStanceChangeEvent = {
+        factionId,
+        previousStance,
+        stance,
+        standing: nextStanding,
+      };
+      this.onStanceChange?.(event);
+      return event;
+    }
+    return null;
+  }
+
+  /** Player demolished a faction structure: owner -14, rival +6. */
+  recordStructureDestroyed(ownerFaction: FactionId): void {
+    const rival = FACTION_DEFINITIONS[ownerFaction].rival;
+    this.adjustStanding(ownerFaction, -14);
+    this.adjustStanding(rival, 6);
+  }
+
+  /** Player destroyed a faction actor: owner -22, rival +10. */
+  recordActorDestroyed(ownerFaction: FactionId): void {
+    const rival = FACTION_DEFINITIONS[ownerFaction].rival;
+    this.adjustStanding(ownerFaction, -22);
+    this.adjustStanding(rival, 10);
+  }
+
+  /** A builder faction successfully erected new architecture on a cleared parcel. */
+  recordParcelTransformed(builderFaction: FactionId, rewardStanding = 4): void {
+    this.parcelsTransformed++;
+    if (rewardStanding !== 0) {
+      this.adjustStanding(builderFaction, rewardStanding);
+    }
+  }
+
+  reset(): void {
+    for (const id of ALL_FACTION_IDS) {
+      this.standings.set(id, 0);
+    }
+    this.parcelsTransformed = 0;
+  }
+}

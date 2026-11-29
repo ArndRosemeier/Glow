@@ -356,13 +356,38 @@ def main() -> int:
             wait_frames(page, 1)
             s7_path = OUT_DIR / "07_destruction_collapse.png"
             page.screenshot(path=str(s7_path))
-            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            s7_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
                     "shot": "07_destruction_collapse",
                     "png": inspect_png(s7_path),
-                    "stats": final_stats,
+                    "stats": s7_stats,
                     "destructionSetup": destruction_setup,
+                }
+            )
+
+            # Shot 8: Living Faction Ecosystem — Harvester cutting beam, Weaver Builder wireframe scaffold,
+            # Architect Relay Dome, hostile Reclaimer Enforcer, spinning Quanta Shards & Faction Standing HUD
+            faction_demo = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.teleportTo(0, -148, 0.0);
+                    d.setZoom(0.76);
+                    d.setForwardSpeed(0);
+                    d.setTelemetryVisible(true);
+                    return d.stageFactionDemo();
+                }"""
+            )
+            wait_frames(page, 4)
+            s8_path = OUT_DIR / "08_factions_builders_harvesters.png"
+            page.screenshot(path=str(s8_path))
+            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "08_factions_builders_harvesters",
+                    "png": inspect_png(s8_path),
+                    "stats": final_stats,
+                    "factionDemo": faction_demo,
                 }
             )
 
@@ -398,20 +423,32 @@ def main() -> int:
         assert final_stats.get("triangles", 0) > 1000, (
             f"Expected real scene triangles > 1000, got {final_stats.get('triangles')}"
         )
-        assert final_stats.get("destroyedStructures", 0) >= 3, (
-            f"Expected destroyedStructures >= 3 in Shot 7, got {final_stats.get('destroyedStructures')}"
+        assert s7_stats.get("destroyedStructures", 0) >= 3, (
+            f"Expected destroyedStructures >= 3 in Shot 7, got {s7_stats.get('destroyedStructures')}"
         )
-        assert final_stats.get("activeFallingBodies", 0) >= 1, (
-            f"Expected activeFallingBodies >= 1 mid-collapse in Shot 7, got {final_stats.get('activeFallingBodies')}"
+        assert s7_stats.get("activeFallingBodies", 0) >= 1, (
+            f"Expected activeFallingBodies >= 1 mid-collapse in Shot 7, got {s7_stats.get('activeFallingBodies')}"
         )
-        assert final_stats.get("activeShards", 0) >= 10, (
-            f"Expected activeShards >= 10 mid-collapse in Shot 7, got {final_stats.get('activeShards')}"
+        assert s7_stats.get("activeShards", 0) >= 10, (
+            f"Expected activeShards >= 10 mid-collapse in Shot 7, got {s7_stats.get('activeShards')}"
         )
-        assert len(shot_reports) == 7, f"Expected 7 screenshots, got {len(shot_reports)}"
+        assert final_stats.get("actorsHarvesters", 0) >= 1, (
+            f"Expected actorsHarvesters >= 1 in Shot 8, got {final_stats.get('actorsHarvesters')}"
+        )
+        assert final_stats.get("actorsBuilders", 0) >= 1, (
+            f"Expected actorsBuilders >= 1 in Shot 8, got {final_stats.get('actorsBuilders')}"
+        )
+        assert final_stats.get("actorsEnforcers", 0) >= 1, (
+            f"Expected actorsEnforcers >= 1 in Shot 8, got {final_stats.get('actorsEnforcers')}"
+        )
+        assert final_stats.get("activeQuanta", 0) >= 1, (
+            f"Expected activeQuanta >= 1 in Shot 8, got {final_stats.get('activeQuanta')}"
+        )
+        assert len(shot_reports) == 8, f"Expected 8 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 7/7 screenshots captured, 0 errors, 4 shaders, "
-            "0 runtime compiles, active rigid-body collapse & shards verified."
+            "\nVISUAL VERIFICATION PASSED: 8/8 screenshots captured, 0 errors, 4 shaders, "
+            "0 runtime compiles, collapse physics & living faction ecosystem verified."
         )
         return 0
     finally:

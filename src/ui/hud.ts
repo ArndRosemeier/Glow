@@ -1,3 +1,4 @@
+import type { FactionStandingEntry } from '../factions/index.ts';
 import type { ShaderCompileStats } from '../render/index.ts';
 import {
   clampScalar,
@@ -27,6 +28,13 @@ export interface HudTelemetrySnapshot {
   activeShards?: number;
   activeFallingBodies?: number;
   clearedParcels?: number;
+  actorsHarvesters?: number;
+  actorsBuilders?: number;
+  actorsEnforcers?: number;
+  quantaCollected?: number;
+  builtStructures?: number;
+  integrity?: number;
+  maxIntegrity?: number;
 }
 
 export interface HudUpdateState {
@@ -37,6 +45,10 @@ export interface HudUpdateState {
   maxEnergy: number;
   energyLockedOut: boolean;
   lockoutRemaining: number;
+  integrity?: number;
+  maxIntegrity?: number;
+  quantaCollected?: number;
+  factionStandings?: readonly FactionStandingEntry[];
   mode: GameMode;
   isFirstPerson: boolean;
   muted: boolean;
@@ -107,6 +119,18 @@ const HUD_CSS = /* css */ `
   transition: opacity 0.06s ease-in;
 }
 
+.glow-hud-damage-flash {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at center, transparent 48%, rgba(255, 30, 72, 0.45) 100%);
+  opacity: 0;
+  transition: opacity 0.32s ease-out;
+}
+.glow-hud-damage-flash.active {
+  opacity: 1;
+  transition: opacity 0.04s ease-in;
+}
+
 .glow-hud-status {
   position: absolute;
   top: 16px;
@@ -134,6 +158,128 @@ const HUD_CSS = /* css */ `
 .glow-hud-status .mode-sandbox {
   color: #2cf6ff;
   text-shadow: 0 0 8px rgba(44, 246, 255, 0.55);
+}
+
+.glow-hud-factions {
+  position: absolute;
+  top: 50px;
+  left: 18px;
+  width: 178px;
+  padding: 7px 10px 6px;
+  border: 1px solid rgba(44, 246, 255, 0.24);
+  background: var(--glow-hud-backdrop, rgba(2, 6, 14, 0.68));
+  backdrop-filter: blur(6px);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.42);
+}
+.glow-hud-integrity {
+  margin-bottom: 6px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid rgba(255, 62, 92, 0.28);
+  display: none;
+}
+.glow-hud-integrity.visible {
+  display: block;
+}
+.glow-hud-integrity-head {
+  display: flex;
+  justify-content: space-between;
+  color: #ff8aa0;
+  font-size: 9.5px;
+  margin-bottom: 3px;
+}
+.glow-hud-integrity-track {
+  height: 4px;
+  background: rgba(255, 40, 80, 0.18);
+  overflow: hidden;
+}
+.glow-hud-integrity-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #ff2855, #ff9933);
+  transition: width 0.12s linear;
+}
+.glow-hud-faction-row {
+  display: grid;
+  grid-template-columns: 30px 1fr 34px;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+.glow-hud-faction-code {
+  font-weight: 700;
+}
+.glow-hud-faction-bar {
+  position: relative;
+  height: 4px;
+  background: rgba(180, 210, 235, 0.14);
+}
+.glow-hud-faction-mid {
+  position: absolute;
+  left: 50%;
+  top: -1px;
+  width: 1px;
+  height: 6px;
+  background: rgba(220, 240, 255, 0.42);
+}
+.glow-hud-faction-fill {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  transition: left 0.16s ease, width 0.16s ease;
+}
+.glow-hud-faction-val {
+  text-align: right;
+  font-size: 9.5px;
+  color: #cfe4f5;
+}
+.glow-hud-faction-val.hostile {
+  color: #ff4769;
+  font-weight: 700;
+}
+.glow-hud-faction-val.allied {
+  color: #42ffb8;
+  font-weight: 700;
+}
+.glow-hud-quanta-row {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 5px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(44, 246, 255, 0.18);
+  color: #9ad8ea;
+}
+.glow-hud-quanta-val {
+  color: #ffdd66;
+  font-weight: 700;
+  text-shadow: 0 0 7px rgba(255, 214, 70, 0.55);
+}
+
+.glow-hud-toast {
+  position: absolute;
+  top: 54px;
+  left: 50%;
+  transform: translateX(-50%) translateY(-6px);
+  padding: 5px 14px;
+  border: 1px solid rgba(44, 246, 255, 0.42);
+  border-left: 3px solid #2cf6ff;
+  background: rgba(3, 8, 18, 0.78);
+  backdrop-filter: blur(6px);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: #ecfdff;
+  opacity: 0;
+  transition: opacity 0.25s ease, transform 0.25s ease;
+  white-space: nowrap;
+}
+.glow-hud-toast.visible {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
 }
 
 .glow-hud-biome {
@@ -455,9 +601,17 @@ export class GlowHud {
   private readonly root: HTMLDivElement | null = null;
 
   private flashEl: HTMLDivElement | null = null;
+  private damageFlashEl: HTMLDivElement | null = null;
   private statusModeEl: HTMLSpanElement | null = null;
   private statusCamEl: HTMLSpanElement | null = null;
   private statusAudioEl: HTMLSpanElement | null = null;
+
+  private integrityBoxEl: HTMLDivElement | null = null;
+  private integrityValEl: HTMLSpanElement | null = null;
+  private integrityFillEl: HTMLDivElement | null = null;
+  private factionRowsEl: HTMLDivElement | null = null;
+  private quantaValEl: HTMLSpanElement | null = null;
+  private toastEl: HTMLDivElement | null = null;
 
   private biomeBannerEl: HTMLDivElement | null = null;
   private biomeTitleEl: HTMLDivElement | null = null;
@@ -484,6 +638,7 @@ export class GlowHud {
   private telemetryVisible = false;
   private hintsVisible = true;
   private lastBiomeId = '';
+  private lastFactionSignature = '';
 
   constructor(container?: HTMLElement | null, callbacks: GlowHudCallbacks = {}) {
     this.callbacks = callbacks;
@@ -512,6 +667,7 @@ export class GlowHud {
 
     return /* html */ `
       <div class="glow-hud-flash" data-ref="flash"></div>
+      <div class="glow-hud-damage-flash" data-ref="damageFlash"></div>
 
       <div class="glow-hud-status">
         <span class="mode-sandbox" data-ref="statusMode">SANDBOX</span>
@@ -521,10 +677,29 @@ export class GlowHud {
         <span data-ref="statusAudio">AUDIO ON</span>
       </div>
 
+      <div class="glow-hud-factions" data-ref="factionsPanel">
+        <div class="glow-hud-integrity" data-ref="integrityBox">
+          <div class="glow-hud-integrity-head">
+            <span>INTEGRITY</span>
+            <span data-ref="integrityVal">100%</span>
+          </div>
+          <div class="glow-hud-integrity-track">
+            <div class="glow-hud-integrity-fill" data-ref="integrityFill" style="width:100%"></div>
+          </div>
+        </div>
+        <div data-ref="factionRows"></div>
+        <div class="glow-hud-quanta-row">
+          <span>QUANTA</span>
+          <span class="glow-hud-quanta-val" data-ref="quantaVal">0</span>
+        </div>
+      </div>
+
       <div class="glow-hud-biome" data-ref="biomeBanner">
         <div class="glow-hud-biome-title" data-ref="biomeTitle">NEON SECTOR</div>
         <div class="glow-hud-biome-line"></div>
       </div>
+
+      <div class="glow-hud-toast" data-ref="toast"></div>
 
       <div class="glow-hud-reticle-layer">
         <svg class="glow-hud-svg" viewBox="0 0 420 420" aria-hidden="true">
@@ -576,7 +751,7 @@ export class GlowHud {
             </button>
             <button type="button" class="glow-hud-btn rogue" data-ref="rogueBtn">
               ROGUE MODE
-              <span class="glow-hud-btn-desc">Permadeath on abyss derezz</span>
+              <span class="glow-hud-btn-desc">Permadeath on derezz or zero integrity</span>
             </button>
           </div>
         </div>
@@ -608,9 +783,17 @@ export class GlowHud {
       this.root ? this.root.querySelector<T>(`[data-ref="${ref}"]`) : null;
 
     this.flashEl = q<HTMLDivElement>('flash');
+    this.damageFlashEl = q<HTMLDivElement>('damageFlash');
     this.statusModeEl = q<HTMLSpanElement>('statusMode');
     this.statusCamEl = q<HTMLSpanElement>('statusCam');
     this.statusAudioEl = q<HTMLSpanElement>('statusAudio');
+    this.integrityBoxEl = q<HTMLDivElement>('integrityBox');
+    this.integrityValEl = q<HTMLSpanElement>('integrityVal');
+    this.integrityFillEl = q<HTMLDivElement>('integrityFill');
+    this.factionRowsEl = q<HTMLDivElement>('factionRows');
+    this.quantaValEl = q<HTMLSpanElement>('quantaVal');
+    this.toastEl = q<HTMLDivElement>('toast');
+
     this.biomeBannerEl = q<HTMLDivElement>('biomeBanner');
     this.biomeTitleEl = q<HTMLDivElement>('biomeTitle');
 
@@ -715,6 +898,17 @@ export class GlowHud {
     this.pulseClass('flash', this.flashEl, 'active', 140);
   }
 
+  triggerDamageFlash(): void {
+    this.pulseClass('damage', this.damageFlashEl, 'active', 180);
+  }
+
+  notifyWorldEvent(message: string, accentColor = '#2cf6ff'): void {
+    if (!this.toastEl) return;
+    this.toastEl.textContent = message;
+    this.toastEl.style.borderLeftColor = accentColor;
+    this.pulseClass('toast', this.toastEl, 'visible', 3200);
+  }
+
   notifyBiome(biomeName: string): void {
     if (!this.biomeTitleEl) return;
     const formatted = formatBiomeTitle(biomeName);
@@ -744,7 +938,40 @@ export class GlowHud {
     return this.hintsVisible;
   }
 
-  /** Refreshes arcs, status pill, reticle offset, biome banner, and F3 telemetry. */
+  private renderFactions(standings: readonly FactionStandingEntry[]): void {
+    if (!this.factionRowsEl) return;
+    const sig = standings.map((s) => `${s.shortCode}:${s.standing}:${s.stance}`).join('|');
+    if (sig === this.lastFactionSignature) return;
+    this.lastFactionSignature = sig;
+
+    this.factionRowsEl.innerHTML = standings
+      .map((entry) => {
+        const mag = clampScalar(Math.abs(entry.standing), 0, 100) * 0.5;
+        const leftPct = entry.standing >= 0 ? 50 : 50 - mag;
+        const barColor = entry.standing < 0 ? '#ff3a5e' : entry.cssColor;
+        const tag =
+          entry.stance === 'hostile'
+            ? 'HOS'
+            : entry.stance === 'allied'
+              ? 'ALL'
+              : entry.standing > 0
+                ? `+${entry.standing}`
+                : String(entry.standing);
+        return `
+          <div class="glow-hud-faction-row">
+            <span class="glow-hud-faction-code" style="color:${entry.cssColor}">${entry.shortCode}</span>
+            <div class="glow-hud-faction-bar">
+              <div class="glow-hud-faction-mid"></div>
+              <div class="glow-hud-faction-fill" style="left:${leftPct.toFixed(1)}%;width:${mag.toFixed(1)}%;background:${barColor}"></div>
+            </div>
+            <span class="glow-hud-faction-val ${entry.stance}">${tag}</span>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  /** Refreshes arcs, status pill, faction strip, integrity bar, reticle, biome banner, and F3 telemetry. */
   update(state: HudUpdateState): void {
     if (!this.root) return;
 
@@ -789,6 +1016,25 @@ export class GlowHud {
       this.statusAudioEl.textContent = state.muted ? 'MUTED' : 'AUDIO ON';
     }
 
+    const integrity = state.integrity ?? 100;
+    const maxIntegrity = state.maxIntegrity ?? 100;
+    if (this.integrityBoxEl) {
+      const damaged = integrity < maxIntegrity - 0.5;
+      this.integrityBoxEl.classList.toggle('visible', damaged);
+      if (damaged) {
+        const pct = clampScalar((integrity / Math.max(1, maxIntegrity)) * 100, 0, 100);
+        if (this.integrityValEl) this.integrityValEl.textContent = `${Math.round(pct)}%`;
+        if (this.integrityFillEl) this.integrityFillEl.style.width = `${pct.toFixed(1)}%`;
+      }
+    }
+
+    if (state.factionStandings) {
+      this.renderFactions(state.factionStandings);
+    }
+    if (this.quantaValEl && state.quantaCollected !== undefined) {
+      this.quantaValEl.textContent = String(state.quantaCollected);
+    }
+
     if (state.biomeLabel) {
       this.notifyBiome(state.biomeLabel);
     }
@@ -803,6 +1049,9 @@ export class GlowHud {
     const cs = t.compileStats;
     const runtimeClass = cs.totalRuntimeCompiles === 0 ? 'glow-hud-badge-ok' : 'glow-hud-badge-warn';
     const worstClass = cs.maxCompileMs <= 5 ? 'glow-hud-badge-ok' : 'glow-hud-badge-warn';
+    const h = t.actorsHarvesters ?? 0;
+    const b = t.actorsBuilders ?? 0;
+    const e = t.actorsEnforcers ?? 0;
 
     this.telemetryBodyEl.innerHTML = `
       <div class="glow-hud-telemetry-row"><span class="k">FPS / Frame</span><span>${t.fps.toFixed(0)} fps (${t.frameTimeMs.toFixed(2)} ms)</span></div>
@@ -814,9 +1063,10 @@ export class GlowHud {
       <div class="glow-hud-telemetry-row"><span class="k">Worst Compile</span><span class="${worstClass}">${cs.maxCompileMs.toFixed(2)} ms (&lt;5ms)</span></div>
       <div class="glow-hud-telemetry-row"><span class="k">Pos (X,Y,Z)</span><span>${t.playerX.toFixed(1)}, ${t.playerY.toFixed(1)}, ${t.playerZ.toFixed(1)}</span></div>
       <div class="glow-hud-telemetry-row"><span class="k">Speed / Surface</span><span>${t.speed.toFixed(1)} m/s (${t.surfaceType})</span></div>
-      <div class="glow-hud-telemetry-row"><span class="k">Energy / Lockout</span><span>${t.energy.toFixed(0)}/${t.maxEnergy} (${t.lockoutRemaining.toFixed(2)}s)</span></div>
+      <div class="glow-hud-telemetry-row"><span class="k">Energy / Integrity</span><span>${t.energy.toFixed(0)}/${t.maxEnergy} &middot; ${Math.round(t.integrity ?? 100)}/${t.maxIntegrity ?? 100}</span></div>
       <div class="glow-hud-telemetry-row"><span class="k">Destroyed / Shards</span><span>${t.destroyedStructures ?? 0} / ${t.activeShards ?? 0} (${t.activeFallingBodies ?? 0} fall)</span></div>
-      <div class="glow-hud-telemetry-row"><span class="k">Cleared Parcels</span><span>${t.clearedParcels ?? 0}</span></div>
+      <div class="glow-hud-telemetry-row"><span class="k">Actors (H/B/E)</span><span>${h} / ${b} / ${e} (${h + b + e} live)</span></div>
+      <div class="glow-hud-telemetry-row"><span class="k">Quanta / Built</span><span>${t.quantaCollected ?? 0} / ${t.builtStructures ?? 0} (${t.clearedParcels ?? 0} clr)</span></div>
       <div class="glow-hud-telemetry-row"><span class="k">Biome</span><span>${formatBiomeTitle(t.biomeId)}</span></div>
     `;
   }

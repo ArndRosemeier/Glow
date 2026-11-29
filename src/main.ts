@@ -1,4 +1,9 @@
 import * as THREE from 'three';
+import {
+  ActorSystem,
+  QuantaSystem,
+  type ActorSystemStats,
+} from './actors/index.ts';
 import { AudioEngine } from './audio/index.ts';
 import {
   DestructionSystem,
@@ -6,6 +11,12 @@ import {
   type DamageResult,
   type DestructionStats,
 } from './destruction/index.ts';
+import {
+  FACTION_DEFINITIONS,
+  FactionSystem,
+  biomeToOwnerFaction,
+  type FactionStandingEntry,
+} from './factions/index.ts';
 import {
   CameraRig,
   CycleController,
@@ -18,6 +29,8 @@ import {
   type GameMode,
   type PlayerInputState,
   type SurfaceSample,
+  type WorldHit,
+  type WorldQuery,
 } from './player/index.ts';
 import { RendererPipeline } from './render/index.ts';
 import { GlowHud } from './ui/index.ts';
@@ -52,6 +65,7 @@ export interface GlowDebugStats {
   yaw: number;
   speed: number;
   energy: number;
+  integrity: number;
   surfaceType: SurfaceSample['surfaceType'];
   biomeId: string;
   biomeName: string;
@@ -61,6 +75,13 @@ export interface GlowDebugStats {
   activeFallingBodies: number;
   activeShards: number;
   clearedParcels: number;
+  actorsTotal: number;
+  actorsHarvesters: number;
+  actorsBuilders: number;
+  actorsEnforcers: number;
+  builtStructures: number;
+  quantaCollected: number;
+  activeQuanta: number;
 }
 
 export interface DebugDestructibleTarget {
@@ -81,6 +102,15 @@ export interface GlowDebugHook {
   getNearbyDestructible(maxDist?: number, preferWithChildren?: boolean): DebugDestructibleTarget | null;
   damageStructure(id: string, damage: number, hitDir?: [number, number, number]): DamageResult;
   getDestructionStats(): DestructionStats;
+  stageFactionDemo(): {
+    harvesterId: string;
+    builderId: string;
+    enforcerId: string;
+    targetSpireId: string | null;
+    builtStructureId: string;
+  };
+  getActorStats(): ActorSystemStats;
+  getFactionStandings(): FactionStandingEntry[];
   getStats(): GlowDebugStats;
 }
 
@@ -243,6 +273,11 @@ function bootstrap(): void {
       onJump: () => {
         audio.playSfx('jump_launch', { volume: 0.76 });
       },
+      onDamage: (_amount, _remaining) => {
+        hud.triggerDamageFlash();
+        cameraRig.addTrauma(0.42);
+        audio.playSfx('bolt_impact', { volume: 0.78, playbackRate: 0.82 });
+      },
       onDerezz: (event) => {
         if (event.mode === 'sandbox') {
           cycleForm.resetTrail();
@@ -276,10 +311,39 @@ function bootstrap(): void {
     return proximity;
   };
 
+  const factionSystem = new FactionSystem({
+    onStanceChange: (event) => {
+      const def = FACTION_DEFINITIONS[event.factionId];
+      const suffix =
+        event.stance === 'hostile'
+          ? 'HOSTILE · ENFORCERS DISPATCHED'
+          : event.stance === 'allied'
+            ? 'ALLIED · TERRITORY OPEN'
+            : 'NEUTRAL STANDING';
+      hud.notifyWorldEvent(`${def.displayName.toUpperCase()}: ${suffix}`, def.cssColor);
+      audio.playSfx('ui_chime', {
+        volume: 0.62,
+        playbackRate: event.stance === 'hostile' ? 0.76 : 1.15,
+      });
+    },
+  });
+
+  const quantaSystem = new QuantaSystem({
+    scene,
+    surfaceMaterial: pipeline.vectorSurfaceMaterial,
+    onCollect: (energyGain) => {
+      energyPool.restore(energyGain);
+      audio.playSfx('ui_chime', { volume: 0.55, playbackRate: 1.32 });
+    },
+  });
+
   const destruction = new DestructionSystem({
     scene,
     sectorManager,
     surfaceMaterial: pipeline.vectorSurfaceMaterial,
+    onStructureDestroy: (event) => {
+      quantaSystem.spawnShards(event.point, 2, 3.0, sectorManager);
+    },
     onStructureCollapse: (event) => {
       const proximity = playSpatialSfx(
         'structure_collapse',
@@ -296,6 +360,54 @@ function bootstrap(): void {
     },
   });
 
+  const actorSystem = new ActorSystem({
+    scene,
+    sectorManager,
+    destructionSystem: destruction,
+    factionSystem,
+    quantaSystem,
+    surfaceMaterial: pipeline.vectorSurfaceMaterial,
+    onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
+    onStructureBuilt: (event) => {
+      const def = FACTION_DEFINITIONS[event.factionId];
+      hud.notifyWorldEvent(
+        `${def.displayName.toUpperCase()} BUILT ${event.label}`,
+        def.cssColor,
+      );
+      audio.playSfx('ui_chime', { volume: 0.48, playbackRate: 1.08 });
+    },
+    onActorDestroyed: (event) => {
+      const def = FACTION_DEFINITIONS[event.factionId];
+      playSpatialSfx('shard_shatter', event.position, 0.85, 140, 0.2, 0.95);
+      hud.notifyWorldEvent(
+        `${def.shortCode} ${event.role.toUpperCase()} DEREZZED · +3 QUANTA`,
+        def.cssColor,
+      );
+    },
+    onPlayerHit: (damage) => {
+      controller.applyDamage(damage);
+    },
+  });
+
+  const ACTOR_HIT_PREFIX = 'actor:';
+  const combatWorldQuery: WorldQuery = {
+    sampleSurface: (x, z) => sectorManager.sampleSurface(x, z),
+    raycast: (origin, direction, maxDistance): WorldHit | null => {
+      const worldHit = sectorManager.raycast(origin, direction, maxDistance);
+      const maxActorDist = worldHit ? worldHit.distance : maxDistance;
+      const actorHit = actorSystem.raycastActors(origin, direction, maxActorDist);
+      if (actorHit && (!worldHit || actorHit.distance < worldHit.distance)) {
+        return {
+          point: actorHit.point,
+          normal: actorHit.normal,
+          distance: actorHit.distance,
+          structureId: `${ACTOR_HIT_PREFIX}${actorHit.actorId}`,
+        };
+      }
+      return worldHit;
+    },
+  };
+
   const boltSystem = new EnergyBoltSystem({
     energyPool,
     boltDamage: 38,
@@ -310,8 +422,21 @@ function bootstrap(): void {
       if (dist < 48) {
         cameraRig.addTrauma((1 - dist / 48) * 0.22);
       }
-      if (hit.structureId) {
-        destruction.applyHit(hit.structureId, hit.point, direction, damage);
+      if (!hit.structureId) return;
+
+      if (hit.structureId.startsWith(ACTOR_HIT_PREFIX)) {
+        const actorId = hit.structureId.slice(ACTOR_HIT_PREFIX.length);
+        actorSystem.damageActor(actorId, damage, hit.point, direction);
+        return;
+      }
+
+      const found = sectorManager.findDestructibleById(hit.structureId);
+      const ownerFaction =
+        found?.part.spec.factionId ??
+        biomeToOwnerFaction(sectorManager.getBiomeInfoAt(hit.point.x, hit.point.z).id);
+      const res = destruction.applyHit(hit.structureId, hit.point, direction, damage);
+      if (res.destroyed) {
+        factionSystem.recordStructureDestroyed(ownerFaction);
       }
     },
     onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
@@ -325,7 +450,7 @@ function bootstrap(): void {
   const tryFireEnergyBolt = (): boolean => {
     cycleForm.getMuzzleWorldPosition(tmpMuzzle);
     cameraRig.getAimRay(tmpAimOrigin, tmpAimDir);
-    return boltSystem.tryFire(tmpMuzzle, tmpAimOrigin, tmpAimDir, sectorManager);
+    return boltSystem.tryFire(tmpMuzzle, tmpAimOrigin, tmpAimDir, combatWorldQuery);
   };
 
   const syncBiomeAndBackdrop = (state: CycleMotionState): void => {
@@ -345,10 +470,12 @@ function bootstrap(): void {
     const biomeInfo = sectorManager.getBiomeInfoAt(state.position.x, state.position.z);
     const compileStats = pipeline.getCompileStats();
     const dStats = destruction.getStats();
+    const aStats = actorSystem.getStats();
     return {
       biomeInfo,
       compileStats,
       dStats,
+      aStats,
       drawCalls: pipeline.renderer.info.render.calls,
       triangles: pipeline.renderer.info.render.triangles,
       activeSectors: sectorManager.getActiveSectorCount(),
@@ -366,6 +493,10 @@ function bootstrap(): void {
       maxEnergy: energyPool.maxEnergy,
       energyLockedOut: energyPool.isLockedOut,
       lockoutRemaining: energyPool.lockoutRemaining,
+      integrity: state.integrity,
+      maxIntegrity: state.maxIntegrity,
+      quantaCollected: quantaSystem.collectedCount,
+      factionStandings: factionSystem.getAllStandings(),
       mode: state.mode,
       isFirstPerson: cameraRig.isFirstPerson,
       muted: audio.isMuted,
@@ -393,6 +524,13 @@ function bootstrap(): void {
         activeShards: m.dStats.activeShards,
         activeFallingBodies: m.dStats.activeFallingBodies,
         clearedParcels: m.dStats.clearedParcels,
+        actorsHarvesters: m.aStats.harvesters,
+        actorsBuilders: m.aStats.builders,
+        actorsEnforcers: m.aStats.enforcers,
+        quantaCollected: quantaSystem.collectedCount,
+        builtStructures: m.aStats.builtStructures,
+        integrity: state.integrity,
+        maxIntegrity: state.maxIntegrity,
       },
     });
   };
@@ -410,6 +548,9 @@ function bootstrap(): void {
     controller.teleport(spawnPos, spawnYaw, spawnSurface);
     cycleForm.resetTrail();
     boltSystem.reset();
+    actorSystem.reset(true);
+    quantaSystem.reset();
+    factionSystem.reset();
     cameraRig.reset();
 
     hud.hideModeSelect();
@@ -643,6 +784,14 @@ function bootstrap(): void {
       return destruction.applyHit(id, targetPos, dir, damage);
     },
     getDestructionStats: () => destruction.getStats(),
+    stageFactionDemo: () => {
+      const state = controller.getState();
+      const result = actorSystem.stageFactionDemo(state.position, state.yaw);
+      updateHudState(state);
+      return result;
+    },
+    getActorStats: () => actorSystem.getStats(),
+    getFactionStandings: () => factionSystem.getAllStandings(),
     getStats: (): GlowDebugStats => {
       const state = controller.getState();
       const m = sampleEngineMetrics(state);
@@ -669,6 +818,7 @@ function bootstrap(): void {
         yaw: state.yaw,
         speed: state.speed,
         energy: energyPool.energy,
+        integrity: controller.integrity,
         surfaceType: state.surfaceType,
         biomeId: m.biomeInfo.id,
         biomeName: m.biomeInfo.displayName,
@@ -678,6 +828,13 @@ function bootstrap(): void {
         activeFallingBodies: m.dStats.activeFallingBodies,
         activeShards: m.dStats.activeShards,
         clearedParcels: m.dStats.clearedParcels,
+        actorsTotal: m.aStats.total,
+        actorsHarvesters: m.aStats.harvesters,
+        actorsBuilders: m.aStats.builders,
+        actorsEnforcers: m.aStats.enforcers,
+        builtStructures: m.aStats.builtStructures,
+        quantaCollected: quantaSystem.collectedCount,
+        activeQuanta: quantaSystem.activeCount,
       };
     },
   };
@@ -730,8 +887,10 @@ function bootstrap(): void {
       );
     }
 
-    boltSystem.update(dt, sectorManager, camera.position);
+    boltSystem.update(dt, combatWorldQuery, camera.position);
     destruction.update(dt, sectorManager);
+    actorSystem.update(dt, elapsedSec, state.position, playing && !controller.isGameOver);
+    quantaSystem.update(dt, elapsedSec, state.position);
     syncBiomeAndBackdrop(state);
 
     audio.updateVehicleHum(
