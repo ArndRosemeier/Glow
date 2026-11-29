@@ -6,6 +6,7 @@ import { injectStyleOnce } from './designTokens.ts';
 import {
   BIOME_MAP_PALETTE,
   DISTRICT_ZONE_LABELS,
+  drawActiveSignalSymbol,
   drawActorSymbol,
   drawAnalyticalHighways,
   drawBlueprintVaultSymbol,
@@ -14,6 +15,7 @@ import {
   drawGrandPlanSymbol,
   drawMegastructureSymbol,
   drawMountainTunnelSymbol,
+  drawPingHighlightRing,
   drawPlayerArrow,
   drawRelayGateSymbol,
   drawRelicShrineSymbol,
@@ -214,6 +216,7 @@ export class WorldMapModal {
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#24ff9e;clip-path:polygon(50% 10%,100% 65%,82% 95%,50% 55%,18% 95%,0 65%);box-shadow:0 0 6px #24ff9e;"></span>Elastic Bumper</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border-left:2px solid #6cf8ff;border-right:2px solid #6cf8ff;background:rgba(4,14,28,0.92);"></span>Bore Tunnel</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #ff3ea5;border-radius:50%;background:radial-gradient(circle,#ffffff 26%,rgba(5,10,22,0.92) 48%);box-shadow:0 0 6px #ff3ea5;"></span>Centerpiece</span>
+            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #ffbe2e;background:#2cf6ff;transform:rotate(45deg);box-shadow:0 0 6px #ffbe2e;"></span>Signal</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#ff3a5c;clip-path:polygon(50% 0,100% 100%,0 100%);"></span>Enforcer</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#ff942e;"></span>Harvester</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #ff3ea5;transform:rotate(45deg);"></span>Builder</span>
@@ -620,8 +623,34 @@ export class WorldMapModal {
       drawActorSymbol(ctx, ax, ay, actor, symbolScale, state.lockedTargetId === actor.id);
     }
 
-    // 6. Player Cycle chevron + FOV cone
+    // 5b. Handshake POI ping highlight & Active Faction Signal waypoint + dashed vector line
+    const ping = state.store.getPingHighlight(state.elapsedSec);
+    if (ping) {
+      const [pxPing, pyPing] = worldToScreen(ping.x, ping.z);
+      if (pxPing >= -24 && pxPing <= cssW + 24 && pyPing >= -24 && pyPing <= cssH + 24) {
+        drawPingHighlightRing(ctx, pxPing, pyPing, ping.accentCss, state.elapsedSec, symbolScale * 1.15);
+      }
+    }
+
     const [px, py] = worldToScreen(state.playerX, state.playerZ);
+    const activeSignal = state.store.getActiveSignalWaypoint();
+    if (activeSignal) {
+      const [sigX, sigY] = worldToScreen(activeSignal.x, activeSignal.z);
+      ctx.save();
+      ctx.setLineDash([6, 4]);
+      ctx.strokeStyle = 'rgba(255, 190, 46, 0.56)';
+      ctx.lineWidth = Math.max(1.25, 1.5 * symbolScale);
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(sigX, sigY);
+      ctx.stroke();
+      ctx.restore();
+      if (sigX >= -24 && sigX <= cssW + 24 && sigY >= -24 && sigY <= cssH + 24) {
+        drawActiveSignalSymbol(ctx, sigX, sigY, activeSignal.accentCss, state.elapsedSec, symbolScale * 1.12);
+      }
+    }
+
+    // 6. Player Cycle chevron + FOV cone
     drawPlayerArrow(ctx, px, py, -state.playerYaw, Math.max(36, 56 * symbolScale), symbolScale);
 
     // 7. North compass indicator in top-right corner of viewport
@@ -643,7 +672,7 @@ export class WorldMapModal {
 
     ctx.restore();
 
-    // 8. Hover tooltip for Relic Shrines, Blueprint Vaults, Relay Gates, Grand Plans, Bumpers & Megastructures
+    // 8. Hover tooltip for Active Signal, Relic Shrines, Blueprint Vaults, Relay Gates, Grand Plans, Bumpers & Megastructures
     this.updateHoverTooltip(cssW, cssH, screenToWorld, worldToScreen, state, liveGateMap);
   }
 
@@ -669,9 +698,23 @@ export class WorldMapModal {
     const cursorElev = Math.round(evalBaseTerrainHeight(wx, wz, state.seed));
     const elevLabel = cursorElev >= 0 ? `+${cursorElev}M` : `${cursorElev}M`;
 
-    // Check proximity to Relic Shrines, Blueprint Vaults, Grand Plans, Relay Gates, Bumpers, and Megastructures first
+    // Check active Faction Signal waypoint first
     let html = '';
+    const activeSig = state.store.getActiveSignalWaypoint();
+    if (activeSig) {
+      const [sgx, sgy] = worldToScreen(activeSig.x, activeSig.z);
+      if (Math.hypot(sgx - hx, sgy - hy) <= 17) {
+        const def = FACTION_DEFINITIONS[activeSig.factionId];
+        html =
+          `<div style="color:#ffbe2e;font-weight:700;">ACTIVE SIGNAL &middot; ${activeSig.title}</div>` +
+          `<div>${activeSig.objectiveText}</div>` +
+          `<div style="color:${def.cssColor};">${def.displayName.toUpperCase()} &middot; X:${Math.round(activeSig.x)} Z:${Math.round(activeSig.z)}</div>`;
+      }
+    }
+
+    // Check proximity to Relic Shrines, Blueprint Vaults, Grand Plans, Relay Gates, Bumpers, and Megastructures first
     for (const s of state.store.getExploredSectors()) {
+      if (html) break;
       for (const m of s.markers) {
         if (m.kind === 'relic_shrine') {
           const [gx, gy] = worldToScreen(m.x, m.z);

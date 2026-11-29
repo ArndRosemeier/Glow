@@ -232,7 +232,7 @@ def main() -> int:
                     d.setForwardSpeed(42);
                 }"""
             )
-            wait_frames(page, 10)
+            wait_frames(page, 5)
             # Gentle right-drag orbit peek so the vertical cyan light-ribbon wake shows full 3D depth
             page.mouse.move(640, 360)
             page.mouse.down(button="right")
@@ -254,7 +254,7 @@ def main() -> int:
                     d.setForwardSpeed(38);
                 }"""
             )
-            wait_frames(page, 10)
+            wait_frames(page, 4)
             s3_path = OUT_DIR / "03_origami_offroad_horizon.png"
             page.screenshot(path=str(s3_path))
             s3_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
@@ -272,7 +272,7 @@ def main() -> int:
                     d.setForwardSpeed(36);
                 }"""
             )
-            wait_frames(page, 8)
+            wait_frames(page, 4)
             s4_path = OUT_DIR / "04_lattice_megacity.png"
             page.screenshot(path=str(s4_path))
             s4_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
@@ -288,7 +288,7 @@ def main() -> int:
                     d.setForwardSpeed(34);
                 }"""
             )
-            wait_frames(page, 8)
+            wait_frames(page, 4)
             s5_path = OUT_DIR / "05_alabaster_archive.png"
             page.screenshot(path=str(s5_path))
             s5_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
@@ -307,7 +307,7 @@ def main() -> int:
             )
             # Aim slightly above horizon so the Energy Bolt streaks cleanly mid-air across the Forge
             page.mouse.move(640, 270)
-            wait_frames(page, 8)
+            wait_frames(page, 4)
             fired = page.evaluate("() => window.__GLOW_DEBUG__.fireBolt()")
             if not fired:
                 raise AssertionError("Expected Energy Bolt to fire cleanly in shot 6.")
@@ -346,7 +346,7 @@ def main() -> int:
             if not destruction_setup.get("ok"):
                 raise AssertionError(f"Shot 7 destruction setup failed: {destruction_setup}")
 
-            wait_frames(page, 11)
+            wait_frames(page, 7)
             page.mouse.move(640, 310)
             page.evaluate("() => window.__GLOW_DEBUG__.fireBolt()")
             wait_frames(page, 1)
@@ -373,7 +373,7 @@ def main() -> int:
                     return d.stageFactionDemo();
                 }"""
             )
-            wait_frames(page, 4)
+            wait_frames(page, 2)
             s8_path = OUT_DIR / "08_factions_builders_harvesters.png"
             page.screenshot(path=str(s8_path))
             s8_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
@@ -425,7 +425,7 @@ def main() -> int:
             )
             if not relay_demo:
                 raise AssertionError("Shot 11 Relay Gate dispatch demo setup failed.")
-            wait_frames(page, 4)
+            wait_frames(page, 2)
             s11_path = OUT_DIR / "11_relay_gate_dispatch.png"
             page.screenshot(path=str(s11_path))
             s11_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
@@ -462,7 +462,7 @@ def main() -> int:
 
             # Shot 13: Full-Screen Interactive Tactical World Map (M Key, mutually exclusive with Settings/Changelog)
             page.evaluate("() => window.__GLOW_DEBUG__.setWorldMapOpen(true)")
-            wait_frames(page, 3)
+            wait_frames(page, 2)
             s13_path = OUT_DIR / "13_tactical_world_map.png"
             page.screenshot(path=str(s13_path))
             s13_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
@@ -484,7 +484,7 @@ def main() -> int:
             )
             if not s14_mega:
                 raise AssertionError("Shot 14 megastructure interior teleport failed.")
-            wait_frames(page, 6)
+            wait_frames(page, 3)
             s14_path = OUT_DIR / "14_indoor_megastructure_interior.png"
             page.screenshot(path=str(s14_path))
             s14_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
@@ -508,7 +508,7 @@ def main() -> int:
             )
             if not s15_collapse:
                 raise AssertionError("Shot 15 megastructure indoor collapse staging failed.")
-            wait_frames(page, 10)
+            wait_frames(page, 6)
             s15_path = OUT_DIR / "15_indoor_upper_tier_and_collapse.png"
             page.screenshot(path=str(s15_path))
             s15_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
@@ -531,7 +531,7 @@ def main() -> int:
             )
             if not s16_gp:
                 raise AssertionError("Shot 16 Grand Plan & Data Streams staging failed.")
-            wait_frames(page, 4)
+            wait_frames(page, 2)
             s16_path = OUT_DIR / "16_grand_plan_and_data_streams.png"
             page.screenshot(path=str(s16_path))
             s16_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
@@ -555,7 +555,7 @@ def main() -> int:
                     d.setForwardSpeed(40);
                 }"""
             )
-            wait_frames(page, 6)
+            wait_frames(page, 3)
             s17_path = OUT_DIR / "17_sky_viaduct_and_mountains.png"
             page.screenshot(path=str(s17_path))
             s17_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
@@ -577,13 +577,13 @@ def main() -> int:
                     d.setForwardSpeed(0);
                 }"""
             )
-            wait_frames(page, 6)
+            wait_frames(page, 3)
             # Gentle right-drag orbit & upward pitch peek to frame the overhead Y-portal viaduct arch
             page.mouse.move(640, 360)
             page.mouse.down(button="right")
             page.mouse.move(585, 255, steps=5)
             page.mouse.up(button="right")
-            wait_frames(page, 3)
+            wait_frames(page, 2)
             s18_path = OUT_DIR / "18_under_viaduct_valley_floor.png"
             page.screenshot(path=str(s18_path))
             s18_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
@@ -738,13 +738,45 @@ def main() -> int:
             wait_frames(page, 4)
             s27_path = OUT_DIR / "27_colossal_centerpiece_vista.png"
             page.screenshot(path=str(s27_path))
-            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            s27_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
                     "shot": "27_colossal_centerpiece_vista",
                     "png": inspect_png(s27_path),
-                    "stats": final_stats,
+                    "stats": s27_stats,
                     "centerpieceDemo": s27_cp,
+                }
+            )
+
+            # Shot 28: [E] Direct Builder Overcharge + 90° Data Stream + Expanding Sync Rings +
+            # Active Faction Signal Tracker Card + Contextual [E] Prompt + Onboarding Banner + Minimap Waypoint
+            s28_sync = page.evaluate("() => window.__GLOW_DEBUG__.stageSyncAndSignalDemo()")
+            if not s28_sync or not s28_sync.get("overchargeOk"):
+                raise AssertionError(f"Shot 28 Sync & Signal demo failed: {s28_sync}")
+            wait_frames(page, 2)
+            s28_path = OUT_DIR / "28_actor_sync_and_signal.png"
+            page.screenshot(path=str(s28_path))
+            s28_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "28_actor_sync_and_signal",
+                    "png": inspect_png(s28_path),
+                    "stats": s28_stats,
+                    "syncDemo": s28_sync,
+                }
+            )
+
+            # Shot 29: Full [H] Vector UI Field Guide Modal (3 Material Rules, 4 Morph Forms, [E] Direct Sync, Keybinds)
+            page.evaluate("() => window.__GLOW_DEBUG__.setFieldGuideOpen(true)")
+            wait_frames(page, 2)
+            s29_path = OUT_DIR / "29_field_guide_modal.png"
+            page.screenshot(path=str(s29_path))
+            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "29_field_guide_modal",
+                    "png": inspect_png(s29_path),
+                    "stats": final_stats,
                 }
             )
 
@@ -762,8 +794,8 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.008", (
-            f"Expected version === '0.008', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.009", (
+            f"Expected version === '0.009', got {final_stats.get('version')}"
         )
         assert len(s2_stats.get("unlockedForms", [])) == 4, (
             f"Expected Sandbox mode to unlock all 4 forms immediately in Shot 2, got {s2_stats.get('unlockedForms')}"
@@ -882,13 +914,24 @@ def main() -> int:
         assert (
             s27_cp.get("kind") == "tilted_halo_ring"
             and s27_cp.get("peakHeight", 0) >= 160
-            and final_stats.get("activeCenterpieces", 0) >= 1
-        ), f"Expected colossal Tilted Halo Ring centerpiece vista in Shot 27: {s27_cp} / {final_stats}"
-        assert len(shot_reports) == 27, f"Expected 27 screenshots, got {len(shot_reports)}"
+            and s27_stats.get("activeCenterpieces", 0) >= 1
+        ), f"Expected colossal Tilted Halo Ring centerpiece vista in Shot 27: {s27_cp} / {s27_stats}"
+        assert (
+            s28_sync.get("overchargeOk") is True
+            and s28_stats.get("activeSignalTitle") is not None
+            and s28_stats.get("syncCandidateKind") is not None
+            and s28_stats.get("onboardingStep") is not None
+        ), f"Expected live [E] Sync, Active Faction Signal, and Onboarding cue in Shot 28: {s28_sync} / {s28_stats}"
+        assert (
+            final_stats.get("fieldGuideOpen") is True
+            and final_stats.get("settingsOpen") is False
+            and final_stats.get("worldMapOpen") is False
+        ), f"Expected Field Guide modal open exclusively in Shot 29: {final_stats}"
+        assert len(shot_reports) == 29, f"Expected 29 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 27/27 screenshots captured, 0 errors, v0.008, 4 shaders, "
-            "0 runtime compiles, Low-Hovering Tron Siege Tank, Mountain Bore Tunnels & Colossal Regional Centerpieces verified."
+            "\nVISUAL VERIFICATION PASSED: 29/29 screenshots captured, 0 errors, v0.009, 4 shaders, "
+            "0 runtime compiles, [E] Direct Actor Sync, Diegetic Faction Signals, Spatial Onboarding & [H] Field Guide verified."
         )
         return 0
     finally:

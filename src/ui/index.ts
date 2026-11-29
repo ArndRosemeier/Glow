@@ -5,4 +5,7 @@ export * from './changelogModal.ts';
 export * from './worldMapData.ts';
 export * from './minimap.ts';
 export * from './worldMapModal.ts';
+export * from './onboardingGuide.ts';
+export * from './fieldGuideModal.ts';
+export * from './signalModal.ts';
 export * from './hud.ts';

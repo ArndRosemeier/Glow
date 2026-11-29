@@ -126,6 +126,19 @@ export interface MapActorSnapshot {
   readonly returning: boolean;
 }
 
+export interface SyncableActorSnapshot {
+  readonly id: string;
+  readonly role: ActorRole;
+  readonly factionId: FactionId;
+  readonly position: THREE.Vector3;
+  readonly state: 'patrol' | 'approach' | 'working' | 'pursue' | 'return';
+  readonly builderTaskKind: 'parcel' | 'stage_expansion' | 'cross_faction_graft' | null;
+  readonly grandPlanMegaId: string | null;
+  readonly buildProgress: number;
+  readonly overchargeRemaining: number;
+  readonly overchargeMultiplier: number;
+}
+
 export interface ActorSystemStats {
   readonly total: number;
   readonly harvesters: number;
@@ -204,6 +217,8 @@ interface ActorEntity {
   buildProgress: number;
   buildDuration: number;
   blueprintStreamTimer: number;
+  overchargeRemaining: number;
+  overchargeMultiplier: number;
   scaffoldMesh: THREE.Mesh | null;
   projBeamA: THREE.Mesh | null;
   projBeamB: THREE.Mesh | null;
@@ -520,6 +535,8 @@ export class ActorSystem {
       buildProgress: 0,
       buildDuration: this.builderDurationSec,
       blueprintStreamTimer: 0.4,
+      overchargeRemaining: 0,
+      overchargeMultiplier: 1,
       scaffoldMesh,
       projBeamA,
       projBeamB,
@@ -1227,6 +1244,17 @@ export class ActorSystem {
     elapsedSec: number,
     playerPos: THREE.Vector3,
   ): void {
+    if (actor.overchargeRemaining > 0) {
+      actor.overchargeRemaining = Math.max(0, actor.overchargeRemaining - dt);
+      if (actor.overchargeRemaining <= 0) {
+        actor.overchargeMultiplier = 1;
+      }
+    }
+    const overcharged = actor.overchargeRemaining > 0;
+    const speedMult = overcharged ? Math.max(1, actor.overchargeMultiplier) : 1;
+    const pulseScale = overcharged ? 1.08 + Math.sin(elapsedSec * 16 + actor.phase) * 0.1 : 1.0;
+    actor.mesh.scale.setScalar(pulseScale);
+
     const hasTask = Boolean(actor.builderTaskKind && (actor.targetParcelId || actor.grandPlanTargetId));
     if (!hasTask) {
       this.hideBuilderProjections(actor);
@@ -1241,15 +1269,15 @@ export class ActorSystem {
           this.pickBuilderParcel(actor, playerPos);
         }
       }
-      this.steerToward(actor, actor.targetPos, 21, dt, elapsedSec);
-      actor.mesh.rotation.y += dt * 0.9;
+      this.steerToward(actor, actor.targetPos, 21 * Math.min(1.5, speedMult), dt, elapsedSec);
+      actor.mesh.rotation.y += dt * (overcharged ? 2.4 : 0.9);
       return;
     }
 
     if (actor.state === 'approach' && actor.demoLockTimer <= 0) {
       this.hideBuilderProjections(actor);
-      this.steerToward(actor, actor.targetPos, 24, dt, elapsedSec);
-      actor.mesh.rotation.y += dt * 1.1;
+      this.steerToward(actor, actor.targetPos, 24 * Math.min(1.6, 1 + (speedMult - 1) * 0.3), dt, elapsedSec);
+      actor.mesh.rotation.y += dt * (overcharged ? 2.6 : 1.1);
       const horizDist = Math.hypot(
         actor.position.x - actor.targetPos.x,
         actor.position.z - actor.targetPos.z,
@@ -1264,16 +1292,19 @@ export class ActorSystem {
     // Working state: hover over parcel or Grand Plan anchor, project glowing wireframe scaffold & twin beams
     const hoverOffset = actor.builderTaskKind === 'parcel' ? 17.5 : 15.5;
     const hoverY =
-      actor.parcelGroundPos.y + hoverOffset + Math.sin(elapsedSec * 2.1 + actor.phase) * 0.45;
+      actor.parcelGroundPos.y + hoverOffset + Math.sin(elapsedSec * (overcharged ? 5.2 : 2.1) + actor.phase) * 0.45;
     actor.position.set(actor.parcelGroundPos.x, hoverY, actor.parcelGroundPos.z);
     actor.mesh.position.copy(actor.position);
-    actor.mesh.rotation.y = elapsedSec * 1.25 + actor.phase;
+    actor.mesh.rotation.y = elapsedSec * (overcharged ? 3.2 : 1.25) + actor.phase;
 
     if (actor.demoLockTimer <= 0) {
-      actor.buildProgress = Math.min(1, actor.buildProgress + dt / actor.buildDuration);
+      actor.buildProgress = Math.min(
+        1,
+        actor.buildProgress + (dt * speedMult) / actor.buildDuration,
+      );
     }
 
-    actor.blueprintStreamTimer -= dt;
+    actor.blueprintStreamTimer -= dt * (overcharged ? 1.8 : 1.0);
     if (actor.blueprintStreamTimer <= 0) {
       actor.blueprintStreamTimer = 1.35;
       this.emitBuilderBlueprintStreams(actor);
@@ -1284,7 +1315,7 @@ export class ActorSystem {
     if (actor.scaffoldMesh) {
       actor.scaffoldMesh.position.copy(actor.parcelGroundPos);
       actor.scaffoldMesh.scale.set(scaffoldWidthScale, scaffoldScaleY, scaffoldWidthScale);
-      actor.scaffoldMesh.rotation.y = elapsedSec * 0.22 + actor.phase;
+      actor.scaffoldMesh.rotation.y = elapsedSec * (overcharged ? 0.65 : 0.22) + actor.phase;
       actor.scaffoldMesh.visible = true;
     }
 
@@ -1292,6 +1323,7 @@ export class ActorSystem {
     const prongSin = Math.sin(actor.mesh.rotation.y);
     const prongCos = Math.cos(actor.mesh.rotation.y);
     const footSpread = 4.2 * scaffoldWidthScale;
+    const beamWidth = overcharged ? 0.68 + Math.sin(elapsedSec * 18) * 0.12 : 0.42;
     if (actor.projBeamA) {
       this.tmpVecA.set(
         actor.position.x + prongCos * 1.15,
@@ -1303,7 +1335,7 @@ export class ActorSystem {
         actor.parcelGroundPos.y + 0.5,
         actor.parcelGroundPos.z - prongSin * footSpread,
       );
-      this.orientBeam(actor.projBeamA, this.tmpVecA, this.tmpVecB, 0.42);
+      this.orientBeam(actor.projBeamA, this.tmpVecA, this.tmpVecB, beamWidth);
     }
     if (actor.projBeamB) {
       this.tmpVecA.set(
@@ -1316,7 +1348,7 @@ export class ActorSystem {
         actor.parcelGroundPos.y + 0.5,
         actor.parcelGroundPos.z + prongSin * footSpread,
       );
-      this.orientBeam(actor.projBeamB, this.tmpVecA, this.tmpVecB, 0.42);
+      this.orientBeam(actor.projBeamB, this.tmpVecA, this.tmpVecB, beamWidth);
     }
 
     // Construction finished -> materialize new parcel structure, next megastructure stage, or cross-faction graft!
@@ -1597,6 +1629,58 @@ export class ActorSystem {
   getRelayGateStates(): RelayGateRuntimeState[] {
     this.syncRelayGates();
     return Array.from(this.relayGates.values());
+  }
+
+  /**
+   * Overcharges a live Builder Drone, boosting its construction & Grand Plan stage progress
+   * rate by `speedMultiplier` (default 3.0x) for `durationSec` (default 8.0s).
+   */
+  overchargeBuilder(builderId: string, durationSec = 8.0, speedMultiplier = 3.0): boolean {
+    const actor = this.actors.find((a) => a.id === builderId && a.role === 'builder');
+    if (!actor) return false;
+    actor.overchargeRemaining = Math.max(actor.overchargeRemaining, Math.max(0.5, durationSec));
+    actor.overchargeMultiplier = Math.max(actor.overchargeMultiplier, Math.max(1.0, speedMultiplier));
+    actor.blueprintStreamTimer = Math.min(actor.blueprintStreamTimer, 0.05);
+    return true;
+  }
+
+  private toSyncSnapshot(actor: ActorEntity): SyncableActorSnapshot {
+    return {
+      id: actor.id,
+      role: actor.role,
+      factionId: actor.factionId,
+      position: actor.position.clone(),
+      state: actor.state,
+      builderTaskKind: actor.builderTaskKind,
+      grandPlanMegaId: actor.grandPlanMegaId,
+      buildProgress: actor.buildProgress,
+      overchargeRemaining: actor.overchargeRemaining,
+      overchargeMultiplier: actor.overchargeMultiplier,
+    };
+  }
+
+  /** Returns live snapshots of all active autonomous actors for `[E]` Direct Sync & Faction Signals. */
+  getSyncableActors(): SyncableActorSnapshot[] {
+    return this.actors.map((actor) => this.toSyncSnapshot(actor));
+  }
+
+  /** Looks up a single live actor snapshot by id. */
+  getActorSnapshot(actorId: string): SyncableActorSnapshot | null {
+    const actor = this.actors.find((a) => a.id === actorId);
+    return actor ? this.toSyncSnapshot(actor) : null;
+  }
+
+  /** Spawns a friendly actor at a specific world coordinate (for deterministic tests & visual demos). */
+  spawnActorAt(
+    role: ActorRole,
+    factionId: FactionId,
+    position: THREE.Vector3,
+    demoLockSec = 0,
+  ): SyncableActorSnapshot {
+    const actor = this.createActor(role, factionId, position);
+    actor.targetPos.copy(position);
+    actor.demoLockTimer = Math.max(0, demoLockSec);
+    return this.getActorSnapshot(actor.id)!;
   }
 
   private updateHostileBolts(dt: number, playerPos: THREE.Vector3, allowPlayerDamage: boolean): void {

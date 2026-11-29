@@ -551,6 +551,19 @@ export class CycleController {
     return false;
   }
 
+  /**
+   * Restores hull integrity safely (e.g. Relay Gate sync or Signal completion surge),
+   * strictly clamped to `maxIntegrity` and ignored when game over.
+   */
+  healIntegrity(amount: number): number {
+    if (this._isGameOver || !Number.isFinite(amount) || amount <= 0) {
+      return 0;
+    }
+    const prev = this._integrity;
+    this._integrity = Math.min(MAX_INTEGRITY, this._integrity + amount);
+    return this._integrity - prev;
+  }
+
   /** Records one or more projectile launches in run telemetry. */
   recordBoltFired(count = 1): void {
     this.telemetry.boltsFired += Math.max(1, Math.floor(count));

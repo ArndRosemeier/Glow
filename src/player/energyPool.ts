@@ -118,6 +118,11 @@ export class EnergyPool {
     return this._energy - prev;
   }
 
+  /** Alias for `restore(amount)` clamped to maxEnergy (used by Relay Gate sync & Signal surges). */
+  add(amount: number): number {
+    return this.restore(amount);
+  }
+
   /** Restores full energy and clears any active regeneration lockout. */
   reset(): void {
     this._energy = this.maxEnergy;

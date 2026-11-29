@@ -44,7 +44,29 @@ export type WorldMapPoiKind =
   | 'blueprint_vault'
   | 'elastic_bumper'
   | 'mountain_tunnel'
-  | 'regional_centerpiece';
+  | 'regional_centerpiece'
+  | 'active_signal';
+
+export interface ActiveSignalWaypoint {
+  readonly id: string;
+  readonly kind: 'active_signal';
+  readonly signalId: string;
+  readonly title: string;
+  readonly objectiveText: string;
+  readonly factionId: FactionId;
+  readonly x: number;
+  readonly z: number;
+  readonly accentCss: string;
+}
+
+export interface MapPingHighlight {
+  readonly id: string;
+  readonly label: string;
+  readonly x: number;
+  readonly z: number;
+  readonly accentCss: string;
+  readonly expiresAtSec: number;
+}
 
 export interface WorldMapMarker {
   readonly id: string;
@@ -292,9 +314,32 @@ export class WorldMapStore {
   private readonly sectors = new Map<string, ExploredSectorSnapshot>();
   private readonly riftCache = new Map<string, readonly (readonly [number, number])[]>();
   private readonly topoCache = new Map<string, SectorTopographyCache>();
+  private activeSignalWaypoint: ActiveSignalWaypoint | null = null;
+  private pingHighlight: MapPingHighlight | null = null;
 
   get exploredCount(): number {
     return this.sectors.size;
+  }
+
+  setActiveSignalWaypoint(waypoint: ActiveSignalWaypoint | null): void {
+    this.activeSignalWaypoint = waypoint;
+  }
+
+  getActiveSignalWaypoint(): ActiveSignalWaypoint | null {
+    return this.activeSignalWaypoint;
+  }
+
+  setPingHighlight(ping: MapPingHighlight | null): void {
+    this.pingHighlight = ping;
+  }
+
+  getPingHighlight(nowSec?: number): MapPingHighlight | null {
+    if (!this.pingHighlight) return null;
+    if (nowSec !== undefined && nowSec > this.pingHighlight.expiresAtSec) {
+      this.pingHighlight = null;
+      return null;
+    }
+    return this.pingHighlight;
   }
 
   getSector(sx: number, sz: number): ExploredSectorSnapshot | undefined {
@@ -510,6 +555,8 @@ export class WorldMapStore {
     this.sectors.clear();
     this.riftCache.clear();
     this.topoCache.clear();
+    this.activeSignalWaypoint = null;
+    this.pingHighlight = null;
   }
 }
 
@@ -1284,6 +1331,96 @@ export function drawTargetLockRing(
   ctx.setLineDash([3 * scale, 2.5 * scale]);
   ctx.beginPath();
   ctx.arc(x, y, radius, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+}
+
+/**
+ * Shared vector renderer for an active Faction Signal objective (`kind: 'active_signal'`):
+ * pulsing golden-cyan diamond target beacon with expanding sonar halo & crosshair ticks.
+ */
+export function drawActiveSignalSymbol(
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  accentColor: string,
+  elapsedSec: number,
+  scale = 1,
+): void {
+  const r = 7.4 * scale;
+  const wave = (elapsedSec * 1.15) % 1;
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  // Expanding golden-cyan sonar pulse ring
+  ctx.beginPath();
+  ctx.arc(0, 0, r * (1.1 + wave * 1.65), 0, Math.PI * 2);
+  ctx.strokeStyle = '#ffbe2e';
+  ctx.globalAlpha = (1 - wave) * 0.85;
+  ctx.lineWidth = 1.6 * scale;
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+
+  // Outer golden-cyan beacon diamond
+  ctx.beginPath();
+  ctx.moveTo(0, -r);
+  ctx.lineTo(r, 0);
+  ctx.lineTo(0, r);
+  ctx.lineTo(-r, 0);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(8, 16, 28, 0.92)';
+  ctx.fill();
+  ctx.strokeStyle = '#ffbe2e';
+  ctx.lineWidth = 1.9 * scale;
+  ctx.stroke();
+
+  // Inner faction-tinted diamond core
+  const inner = r * 0.48;
+  ctx.beginPath();
+  ctx.moveTo(0, -inner);
+  ctx.lineTo(inner, 0);
+  ctx.lineTo(0, inner);
+  ctx.lineTo(-inner, 0);
+  ctx.closePath();
+  ctx.fillStyle = accentColor || '#2cf6ff';
+  ctx.fill();
+
+  // Crisp cardinal crosshair ticks
+  const t0 = r * 1.15;
+  const t1 = r * 1.55;
+  ctx.beginPath();
+  ctx.moveTo(0, -t0);
+  ctx.lineTo(0, -t1);
+  ctx.moveTo(0, t0);
+  ctx.lineTo(0, t1);
+  ctx.moveTo(-t0, 0);
+  ctx.lineTo(-t1, 0);
+  ctx.moveTo(t0, 0);
+  ctx.lineTo(t1, 0);
+  ctx.strokeStyle = '#2cf6ff';
+  ctx.lineWidth = 1.3 * scale;
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+/** Shared expanding cyan sonar highlight ring for Handshake-pinged POIs on Minimap & World Map. */
+export function drawPingHighlightRing(
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  accentColor: string,
+  elapsedSec: number,
+  scale = 1,
+): void {
+  const wave = (elapsedSec * 1.3) % 1;
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.beginPath();
+  ctx.arc(0, 0, (6 + wave * 16) * scale, 0, Math.PI * 2);
+  ctx.strokeStyle = accentColor || '#2cf6ff';
+  ctx.globalAlpha = (1 - wave) * 0.9;
+  ctx.lineWidth = 1.8 * scale;
   ctx.stroke();
   ctx.restore();
 }

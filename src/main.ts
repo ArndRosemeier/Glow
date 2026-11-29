@@ -14,11 +14,17 @@ import {
 import {
   FACTION_DEFINITIONS,
   FACTION_FORM_GIFTS,
+  FactionSignalSystem,
   FactionSystem,
+  SyncInteractionState,
   biomeToOwnerFaction,
+  executeSyncInteraction,
+  findNearestSyncCandidate,
   type FactionStandingEntry,
+  type SignalCompletionEvent,
+  type SyncCandidate,
 } from './factions/index.ts';
-import { DataStreamSystem, ElasticSlingshotFx } from './fx/index.ts';
+import { CourierPacketFx, DataStreamSystem, ElasticSlingshotFx, SyncRingFx } from './fx/index.ts';
 import {
   ALL_PLAYER_FORM_IDS,
   BeamCutterSystem,
@@ -57,9 +63,13 @@ import { RendererPipeline } from './render/index.ts';
 import {
   BLOOM_PRESET_MULTIPLIER,
   ChangelogModal,
+  FieldGuideModal,
   GlowHud,
+  OnboardingGuideOverlay,
+  OnboardingStore,
   SettingsModal,
   SettingsStore,
+  SignalModal,
   VectorMinimap,
   WorldMapModal,
   WorldMapStore,
@@ -126,6 +136,13 @@ export interface GlowDebugStats {
   settingsOpen: boolean;
   changelogOpen: boolean;
   worldMapOpen: boolean;
+  fieldGuideOpen: boolean;
+  signalModalOpen: boolean;
+  activeSignalKind: string | null;
+  activeSignalTitle: string | null;
+  completedSignals: number;
+  syncCandidateKind: string | null;
+  onboardingStep: string | null;
   liveRelayGates: number;
   destroyedRelayGates: number;
   activeDispatches: number;
@@ -183,6 +200,8 @@ export interface GlowDebugHook {
   setSettingsOpen(open: boolean): void;
   setChangelogOpen(open: boolean): void;
   setWorldMapOpen(open: boolean): void;
+  setFieldGuideOpen(open: boolean): void;
+  setSignalModalOpen(open: boolean): void;
   setTargetingMode(mode: TargetingMode): void;
   cycleTargetLock(): string | null;
   getNearbyDestructible(maxDist?: number, preferWithChildren?: boolean): DebugDestructibleTarget | null;
@@ -241,6 +260,15 @@ export interface GlowDebugHook {
     launchSpeed: number;
     elasticBounces: number;
     overspeedRemaining: number;
+  } | null;
+  stageSyncAndSignalDemo(): {
+    builderId: string;
+    overchargeOk: boolean;
+    activeSignalTitle: string | null;
+    activeSignalKind: string | null;
+    syncPrompt: string | null;
+    onboardingStep: string | null;
+    syncRingsActive: number;
   } | null;
   getMegastructures(): DebugMegastructureSummary[];
   teleportToMegastructureInterior(
@@ -432,6 +460,16 @@ function bootstrap(): void {
   });
   scene.add(elasticSlingshotFx.group);
 
+  const syncRingFx = new SyncRingFx({
+    onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
+  });
+  scene.add(syncRingFx.group);
+
+  const courierPacketFx = new CourierPacketFx({
+    onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
+  });
+  scene.add(courierPacketFx.group);
+
   const formUnlockStore = new FormUnlockStore();
   const vaultAlarmCount = new Map<string, number>();
 
@@ -453,6 +491,9 @@ function bootstrap(): void {
   let smoothFps = 60;
   let smoothFrameMs = 16.67;
   let elapsedSec = 0;
+  let elapsedPlaySec = 0;
+  let cameraZoomChanged = false;
+  let latestSyncCandidate: SyncCandidate | null = null;
 
   const input: PlayerInputState = {
     forward: false,
@@ -494,9 +535,25 @@ function bootstrap(): void {
   };
 
   const worldMapStore = new WorldMapStore();
+  const factionSignalSystem = new FactionSignalSystem();
+  const syncInteractionState = new SyncInteractionState();
+  const onboardingStore = new OnboardingStore();
+
+  let hudRef: GlowHud | null = null;
+  let onboardingGuideRef: OnboardingGuideOverlay | null = null;
+  let refreshSignalsModalRef: (() => void) | null = null;
+
+  const replayOnboardingHints = (): void => {
+    onboardingGuideRef?.replay();
+    hudRef?.notifyWorldEvent('ONBOARDING HINTS REPLAY ENABLED', '#2cf6ff');
+  };
 
   const settingsModal = new SettingsModal(appContainer, settingsStore, {
     onUiInteract: () => playUiChime(0.45, 1.18),
+    onReplayOnboarding: () => {
+      replayOnboardingHints();
+      settingsModal.close();
+    },
     onClose: () => {
       resetInputs();
     },
@@ -516,20 +573,100 @@ function bootstrap(): void {
     },
   });
 
+  const fieldGuideModal = new FieldGuideModal(appContainer, {
+    onUiInteract: () => playUiChime(0.45, 1.18),
+    onReplayOnboarding: () => {
+      replayOnboardingHints();
+      fieldGuideModal.close();
+    },
+    onClose: () => {
+      resetInputs();
+    },
+  });
+
+  const signalModal = new SignalModal(appContainer, {
+    onUiInteract: () => playUiChime(0.45, 1.18),
+    onRefreshOffers: () => {
+      refreshSignalsModalRef?.();
+    },
+    onAcceptOffer: (offer) => {
+      const accepted = factionSignalSystem.acceptSignal(offer, elapsedSec);
+      factionSignalSystem.syncToWorldMap(worldMapStore);
+      audio.playSyncPulse('handshake');
+      hudRef?.notifyWorldEvent(
+        `SIGNAL ACCEPTED · ${accepted.title}`,
+        FACTION_DEFINITIONS[accepted.factionId].cssColor,
+      );
+      refreshSignalsModalRef?.();
+      signalModal.close();
+    },
+    onAbandonActive: () => {
+      const abandoned = factionSignalSystem.abandonSignal(worldMapStore);
+      if (abandoned) {
+        hudRef?.notifyWorldEvent(`SIGNAL ABANDONED · ${abandoned.signal.title}`, '#ff942e');
+      }
+      refreshSignalsModalRef?.();
+    },
+    onClose: () => {
+      resetInputs();
+    },
+  });
+
+  const closeOtherModals = (
+    keep?: 'settings' | 'changelog' | 'worldMap' | 'fieldGuide' | 'signals',
+  ): void => {
+    if (keep !== 'settings') settingsModal.close();
+    if (keep !== 'changelog') changelogModal.close();
+    if (keep !== 'worldMap') worldMapModal.close();
+    if (keep !== 'fieldGuide') fieldGuideModal.close();
+    if (keep !== 'signals') signalModal.close();
+  };
+
   const isAnyModalOpen = (): boolean =>
-    settingsModal.isOpen || changelogModal.isOpen || worldMapModal.isOpen;
+    settingsModal.isOpen ||
+    changelogModal.isOpen ||
+    worldMapModal.isOpen ||
+    fieldGuideModal.isOpen ||
+    signalModal.isOpen;
+
+  const openFieldGuide = (): void => {
+    playUiChime(0.5, 1.18);
+    resetInputs();
+    closeOtherModals('fieldGuide');
+    const nowOpen = fieldGuideModal.toggle();
+    if (nowOpen) {
+      onboardingGuideRef?.markCompleted('tactical_map');
+    }
+  };
+
+  const openSignalModal = (): void => {
+    playUiChime(0.5, 1.2);
+    resetInputs();
+    closeOtherModals('signals');
+    refreshSignalsModalRef?.();
+    signalModal.toggle();
+  };
 
   const openWorldMap = (): void => {
     playUiChime(0.5, 1.22);
     resetInputs();
-    settingsModal.close();
-    changelogModal.close();
+    closeOtherModals('worldMap');
     const pos = controller.getState().position;
     worldMapStore.syncFromSectorManager(sectorManager, (siteId) =>
       formUnlockStore.isSiteClaimed(siteId, controller.mode),
     );
-    worldMapModal.toggle(pos.x, pos.z);
+    factionSignalSystem.syncToWorldMap(worldMapStore);
+    const nowOpen = worldMapModal.toggle(pos.x, pos.z);
+    if (nowOpen) {
+      onboardingGuideRef?.markCompleted('tactical_map');
+    }
   };
+
+  const onboardingGuide = new OnboardingGuideOverlay(appContainer, onboardingStore, {
+    onUiInteract: () => playUiChime(0.45, 1.18),
+    onOpenFieldGuide: () => openFieldGuide(),
+  });
+  onboardingGuideRef = onboardingGuide;
 
   const minimap = new VectorMinimap(appContainer, {
     onOpenWorldMap: () => openWorldMap(),
@@ -550,22 +687,23 @@ function bootstrap(): void {
     onOpenSettings: () => {
       playUiChime(0.5, 1.1);
       resetInputs();
-      changelogModal.close();
-      worldMapModal.close();
+      closeOtherModals('settings');
       settingsModal.toggle();
     },
     onOpenChangelog: () => {
       playUiChime(0.5, 1.16);
       resetInputs();
-      settingsModal.close();
-      worldMapModal.close();
+      closeOtherModals('changelog');
       changelogModal.toggle();
     },
     onOpenWorldMap: () => openWorldMap(),
+    onOpenFieldGuide: () => openFieldGuide(),
+    onOpenSignals: () => openSignalModal(),
     onToggleMute: () => {
       audio.toggleMute();
     },
   });
+  hudRef = hud;
   hud.setBootStatus(false, 'WARMING SECTORS & CANONICAL SHADERS...');
 
   const applySettings = (s: Readonly<GlowSettings>): void => {
@@ -615,6 +753,7 @@ function bootstrap(): void {
         vis?.update(0, controller.getState(), elapsedSec);
         morphEffect.trigger(pos, FORM_ACCENT_HEX[nextForm]);
         audio.playSfx('form_morph', { volume: 0.82 });
+        onboardingGuide.markCompleted('morph_forms');
         const def = formRegistry.get(nextForm);
         hud.notifyWorldEvent(
           `MORPHED · ${def.displayName.toUpperCase()} · ${def.weaponLabel}`,
@@ -647,6 +786,7 @@ function bootstrap(): void {
         elasticSlingshotFx.triggerBumperBurst(ev.position, ev.normal, 1.15);
         cameraRig.addTrauma(0.45);
         audio.playElasticBounce(1.1, false);
+        onboardingGuide.markCompleted('elastic_slingshot');
         hud.notifyWorldEvent(
           `ELASTIC SLINGSHOT · ${Math.round(ev.launchSpeed)} M/S OVERSPEED`,
           '#24ff9e',
@@ -765,6 +905,28 @@ function bootstrap(): void {
     },
   });
 
+  const handleSignalCompletion = (ev: SignalCompletionEvent | null): void => {
+    if (!ev) return;
+    const def = FACTION_DEFINITIONS[ev.signal.factionId];
+    if (ev.outcome === 'completed') {
+      factionSystem.adjustStanding(ev.signal.factionId, ev.standingGain, 'signal_complete');
+      if (ev.fullEnergySurge) energyPool.add(energyPool.maxEnergy);
+      if (ev.fullIntegritySurge) controller.healIntegrity(controller.maxIntegrity);
+      if (ev.spawnQuantaBurst) {
+        quantaSystem.spawnShards(ev.position, 5, 3.6, sectorManager);
+      }
+      syncRingFx.trigger(controller.getState().position, 'signal_complete', def.glowHex);
+      audio.playSyncPulse('signal_complete');
+      hud.notifyWorldEvent(
+        `SIGNAL COMPLETE · ${ev.signal.title} · +${ev.standingGain} ${def.shortCode}`,
+        '#ffbe2e',
+      );
+    } else if (ev.outcome === 'expired') {
+      audio.playSfx('ui_chime', { volume: 0.45, playbackRate: 0.72 });
+      hud.notifyWorldEvent(`SIGNAL EXPIRED · ${ev.signal.title}`, '#ff7b14');
+    }
+  };
+
   let actorSystemRef: ActorSystem | null = null;
 
   const destruction = new DestructionSystem({
@@ -775,6 +937,9 @@ function bootstrap(): void {
       quantaSystem.spawnShards(event.point, 2, 3.0, sectorManager);
       if (event.kind === 'relay_gate') {
         actorSystemRef?.notifyGateDestroyed(event.structureId);
+        handleSignalCompletion(
+          factionSignalSystem.notifyGateDestroyed(event.structureId, worldMapStore),
+        );
         hud.notifyWorldEvent('RELAY GATE SILENCED · LOCAL SPAWNS HALTED', '#2cf6ff');
       } else if (event.kind === 'blueprint_vault') {
         const vault = sectorManager
@@ -789,6 +954,9 @@ function bootstrap(): void {
           );
         }
       }
+      handleSignalCompletion(
+        factionSignalSystem.notifyStructureDestroyed(event.structureId, worldMapStore),
+      );
     },
     onStructureCollapse: (event) => {
       const proximity = playSpatialSfx(
@@ -839,6 +1007,15 @@ function bootstrap(): void {
         `${def.displayName.toUpperCase()} · ${event.label}`,
         def.cssColor,
       );
+      if (event.kind === 'stage_expansion' && event.megastructureId) {
+        handleSignalCompletion(
+          factionSignalSystem.notifyGrandPlanStageAdvanced(
+            event.megastructureId,
+            controller.getState().position,
+            worldMapStore,
+          ),
+        );
+      }
     },
     onDataStreamEmit: (kind, from, to) => {
       const midX = (from.x + to.x) * 0.5;
@@ -876,6 +1053,20 @@ function bootstrap(): void {
     },
   });
   actorSystemRef = actorSystem;
+
+  refreshSignalsModalRef = () => {
+    const offers = factionSignalSystem.generateOffers(
+      controller.getState().position,
+      sectorManager,
+      actorSystem,
+      factionSystem,
+    );
+    signalModal.render(
+      factionSignalSystem.activeSignal,
+      offers,
+      factionSignalSystem.completedCount,
+    );
+  };
 
   const ACTOR_HIT_PREFIX = 'actor:';
   const combatWorldQuery: WorldQuery = {
@@ -983,6 +1174,7 @@ function bootstrap(): void {
       const dist = controller.getState().position.distanceTo(event.point);
       const proximity = Math.max(0.25, 1 - dist / 150);
       audio.playRicochetChime(event.bounceIndex, proximity);
+      onboardingGuide.markCompleted('mirror_ricochet');
     },
     onBoltImpact: (hit, direction, damage, bounces) => {
       audio.playSfx('bolt_impact', { volume: 0.65 });
@@ -1002,6 +1194,7 @@ function bootstrap(): void {
       const dist = controller.getState().position.distanceTo(point);
       const proximity = Math.max(0.25, 1 - dist / 160);
       audio.playRicochetChime(bounceIndex, proximity);
+      onboardingGuide.markCompleted('mirror_ricochet');
     },
     onBeamDamage: (hit, direction, damage, bounces) => {
       applyWeaponHitDamage(hit, direction, damage, bounces, false);
@@ -1221,6 +1414,7 @@ function bootstrap(): void {
     worldMapStore.syncFromSectorManager(sectorManager, (siteId) =>
       formUnlockStore.isSiteClaimed(siteId, controller.mode),
     );
+    factionSignalSystem.syncToWorldMap(worldMapStore);
     const mapPayload = {
       playerX: state.position.x,
       playerZ: state.position.z,
@@ -1236,6 +1430,39 @@ function bootstrap(): void {
     if (worldMapModal.isOpen) {
       worldMapModal.render(mapPayload);
     }
+  };
+
+  const tryExecuteSync = () => {
+    const pos = controller.getState().position;
+    const candidate = findNearestSyncCandidate(
+      pos,
+      actorSystem,
+      sectorManager,
+      factionSystem,
+      factionSignalSystem.activeSignal,
+    );
+    if (!candidate) return null;
+    const result = executeSyncInteraction(candidate, {
+      nowSec: elapsedSec,
+      playerPos: pos,
+      actorSystem,
+      sectorManager,
+      factionSystem,
+      energyPool,
+      controller,
+      signalSystem: factionSignalSystem,
+      worldMapStore,
+      dataStreamSystem,
+      syncRingFx,
+      audio,
+      onboarding: onboardingGuide,
+      state: syncInteractionState,
+    });
+    hud.notifyWorldEvent(result.toastMessage, result.accentColor);
+    if (signalModal.isOpen) {
+      refreshSignalsModalRef?.();
+    }
+    return result;
   };
 
   const updateHudState = (state: CycleMotionState): void => {
@@ -1255,6 +1482,8 @@ function bootstrap(): void {
       quantaCollected: quantaSystem.collectedCount,
       factionStandings: factionSystem.getAllStandings(),
       targeting: latestTargetingHud,
+      syncCandidate: playing && !isAnyModalOpen() ? latestSyncCandidate : null,
+      signalHud: factionSignalSystem.getHudSnapshot(state.position),
       mode: state.mode,
       isFirstPerson: cameraRig.isFirstPerson,
       muted: audio.isMuted,
@@ -1301,11 +1530,12 @@ function bootstrap(): void {
     audio.unlock();
     audio.playSfx('ui_chime', { volume: 0.72 });
     debugForcedSpeed = null;
+    elapsedPlaySec = 0;
+    cameraZoomChanged = false;
+    latestSyncCandidate = null;
     resetInputs();
     settingsModal.setGameMode(mode);
-    settingsModal.close();
-    changelogModal.close();
-    worldMapModal.close();
+    closeOtherModals();
 
     if (mode === 'rogue') {
       formUnlockStore.resetRogueRun();
@@ -1327,10 +1557,15 @@ function bootstrap(): void {
     seismicCannonSystem.reset();
     morphEffect.reset();
     elasticSlingshotFx.reset(pipeline.circuitAbyssMaterial);
+    syncRingFx.reset();
+    courierPacketFx.reset();
     dataStreamSystem.reset(false);
     actorSystem.reset(true);
     quantaSystem.reset();
     factionSystem.reset();
+    factionSignalSystem.reset(worldMapStore);
+    syncInteractionState.reset();
+    worldMapStore.setPingHighlight(null);
     targetingSystem.clearLock();
     cameraRig.reset();
 
@@ -1421,6 +1656,10 @@ function bootstrap(): void {
         resetInputs();
         if (worldMapModal.isOpen) {
           worldMapModal.close();
+        } else if (fieldGuideModal.isOpen) {
+          fieldGuideModal.close();
+        } else if (signalModal.isOpen) {
+          signalModal.close();
         } else if (changelogModal.isOpen) {
           changelogModal.close();
         } else {
@@ -1433,6 +1672,20 @@ function bootstrap(): void {
       e.preventDefault();
       if (!e.repeat) {
         openWorldMap();
+      }
+      return;
+    }
+    if (e.code === 'KeyH') {
+      e.preventDefault();
+      if (!e.repeat) {
+        openFieldGuide();
+      }
+      return;
+    }
+    if (e.code === 'KeyJ') {
+      e.preventDefault();
+      if (!e.repeat) {
+        openSignalModal();
       }
       return;
     }
@@ -1457,6 +1710,13 @@ function bootstrap(): void {
     }
     if (isAnyModalOpen() || e.repeat) return;
 
+    if (e.code === 'KeyE' && playing) {
+      e.preventDefault();
+      audio.unlock();
+      tryExecuteSync();
+      return;
+    }
+
     const morphTarget = DIGIT_TO_FORM[e.code];
     if (morphTarget && playing) {
       audio.unlock();
@@ -1470,10 +1730,6 @@ function bootstrap(): void {
     }
     if (e.code === 'KeyU') {
       audio.toggleMute();
-      return;
-    }
-    if (e.code === 'KeyH') {
-      settingsStore.update({ showHints: !settingsStore.get().showHints });
       return;
     }
     if (e.code === 'KeyR' && playing && controller.mode !== 'rogue') {
@@ -1518,6 +1774,7 @@ function bootstrap(): void {
       if (isAnyModalOpen()) return;
       e.preventDefault();
       cameraRig.onWheel(e.deltaY);
+      cameraZoomChanged = true;
     },
     { passive: false },
   );
@@ -1615,33 +1872,55 @@ function bootstrap(): void {
     },
     setSettingsOpen: (open: boolean) => {
       if (open) {
-        changelogModal.close();
-        worldMapModal.close();
+        closeOtherModals('settings');
         settingsModal.open();
       } else {
         settingsModal.close();
       }
+      onboardingGuide.setVisible(!isAnyModalOpen());
     },
     setChangelogOpen: (open: boolean) => {
       if (open) {
-        settingsModal.close();
-        worldMapModal.close();
+        closeOtherModals('changelog');
         changelogModal.open();
       } else {
         changelogModal.close();
       }
+      onboardingGuide.setVisible(!isAnyModalOpen());
     },
     setWorldMapOpen: (open: boolean) => {
       if (open) {
-        settingsModal.close();
-        changelogModal.close();
+        closeOtherModals('worldMap');
         const pos = controller.getState().position;
-        worldMapStore.syncFromSectorManager(sectorManager);
+        worldMapStore.syncFromSectorManager(sectorManager, (siteId) =>
+          formUnlockStore.isSiteClaimed(siteId, controller.mode),
+        );
+        factionSignalSystem.syncToWorldMap(worldMapStore);
         worldMapModal.open(pos.x, pos.z);
         renderTacticalMaps(controller.getState());
       } else {
         worldMapModal.close();
       }
+      onboardingGuide.setVisible(!isAnyModalOpen());
+    },
+    setFieldGuideOpen: (open: boolean) => {
+      if (open) {
+        closeOtherModals('fieldGuide');
+        fieldGuideModal.open();
+      } else {
+        fieldGuideModal.close();
+      }
+      onboardingGuide.setVisible(!isAnyModalOpen());
+    },
+    setSignalModalOpen: (open: boolean) => {
+      if (open) {
+        closeOtherModals('signals');
+        refreshSignalsModalRef?.();
+        signalModal.open();
+      } else {
+        signalModal.close();
+      }
+      onboardingGuide.setVisible(!isAnyModalOpen());
     },
     setTargetingMode: (mode: TargetingMode) => {
       settingsStore.update({ targetingMode: mode });
@@ -2460,6 +2739,128 @@ function bootstrap(): void {
         vantageDist: Math.round(Math.hypot(cp.center[0] - vx, cp.center[2] - vz)),
       };
     },
+    stageSyncAndSignalDemo: () => {
+      resetInputs();
+      closeOtherModals();
+      debugForcedSpeed = null;
+      settingsStore.update({ showTelemetry: false });
+      requestFormMorph(VECTOR_CYCLE_FORM_ID, { free: true });
+
+      // Warm up around spawn vista and pick a live Relay Gate to frame an unmistakable [E] Sync + Signal tableau
+      sectorManager.warmupAround(0, 0, 2);
+      const gates = sectorManager.getRelayGatesInActiveSectors().filter((g) => g.live);
+      const anchorGate = gates[0];
+      const basePos = anchorGate
+        ? new THREE.Vector3(anchorGate.position[0] + 18, anchorGate.position[1], anchorGate.position[2] + 22)
+        : new THREE.Vector3(0, 0, 24);
+      const aimYaw = anchorGate
+        ? Math.atan2(-(anchorGate.position[0] - basePos.x), -(anchorGate.position[2] - basePos.z))
+        : 0;
+
+      window.__GLOW_DEBUG__?.teleportTo(basePos.x, basePos.z, aimYaw);
+      cameraRig.reset();
+      cameraRig.setZoomImmediate(0.8);
+      factionSystem.reset();
+      actorSystem.reset(false);
+      syncRingFx.reset();
+      syncInteractionState.reset();
+      factionSignalSystem.reset(worldMapStore);
+      energyPool.reset();
+
+      const state = controller.getState();
+      const fwd = new THREE.Vector3(-Math.sin(state.yaw), 0, -Math.cos(state.yaw));
+      const right = new THREE.Vector3(Math.cos(state.yaw), 0, -Math.sin(state.yaw));
+
+      // Place a Weaver Builder Drone ~16m ahead projecting a live construction scaffold so [E] OVERCHARGE triggers cleanly
+      const builderAnchor = state.position
+        .clone()
+        .addScaledVector(fwd, 17)
+        .addScaledVector(right, 3.5);
+      const bSurf = sectorManager.sampleSurface(builderAnchor.x, builderAnchor.z);
+      const groundY = bSurf.surfaceType !== 'abyss' ? bSurf.height : state.position.y;
+      const spawnedBuilder = actorSystem.spawnBuilderForParcel(
+        0,
+        0,
+        {
+          id: 'sync_demo_parcel',
+          biomeId: 'origamiReach',
+          state: 'cleared',
+          center: [builderAnchor.x, groundY, builderAnchor.z],
+          halfExtents: [6, 8, 6],
+        },
+        'weavers',
+      );
+      spawnedBuilder.buildProgress = 0.58;
+      spawnedBuilder.demoLockTimer = 14;
+
+      // Accept a live Data Courier Faction Signal (so Active Signal card, Courier Packet orb & Minimap Waypoint all shine!)
+      const offers = factionSignalSystem.generateOffers(
+        state.position,
+        sectorManager,
+        actorSystem,
+        factionSystem,
+        anchorGate?.gateId,
+      );
+      const preferredOffer =
+        offers.find((o) => o.kind === 'data_courier') ?? offers[0] ?? null;
+      if (preferredOffer) {
+        factionSignalSystem.acceptSignal(preferredOffer, elapsedSec);
+        factionSignalSystem.syncToWorldMap(worldMapStore);
+      }
+
+      // Trigger [E] Builder Overcharge -> emits 90° orthogonal data stream, expanding gold-cyan sync rings, +12 Standing
+      const syncRes = tryExecuteSync();
+      // Replay onboarding right after so BOTH the contextual [E] prompt AND the compact Onboarding micro-banner appear cleanly stacked!
+      onboardingGuide.replay();
+
+      // Step FX briefly so the 90° data stream light packets, expanding sync rings & trailing Courier Packet bloom mid-frame
+      actorSystem.update(0.016, elapsedSec + 0.016, state.position, false);
+      const atmo = sectorManager.getBlendedAtmosphere(state.position.x, state.position.z);
+      dataStreamSystem.update(0.24, elapsedSec + 0.24, state.position, atmo.auroraColor);
+      syncRingFx.update(0.26, elapsedSec + 0.26);
+      courierPacketFx.update(
+        0.016,
+        elapsedSec + 0.26,
+        factionSignalSystem.activeSignal?.kind === 'data_courier',
+        state.position,
+        state.yaw,
+        0.15,
+      );
+
+      latestSyncCandidate = findNearestSyncCandidate(
+        state.position,
+        actorSystem,
+        sectorManager,
+        factionSystem,
+        factionSignalSystem.activeSignal,
+      );
+      onboardingGuide.update({
+        elapsedPlaySec: 2,
+        speed: state.speed,
+        boosting: false,
+        cameraZoomChanged: false,
+        activeFormId: controller.activeFormId,
+        unlockedFormCount: formUnlockStore.getUnlockedList(controller.mode).length,
+        nearMirrorMonolith: false,
+        nearElasticBumper: false,
+        nearRelicShrine: false,
+        nearFriendlyActorOrGate: latestSyncCandidate !== null,
+        modalOpen: false,
+      });
+
+      cameraRig.update(0, state, sectorManager, getActiveFormVisual(), getActiveFormDef());
+      updateHudState(state);
+
+      return {
+        builderId: spawnedBuilder.id,
+        overchargeOk: Boolean(syncRes?.ok),
+        activeSignalTitle: factionSignalSystem.activeSignal?.title ?? null,
+        activeSignalKind: factionSignalSystem.activeSignal?.kind ?? null,
+        syncPrompt: latestSyncCandidate?.promptText ?? null,
+        onboardingStep: onboardingGuide.activeStep,
+        syncRingsActive: syncRingFx.activeCount,
+      };
+    },
     getActorStats: () => actorSystem.getStats(),
     getFactionStandings: () => factionSystem.getAllStandings(),
     getStats: (): GlowDebugStats => {
@@ -2516,6 +2917,13 @@ function bootstrap(): void {
         settingsOpen: settingsModal.isOpen,
         changelogOpen: changelogModal.isOpen,
         worldMapOpen: worldMapModal.isOpen,
+        fieldGuideOpen: fieldGuideModal.isOpen,
+        signalModalOpen: signalModal.isOpen,
+        activeSignalKind: factionSignalSystem.activeSignal?.kind ?? null,
+        activeSignalTitle: factionSignalSystem.activeSignal?.title ?? null,
+        completedSignals: factionSignalSystem.completedCount,
+        syncCandidateKind: latestSyncCandidate?.kind ?? null,
+        onboardingStep: onboardingGuide.activeStep,
         liveRelayGates: m.aStats.liveRelayGates,
         destroyedRelayGates: m.aStats.destroyedRelayGates,
         activeDispatches: m.aStats.activeDispatches,
@@ -2561,6 +2969,7 @@ function bootstrap(): void {
     const activePlay = playing && !controller.isGameOver && !isAnyModalOpen();
     let state: CycleMotionState;
     if (activePlay) {
+      elapsedPlaySec += dt;
       if (debugForcedSpeed !== null) {
         controller.setForwardSpeed(debugForcedSpeed);
       }
@@ -2582,6 +2991,7 @@ function bootstrap(): void {
     activeFormVis.update(dt, formState, elapsedSec);
     morphEffect.update(dt, elapsedSec);
     elasticSlingshotFx.update(dt, elapsedSec, pipeline.circuitAbyssMaterial);
+    syncRingFx.update(dt, elapsedSec);
 
     // Path 1 — Rare World Relic Shrine proximity absorption (within 8m)
     if (activePlay) {
@@ -2681,6 +3091,81 @@ function bootstrap(): void {
     seismicCannonSystem.update(dt, combatWorldQuery, elapsedSec);
     destruction.update(dt, sectorManager);
     actorSystem.update(dt, elapsedSec, state.position, activePlay);
+
+    if (activePlay) {
+      handleSignalCompletion(
+        factionSignalSystem.update(dt, {
+          playerPos: state.position,
+          sectorManager,
+          actorSystem,
+          factionSystem,
+          worldMapStore,
+        }),
+      );
+    }
+
+    const activeSig = factionSignalSystem.activeSignal;
+    const isCourierActive = activePlay && activeSig?.kind === 'data_courier';
+    const courierUrgency =
+      isCourierActive && activeSig.remainingSec !== null && activeSig.timeLimitSec
+        ? 1 - activeSig.remainingSec / activeSig.timeLimitSec
+        : 0;
+    courierPacketFx.update(
+      dt,
+      elapsedSec,
+      isCourierActive,
+      state.position,
+      state.yaw,
+      courierUrgency,
+    );
+
+    latestSyncCandidate = activePlay
+      ? findNearestSyncCandidate(
+          state.position,
+          actorSystem,
+          sectorManager,
+          factionSystem,
+          factionSignalSystem.activeSignal,
+        )
+      : null;
+
+    if (playing) {
+      onboardingGuide.setVisible(true);
+      const px = state.position.x;
+      const pz = state.position.z;
+      const nearMirrorMonolith = sectorManager
+        .getMirrorMonolithsInActiveSectors()
+        .some((m) => {
+          const cx = (m.node.bounds.min.x + m.node.bounds.max.x) * 0.5;
+          const cz = (m.node.bounds.min.z + m.node.bounds.max.z) * 0.5;
+          return Math.hypot(cx - px, cz - pz) <= 38;
+        });
+      const nearElasticBumper = sectorManager
+        .getElasticBumpersInActiveSectors()
+        .some((b) => Math.hypot(b.meta.center[0] - px, b.meta.center[2] - pz) <= 36);
+      const nearRelicShrine = sectorManager
+        .getRelicShrinesInActiveSectors()
+        .some(
+          (s) =>
+            !s.claimed && Math.hypot(s.spec.position[0] - px, s.spec.position[2] - pz) <= 42,
+        );
+      onboardingGuide.update({
+        elapsedPlaySec,
+        speed: state.speed,
+        boosting: state.boosting,
+        cameraZoomChanged,
+        activeFormId: controller.activeFormId,
+        unlockedFormCount: formUnlockStore.getUnlockedList(controller.mode).length,
+        nearMirrorMonolith,
+        nearElasticBumper,
+        nearRelicShrine,
+        nearFriendlyActorOrGate: latestSyncCandidate !== null,
+        modalOpen: isAnyModalOpen(),
+      });
+    } else {
+      onboardingGuide.setVisible(false);
+    }
+
     const frameAtmo = sectorManager.getBlendedAtmosphere(state.position.x, state.position.z);
     dataStreamSystem.update(dt, elapsedSec, state.position, frameAtmo.auroraColor);
     quantaSystem.update(dt, elapsedSec, state.position);

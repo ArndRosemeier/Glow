@@ -845,6 +845,53 @@ export class AudioEngine {
   }
 
   /**
+   * Pure Web Audio warm ascending Tron harmonic arpeggio/chord for `[E]` Direct Sync
+   * (Builder Overcharge, Actor Handshake Ping, Relay Gate Sync) and Faction Signal completions.
+   * Zero MP3 assets, safe no-op in headless Node environments.
+   */
+  playSyncPulse(kind: 'overcharge' | 'handshake' | 'gate_sync' | 'signal_complete'): void {
+    if (this._muted || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    if (!Number.isFinite(now)) return;
+
+    const presets: Record<
+      'overcharge' | 'handshake' | 'gate_sync' | 'signal_complete',
+      { wave: OscillatorType; notes: readonly number[]; step: number; decay: number; gain: number }
+    > = {
+      overcharge: { wave: 'triangle', notes: [440, 659.25, 880, 1318.5], step: 0.055, decay: 0.34, gain: 0.16 },
+      handshake: { wave: 'sine', notes: [740, 1108.73], step: 0.07, decay: 0.28, gain: 0.14 },
+      gate_sync: { wave: 'triangle', notes: [293.66, 440, 587.33, 880], step: 0.06, decay: 0.42, gain: 0.15 },
+      signal_complete: { wave: 'triangle', notes: [523.25, 659.25, 783.99, 1046.5], step: 0.065, decay: 0.46, gain: 0.17 },
+    };
+
+    const cfg = presets[kind];
+    try {
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(2800, now);
+      lp.Q.value = 1.4;
+      lp.connect(this.masterGain);
+
+      cfg.notes.forEach((hz, idx) => {
+        const t = now + idx * cfg.step;
+        const voice = this.ctx!.createOscillator();
+        const env = this.ctx!.createGain();
+        voice.type = cfg.wave;
+        voice.frequency.setValueAtTime(hz, t);
+        env.gain.setValueAtTime(0.0001, t);
+        env.gain.linearRampToValueAtTime(cfg.gain, t + 0.012);
+        env.gain.exponentialRampToValueAtTime(0.0001, t + cfg.decay);
+        voice.connect(env);
+        env.connect(lp);
+        voice.start(t);
+        voice.stop(t + cfg.decay + 0.03);
+      });
+    } catch {
+      // Never throw on Web Audio synthesis errors.
+    }
+  }
+
+  /**
    * Pure Web Audio procedural elastic bounce / abyss plasma-jet surge cue:
    * - `isAbyss = false` (Kinetic Elastic Bumper): crisp tension bend + emerald harmonic slingshot snap.
    * - `isAbyss = true` (Abyss Trampoline Jet): deep electromagnetic charge dip + soaring vertical plasma surge.

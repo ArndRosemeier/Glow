@@ -6,6 +6,7 @@ import { injectStyleOnce } from './designTokens.ts';
 import type { MinimapOrientation } from './settingsStore.ts';
 import {
   BIOME_MAP_PALETTE,
+  drawActiveSignalSymbol,
   drawActorSymbol,
   drawAnalyticalHighways,
   drawBlueprintVaultSymbol,
@@ -14,6 +15,7 @@ import {
   drawGrandPlanSymbol,
   drawMegastructureSymbol,
   drawMountainTunnelSymbol,
+  drawPingHighlightRing,
   drawPlayerArrow,
   drawRelayGateSymbol,
   drawRelicShrineSymbol,
@@ -390,6 +392,36 @@ export class VectorMinimap {
       const [ax, ay] = worldToScreen(actor.x, actor.z);
       if (ax < -12 || ax > size + 12 || ay < -12 || ay > size + 12) continue;
       drawActorSymbol(ctx, ax, ay, actor, 0.92, state.lockedTargetId === actor.id);
+    }
+
+    // 5b. Handshake POI ping highlight & Active Faction Signal waypoint (clamped to radar rim if far)
+    const ping = state.store.getPingHighlight(state.elapsedSec);
+    if (ping) {
+      const [pxPing, pyPing] = worldToScreen(ping.x, ping.z);
+      if (pxPing >= -18 && pxPing <= size + 18 && pyPing >= -18 && pyPing <= size + 18) {
+        drawPingHighlightRing(ctx, pxPing, pyPing, ping.accentCss, state.elapsedSec, 0.95);
+      }
+    }
+
+    const activeSignal = state.store.getActiveSignalWaypoint();
+    if (activeSignal) {
+      const [rawX, rawY] = worldToScreen(activeSignal.x, activeSignal.z);
+      const dx = rawX - cx;
+      const dy = rawY - cy;
+      const maxEdge = size * 0.5 - 12;
+      const distPx = Math.hypot(dx, dy);
+      const clampedX = distPx > maxEdge ? cx + (dx / distPx) * maxEdge : rawX;
+      const clampedY = distPx > maxEdge ? cy + (dy / distPx) * maxEdge : rawY;
+      ctx.save();
+      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = 'rgba(255, 190, 46, 0.48)';
+      ctx.lineWidth = 1.05;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(clampedX, clampedY);
+      ctx.stroke();
+      ctx.restore();
+      drawActiveSignalSymbol(ctx, clampedX, clampedY, activeSignal.accentCss, state.elapsedSec, 0.95);
     }
 
     // 6. Player chevron + cyan FOV cone

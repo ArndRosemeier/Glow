@@ -1,4 +1,8 @@
-import type { FactionStandingEntry } from '../factions/index.ts';
+import type {
+  FactionSignalHudSnapshot,
+  FactionStandingEntry,
+  SyncCandidate,
+} from '../factions/index.ts';
 import type { FormShortLabel } from '../player/formRegistry.ts';
 import type { TargetingHudSnapshot } from '../player/targetingSystem.ts';
 import type { ShaderCompileStats } from '../render/index.ts';
@@ -71,6 +75,8 @@ export interface HudUpdateState {
   quantaCollected?: number;
   factionStandings?: readonly FactionStandingEntry[];
   targeting?: TargetingHudSnapshot;
+  syncCandidate?: SyncCandidate | null;
+  signalHud?: FactionSignalHudSnapshot;
   mode: GameMode;
   isFirstPerson: boolean;
   muted: boolean;
@@ -88,6 +94,8 @@ export interface GlowHudCallbacks {
   onOpenSettings?: () => void;
   onOpenChangelog?: () => void;
   onOpenWorldMap?: () => void;
+  onOpenFieldGuide?: () => void;
+  onOpenSignals?: () => void;
   onToggleMute?: () => void;
 }
 
@@ -191,11 +199,19 @@ const HUD_CSS = /* css */ `
   text-shadow: 0 0 8px rgba(255, 46, 151, 0.65);
 }
 
-.glow-hud-factions {
+.glow-hud-left-stack {
   position: absolute;
   top: 50px;
   left: 18px;
-  width: 178px;
+  width: 196px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.glow-hud-factions {
+  width: 100%;
   padding: 7px 10px 6px;
   border: 1px solid rgba(44, 246, 255, 0.24);
   background: var(--glow-hud-backdrop, rgba(2, 6, 14, 0.68));
@@ -205,6 +221,116 @@ const HUD_CSS = /* css */ `
   letter-spacing: 0.09em;
   text-transform: uppercase;
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.42);
+}
+
+.glow-hud-signal-card {
+  width: 100%;
+  padding: 7px 9px 7px 10px;
+  border: 1px solid rgba(255, 190, 46, 0.42);
+  border-left: 3px solid var(--sig-accent, #ffbe2e);
+  background: linear-gradient(120deg, rgba(255, 190, 46, 0.08), rgba(3, 8, 18, 0.84) 42%);
+  clip-path: var(--gvec-chamfer-sm);
+  backdrop-filter: blur(8px);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.48), 0 0 14px rgba(255, 190, 46, 0.12);
+  pointer-events: auto;
+  display: none;
+}
+.glow-hud-signal-card.visible {
+  display: block;
+}
+.glow-hud-signal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  color: #ffd978;
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  margin-bottom: 3px;
+}
+.glow-hud-signal-title {
+  color: #f0fdff;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  line-height: 1.25;
+  margin-bottom: 4px;
+}
+.glow-hud-signal-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 9px;
+  color: rgba(196, 232, 248, 0.88);
+  margin-bottom: 5px;
+}
+.glow-hud-signal-timer {
+  color: #ffd978;
+  font-weight: 700;
+}
+.glow-hud-signal-timer.urgent {
+  color: #ff4a6e;
+}
+.glow-hud-signal-btn {
+  width: 100%;
+  appearance: none;
+  -webkit-appearance: none;
+  padding: 3px 6px;
+  background: rgba(44, 246, 255, 0.09);
+  border: 1px solid rgba(44, 246, 255, 0.34);
+  clip-path: var(--gvec-chamfer-sm);
+  color: var(--gvec-cyan, #2cf6ff);
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  cursor: pointer;
+  outline: none;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.glow-hud-signal-btn:hover {
+  background: rgba(44, 246, 255, 0.22);
+  border-color: #2cf6ff;
+  color: #ffffff;
+}
+
+.glow-hud-sync-prompt {
+  position: absolute;
+  bottom: 120px;
+  left: 50%;
+  transform: translateX(-50%) translateY(6px);
+  max-width: min(520px, calc(100vw - 44px));
+  padding: 6px 14px;
+  background:
+    linear-gradient(90deg, rgba(44, 246, 255, 0.14), rgba(4, 10, 22, 0.90) 26%, rgba(4, 10, 22, 0.92)),
+    var(--gvec-bg-deep, rgba(3, 7, 15, 0.90));
+  border: 1px solid var(--sync-accent, #2cf6ff);
+  border-left: 3px solid var(--sync-accent, #2cf6ff);
+  clip-path: var(--gvec-chamfer-sm);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.6), 0 0 18px rgba(44, 246, 255, 0.2);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #eefcff;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 25;
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+.glow-hud-sync-prompt.visible {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
 }
 .glow-hud-integrity {
   margin-bottom: 6px;
@@ -764,8 +890,13 @@ const HUD_CSS = /* css */ `
   right: 18px;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   pointer-events: auto;
+}
+.glow-hud-top-actions .gvec-icon-btn {
+  padding: 5px 8px;
+  font-size: 9.5px;
+  letter-spacing: 0.12em;
 }
 .glow-hud-status-wrap .glow-hud-status {
   position: static;
@@ -927,6 +1058,12 @@ export class GlowHud {
   private integrityFillEl: HTMLDivElement | null = null;
   private factionRowsEl: HTMLDivElement | null = null;
   private quantaValEl: HTMLSpanElement | null = null;
+  private signalCardEl: HTMLDivElement | null = null;
+  private signalFactionEl: HTMLSpanElement | null = null;
+  private signalTitleEl: HTMLDivElement | null = null;
+  private signalDistEl: HTMLSpanElement | null = null;
+  private signalTimerEl: HTMLSpanElement | null = null;
+  private syncPromptEl: HTMLDivElement | null = null;
   private toastEl: HTMLDivElement | null = null;
 
   private targetBracketEl: HTMLDivElement | null = null;
@@ -971,6 +1108,8 @@ export class GlowHud {
   private lastThreatSignature = '';
   private lastSecondaryLockSignature = '';
   private lastFormStripSignature = '';
+  private lastSyncPromptText = '';
+  private lastSignalCardSignature = '';
 
   constructor(container?: HTMLElement | null, callbacks: GlowHudCallbacks = {}) {
     this.callbacks = callbacks;
@@ -1017,24 +1156,40 @@ export class GlowHud {
 
       <div class="glow-hud-top-actions">
         <button type="button" class="gvec-icon-btn" data-ref="worldMapBtn" title="Tactical World Map (M)">&#9672; MAP [M]</button>
+        <button type="button" class="gvec-icon-btn" data-ref="fieldGuideBtn" title="Field Guide (H)">? GUIDE [H]</button>
         <button type="button" class="gvec-icon-btn" data-ref="whatsNewBtn" title="Release Changelog">&#10022; WHAT&apos;S NEW</button>
         <button type="button" class="gvec-icon-btn" data-ref="settingsBtn" title="System Settings (ESC)">&#9881; SETTINGS</button>
       </div>
 
-      <div class="glow-hud-factions" data-ref="factionsPanel">
-        <div class="glow-hud-integrity" data-ref="integrityBox">
-          <div class="glow-hud-integrity-head">
-            <span>INTEGRITY</span>
-            <span data-ref="integrityVal">100%</span>
+      <div class="glow-hud-left-stack">
+        <div class="glow-hud-factions" data-ref="factionsPanel">
+          <div class="glow-hud-integrity" data-ref="integrityBox">
+            <div class="glow-hud-integrity-head">
+              <span>INTEGRITY</span>
+              <span data-ref="integrityVal">100%</span>
+            </div>
+            <div class="glow-hud-integrity-track">
+              <div class="glow-hud-integrity-fill" data-ref="integrityFill" style="width:100%"></div>
+            </div>
           </div>
-          <div class="glow-hud-integrity-track">
-            <div class="glow-hud-integrity-fill" data-ref="integrityFill" style="width:100%"></div>
+          <div data-ref="factionRows"></div>
+          <div class="glow-hud-quanta-row">
+            <span>QUANTA</span>
+            <span class="glow-hud-quanta-val" data-ref="quantaVal">0</span>
           </div>
         </div>
-        <div data-ref="factionRows"></div>
-        <div class="glow-hud-quanta-row">
-          <span>QUANTA</span>
-          <span class="glow-hud-quanta-val" data-ref="quantaVal">0</span>
+
+        <div class="glow-hud-signal-card" data-ref="signalCard">
+          <div class="glow-hud-signal-head">
+            <span>ACTIVE SIGNAL</span>
+            <span data-ref="signalFaction">WVR</span>
+          </div>
+          <div class="glow-hud-signal-title" data-ref="signalTitle">DATA COURIER</div>
+          <div class="glow-hud-signal-meta">
+            <span data-ref="signalDist">240M NE</span>
+            <span class="glow-hud-signal-timer" data-ref="signalTimer"></span>
+          </div>
+          <button type="button" class="glow-hud-signal-btn" data-ref="signalsBtn">[J] SIGNALS</button>
         </div>
       </div>
 
@@ -1100,8 +1255,10 @@ export class GlowHud {
         </div>
       </div>
 
+      <div class="glow-hud-sync-prompt" data-ref="syncPrompt"></div>
+
       <div class="glow-hud-hints" data-ref="hints">
-        1-4 Morph &middot; TAB Lock &middot; Q Clear &middot; M Map &middot; U Mute &middot; ESC Settings &middot; F3 Telemetry
+        1-4 Morph &middot; E Sync &middot; J Signals &middot; M Map &middot; H Guide &middot; TAB Lock &middot; ESC Settings
       </div>
 
       <div class="glow-hud-form-strip" data-ref="formStrip">
@@ -1185,6 +1342,12 @@ export class GlowHud {
     this.integrityFillEl = q<HTMLDivElement>('integrityFill');
     this.factionRowsEl = q<HTMLDivElement>('factionRows');
     this.quantaValEl = q<HTMLSpanElement>('quantaVal');
+    this.signalCardEl = q<HTMLDivElement>('signalCard');
+    this.signalFactionEl = q<HTMLSpanElement>('signalFaction');
+    this.signalTitleEl = q<HTMLDivElement>('signalTitle');
+    this.signalDistEl = q<HTMLSpanElement>('signalDist');
+    this.signalTimerEl = q<HTMLSpanElement>('signalTimer');
+    this.syncPromptEl = q<HTMLDivElement>('syncPrompt');
     this.toastEl = q<HTMLDivElement>('toast');
 
     this.targetBracketEl = q<HTMLDivElement>('targetBracket');
@@ -1247,6 +1410,14 @@ export class GlowHud {
     q<HTMLButtonElement>('worldMapBtn')?.addEventListener('click', (e) => {
       e.stopPropagation();
       this.callbacks.onOpenWorldMap?.();
+    });
+    q<HTMLButtonElement>('fieldGuideBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onOpenFieldGuide?.();
+    });
+    q<HTMLButtonElement>('signalsBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onOpenSignals?.();
     });
     this.statusAudioEl?.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1614,6 +1785,64 @@ export class GlowHud {
     }
     if (state.targeting) {
       this.renderTargeting(state.targeting);
+    }
+
+    if (this.syncPromptEl) {
+      const cand = state.syncCandidate ?? null;
+      if (cand) {
+        if (this.lastSyncPromptText !== cand.promptText) {
+          this.lastSyncPromptText = cand.promptText;
+          this.syncPromptEl.textContent = cand.promptText;
+          const accent =
+            cand.kind === 'signal_delivery'
+              ? '#ffbe2e'
+              : cand.kind === 'builder_overcharge'
+                ? '#2cf6ff'
+                : cand.kind === 'relay_gate_sync'
+                  ? '#24ff9e'
+                  : '#7efaff';
+          this.syncPromptEl.style.setProperty('--sync-accent', accent);
+        }
+        this.syncPromptEl.classList.add('visible');
+      } else {
+        this.lastSyncPromptText = '';
+        this.syncPromptEl.classList.remove('visible');
+      }
+    }
+
+    if (this.signalCardEl) {
+      const activeSig = state.signalHud?.active ?? null;
+      if (activeSig) {
+        const timerSec = activeSig.remainingSec !== null ? Math.ceil(activeSig.remainingSec) : -1;
+        const sigKey = `${activeSig.id}|${activeSig.distanceMeters}|${activeSig.bearingCompass}|${timerSec}`;
+        if (sigKey !== this.lastSignalCardSignature) {
+          this.lastSignalCardSignature = sigKey;
+          this.signalCardEl.style.setProperty('--sig-accent', activeSig.accentCss);
+          if (this.signalFactionEl) {
+            this.signalFactionEl.textContent = activeSig.factionCode;
+            this.signalFactionEl.style.color = activeSig.accentCss;
+          }
+          if (this.signalTitleEl) {
+            this.signalTitleEl.textContent = activeSig.title;
+          }
+          if (this.signalDistEl) {
+            this.signalDistEl.textContent = `${activeSig.distanceMeters}M ${activeSig.bearingCompass}`;
+          }
+          if (this.signalTimerEl) {
+            if (timerSec >= 0) {
+              this.signalTimerEl.textContent = `${timerSec}S`;
+              this.signalTimerEl.classList.toggle('urgent', timerSec <= 15);
+            } else {
+              this.signalTimerEl.textContent = 'LIVE';
+              this.signalTimerEl.classList.remove('urgent');
+            }
+          }
+        }
+        this.signalCardEl.classList.add('visible');
+      } else {
+        this.lastSignalCardSignature = '';
+        this.signalCardEl.classList.remove('visible');
+      }
     }
 
     if (state.biomeLabel) {

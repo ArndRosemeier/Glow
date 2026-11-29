@@ -203,7 +203,11 @@ export class FactionSystem {
     });
   }
 
-  adjustStanding(factionId: FactionId, delta: number): FactionStanceChangeEvent | null {
+  adjustStanding(
+    factionId: FactionId,
+    delta: number,
+    _reason?: string,
+  ): FactionStanceChangeEvent | null {
     if (!Number.isFinite(delta) || delta === 0) return null;
     const prevStanding = this.getStanding(factionId);
     const previousStance = computeFactionStance(prevStanding);

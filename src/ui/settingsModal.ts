@@ -10,6 +10,7 @@ import type {
 
 export interface SettingsModalCallbacks {
   onClose?: () => void;
+  onReplayOnboarding?: () => void;
   onUiInteract?: () => void;
 }
 
@@ -209,11 +210,18 @@ export class SettingsModal {
         <div class="gvec-row">
           <div class="gvec-row-meta">
             <div class="gvec-row-label">Keybind Hints</div>
-            <div class="gvec-row-desc">Show compact control strip at bottom-left (hotkey H).</div>
+            <div class="gvec-row-desc">Show compact control strip at bottom-left.</div>
           </div>
           <button type="button" class="gvec-toggle" data-toggle="showHints">
             <span data-label>ON</span><span class="gvec-toggle-pip"></span>
           </button>
+        </div>
+        <div class="gvec-row">
+          <div class="gvec-row-meta">
+            <div class="gvec-row-label">Spatial Onboarding Hints</div>
+            <div class="gvec-row-desc">Reset completed contextual cues and replay from step 1 (Field Guide: H).</div>
+          </div>
+          <button type="button" class="gvec-icon-btn" data-action="replay-onboarding">REPLAY ONBOARDING HINTS</button>
         </div>
         <div class="gvec-row">
           <div class="gvec-row-meta">
@@ -264,6 +272,13 @@ export class SettingsModal {
       this.callbacks.onUiInteract?.();
       this.store.resetDefaults();
     });
+
+    root
+      .querySelector<HTMLButtonElement>('[data-action="replay-onboarding"]')
+      ?.addEventListener('click', () => {
+        this.callbacks.onUiInteract?.();
+        this.callbacks.onReplayOnboarding?.();
+      });
 
     root.querySelectorAll<HTMLElement>('[data-seg]').forEach((group) => {
       const key = group.dataset['seg'] as

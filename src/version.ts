@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.008';
+export const APP_VERSION = '0.009';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,17 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.009',
+    title: '[E] Direct Actor & Relay Gate Sync, Diegetic Faction Signals, Spatial Zero-Nag Onboarding & [H] Vector UI Field Guide',
+    date: '2026-11-29',
+    highlights: [
+      '[E] Direct Actor & Relay Gate Sync: press [E] near friendly Builders to Overcharge them (14 E → 3× construction & Grand Plan speed for 8s + +12 peaceful Faction Standing so you can earn Allied Form Gifts without firing a shot), press [E] near Harvesters/friendly actors for a zero-Energy Handshake Ping that reveals the nearest Relic Shrine, Blueprint Vault, or Grand Plan with a 90° directional data stream and map ping, or press [E] at live Relay Gates to restore +55 Energy & +35 Integrity and accept live Faction Signals.',
+      'Diegetic Faction Signals & [J] Signals Drawer: optional zero-bloat world directives synthesized live from loaded Relay Gates, Grand Plans, and rival structures — Accelerate Grand Plan (+22 Standing + full surge), Data Courier with a glowing trailing cyan-gold Data Packet orb & 75s timer (+25 Standing + full Energy surge), Clear Parcel (+20 Standing + Quanta burst), and Silence Rival Gate (+28 Standing) — tracked on a compact left-docked Signal card and pulsing golden-cyan waypoints on both the Corner Minimap & Tactical World Map.',
+      'Spatial Zero-Nag Onboarding Overlay: persistent localStorage-backed (`glow.onboarding.v1`) micro-banner cleanly stacked above the bottom-center Form Strip that surfaces proximity cues (Emerald Bumpers, Chrome Mirrors, Relic Shrines, Friendly Actors/Gates) ahead of baseline controls and quietly auto-retires as you master each mechanic, with one-click Replay in Settings & Field Guide.',
+      '[H] Vector UI Field Guide Modal & Pooled Sync FX: press [H] (or click `? GUIDE [H]`) anytime for a sleek chamfered reference covering the 3 Physical Material Rules (Obsidian, Chrome Mirror, Emerald Elastic), all 4 Morphing Forms, Living World [E] Sync interactions, and full keybinds — paired with pooled `tronRibbonEffect` Sync Rings, vertical Relay Gate beams, trailing Courier Packet orbs, and pure Web Audio harmonic arpeggio pulses (exact 4 canonical shaders, 0 runtime compiles).',
+    ],
+  },
   {
     version: '0.008',
     title: 'Low-Hovering Tron Siege Tank, Macro District Zoning, Mountain Bore Tunnels & Colossal 200m+ Regional Centerpieces',
