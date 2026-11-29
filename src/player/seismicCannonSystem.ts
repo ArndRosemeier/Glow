@@ -10,6 +10,7 @@ export interface SeismicDetonationEvent {
   readonly radius: number;
   readonly maxDamage: number;
   readonly minDamage: number;
+  readonly isAftershock?: boolean;
 }
 
 export interface SeismicCannonSystemOptions {
@@ -58,11 +59,22 @@ interface PooledShockwave {
   active: boolean;
 }
 
+interface PendingAftershock {
+  point: THREE.Vector3;
+  normal: THREE.Vector3;
+  radius: number;
+  maxDamage: number;
+  minDamage: number;
+  delayRemaining: number;
+}
+
 const MAX_SHELLS = 6;
+const MAX_SHOCKWAVES = 12;
 const SHOCKWAVE_DURATION_SEC = 0.55;
 export const SEISMIC_BLAST_RADIUS = 16;
 export const SEISMIC_MAX_DAMAGE = 110;
 export const SEISMIC_MIN_DAMAGE = 45;
+export const SEISMIC_AFTERSHOCK_DAMAGE_MULT = 0.6;
 
 /**
  * Computes linear distance-falloff seismic blast damage inside `radius` (`110 -> 45 DMG`),
@@ -82,7 +94,8 @@ export function computeSeismicFalloffDamage(
 /**
  * Pooled parabolic plasma-prism Seismic Cannon for Form 4 (Siege Monolith):
  * 6 pooled shells (`72 m/s`, `-9.8 m/s²`, `24 E`, `1.35s` lockout, `0.85s` cooldown)
- * detonating into blazing `16m` radial shockwave rings using strictly `tronRibbonEffect`.
+ * detonating into blazing `16m` (`24m` + `0.65s` aftershock with Overclock) radial shockwave rings
+ * using strictly `tronRibbonEffect`.
  */
 export class SeismicCannonSystem {
   readonly group = new THREE.Group();
@@ -93,7 +106,9 @@ export class SeismicCannonSystem {
   private readonly cooldownSec: number;
   private readonly shellSpeed: number;
   private readonly gravity: number;
-  private readonly blastRadius: number;
+  private blastRadius: number;
+  private aftershockEnabled = false;
+  private aftershockDelaySec = 0.65;
   private readonly maxDamage: number;
   private readonly minDamage: number;
   private readonly onFire?: (origin: THREE.Vector3, direction: THREE.Vector3) => void;
@@ -105,6 +120,7 @@ export class SeismicCannonSystem {
 
   private readonly shells: PooledShell[] = [];
   private readonly shockwaves: PooledShockwave[] = [];
+  private readonly pendingAftershocks: PendingAftershock[] = [];
   private cooldownRemaining = 0;
   private ringCursor = 0;
 
@@ -155,7 +171,9 @@ export class SeismicCannonSystem {
         active: false,
         cosmetic: false,
       });
+    }
 
+    for (let i = 0; i < MAX_SHOCKWAVES; i++) {
       const ringMat = createRibbonEffectMaterial({
         mode: 'mote',
         color: 0xff7b1a,
@@ -180,6 +198,30 @@ export class SeismicCannonSystem {
         active: false,
       });
     }
+  }
+
+  setUpgradeConfig(opts: {
+    blastRadius?: number;
+    aftershockEnabled?: boolean;
+    aftershockDelaySec?: number;
+  }): void {
+    if (opts.blastRadius !== undefined && Number.isFinite(opts.blastRadius)) {
+      this.blastRadius = Math.max(8, opts.blastRadius);
+    }
+    if (opts.aftershockEnabled !== undefined) {
+      this.aftershockEnabled = opts.aftershockEnabled;
+    }
+    if (opts.aftershockDelaySec !== undefined && Number.isFinite(opts.aftershockDelaySec)) {
+      this.aftershockDelaySec = Math.max(0.15, opts.aftershockDelaySec);
+    }
+  }
+
+  get currentBlastRadius(): number {
+    return this.blastRadius;
+  }
+
+  get pendingAftershockCount(): number {
+    return this.pendingAftershocks.length;
   }
 
   get activeShellCount(): number {
@@ -293,6 +335,24 @@ export class SeismicCannonSystem {
       }
     }
 
+    // Step pending delayed Seismic Aftershock rings (0.65s later, 60% damage)
+    for (let i = this.pendingAftershocks.length - 1; i >= 0; i--) {
+      const pending = this.pendingAftershocks[i]!;
+      pending.delayRemaining -= safeDt;
+      if (pending.delayRemaining <= 0) {
+        this.pendingAftershocks.splice(i, 1);
+        this.spawnShockwaveRing(pending.point, pending.normal, pending.radius, 0x24ff9e);
+        this.onDetonate?.({
+          point: pending.point.clone(),
+          normal: pending.normal.clone(),
+          radius: pending.radius,
+          maxDamage: pending.maxDamage,
+          minDamage: pending.minDamage,
+          isAftershock: true,
+        });
+      }
+    }
+
     for (const wave of this.shockwaves) {
       if (!wave.active) continue;
       wave.age += safeDt;
@@ -317,37 +377,64 @@ export class SeismicCannonSystem {
     }
   }
 
-  private detonateShell(shell: PooledShell, point: THREE.Vector3, normal: THREE.Vector3): void {
-    shell.active = false;
-    shell.mesh.visible = false;
-
+  private spawnShockwaveRing(
+    point: THREE.Vector3,
+    normal: THREE.Vector3,
+    radius: number,
+    colorHex: number,
+  ): THREE.Vector3 {
     const wave = this.shockwaves[this.ringCursor]!;
     this.ringCursor = (this.ringCursor + 1) % this.shockwaves.length;
 
     wave.active = true;
     wave.age = 0;
     wave.maxAge = SHOCKWAVE_DURATION_SEC;
-    wave.radius = this.blastRadius;
+    wave.radius = radius;
+    const uColor = wave.material.uniforms['uColor'];
+    if (uColor && uColor.value instanceof THREE.Color) {
+      uColor.value.setHex(colorHex);
+    }
     const n = alignPlanarEffectToNormal(wave.mesh, point, normal, 0.12);
     wave.mesh.scale.setScalar(0.8);
     wave.mesh.visible = true;
     if (wave.material.uniforms['uOpacity']) {
       wave.material.uniforms['uOpacity'].value = 0.95;
     }
+    return n;
+  }
+
+  private detonateShell(shell: PooledShell, point: THREE.Vector3, normal: THREE.Vector3): void {
+    shell.active = false;
+    shell.mesh.visible = false;
+
+    const n = this.spawnShockwaveRing(point, normal, this.blastRadius, 0xff7b1a);
 
     if (!shell.cosmetic) {
       this.onDetonate?.({
         point: point.clone(),
-        normal: n,
+        normal: n.clone(),
         radius: this.blastRadius,
         maxDamage: this.maxDamage,
         minDamage: this.minDamage,
+        isAftershock: false,
       });
+
+      if (this.aftershockEnabled) {
+        this.pendingAftershocks.push({
+          point: point.clone(),
+          normal: n.clone(),
+          radius: this.blastRadius,
+          maxDamage: Math.round(this.maxDamage * SEISMIC_AFTERSHOCK_DAMAGE_MULT),
+          minDamage: Math.round(this.minDamage * SEISMIC_AFTERSHOCK_DAMAGE_MULT),
+          delayRemaining: this.aftershockDelaySec,
+        });
+      }
     }
   }
 
   reset(): void {
     this.cooldownRemaining = 0;
+    this.pendingAftershocks.length = 0;
     for (const s of this.shells) {
       s.active = false;
       s.mesh.visible = false;

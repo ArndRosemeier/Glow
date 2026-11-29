@@ -11,4 +11,5 @@ export * from './signalModal.ts';
 export * from './touchControls.ts';
 export * from './multiplayerModal.ts';
 export * from './matchHud.ts';
+export * from './upgradeModal.ts';
 export * from './hud.ts';

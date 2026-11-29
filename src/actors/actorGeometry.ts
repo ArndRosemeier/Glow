@@ -332,11 +332,103 @@ export function buildEnforcerGeometry(faction: FactionId): THREE.BufferGeometry 
 }
 
 /**
- * Spinning jewel-like collectible Quanta Shard: bright HDR cyan-gold diamond crystal
- * framed by a delicate golden equatorial ring.
+ * Spinning jewel-like collectible Quanta Crystal across 3 visual tiers:
+ * - Tier 1: Cyan Shard (`1.0x`, `+10 Q`, `+12 E`) — diamond crystal + equatorial gold ring
+ * - Tier 2: Gold/Amber Core (`1.45x`, `+30 Q`, `+24 E`) — faceted golden-amber octahedron + twin intersecting amber rings
+ * - Tier 3: Magenta-White Prism Singularity (`1.95x`, `+75 Q`, `+45 E`) — radiant double-prism magenta-white core + dual canted prism rings
  */
-export function buildQuantaShardGeometry(): THREE.BufferGeometry {
+export function buildQuantaShardGeometry(tier: 1 | 2 | 3 = 1): THREE.BufferGeometry {
   const builder = new VectorMeshBuilder();
+
+  if (tier === 2) {
+    const amberCore = makeGlowStyle(PALETTE_GLOW.gold, [0.28, 0.16, 0.04], 2.75);
+    const hotAmber = makeGlowStyle(PALETTE_GLOW.amber, PALETTE_BASE.deepVoid, 2.5);
+    const shell = makeHullStyle(PALETTE_BASE.obsidian, PALETTE_GLOW.gold, 1.45, 0.1);
+
+    builder.addPolyhedron({
+      center: [0, 0, 0],
+      radius: 0.78,
+      kind: 'octahedron',
+      scale: [0.95, 1.22, 0.95],
+      style: amberCore,
+    });
+    builder.addTaperedPrism({
+      baseCenter: [0, -0.22, 0],
+      height: 0.44,
+      bottomRadius: 0.92,
+      topRadius: 0.92,
+      sides: 6,
+      style: shell,
+      capStyle: hotAmber,
+    });
+    builder.addRingTruss({
+      center: [0, 0, 0],
+      radius: 1.18,
+      tubeWidth: 0.13,
+      tubeDepth: 0.12,
+      segments: 10,
+      rotation: [Math.PI * 0.5 + 0.48, 0.25, 0],
+      style: hotAmber,
+      accentStyle: amberCore,
+    });
+    builder.addRingTruss({
+      center: [0, 0, 0],
+      radius: 1.06,
+      tubeWidth: 0.11,
+      tubeDepth: 0.11,
+      segments: 10,
+      rotation: [Math.PI * 0.5 - 0.52, -0.35, 0.2],
+      style: amberCore,
+      accentStyle: hotAmber,
+    });
+    return builder.toBufferGeometry();
+  }
+
+  if (tier === 3) {
+    const whitePrism: RgbTuple = [0.96, 0.92, 1.0];
+    const magentaCore = makeGlowStyle(PALETTE_GLOW.magenta, [0.26, 0.06, 0.24], 2.95);
+    const radiantWhite = makeGlowStyle(whitePrism, [0.18, 0.14, 0.28], 2.85);
+    const violetTrim = makeGlowStyle(PALETTE_GLOW.violet, PALETTE_BASE.deepVoid, 2.45);
+
+    // Double-prism singularity: upper & lower interlocking crystal diamonds
+    builder.addPolyhedron({
+      center: [0, 0.24, 0],
+      radius: 0.76,
+      kind: 'diamond',
+      scale: [0.92, 1.28, 0.92],
+      style: radiantWhite,
+    });
+    builder.addPolyhedron({
+      center: [0, -0.24, 0],
+      radius: 0.76,
+      kind: 'diamond',
+      scale: [0.92, 1.28, 0.92],
+      rotation: [0, Math.PI * 0.25, 0],
+      style: magentaCore,
+    });
+    // Twin radiant canted singularity rings
+    builder.addRingTruss({
+      center: [0, 0, 0],
+      radius: 1.28,
+      tubeWidth: 0.14,
+      tubeDepth: 0.13,
+      segments: 12,
+      rotation: [Math.PI * 0.5 + 0.58, 0.35, 0],
+      style: magentaCore,
+      accentStyle: radiantWhite,
+    });
+    builder.addRingTruss({
+      center: [0, 0, 0],
+      radius: 1.14,
+      tubeWidth: 0.12,
+      tubeDepth: 0.12,
+      segments: 12,
+      rotation: [Math.PI * 0.5 - 0.58, -0.42, 0.28],
+      style: radiantWhite,
+      accentStyle: violetTrim,
+    });
+    return builder.toBufferGeometry();
+  }
 
   const crystalStyle = makeGlowStyle(PALETTE_GLOW.cyan, [0.06, 0.24, 0.3], 2.55);
   const ringStyle = makeGlowStyle(PALETTE_GLOW.gold, PALETTE_BASE.deepVoid, 2.35);

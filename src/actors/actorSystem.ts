@@ -1939,7 +1939,11 @@ export class ActorSystem {
     const factionId = actor.factionId;
 
     this.destructionSystem.spawnActorShatterBurst(pos, hitDir, def.baseColor, def.glowColor);
-    this.quantaSystem.spawnShards(pos, 3, 2.8, this.sectorManager);
+    if (role === 'enforcer') {
+      this.quantaSystem.spawnShards(pos, 2, 2.8, this.sectorManager, 2);
+    } else {
+      this.quantaSystem.spawnShards(pos, 3, 2.8, this.sectorManager, 1);
+    }
     this.factionSystem.recordActorDestroyed(factionId);
     this.removeActorAt(idx);
 
@@ -1951,6 +1955,15 @@ export class ActorSystem {
       factionId,
       role,
     };
+  }
+
+  /** Applies a kinetic knockback impulse (e.g. Siege Repulsor Nova) to a live autonomous actor. */
+  knockbackActor(actorId: string, impulse: THREE.Vector3): boolean {
+    const actor = this.actors.find((a) => a.id === actorId);
+    if (!actor) return false;
+    actor.velocity.add(impulse);
+    actor.mesh.position.copy(actor.position.addScaledVector(impulse, 0.14));
+    return true;
   }
 
   /** Advances Relay Gates, Harvesters, Builders, Enforcers, hostile bolts, and distant space reuse. */

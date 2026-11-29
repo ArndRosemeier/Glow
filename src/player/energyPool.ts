@@ -14,18 +14,27 @@ export interface EnergyPoolOptions {
  * Powers Boost, Electromagnetic Jump, Energy Bolts, and future form morphs.
  */
 export class EnergyPool {
-  readonly maxEnergy: number;
-  readonly regenRate: number;
+  private _maxEnergy: number;
+  readonly baseRegenRate: number;
+  private _regenMultiplier = 1.0;
   readonly defaultLockout: number;
 
   private _energy: number;
   private _lockoutRemaining = 0;
 
   constructor(options: EnergyPoolOptions = {}) {
-    this.maxEnergy = Math.max(1, options.maxEnergy ?? 100);
-    this.regenRate = Math.max(0, options.regenRate ?? 24);
+    this._maxEnergy = Math.max(1, options.maxEnergy ?? 100);
+    this.baseRegenRate = Math.max(0, options.regenRate ?? 24);
     this.defaultLockout = Math.max(0, options.defaultLockout ?? 1.15);
-    this._energy = this.maxEnergy;
+    this._energy = this._maxEnergy;
+  }
+
+  get maxEnergy(): number {
+    return this._maxEnergy;
+  }
+
+  get regenRate(): number {
+    return this.baseRegenRate * this._regenMultiplier;
   }
 
   get energy(): number {
@@ -33,7 +42,7 @@ export class EnergyPool {
   }
 
   get ratio(): number {
-    return clampScalar(this._energy / this.maxEnergy, 0, 1);
+    return clampScalar(this._energy / this._maxEnergy, 0, 1);
   }
 
   get lockoutRemaining(): number {
@@ -42,6 +51,20 @@ export class EnergyPool {
 
   get isLockedOut(): boolean {
     return this._lockoutRemaining > 0;
+  }
+
+  /** Applies live Flux Capacitor capacity & passive regeneration scaling cleanly. */
+  setFluxModifiers(maxEnergy: number, regenMultiplier: number): void {
+    const nextMax = Math.max(1, Number.isFinite(maxEnergy) ? maxEnergy : 100);
+    const prevMax = this._maxEnergy;
+    this._maxEnergy = nextMax;
+    if (nextMax < prevMax) {
+      this._energy = Math.min(this._energy, nextMax);
+    } else if (nextMax > prevMax && this._energy >= prevMax - 0.5) {
+      this._energy = nextMax;
+    }
+    this._regenMultiplier =
+      Number.isFinite(regenMultiplier) && regenMultiplier > 0 ? regenMultiplier : 1.0;
   }
 
   /**
@@ -105,8 +128,8 @@ export class EnergyPool {
       this._lockoutRemaining = 0;
     }
 
-    if (this._energy < this.maxEnergy && regenDt > 0) {
-      this._energy = Math.min(this.maxEnergy, this._energy + this.regenRate * regenDt);
+    if (this._energy < this._maxEnergy && regenDt > 0) {
+      this._energy = Math.min(this._maxEnergy, this._energy + this.regenRate * regenDt);
     }
   }
 
@@ -114,7 +137,7 @@ export class EnergyPool {
   restore(amount: number): number {
     if (!Number.isFinite(amount) || amount <= 0) return 0;
     const prev = this._energy;
-    this._energy = Math.min(this.maxEnergy, this._energy + amount);
+    this._energy = Math.min(this._maxEnergy, this._energy + amount);
     return this._energy - prev;
   }
 
@@ -125,7 +148,7 @@ export class EnergyPool {
 
   /** Restores full energy and clears any active regeneration lockout. */
   reset(): void {
-    this._energy = this.maxEnergy;
+    this._energy = this._maxEnergy;
     this._lockoutRemaining = 0;
   }
 }

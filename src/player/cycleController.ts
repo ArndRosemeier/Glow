@@ -16,10 +16,20 @@ import {
   type WorldQuery,
 } from './types.ts';
 
+export const NORMAL_REASSEMBLY_DURATION_SEC = 4.5;
+
+export interface BaseReassemblyPose {
+  readonly position: THREE.Vector3;
+  readonly yaw: number;
+  readonly baseName?: string;
+}
+
 export interface DerezzEvent {
   readonly mode: GameMode;
   readonly position: THREE.Vector3;
   readonly respawnPosition: THREE.Vector3;
+  readonly reassembling?: boolean;
+  readonly baseName?: string;
 }
 
 export interface ElasticBumperHitEvent {
@@ -46,6 +56,8 @@ export interface CycleControllerCallbacks {
   onAbyssSlingshotLaunch?: (position: THREE.Vector3, launchVelocity: THREE.Vector3) => void;
   onElasticBumperHit?: (event: ElasticBumperHitEvent) => void;
   onDerezz?: (event: DerezzEvent) => void;
+  resolveBaseReassemblyPose?: (fallPosition: THREE.Vector3) => BaseReassemblyPose | null;
+  onReassemblyComplete?: (position: THREE.Vector3) => void;
   onRogueGameOver?: (summary: RunTelemetrySummary) => void;
   onBiomeChange?: (biomeId: string) => void;
 }
@@ -56,6 +68,16 @@ export interface CycleControllerOptions {
   spawnPosition?: THREE.Vector3;
   spawnYaw?: number;
   callbacks?: CycleControllerCallbacks;
+}
+
+export interface CycleUpgradeModifierInput {
+  readonly morphLockoutSec?: number;
+  readonly maxIntegrity?: number;
+  readonly fallDamageMultiplier?: number;
+  readonly enforcerDamageMultiplier?: number;
+  readonly boostSpeedMultiplier?: number;
+  readonly boostDrainMultiplier?: number;
+  readonly elasticLaunchMultiplier?: number;
 }
 
 const CRUISE_MAX_SPEED = 46;
@@ -252,11 +274,23 @@ export class CycleController {
   private _safeRecordTimer = 0;
   private _respawnFlash = 0;
   private _integrity = MAX_INTEGRITY;
+  private _maxIntegrity = MAX_INTEGRITY;
   private _combatRegenDelay = 0;
   private _damageFlash = 0;
   private _isGameOver = false;
   private _derezzCount = 0;
   private _surfaceType: SurfaceSample['surfaceType'] = 'highway';
+
+  // v0.013: Live Quanta-Powered Core Subroutines & Normal Mode Base Reassembly (4.5s)
+  private _morphLockoutSec = MORPH_LOCKOUT_SEC;
+  private _fallDamageMultiplier = 1.0;
+  private _enforcerDamageMultiplier = 1.0;
+  private _boostSpeedMultiplier = 1.0;
+  private _boostDrainMultiplier = 1.0;
+  private _elasticLaunchMultiplier = 1.0;
+  private _reassemblyRemainingSec = 0;
+  private _reassemblyTotalSec = NORMAL_REASSEMBLY_DURATION_SEC;
+  private _reassemblyBaseName = 'SPAWN HUB';
 
   // v0.007: Two-stage Abyss Trampoline Slingshot, Fair Fall Damage & Elastic Bumper Overspeed
   private _abyssCatchActive = false;
@@ -320,6 +354,27 @@ export class CycleController {
     return this._isGameOver;
   }
 
+  get isReassembling(): boolean {
+    return this._reassemblyRemainingSec > 0;
+  }
+
+  get reassemblyRemainingSec(): number {
+    return this._reassemblyRemainingSec;
+  }
+
+  get reassemblyProgress(): number {
+    if (this._reassemblyRemainingSec <= 0) return 1;
+    return clampScalar(
+      1 - this._reassemblyRemainingSec / Math.max(0.01, this._reassemblyTotalSec),
+      0,
+      1,
+    );
+  }
+
+  get reassemblyBaseName(): string {
+    return this._reassemblyBaseName;
+  }
+
   get grounded(): boolean {
     return this._grounded;
   }
@@ -349,15 +404,16 @@ export class CycleController {
   }
 
   get maxBoostSpeed(): number {
+    const mult = this._boostSpeedMultiplier;
     switch (this._activeFormId) {
       case 'hover_prism':
-        return HOVER_BOOST_SPEED;
+        return HOVER_BOOST_SPEED * mult;
       case 'delta_wing':
-        return DELTA_BOOST_SPEED;
+        return DELTA_BOOST_SPEED * mult;
       case 'siege_monolith':
-        return SIEGE_GROUND_TUNING.boostMax;
+        return SIEGE_GROUND_TUNING.boostMax * mult;
       default:
-        return BOOST_MAX_SPEED;
+        return BOOST_MAX_SPEED * mult;
     }
   }
 
@@ -366,7 +422,7 @@ export class CycleController {
   }
 
   get maxIntegrity(): number {
-    return MAX_INTEGRITY;
+    return this._maxIntegrity;
   }
 
   get abyssCatchActive(): boolean {
@@ -393,6 +449,52 @@ export class CycleController {
     this._mode = mode;
   }
 
+  /** Directly restores integrity (e.g. authentic Ironman Rogue run resume), clamped cleanly. */
+  setIntegrity(value: number): void {
+    if (!Number.isFinite(value)) return;
+    this._integrity = clampScalar(value, 0, this._maxIntegrity);
+  }
+
+  /** Applies live Quanta-powered Core Subroutine modifiers from `UpgradeStore.getModifiers()`. */
+  setUpgradeModifiers(mods: CycleUpgradeModifierInput): void {
+    if (mods.morphLockoutSec !== undefined && Number.isFinite(mods.morphLockoutSec)) {
+      this._morphLockoutSec = clampScalar(mods.morphLockoutSec, 0.25, 3.0);
+    }
+    if (mods.maxIntegrity !== undefined && Number.isFinite(mods.maxIntegrity)) {
+      const nextMax = Math.max(20, Math.round(mods.maxIntegrity));
+      const prevMax = this._maxIntegrity;
+      this._maxIntegrity = nextMax;
+      if (this._reassemblyRemainingSec <= 0 && !this._isGameOver) {
+        if (nextMax < prevMax) {
+          this._integrity = Math.min(this._integrity, nextMax);
+        } else if (nextMax > prevMax && this._integrity >= prevMax - 0.5) {
+          this._integrity = nextMax;
+        }
+      }
+    }
+    if (mods.fallDamageMultiplier !== undefined && Number.isFinite(mods.fallDamageMultiplier)) {
+      this._fallDamageMultiplier = clampScalar(mods.fallDamageMultiplier, 0.1, 2.0);
+    }
+    if (
+      mods.enforcerDamageMultiplier !== undefined &&
+      Number.isFinite(mods.enforcerDamageMultiplier)
+    ) {
+      this._enforcerDamageMultiplier = clampScalar(mods.enforcerDamageMultiplier, 0.2, 2.0);
+    }
+    if (mods.boostSpeedMultiplier !== undefined && Number.isFinite(mods.boostSpeedMultiplier)) {
+      this._boostSpeedMultiplier = clampScalar(mods.boostSpeedMultiplier, 0.5, 2.0);
+    }
+    if (mods.boostDrainMultiplier !== undefined && Number.isFinite(mods.boostDrainMultiplier)) {
+      this._boostDrainMultiplier = clampScalar(mods.boostDrainMultiplier, 0.25, 2.0);
+    }
+    if (
+      mods.elasticLaunchMultiplier !== undefined &&
+      Number.isFinite(mods.elasticLaunchMultiplier)
+    ) {
+      this._elasticLaunchMultiplier = clampScalar(mods.elasticLaunchMultiplier, 0.5, 2.0);
+    }
+  }
+
   /**
    * Attempts an on-the-fly geometric morph into `targetFormId`.
    * Enforces energy cost (22 E), regen lockout (1.4s), cooldown (0.45s),
@@ -404,7 +506,7 @@ export class CycleController {
     options?: { free?: boolean },
   ): MorphResult {
     const prevForm = this._activeFormId;
-    if (this._isGameOver) {
+    if (this._isGameOver || this._reassemblyRemainingSec > 0) {
       return { ok: false, reason: 'game_over', previousForm: prevForm, currentForm: prevForm };
     }
     if (targetFormId === prevForm) {
@@ -415,7 +517,7 @@ export class CycleController {
     if (!free && this._morphCooldown > 0) {
       return { ok: false, reason: 'cooldown', previousForm: prevForm, currentForm: prevForm };
     }
-    if (!free && !this.energyPool.trySpend(MORPH_ENERGY_COST, MORPH_LOCKOUT_SEC)) {
+    if (!free && !this.energyPool.trySpend(MORPH_ENERGY_COST, this._morphLockoutSec)) {
       return {
         ok: false,
         reason: 'insufficient_energy',
@@ -455,7 +557,7 @@ export class CycleController {
       this._grounded = false;
       this._pitchAngle = 0;
       this.forward.set(horizForwardX, 0, horizForwardZ);
-      this._forwardSpeed = clampScalar(carriedHoriz, -HOVER_REVERSE_SPEED, HOVER_BOOST_SPEED);
+      this._forwardSpeed = clampScalar(carriedHoriz, -HOVER_REVERSE_SPEED, this.maxBoostSpeed);
       this.velocity.set(
         horizForwardX * this._forwardSpeed,
         Math.max(this.velocity.y * 0.35, 2.4),
@@ -473,7 +575,7 @@ export class CycleController {
       this.forward.set(horizForwardX * cosP, sinP, horizForwardZ * cosP).normalize();
       this._forwardSpeed = Math.max(
         DELTA_MIN_AIRSPEED,
-        clampScalar(Math.max(carriedHoriz, this.velocity.length()), 0, DELTA_BOOST_SPEED),
+        clampScalar(Math.max(carriedHoriz, this.velocity.length()), 0, this.maxBoostSpeed),
       );
       this.position.y += 2.6;
       this.velocity.set(
@@ -482,8 +584,7 @@ export class CycleController {
         horizForwardZ * this._forwardSpeed,
       );
     } else {
-      const cap =
-        targetFormId === 'siege_monolith' ? SIEGE_GROUND_TUNING.boostMax : BOOST_MAX_SPEED;
+      const cap = this.maxBoostSpeed;
       const revCap =
         targetFormId === 'siege_monolith' ? SIEGE_GROUND_TUNING.reverseMax : REVERSE_MAX_SPEED;
       this._pitchAngle = 0;
@@ -530,16 +631,24 @@ export class CycleController {
   }
 
   /**
-   * Applies hostile Enforcer combat damage (0..100).
-   * Siege Monolith armored hull applies exact 50% damage reduction.
-   * Triggers recompile or Rogue permadeath at 0.
+   * Applies hostile Enforcer combat or fall damage.
+   * Siege Monolith armored hull applies exact 50% damage reduction,
+   * and Aegis Lattice scales incoming Enforcer/fall damage cleanly.
+   * Triggers Base Reassembly (Normal), instant recompile (Sandbox), or Rogue permadeath at 0.
    */
-  applyDamage(amount: number): boolean {
-    if (this._isGameOver || !Number.isFinite(amount) || amount <= 0) {
+  applyDamage(amount: number, source: 'combat' | 'fall' = 'combat'): boolean {
+    if (
+      this._isGameOver ||
+      this._reassemblyRemainingSec > 0 ||
+      !Number.isFinite(amount) ||
+      amount <= 0
+    ) {
       return false;
     }
-    const multiplier = this._activeFormId === 'siege_monolith' ? 0.5 : 1.0;
-    const effective = amount * multiplier;
+    const formMult = this._activeFormId === 'siege_monolith' ? 0.5 : 1.0;
+    const subroutineMult =
+      source === 'fall' ? this._fallDamageMultiplier : this._enforcerDamageMultiplier;
+    const effective = amount * formMult * subroutineMult;
     this._integrity = Math.max(0, this._integrity - effective);
     this._combatRegenDelay = INTEGRITY_REGEN_DELAY_SEC;
     this._damageFlash = 1.0;
@@ -553,14 +662,19 @@ export class CycleController {
 
   /**
    * Restores hull integrity safely (e.g. Relay Gate sync or Signal completion surge),
-   * strictly clamped to `maxIntegrity` and ignored when game over.
+   * strictly clamped to `maxIntegrity` and ignored when game over or reassembling.
    */
   healIntegrity(amount: number): number {
-    if (this._isGameOver || !Number.isFinite(amount) || amount <= 0) {
+    if (
+      this._isGameOver ||
+      this._reassemblyRemainingSec > 0 ||
+      !Number.isFinite(amount) ||
+      amount <= 0
+    ) {
       return 0;
     }
     const prev = this._integrity;
-    this._integrity = Math.min(MAX_INTEGRITY, this._integrity + amount);
+    this._integrity = Math.min(this._maxIntegrity, this._integrity + amount);
     return this._integrity - prev;
   }
 
@@ -638,14 +752,16 @@ export class CycleController {
     );
   }
 
-  /** Triggers an instant safe recompile to the last safe anchor (no-op in Rogue mode). */
+  /** Triggers an instant safe recompile to the last safe anchor (no-op in Rogue mode or while reassembling). */
   recompileToSafeAnchor(): boolean {
-    if (this._mode === 'rogue' || this._isGameOver) return false;
+    if (this._mode === 'rogue' || this._isGameOver || this._reassemblyRemainingSec > 0) {
+      return false;
+    }
     const target = this.lastSafePosition.clone();
     target.y += 0.25;
     this.snapMotionPose(target, this._lastSafeYaw);
     this._respawnFlash = 1.0;
-    this._integrity = MAX_INTEGRITY;
+    this._integrity = this._maxIntegrity;
     this._combatRegenDelay = 0;
     this._damageFlash = 0;
     this.energyPool.reset();
@@ -664,10 +780,12 @@ export class CycleController {
     this._lastSafeYaw = spawnYaw;
     this._safeRecordTimer = 0;
     this._respawnFlash = 0;
-    this._integrity = MAX_INTEGRITY;
+    this._integrity = this._maxIntegrity;
     this._combatRegenDelay = 0;
     this._damageFlash = 0;
     this._isGameOver = false;
+    this._reassemblyRemainingSec = 0;
+    this._reassemblyBaseName = 'SPAWN HUB';
     this._derezzCount = 0;
     this._abyssSlingshotCount = 0;
     this._elasticBounceCount = 0;
@@ -703,6 +821,25 @@ export class CycleController {
     if (this._damageFlash > 0) {
       this._damageFlash = Math.max(0, this._damageFlash - safeDt * 2.4);
     }
+
+    // Normal mode 4.5s Base Reassembly freeze: holds pose at Base anchor until countdown finishes
+    if (this._reassemblyRemainingSec > 0) {
+      this._boosting = false;
+      this.velocity.set(0, 0, 0);
+      this._forwardSpeed = 0;
+      this._reassemblyRemainingSec = Math.max(0, this._reassemblyRemainingSec - safeDt);
+      if (this._reassemblyRemainingSec <= 0) {
+        this._integrity = this._maxIntegrity;
+        this._combatRegenDelay = 0;
+        this._damageFlash = 0;
+        this._respawnFlash = 1.0;
+        this._morphFlash = 1.0;
+        this.energyPool.reset();
+        this.callbacks.onReassemblyComplete?.(this.position.clone());
+      }
+      return this.getState();
+    }
+
     if (this._overspeedTimer > 0) {
       this._overspeedTimer = Math.max(0, this._overspeedTimer - safeDt);
       if (this._overspeedTimer <= 0) {
@@ -716,8 +853,8 @@ export class CycleController {
     }
     if (this._combatRegenDelay > 0) {
       this._combatRegenDelay = Math.max(0, this._combatRegenDelay - safeDt);
-    } else if (this._integrity < MAX_INTEGRITY) {
-      this._integrity = Math.min(MAX_INTEGRITY, this._integrity + INTEGRITY_REGEN_RATE * safeDt);
+    } else if (this._integrity < this._maxIntegrity) {
+      this._integrity = Math.min(this._maxIntegrity, this._integrity + INTEGRITY_REGEN_RATE * safeDt);
     }
 
     this.prevPosition.copy(this.position);
@@ -855,7 +992,13 @@ export class CycleController {
     }
 
     const caps = FORM_OVERSPEED_CAP[this._activeFormId];
-    const targetSpeed = clampScalar(Math.max(inSpeed * 1.45, caps.min), caps.min, caps.max);
+    const scaledMin = caps.min * this._elasticLaunchMultiplier;
+    const scaledMax = caps.max * this._elasticLaunchMultiplier;
+    const targetSpeed = clampScalar(
+      Math.max(inSpeed * 1.45 * this._elasticLaunchMultiplier, scaledMin),
+      scaledMin,
+      scaledMax,
+    );
     this._overspeedCap = targetSpeed;
     this._overspeedTimer = OVERSPEED_DURATION_SEC;
     this._elasticBounceCount++;
@@ -1013,9 +1156,11 @@ export class CycleController {
     );
     if (rawDamage <= 0) return;
 
-    const effectiveDamage = this._activeFormId === 'siege_monolith' ? rawDamage * 0.5 : rawDamage;
+    const effectiveDamage =
+      (this._activeFormId === 'siege_monolith' ? rawDamage * 0.5 : rawDamage) *
+      this._fallDamageMultiplier;
     this.callbacks.onFallImpact?.(effectiveDamage, impactSpeed);
-    this.applyDamage(rawDamage);
+    this.applyDamage(rawDamage, 'fall');
   }
 
   /** Ground solver shared cleanly by Vector Cycle and Siege Monolith with per-form tuning. */
@@ -1034,7 +1179,7 @@ export class CycleController {
     const wantsBoost = input.boost && (input.forward || this._forwardSpeed > 4);
     if (wantsBoost) {
       this._boosting = this.energyPool.drainContinuous(
-        t.boostEnergyRate,
+        t.boostEnergyRate * this._boostDrainMultiplier,
         safeDt,
         t.boostLockoutSec,
       );
@@ -1046,7 +1191,8 @@ export class CycleController {
     }
 
     // 2. Non-inverted steering: A always turns left (CCW), D always turns right (CW), plus optional RMB mouse steering
-    const speedRatio = clampScalar(Math.abs(this._forwardSpeed) / t.boostMax, 0, 1);
+    const effectiveBoostMax = t.boostMax * this._boostSpeedMultiplier;
+    const speedRatio = clampScalar(Math.abs(this._forwardSpeed) / effectiveBoostMax, 0, 1);
     const turnRate =
       (t.baseTurnRate - speedRatio * t.speedTurnDamp) * (this._grounded ? 1.0 : 0.58);
     const mouseYaw =
@@ -1077,7 +1223,7 @@ export class CycleController {
       baseCruiseCap - Math.max(0, grade) * t.gradeCruisePenalty + Math.max(0, -grade) * 11.0,
     );
     const maxForward = this.resolveOverspeedCap(
-      (this._boosting ? t.boostMax : t.cruiseMax) * expressMult,
+      (this._boosting ? effectiveBoostMax : t.cruiseMax) * expressMult,
     );
     if (onExpressway && !this.energyPool.isLockedOut && !this._boosting) {
       this.energyPool.restore(6.0 * safeDt);
@@ -1547,7 +1693,7 @@ export class CycleController {
     const wantsBoost = input.boost && (throttle !== 0 || verticalInput !== 0 || this.speed > 4);
     if (wantsBoost) {
       this._boosting = this.energyPool.drainContinuous(
-        HOVER_BOOST_ENERGY_RATE,
+        HOVER_BOOST_ENERGY_RATE * this._boostDrainMultiplier,
         safeDt,
         HOVER_BOOST_LOCKOUT_SEC,
       );
@@ -1558,7 +1704,8 @@ export class CycleController {
       this.callbacks.onBoostStart?.();
     }
 
-    const speedRatio = clampScalar(Math.abs(this._forwardSpeed) / HOVER_BOOST_SPEED, 0, 1);
+    const hoverBoostCap = HOVER_BOOST_SPEED * this._boostSpeedMultiplier;
+    const speedRatio = clampScalar(Math.abs(this._forwardSpeed) / hoverBoostCap, 0, 1);
     const turnRate = 2.65 - speedRatio * 0.55;
     const mouseYaw =
       typeof input.steerYawDelta === 'number' && Number.isFinite(input.steerYawDelta)
@@ -1571,11 +1718,11 @@ export class CycleController {
     this._yaw += steer * turnRate * safeDt + mouseYaw;
     this.forward.set(-Math.sin(this._yaw), 0, -Math.cos(this._yaw));
 
-    const maxFwd = this.resolveOverspeedCap(this._boosting ? HOVER_BOOST_SPEED : HOVER_CRUISE_SPEED);
+    const maxFwd = this.resolveOverspeedCap(this._boosting ? hoverBoostCap : HOVER_CRUISE_SPEED);
     const targetSpeed =
       throttle > 0 ? maxFwd : throttle < 0 ? -HOVER_REVERSE_SPEED : 0;
     const accelLambda =
-      this._overspeedTimer > 0 && this._forwardSpeed > HOVER_BOOST_SPEED
+      this._overspeedTimer > 0 && this._forwardSpeed > hoverBoostCap
         ? 1.4
         : throttle !== 0
           ? this._boosting
@@ -1721,11 +1868,11 @@ export class CycleController {
     const pitchInput = (climb ? 1 : 0) - (dive ? 1 : 0);
     const steer = (input.left ? 1 : 0) - (input.right ? 1 : 0);
 
-    // Afterburner surge (56 -> 92 m/s, up to 112 m/s on Elastic Bumper overspeed)
+    // Afterburner surge (56 -> 92 m/s * Kinetic Overdrive, up to overspeed on Elastic Bumper)
     const wasBoosting = this._boosting;
     if (input.boost) {
       this._boosting = this.energyPool.drainContinuous(
-        DELTA_BOOST_ENERGY_RATE,
+        DELTA_BOOST_ENERGY_RATE * this._boostDrainMultiplier,
         safeDt,
         DELTA_BOOST_LOCKOUT_SEC,
       );
@@ -1736,9 +1883,12 @@ export class CycleController {
       this.callbacks.onBoostStart?.();
     }
 
-    // Maintain continuous forward airspeed in [42..92 m/s] (or decaying Elastic Bumper overspeed <= 112 m/s)
-    const deltaMaxCap = this.resolveOverspeedCap(DELTA_BOOST_SPEED);
-    const targetSpeed = this.resolveOverspeedCap(this._boosting ? DELTA_BOOST_SPEED : DELTA_CRUISE_SPEED);
+    // Maintain continuous forward airspeed in [42..92 m/s * boostSpeedMultiplier]
+    const deltaBoostCap = DELTA_BOOST_SPEED * this._boostSpeedMultiplier;
+    const deltaMaxCap = this.resolveOverspeedCap(deltaBoostCap);
+    const targetSpeed = this.resolveOverspeedCap(
+      this._boosting ? deltaBoostCap : DELTA_CRUISE_SPEED,
+    );
     const speedLambda = this._overspeedTimer > 0 ? 1.8 : this._boosting ? 5.2 : 3.4;
     this._forwardSpeed = clampScalar(
       Math.max(DELTA_MIN_AIRSPEED, this._forwardSpeed) +
@@ -1922,20 +2072,45 @@ export class CycleController {
     const fallPos = this.position.clone();
     const respawnPos = this.lastSafePosition.clone();
 
-    if (this._mode !== 'rogue') {
+    if (this._mode === 'normal') {
+      const resolved = this.callbacks.resolveBaseReassemblyPose?.(fallPos);
+      const basePos = resolved ? resolved.position.clone() : this.spawnPosition.clone();
+      basePos.y += 0.25;
+      const baseYaw = resolved ? resolved.yaw : this.spawnYaw;
+      this._reassemblyBaseName = resolved?.baseName ?? 'SPAWN HUB';
+      this.snapMotionPose(basePos, baseYaw);
+      this.lastSafePosition.copy(basePos);
+      this._lastSafeYaw = baseYaw;
+      this._respawnFlash = 1.0;
+      this._integrity = 0;
+      this._combatRegenDelay = 0;
+      this._damageFlash = 0;
+      this._reassemblyTotalSec = NORMAL_REASSEMBLY_DURATION_SEC;
+      this._reassemblyRemainingSec = NORMAL_REASSEMBLY_DURATION_SEC;
+      this.energyPool.reset();
+
+      this.callbacks.onDerezz?.({
+        mode: 'normal',
+        position: fallPos,
+        respawnPosition: this.position.clone(),
+        reassembling: true,
+        baseName: this._reassemblyBaseName,
+      });
+    } else if (this._mode === 'sandbox') {
       const target = respawnPos.clone();
       target.y += 0.25;
       this.snapMotionPose(target, this._lastSafeYaw);
       this._respawnFlash = 1.0;
-      this._integrity = MAX_INTEGRITY;
+      this._integrity = this._maxIntegrity;
       this._combatRegenDelay = 0;
       this._damageFlash = 0;
       this.energyPool.reset();
 
       this.callbacks.onDerezz?.({
-        mode: this._mode,
+        mode: 'sandbox',
         position: fallPos,
         respawnPosition: this.position.clone(),
+        reassembling: false,
       });
     } else {
       this._isGameOver = true;
@@ -1947,6 +2122,7 @@ export class CycleController {
         mode: 'rogue',
         position: fallPos,
         respawnPosition: respawnPos,
+        reassembling: false,
       });
       this.callbacks.onRogueGameOver?.(this.getTelemetrySummary());
     }
@@ -1983,7 +2159,7 @@ export class CycleController {
       morphFlash: this._morphFlash,
       altitude: this._altitude,
       integrity: this._integrity,
-      maxIntegrity: MAX_INTEGRITY,
+      maxIntegrity: this._maxIntegrity,
       damageFlash: this._damageFlash,
       abyssSlingshotActive: this._abyssSlingshotActive,
       overspeedBoostRemaining: this._overspeedTimer,
@@ -1992,6 +2168,10 @@ export class CycleController {
       mode: this._mode,
       isGameOver: this._isGameOver,
       derezzCount: this._derezzCount,
+      reassembling: this._reassemblyRemainingSec > 0,
+      reassemblyProgress: this.reassemblyProgress,
+      reassemblyRemainingSec: this._reassemblyRemainingSec,
+      reassemblyBaseName: this._reassemblyBaseName,
     };
   }
 }

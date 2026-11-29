@@ -86,6 +86,15 @@ export interface HudUpdateState {
   integrity?: number;
   maxIntegrity?: number;
   quantaCollected?: number;
+  quantaBalance?: number;
+  reactorStandby?: boolean;
+  reactorDrainPerSec?: number;
+  reassembly?: {
+    readonly active: boolean;
+    readonly progress: number;
+    readonly remainingSec: number;
+    readonly baseName: string;
+  } | null;
   factionStandings?: readonly FactionStandingEntry[];
   targeting?: TargetingHudSnapshot;
   syncCandidate?: SyncCandidate | null;
@@ -106,6 +115,7 @@ export interface GlowHudCallbacks {
   onSelectForm?: (formId: PlayerFormId) => void;
   onRebootRogue?: () => void;
   onSwitchToSandbox?: () => void;
+  onOpenUpgrades?: () => void;
   onOpenSettings?: () => void;
   onOpenChangelog?: () => void;
   onOpenWorldMap?: () => void;
@@ -486,9 +496,12 @@ const HUD_CSS = /* css */ `
   margin: 5px auto 0;
   background: linear-gradient(90deg, transparent, rgba(44, 246, 255, 0.85), transparent);
 }
-@media (max-width: 1160px) {
+@media (max-width: 1360px) {
   .glow-hud-biome {
-    top: 54px;
+    top: 50px;
+  }
+  .glow-hud-toast {
+    top: 86px;
   }
 }
 
@@ -1171,23 +1184,108 @@ const HUD_CSS = /* css */ `
   font-size: 8.5px;
 }
 
+.glow-hud-status-quanta {
+  color: #ffd978;
+  font-weight: 700;
+  text-shadow: 0 0 8px rgba(255, 190, 46, 0.45);
+  pointer-events: auto;
+  cursor: pointer;
+}
+.glow-hud-status-quanta.standby {
+  color: #ff9f2e;
+  text-shadow: 0 0 10px rgba(255, 130, 30, 0.72);
+}
+
+.glow-hud-reassembly {
+  position: absolute;
+  top: 56%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(440px, 90vw);
+  padding: 14px 20px 15px;
+  border: 1px solid rgba(44, 246, 255, 0.62);
+  border-left: 3px solid #2cf6ff;
+  background: linear-gradient(180deg, rgba(5, 15, 32, 0.9), rgba(2, 7, 16, 0.94));
+  clip-path: var(--gvec-chamfer-md);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.68), 0 0 24px rgba(44, 246, 255, 0.24);
+  font-family: var(--font-mono);
+  text-align: center;
+  pointer-events: none;
+  z-index: 28;
+  display: none;
+}
+.glow-hud-reassembly.visible {
+  display: block;
+}
+.glow-hud-reassembly-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  color: #e9fdff;
+  text-shadow: 0 0 12px rgba(44, 246, 255, 0.65);
+  margin-bottom: 9px;
+}
+.glow-hud-reassembly-track {
+  height: 7px;
+  background: rgba(44, 246, 255, 0.14);
+  border: 1px solid rgba(44, 246, 255, 0.36);
+  overflow: hidden;
+  margin-bottom: 8px;
+}
+.glow-hud-reassembly-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #2cf6ff, #24ff9e);
+  box-shadow: 0 0 14px rgba(44, 246, 255, 0.72);
+  transition: width 0.08s linear;
+}
+.glow-hud-reassembly-sub {
+  font-size: 9.5px;
+  letter-spacing: 0.14em;
+  color: #ffbe5c;
+  text-transform: uppercase;
+}
+
+.glow-hud-resume-badge {
+  display: none;
+  margin: 0 auto 6px;
+  padding: 2px 8px;
+  width: fit-content;
+  clip-path: var(--gvec-chamfer-sm);
+  border: 1px solid rgba(255, 190, 46, 0.85);
+  background: rgba(255, 190, 46, 0.2);
+  color: #ffe28a;
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.15em;
+  text-shadow: 0 0 8px rgba(255, 190, 46, 0.65);
+}
+.glow-hud-btn.rogue.has-resume {
+  border-color: rgba(255, 190, 46, 0.88);
+  box-shadow: 0 0 20px rgba(255, 46, 151, 0.35), inset 0 0 14px rgba(255, 190, 46, 0.14);
+}
+.glow-hud-btn.rogue.has-resume .glow-hud-resume-badge {
+  display: inline-block;
+}
+
 @media (max-width: 1160px) {
   .glow-hud-top-actions {
     gap: 4px;
     right: 12px;
   }
   .glow-hud-top-actions .gvec-icon-btn {
-    padding: 4px 7px;
-    font-size: 9px;
-    letter-spacing: 0.08em;
+    padding: 4px 6px;
+    font-size: 8.5px;
+    letter-spacing: 0.06em;
   }
   .glow-hud-status-wrap {
     left: 12px;
   }
   .glow-hud-status {
-    padding: 4px 9px;
-    font-size: 10px;
-    gap: 6px;
+    padding: 4px 8px;
+    font-size: 9.5px;
+    gap: 5px;
   }
   .glow-hud-toast {
     top: 94px;
@@ -1226,6 +1324,12 @@ export class GlowHud {
   private statusCamEl: HTMLSpanElement | null = null;
   private statusAudioEl: HTMLSpanElement | null = null;
   private statusTargetEl: HTMLSpanElement | null = null;
+  private statusQuantaEl: HTMLSpanElement | null = null;
+  private reassemblyBoxEl: HTMLDivElement | null = null;
+  private reassemblyTitleEl: HTMLDivElement | null = null;
+  private reassemblyFillEl: HTMLDivElement | null = null;
+  private reassemblySubEl: HTMLDivElement | null = null;
+  private rogueDescEl: HTMLSpanElement | null = null;
 
   private mpPillEl: HTMLDivElement | null = null;
   private mpCodeBtnEl: HTMLButtonElement | null = null;
@@ -1336,15 +1440,18 @@ export class GlowHud {
           <span class="sep">|</span>
           <span data-ref="statusAudio" style="pointer-events:auto;cursor:pointer;" title="Toggle Audio Mute (U)">AUDIO ON</span>
           <span class="sep">|</span>
+          <span class="glow-hud-status-quanta" data-ref="statusQuanta" title="Open Core Subroutines &amp; Overclocks (B)">&#9672; 0 Q</span>
+          <span class="sep">|</span>
           <span style="color:#ffd978;font-weight:700;">v${APP_VERSION}</span>
         </div>
       </div>
 
       <div class="glow-hud-top-actions">
+        <button type="button" class="gvec-icon-btn" data-ref="upgradesBtn" title="Core Subroutines &amp; Overclocks (B)">&#9672; MODS [B]</button>
         <button type="button" class="gvec-icon-btn" data-ref="multiplayerBtn" title="Multiplayer Grid (P)">&#9672; MP [P]</button>
         <button type="button" class="gvec-icon-btn" data-ref="worldMapBtn" title="Tactical World Map (M)">&#9672; MAP [M]</button>
         <button type="button" class="gvec-icon-btn" data-ref="fieldGuideBtn" title="Field Guide (H)">? GUIDE [H]</button>
-        <button type="button" class="gvec-icon-btn" data-ref="whatsNewBtn" title="Release Changelog">&#10022; WHAT&apos;S NEW</button>
+        <button type="button" class="gvec-icon-btn" data-ref="whatsNewBtn" title="Release Changelog — What's New">&#10022; NEW</button>
         <button type="button" class="gvec-icon-btn" data-ref="settingsBtn" title="System Settings (ESC)">&#9881; SETTINGS</button>
       </div>
 
@@ -1373,7 +1480,7 @@ export class GlowHud {
           <div data-ref="factionRows"></div>
           <div class="glow-hud-quanta-row">
             <span>QUANTA</span>
-            <span class="glow-hud-quanta-val" data-ref="quantaVal">0</span>
+            <span class="glow-hud-quanta-val" data-ref="quantaVal">0 Q</span>
           </div>
         </div>
 
@@ -1397,6 +1504,14 @@ export class GlowHud {
       </div>
 
       <div class="glow-hud-toast" data-ref="toast"></div>
+
+      <div class="glow-hud-reassembly" data-ref="reassemblyBox">
+        <div class="glow-hud-reassembly-title" data-ref="reassemblyTitle">RECOMPILING PROGRAM AT BASE &middot; 0%</div>
+        <div class="glow-hud-reassembly-track">
+          <div class="glow-hud-reassembly-fill" data-ref="reassemblyFill"></div>
+        </div>
+        <div class="glow-hud-reassembly-sub" data-ref="reassemblySub">QUANTA PURGED &middot; SUBROUTINES STANDBY</div>
+      </div>
 
       <div class="glow-target-layer">
         <div class="glow-remote-labels" data-ref="remoteLabels"></div>
@@ -1458,7 +1573,7 @@ export class GlowHud {
       <div class="glow-hud-sync-prompt" data-ref="syncPrompt"></div>
 
       <div class="glow-hud-hints" data-ref="hints">
-        1-4 Morph &middot; RMB Steer (+Fly) &middot; MMB Look &middot; E Sync &middot; P MP &middot; M Map &middot; H Guide &middot; ESC Settings
+        1-4 Morph &middot; B Mods &middot; RMB Steer (+Fly) &middot; MMB Look &middot; E Sync &middot; P MP &middot; M Map &middot; H Guide &middot; ESC Settings
       </div>
 
       <div class="glow-hud-form-strip" data-ref="formStrip">
@@ -1488,15 +1603,16 @@ export class GlowHud {
           <div class="glow-hud-actions three-col">
             <button type="button" class="glow-hud-btn" data-ref="normalBtn" data-mode="normal">
               NORMAL
-              <span class="glow-hud-btn-desc">Earned morph unlocks &middot; safe instant recompile</span>
+              <span class="glow-hud-btn-desc">Earned morphs &middot; live Quanta reactor &middot; base reassembly</span>
             </button>
             <button type="button" class="glow-hud-btn sandbox" data-ref="sandboxBtn" data-mode="sandbox">
               SANDBOX
-              <span class="glow-hud-btn-desc">All 4 morph forms unlocked &middot; free play</span>
+              <span class="glow-hud-btn-desc">All 4 forms &middot; 0 Q/s infinite reactor &middot; free play</span>
             </button>
             <button type="button" class="glow-hud-btn rogue" data-ref="rogueBtn" data-mode="rogue">
+              <span class="glow-hud-resume-badge" data-ref="rogueResumeBadge">RESUME IRONMAN RUN</span>
               ROGUE
-              <span class="glow-hud-btn-desc">Fresh earned unlocks &middot; permadeath at 0 HP</span>
+              <span class="glow-hud-btn-desc" data-ref="rogueDesc">Fresh earned unlocks &middot; permadeath at 0 HP</span>
             </button>
           </div>
           <div style="margin-top:12px;display:flex;justify-content:center;gap:10px;flex-wrap:wrap;">
@@ -1538,6 +1654,11 @@ export class GlowHud {
     this.statusCamEl = q<HTMLSpanElement>('statusCam');
     this.statusAudioEl = q<HTMLSpanElement>('statusAudio');
     this.statusTargetEl = q<HTMLSpanElement>('statusTarget');
+    this.statusQuantaEl = q<HTMLSpanElement>('statusQuanta');
+    this.reassemblyBoxEl = q<HTMLDivElement>('reassemblyBox');
+    this.reassemblyTitleEl = q<HTMLDivElement>('reassemblyTitle');
+    this.reassemblyFillEl = q<HTMLDivElement>('reassemblyFill');
+    this.reassemblySubEl = q<HTMLDivElement>('reassemblySub');
     this.mpPillEl = q<HTMLDivElement>('mpPill');
     this.mpCodeBtnEl = q<HTMLButtonElement>('mpCodeBtn');
     this.mpRoleEl = q<HTMLSpanElement>('mpRole');
@@ -1604,6 +1725,7 @@ export class GlowHud {
     this.normalBtnEl = q<HTMLButtonElement>('normalBtn');
     this.sandboxBtnEl = q<HTMLButtonElement>('sandboxBtn');
     this.rogueBtnEl = q<HTMLButtonElement>('rogueBtn');
+    this.rogueDescEl = q<HTMLSpanElement>('rogueDesc');
 
     this.gameOverModalEl = q<HTMLDivElement>('gameOverModal');
     this.gameOverStatsEl = q<HTMLDivElement>('gameOverStats');
@@ -1629,6 +1751,14 @@ export class GlowHud {
     this.rogueBtnEl?.addEventListener('click', () => {
       this.hideModeSelect();
       this.callbacks.onSelectMode?.('rogue');
+    });
+    q<HTMLButtonElement>('upgradesBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onOpenUpgrades?.();
+    });
+    this.statusQuantaEl?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onOpenUpgrades?.();
     });
     q<HTMLButtonElement>('multiplayerBtn')?.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1700,6 +1830,15 @@ export class GlowHud {
     if (this.normalBtnEl) this.normalBtnEl.disabled = !ready;
     if (this.sandboxBtnEl) this.sandboxBtnEl.disabled = !ready;
     if (this.rogueBtnEl) this.rogueBtnEl.disabled = !ready;
+  }
+
+  setRogueResumeAvailable(available: boolean): void {
+    this.rogueBtnEl?.classList.toggle('has-resume', available);
+    if (this.rogueDescEl) {
+      this.rogueDescEl.textContent = available
+        ? 'Resume saved Ironman run · save deleted on load'
+        : 'Fresh earned unlocks · permadeath at 0 HP';
+    }
   }
 
   showModeSelect(): void {
@@ -2000,6 +2139,30 @@ export class GlowHud {
     if (this.statusAudioEl) {
       this.statusAudioEl.textContent = state.muted ? 'MUTED' : 'AUDIO ON';
     }
+    if (this.statusQuantaEl) {
+      const qVal = Math.max(0, Math.floor(state.quantaBalance ?? state.quantaCollected ?? 0));
+      const standby = Boolean(state.reactorStandby);
+      this.statusQuantaEl.textContent = standby ? `\u25c8 ${qVal} Q \u00b7 STBY` : `\u25c8 ${qVal} Q`;
+      this.statusQuantaEl.classList.toggle('standby', standby);
+    }
+
+    if (this.reassemblyBoxEl) {
+      const re = state.reassembly;
+      const show = Boolean(re && re.active);
+      this.reassemblyBoxEl.classList.toggle('visible', show);
+      if (show && re) {
+        const pct = Math.round(clampScalar(re.progress * 100, 0, 100));
+        if (this.reassemblyTitleEl) {
+          this.reassemblyTitleEl.textContent = `RECOMPILING PROGRAM AT ${re.baseName.toUpperCase()} \u00b7 ${pct}%`;
+        }
+        if (this.reassemblyFillEl) {
+          this.reassemblyFillEl.style.width = `${pct}%`;
+        }
+        if (this.reassemblySubEl) {
+          this.reassemblySubEl.textContent = `QUANTA PURGED \u00b7 SUBROUTINES STANDBY \u00b7 ${re.remainingSec.toFixed(1)}S`;
+        }
+      }
+    }
 
     const integrity = state.integrity ?? 100;
     const maxIntegrity = state.maxIntegrity ?? 100;
@@ -2016,8 +2179,16 @@ export class GlowHud {
     if (state.factionStandings) {
       this.renderFactions(state.factionStandings);
     }
-    if (this.quantaValEl && state.quantaCollected !== undefined) {
-      this.quantaValEl.textContent = String(state.quantaCollected);
+    if (this.quantaValEl) {
+      const qBal = Math.max(0, Math.floor(state.quantaBalance ?? state.quantaCollected ?? 0));
+      const drain = state.reactorDrainPerSec ?? 0;
+      if (state.reactorStandby) {
+        this.quantaValEl.textContent = `${qBal} Q · STBY`;
+      } else if (drain > 0.05) {
+        this.quantaValEl.textContent = `${qBal} Q (-${drain.toFixed(1)}/S)`;
+      } else {
+        this.quantaValEl.textContent = `${qBal} Q`;
+      }
     }
     if (state.formSlots && state.formSlots.length > 0) {
       this.renderFormStrip(state.activeFormId ?? 'cycle', state.formSlots);

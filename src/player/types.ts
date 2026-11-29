@@ -152,6 +152,10 @@ export interface CycleMotionState {
   readonly mode: GameMode;
   readonly isGameOver: boolean;
   readonly derezzCount: number;
+  readonly reassembling?: boolean;
+  readonly reassemblyProgress?: number;
+  readonly reassemblyRemainingSec?: number;
+  readonly reassemblyBaseName?: string;
 }
 
 /** Clamps a numeric scalar to [min, max]. */

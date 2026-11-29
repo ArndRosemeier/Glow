@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.012';
+export const APP_VERSION = '0.013';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,17 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.013',
+    title: 'Live Quanta-Powered Subroutines & Overclocks, Mirror Resonance AoE Pulses, Base Reassembly & Ironman Rogue',
+    date: '2026-11-29',
+    highlights: [
+      'Live Quanta-Powered Core Subroutines & 6 Form Overclocks ([B] Mods): toggle 4 Core Subroutines (Flux Capacitor, Prism Resonance, Kinetic Overdrive, Aegis Lattice — Tiers 0–3) and 6 Form Overclocks (Twin-Bolt Capacitor, Hard-Light Wake Surge, Refraction Prism Split, Storm Salvo Matrix 3→5 locks, Seismic Aftershock Core 16m→24m + delayed ring, Repulsor Nova Thruster 18m Space blast) freely on the fly with zero upfront cost, powered by continuous superlinear Quanta upkeep (`Q/s`) and instant brown-out Standby recovery when fresh Quanta is harvested (zero drain in Sandbox).',
+      '3 Visual Quanta Crystal Tiers: shattered structures drop Tier 1 Cyan Shards (`+10 Q / +12 E`), defeated Enforcers, hanging megastructure cores, and Mirror Resonance multi-kills drop Tier 2 Gold/Amber Cores (`+30 Q / +24 E`), and silenced Relay Gates, breached Blueprint Vaults, and centerpiece nodes drop Tier 3 Magenta-White Prism Singularities (`+75 Q / +45 E`), plus bonus Quanta for completed Faction Signals (`+45 Q`) and Overcharged Grand Plans (`+30 Q`).',
+      'Mirror Resonance AoE Pulses: striking any Chrome Mirror Monolith with an Energy Bolt, Delta Wing Salvo, or Hover-Prism Beam Cutter (`0.40s` pulse cadence) now reflects the shot AND detonates an expanding cyan-white Mirror Resonance shockwave (`18m→34m` radius, `32→74` falloff damage) directly from the mirror face, shredding nearby structures, Enforcers, and knocking the Prism Crown loose.',
+      'Normal Mode Base Reassembly & Authentic Ironman Rogue Persistence: derezzing in Normal Mode strips carried Quanta to `0` (putting subroutines on Standby) and runs a `4.5s` holographic Base Reassembly reconstruction sequence at the nearest Allied/Neutral Relay Gate; Rogue Mode now auto-saves active runs on exit with a glowing `RESUME IRONMAN RUN` badge that deletes the save immediately on load and wipes permanently on derezz — maintaining exact 4 canonical shaders and 0 runtime compiles.',
+    ],
+  },
   {
     version: '0.012',
     title: 'Autonomous 4-Form AI Pilots, [E] Escort Wingmen & 4 Playable Solo/Co-Op Match Modes',

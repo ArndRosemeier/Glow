@@ -112,6 +112,22 @@ function createBoltGeometry(length = 4.6, width = 0.28): THREE.BufferGeometry {
 }
 
 /**
+ * Computes Mirror Resonance AoE pulse damage with linear falloff from `1.0x` at impact
+ * down to `0.45x` at `radius` (`0` outside `radius`).
+ */
+export function computeMirrorPulseFalloffDamage(
+  distance: number,
+  radius: number,
+  maxDamage: number,
+): number {
+  if (!Number.isFinite(distance) || !Number.isFinite(radius) || radius <= 0 || distance > radius) {
+    return 0;
+  }
+  const t = Math.max(0, Math.min(1, distance / radius));
+  return Math.round(maxDamage * (1 - 0.55 * t));
+}
+
+/**
  * Pooled Energy Bolt projectile, muzzle flash, mirror ricochet reflection physics,
  * crystalline impact/prism spark burst, and glowing laser scorch decal system.
  * Uses strictly the canonical `tronRibbonEffect` shader with zero runtime compiles.
@@ -125,8 +141,8 @@ export class EnergyBoltSystem {
   private readonly cooldownSec: number;
   private readonly boltSpeed: number;
   private readonly boltDamage: number;
-  private readonly maxBounces: number;
-  private readonly ricochetBonusMultiplier: number;
+  private maxBounces: number;
+  private ricochetBonusMultiplier: number;
   private readonly onBoltFire?: (
     origin: THREE.Vector3,
     direction: THREE.Vector3,
@@ -317,6 +333,26 @@ export class EnergyBoltSystem {
     return this.boltSpeed;
   }
 
+  get currentMaxBounces(): number {
+    return this.maxBounces;
+  }
+
+  get currentRicochetBonusMultiplier(): number {
+    return this.ricochetBonusMultiplier;
+  }
+
+  /** Applies live Prism Resonance modifiers (`maxBounces`, `ricochetBonusMultiplier`). */
+  setUpgradeModifiers({
+    maxBounces,
+    ricochetBonusMultiplier,
+  }: {
+    maxBounces?: number;
+    ricochetBonusMultiplier?: number;
+  }): void {
+    this.maxBounces = Math.max(0, Math.floor(maxBounces ?? this.maxBounces));
+    this.ricochetBonusMultiplier = Math.max(1.0, ricochetBonusMultiplier ?? this.ricochetBonusMultiplier);
+  }
+
   private orientBoltMesh(bolt: ActiveBolt): void {
     bolt.mesh.position.copy(bolt.position);
     this.tmpLookTarget.copy(bolt.position).add(bolt.direction);
@@ -363,8 +399,8 @@ export class EnergyBoltSystem {
   }
 
   /**
-   * Attempts to fire an Energy Bolt from `muzzlePosition` toward the aimed 3D point
-   * (or targeting-system override / homing lock). Enforces cooldown and EnergyPool cost/lockout.
+   * Attempts to fire an Energy Bolt (or staggered Twin-Bolt pair when `twinBolt: true`) from
+   * `muzzlePosition` toward the aimed 3D point. Enforces cooldown and single EnergyPool spend.
    */
   tryFire(
     muzzlePosition: THREE.Vector3,
@@ -374,6 +410,7 @@ export class EnergyBoltSystem {
     options?: {
       overrideAimPoint?: THREE.Vector3 | null;
       homingTargetId?: string | null;
+      twinBolt?: boolean;
     },
   ): boolean {
     if (this.cooldownRemaining > 0) {
@@ -395,17 +432,34 @@ export class EnergyBoltSystem {
     }
     this.tmpDir.normalize();
 
-    this.spawnBolt(muzzlePosition, this.tmpDir, options?.homingTargetId ?? null);
+    let launched = 1;
+    if (options?.twinBolt) {
+      const lateralRight = this.tmpTangentA.crossVectors(this.tmpDir, this.tmpUp);
+      if (lateralRight.lengthSq() < 1e-6) {
+        lateralRight.set(1, 0, 0);
+      } else {
+        lateralRight.normalize();
+      }
+      const leftOrigin = muzzlePosition.clone().addScaledVector(lateralRight, -0.45);
+      const rightOrigin = muzzlePosition
+        .clone()
+        .addScaledVector(lateralRight, 0.45)
+        .addScaledVector(this.tmpDir, -0.85);
+      this.spawnBolt(leftOrigin, this.tmpDir, options.homingTargetId ?? null);
+      this.spawnBolt(rightOrigin, this.tmpDir, options.homingTargetId ?? null);
+      launched = 2;
+    } else {
+      this.spawnBolt(muzzlePosition, this.tmpDir, options?.homingTargetId ?? null);
+    }
     this.cooldownRemaining = this.cooldownSec;
     this.triggerMuzzleFlash(muzzlePosition, aimOrigin);
-    this.onBoltFire?.(muzzlePosition.clone(), this.tmpDir.clone(), 1);
+    this.onBoltFire?.(muzzlePosition.clone(), this.tmpDir.clone(), launched);
     return true;
   }
 
   /**
    * Form 3 (Delta Wing) Shatter Salvo: spends 16 E (0.9s lockout, 0.42s cooldown) to launch
-   * 3 synchronized bolts from center + wingtips fanning outward onto up to 3 locked targets
-   * (or a crisp tight 3-bolt forward spread when unlocked).
+   * 3 (or 5 with Storm Salvo Matrix overclock) synchronized bolts fanning outward onto locked targets.
    */
   tryFireSalvo(
     muzzles: readonly THREE.Vector3[],
@@ -414,6 +468,7 @@ export class EnergyBoltSystem {
     world: WorldQuery,
     options?: {
       targets?: readonly { id: string; aimPoint: THREE.Vector3 }[];
+      maxBolts?: number;
       energyCost?: number;
       lockoutSec?: number;
       cooldownSec?: number;
@@ -447,14 +502,14 @@ export class EnergyBoltSystem {
       lateralRight.normalize();
     }
 
-    const fanOffsets = [0, -0.085, 0.085];
-    const spreadOffsets = [0, -0.042, 0.042];
-    const launchCount = 3;
+    const launchCount = Math.max(3, Math.min(5, Math.floor(options?.maxBolts ?? 3)));
+    const fanOffsets = [0, -0.085, 0.085, -0.165, 0.165];
+    const spreadOffsets = [0, -0.042, 0.042, -0.082, 0.082];
     const centerMuzzle = muzzles[0]!;
     const launchDir = new THREE.Vector3();
 
     for (let i = 0; i < launchCount; i++) {
-      const muzzle = muzzles[i] ?? centerMuzzle;
+      const muzzle = muzzles[i % muzzles.length] ?? centerMuzzle;
       const locked = targets.length > 0 ? targets[i % targets.length]! : null;
       const targetPt = locked ? locked.aimPoint : defaultPoint;
 
@@ -470,7 +525,7 @@ export class EnergyBoltSystem {
         launchDir.addScaledVector(lateralRight, lat).normalize();
       }
       if (locked && i > 0) {
-        launchDir.y += 0.035;
+        launchDir.y += i >= 3 ? 0.065 : 0.035;
         launchDir.normalize();
       }
 

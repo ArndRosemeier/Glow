@@ -143,6 +143,17 @@ export class FormUnlockStore {
     this.rogueClaimedSites.clear();
   }
 
+  /** Hydrates Rogue Mode unlocked forms from an authentic Ironman resume snapshot. */
+  restoreRogueForms(forms: readonly PlayerFormId[]): void {
+    this.rogueUnlocked.clear();
+    this.rogueUnlocked.add('cycle');
+    for (const f of forms) {
+      if (isValidFormId(f)) {
+        this.rogueUnlocked.add(f);
+      }
+    }
+  }
+
   /** Clears Normal Mode progression back to starter Vector Cycle only (useful for tests/reset). */
   resetNormalProgress(): void {
     this.normalUnlocked.clear();

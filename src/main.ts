@@ -2,9 +2,11 @@ import * as THREE from 'three';
 import {
   ActorSystem,
   AiPilotSystem,
+  QUANTA_TIER_SPECS,
   QuantaSystem,
   type ActorSystemStats,
   type AiWorldPilotTarget,
+  type QuantaTier,
 } from './actors/index.ts';
 import { AudioEngine } from './audio/index.ts';
 import {
@@ -45,7 +47,9 @@ import {
   SeismicCannonSystem,
   SiegeMonolithForm,
   TargetingSystem,
+  UpgradeStore,
   VECTOR_CYCLE_FORM_ID,
+  computeMirrorPulseFalloffDamage,
   computeSeismicFalloffDamage,
   createDeltaWingFormDefinition,
   createHoverPrismFormDefinition,
@@ -58,6 +62,7 @@ import {
   type PlayerFormId,
   type PlayerFormVisual,
   type PlayerInputState,
+  type RogueIronmanSnapshot,
   type SurfaceSample,
   type TargetableEntity,
   type TargetingHudSnapshot,
@@ -102,10 +107,12 @@ import {
   SettingsStore,
   SignalModal,
   TouchControlsOverlay,
+  UpgradeModal,
   VectorMinimap,
   WorldMapModal,
   WorldMapStore,
   applyCanvasTouchLock,
+  createUpgradeModalViewState,
   type FormStripSlotHud,
   type GlowSettings,
   type HudMultiplayerRoomState,
@@ -214,6 +221,14 @@ export interface GlowDebugStats {
   aiWingmanCount: number;
   lightRunCheckpoint: number | null;
   prismCrownCarrierId: number | null;
+  upgradeModalOpen: boolean;
+  quantaBalance: number;
+  reactorDrainPerSec: number;
+  reactorPowered: boolean;
+  reactorStandby: boolean;
+  mirrorPulseCount: number;
+  reassembling: boolean;
+  reassemblyProgress: number;
 }
 
 export interface DebugDestructibleTarget {
@@ -252,6 +267,27 @@ export interface GlowDebugHook {
   setFieldGuideOpen(open: boolean): void;
   setSignalModalOpen(open: boolean): void;
   setMultiplayerModalOpen(open: boolean): void;
+  setUpgradeModalOpen(open: boolean): void;
+  stageSubroutinesModalDemo(): {
+    upgradeModalOpen: boolean;
+    quantaBalance: number;
+    drainPerSec: number;
+    loadMultiplier: number;
+  };
+  stageMirrorResonanceAndQuantaDemo(): {
+    mirrorId: string;
+    mirrorPulseCount: number;
+    pulseRadius: number;
+    pulseDamage: number;
+    quantaTiers: Record<QuantaTier, number>;
+  } | null;
+  stageNormalBaseReassemblyDemo(): {
+    mode: GameMode;
+    quantaAfterDeath: number;
+    reassembling: boolean;
+    reassemblyProgress: number;
+    baseName: string;
+  };
   setMatchMode(
     mode: MatchModeId,
     opts?: {
@@ -586,6 +622,7 @@ function bootstrap(): void {
   scene.add(courierPacketFx.group);
 
   const formUnlockStore = new FormUnlockStore();
+  const upgradeStore = new UpgradeStore();
   const vaultAlarmCount = new Map<string, number>();
 
   // 4. Spawn precisely on the grounded Origami Reach spline highway facing north (-Z)
@@ -614,6 +651,18 @@ function bootstrap(): void {
   let cameraZoomChanged = false;
   let latestSyncCandidate: SyncCandidate | null = null;
   let prevFiringBeam = false;
+
+  // v0.013 Live Quanta Upkeep, Form Overclocks, Mirror Resonance AoE & Base Reassembly runtime state
+  let prevReactorPowered = true;
+  let mirrorPulseCount = 0;
+  let wakeZapAccum = 0;
+  let prismSplitCooldown = 0;
+  let repulsorNovaCooldown = 0;
+  let prevJumpHeld = false;
+  let reassemblyScanTimer = 0;
+  let lastBuilderOverchargeAt = -999;
+  let syncUpgradeModifiersRef: ((opts?: { silent?: boolean }) => void) | null = null;
+  let syncUpgradeModalRef: (() => void) | null = null;
 
   // Multiplayer & Match Mode runtime state
   const SOLO_LOCAL_PILOT_ID = 0;
@@ -868,8 +917,37 @@ function bootstrap(): void {
     },
   });
 
+  const upgradeModal = new UpgradeModal(appContainer, {
+    onUiInteract: () => playUiChime(0.45, 1.2),
+    onSetCoreTier: (id, tier) => {
+      upgradeStore.setCoreTier(id, tier, controller.mode);
+      syncUpgradeModifiersRef?.();
+      syncUpgradeModalRef?.();
+    },
+    onToggleOverclock: (id) => {
+      upgradeStore.toggleOverclock(id, controller.mode);
+      syncUpgradeModifiersRef?.();
+      syncUpgradeModalRef?.();
+    },
+    onDisableAll: () => {
+      upgradeStore.disableAllModules(controller.mode);
+      syncUpgradeModifiersRef?.();
+      syncUpgradeModalRef?.();
+    },
+    onClose: () => {
+      resetInputs();
+    },
+  });
+
   const closeOtherModals = (
-    keep?: 'settings' | 'changelog' | 'worldMap' | 'fieldGuide' | 'signals' | 'multiplayer',
+    keep?:
+      | 'settings'
+      | 'changelog'
+      | 'worldMap'
+      | 'fieldGuide'
+      | 'signals'
+      | 'multiplayer'
+      | 'upgrades',
   ): void => {
     if (keep !== 'settings') settingsModal.close();
     if (keep !== 'changelog') changelogModal.close();
@@ -877,6 +955,7 @@ function bootstrap(): void {
     if (keep !== 'fieldGuide') fieldGuideModal.close();
     if (keep !== 'signals') signalModal.close();
     if (keep !== 'multiplayer') multiplayerModal.close();
+    if (keep !== 'upgrades') upgradeModal.close();
   };
 
   const isAnyModalOpen = (): boolean =>
@@ -885,7 +964,16 @@ function bootstrap(): void {
     worldMapModal.isOpen ||
     fieldGuideModal.isOpen ||
     signalModal.isOpen ||
-    multiplayerModal.isOpen;
+    multiplayerModal.isOpen ||
+    upgradeModal.isOpen;
+
+  const openUpgradeModal = (): void => {
+    playUiChime(0.5, 1.24);
+    resetInputs();
+    closeOtherModals('upgrades');
+    syncUpgradeModalRef?.();
+    upgradeModal.toggle();
+  };
 
   const openFieldGuide = (): void => {
     playUiChime(0.5, 1.18);
@@ -994,8 +1082,9 @@ function bootstrap(): void {
       audio.unlock();
       requestFormMorphRef?.(formId);
     },
-    onRebootRogue: () => startMode('rogue'),
+    onRebootRogue: () => startMode('rogue', { freshRogue: true }),
     onSwitchToSandbox: () => startMode('sandbox'),
+    onOpenUpgrades: () => openUpgradeModal(),
     onOpenSettings: () => {
       playUiChime(0.5, 1.1);
       resetInputs();
@@ -1118,8 +1207,66 @@ function bootstrap(): void {
         );
         netSessionRef?.sendBumperHit(ev.bumperId, [ev.position.x, ev.position.y, ev.position.z]);
       },
+      resolveBaseReassemblyPose: (fallPos) => {
+        let bestGate: { x: number; y: number; z: number; distSq: number; code: string } | null =
+          null;
+        for (const gate of sectorManager.getRelayGatesInActiveSectors()) {
+          if (!gate.live) continue;
+          if (factionSystem.getStance(gate.factionId) === 'hostile') continue;
+          const dx = gate.position[0] - fallPos.x;
+          const dz = gate.position[2] - fallPos.z;
+          const d2 = dx * dx + dz * dz;
+          if (!bestGate || d2 < bestGate.distSq) {
+            bestGate = {
+              x: gate.position[0],
+              y: gate.position[1],
+              z: gate.position[2],
+              distSq: d2,
+              code: FACTION_DEFINITIONS[gate.factionId].shortCode,
+            };
+          }
+        }
+        if (bestGate) {
+          const pad = resolveSafeSurfacePose(
+            sectorManager,
+            bestGate.x + 14,
+            bestGate.z,
+            WORLD_SEED,
+            bestGate.y,
+          );
+          const faceGateYaw = Math.atan2(-(bestGate.x - pad.pos.x), -(bestGate.z - pad.pos.z));
+          return {
+            position: pad.pos,
+            yaw: faceGateYaw,
+            baseName: `${bestGate.code} RELAY BASE`,
+          };
+        }
+        return {
+          position: spawnPos.clone(),
+          yaw: spawnYaw,
+          baseName: 'SPAWN HUB',
+        };
+      },
       onDerezz: (event) => {
-        if (event.mode !== 'rogue') {
+        if (event.mode === 'normal') {
+          upgradeStore.stripQuantaOnDeath('normal');
+          syncUpgradeModifiersRef?.({ silent: true });
+          syncUpgradeModalRef?.();
+          factionSignalSystem.abandonSignal(worldMapStore);
+          resetInputs();
+          debugForcedSpeed = null;
+          getActiveFormVisual().resetTrail();
+          beamCutterSystem.reset();
+          cameraRig.reset();
+          reassemblyScanTimer = 0;
+          syncRingFx.triggerReassemblyScan(event.respawnPosition, 0);
+          hud.triggerRespawnFlash();
+          audio.playSfx('bolt_impact', { volume: 0.72, playbackRate: 0.78 });
+          hud.notifyWorldEvent(
+            `DEREZZED · RECOMPILING AT ${(event.baseName ?? 'BASE').toUpperCase()} · QUANTA PURGED`,
+            '#ff9f2e',
+          );
+        } else if (event.mode === 'sandbox') {
           getActiveFormVisual().resetTrail();
           cameraRig.reset();
           hud.triggerRespawnFlash();
@@ -1128,10 +1275,29 @@ function bootstrap(): void {
           playing = false;
           resetInputs();
           debugForcedSpeed = null;
+          upgradeStore.wipeRogueRun();
+          upgradeStore.resetRogueRuntime();
+          hud.setRogueResumeAvailable(false);
           audio.playSfx('bolt_impact', { volume: 0.85, playbackRate: 0.72 });
         }
       },
+      onReassemblyComplete: (pos) => {
+        const vis = getActiveFormVisual();
+        vis.group.scale.setScalar(1);
+        vis.resetTrail();
+        morphEffect.trigger(pos, FORM_ACCENT_HEX[controller.activeFormId]);
+        syncRingFx.trigger(pos, 'gate_sync', 0x24ff9e);
+        audio.playSfx('form_morph', { volume: 0.88 });
+        hud.triggerRespawnFlash();
+        hud.notifyWorldEvent(
+          'PROGRAM RECOMPILED · HARVEST QUANTA TO RESTORE SUBROUTINES',
+          '#24ff9e',
+        );
+      },
       onRogueGameOver: (summary) => {
+        upgradeStore.wipeRogueRun();
+        upgradeStore.resetRogueRuntime();
+        hud.setRogueResumeAvailable(false);
         hud.showGameOver(summary);
       },
     },
@@ -1234,9 +1400,22 @@ function bootstrap(): void {
   const quantaSystem = new QuantaSystem({
     scene,
     surfaceMaterial: pipeline.vectorSurfaceMaterial,
-    onCollect: (energyGain) => {
-      energyPool.restore(energyGain);
-      audio.playSfx('ui_chime', { volume: 0.55, playbackRate: 1.32 });
+    onQuantaCollect: (ev) => {
+      energyPool.restore(ev.energyValue);
+      upgradeStore.addQuanta(ev.quantaValue, controller.mode);
+      syncUpgradeModifiersRef?.();
+      syncUpgradeModalRef?.();
+      audio.playSfx('ui_chime', {
+        volume: 0.55 + (ev.tier - 1) * 0.1,
+        playbackRate: 1.28 + (ev.tier - 1) * 0.14,
+      });
+      if (ev.tier >= 2) {
+        const spec = QUANTA_TIER_SPECS[ev.tier];
+        hud.notifyWorldEvent(
+          `+${ev.quantaValue} ◈ QUANTA · ${spec.label}`,
+          ev.tier === 3 ? '#ff7ef2' : '#ffbe2e',
+        );
+      }
     },
     onBlueprintCollect: (event) => {
       const unlockRes = formUnlockStore.unlock(
@@ -1260,15 +1439,19 @@ function bootstrap(): void {
     const def = FACTION_DEFINITIONS[ev.signal.factionId];
     if (ev.outcome === 'completed') {
       factionSystem.adjustStanding(ev.signal.factionId, ev.standingGain, 'signal_complete');
+      upgradeStore.addQuanta(45, controller.mode);
+      syncUpgradeModifiersRef?.();
+      syncUpgradeModalRef?.();
       if (ev.fullEnergySurge) energyPool.add(energyPool.maxEnergy);
       if (ev.fullIntegritySurge) controller.healIntegrity(controller.maxIntegrity);
       if (ev.spawnQuantaBurst) {
-        quantaSystem.spawnShards(ev.position, 5, 3.6, sectorManager);
+        quantaSystem.spawnShards(ev.position, 4, 3.6, sectorManager, 1);
+        quantaSystem.spawnShards(ev.position, 1, 2.2, sectorManager, 2);
       }
       syncRingFx.trigger(controller.getState().position, 'signal_complete', def.glowHex);
       audio.playSyncPulse('signal_complete');
       hud.notifyWorldEvent(
-        `SIGNAL COMPLETE · ${ev.signal.title} · +${ev.standingGain} ${def.shortCode}`,
+        `SIGNAL COMPLETE · ${ev.signal.title} · +${ev.standingGain} ${def.shortCode} · +45 ◈ Q`,
         '#ffbe2e',
       );
     } else if (ev.outcome === 'expired') {
@@ -1284,7 +1467,25 @@ function bootstrap(): void {
     sectorManager,
     surfaceMaterial: pipeline.vectorSurfaceMaterial,
     onStructureDestroy: (event) => {
-      quantaSystem.spawnShards(event.point, 2, 3.0, sectorManager);
+      const idLower = event.structureId.toLowerCase();
+      if (
+        event.kind === 'relay_gate' ||
+        event.kind === 'blueprint_vault' ||
+        idLower.includes('centerpiece') ||
+        idLower.includes('resonance')
+      ) {
+        quantaSystem.spawnShards(event.point, 1, 1.8, sectorManager, 3);
+      } else if (
+        event.kind === 'roof' ||
+        idLower.includes('core') ||
+        idLower.includes('vault') ||
+        idLower.includes('crown')
+      ) {
+        quantaSystem.spawnShards(event.point, 1, 2.4, sectorManager, 2);
+      } else {
+        quantaSystem.spawnShards(event.point, 2, 3.0, sectorManager, 1);
+      }
+
       if (event.kind === 'relay_gate') {
         silencedRelayGateIds.add(event.structureId);
         actorSystemRef?.notifyGateDestroyed(event.structureId);
@@ -1294,7 +1495,7 @@ function bootstrap(): void {
         if (isMatchAuthority() && matchModeController.getMode() === 'faction_war') {
           matchModeController.recordGateSilenced(pledgedFactionId);
         }
-        hud.notifyWorldEvent('RELAY GATE SILENCED · LOCAL SPAWNS HALTED', '#2cf6ff');
+        hud.notifyWorldEvent('RELAY GATE SILENCED · PRISM SINGULARITY DROPPED (+75 ◈ Q)', '#ff7ef2');
       } else if (event.kind === 'blueprint_vault') {
         const vault = sectorManager
           .getBlueprintVaultsInActiveSectors()
@@ -1392,8 +1593,16 @@ function bootstrap(): void {
       const dist = controller.getState().position.distanceTo(event.position);
       const proximity = Math.max(0.25, 1 - dist / 220);
       audio.playDataChatter(proximity, event.kind === 'stage_expansion' ? 2 : 1);
+      const overchargeBonus =
+        event.kind === 'stage_expansion' &&
+        (elapsedSec - lastBuilderOverchargeAt <= 32 || dist <= 110);
+      if (overchargeBonus) {
+        upgradeStore.addQuanta(30, controller.mode);
+        syncUpgradeModifiersRef?.();
+        syncUpgradeModalRef?.();
+      }
       hud.notifyWorldEvent(
-        `${def.displayName.toUpperCase()} · ${event.label}`,
+        `${def.displayName.toUpperCase()} · ${event.label}${overchargeBonus ? ' · +30 ◈ Q' : ''}`,
         def.cssColor,
       );
       if (event.kind === 'stage_expansion' && event.megastructureId) {
@@ -1779,6 +1988,174 @@ function bootstrap(): void {
     }
   };
 
+  const applyRadialAreaDamage = (opts: {
+    origin: THREE.Vector3;
+    radius: number;
+    weapon: PilotHitWeaponKind;
+    bankShot: boolean;
+    includeDestructibles: boolean;
+    knockbackSpeed?: number;
+    computeDamage: (distance: number) => number;
+  }): { kills: number; hits: number } => {
+    const blastDir = new THREE.Vector3();
+    let kills = 0;
+    let hits = 0;
+
+    if (opts.includeDestructibles) {
+      const hitDestructibles = sectorManager.getDestructiblesInRadius(opts.origin, opts.radius);
+      for (const item of hitDestructibles) {
+        const dmg = opts.computeDamage(item.distance);
+        if (dmg <= 0) continue;
+        hits++;
+        blastDir.subVectors(item.position, opts.origin);
+        if (blastDir.lengthSq() < 1e-4) blastDir.set(0, 1, 0);
+        else blastDir.normalize();
+
+        const ownerFaction =
+          item.factionId ??
+          biomeToOwnerFaction(sectorManager.getBiomeInfoAt(item.position.x, item.position.z).id);
+        if (item.kind === 'blueprint_vault') {
+          triggerVaultHeistAlarm(item.id, ownerFaction);
+        }
+        const res = destruction.applyHit(item.id, item.position, blastDir, dmg);
+        if (!isApplyingRemoteDelta && netSessionRef?.isInRoom() && !netSessionRef.isHost()) {
+          netSessionRef.sendStructureHit(
+            item.id,
+            worldToSectorCoord(item.position.x),
+            worldToSectorCoord(item.position.z),
+            dmg,
+            [item.position.x, item.position.y, item.position.z],
+            [blastDir.x, blastDir.y, blastDir.z],
+          );
+        }
+        if (res.destroyed) {
+          kills++;
+          factionSystem.recordStructureDestroyed(ownerFaction);
+        }
+      }
+    }
+
+    const hitActors = actorSystem.getActorsInRadius(opts.origin, opts.radius);
+    for (const a of hitActors) {
+      const dmg = opts.computeDamage(a.distance);
+      if (dmg <= 0) continue;
+      hits++;
+      blastDir.subVectors(a.position, opts.origin);
+      if (blastDir.lengthSq() < 1e-4) blastDir.set(0, 1, 0);
+      else blastDir.normalize();
+      if (opts.knockbackSpeed && opts.knockbackSpeed > 0) {
+        actorSystem.knockbackActor(
+          a.actorId,
+          blastDir.clone().multiplyScalar(opts.knockbackSpeed).add(new THREE.Vector3(0, 8, 0)),
+        );
+      }
+      const actorRes = actorSystem.damageActor(a.actorId, dmg, a.position, blastDir);
+      if (actorRes.destroyed) kills++;
+    }
+
+    const combatOn = isPilotCombatEnabled();
+    for (const pilot of remotePlayerManager.getRemoteMapPilots()) {
+      if (!combatOn && !pilot.hasCrown) continue;
+      if (!isPilotHostileToLocal(pilot) && !pilot.hasCrown) continue;
+      const pPos = new THREE.Vector3(pilot.x, pilot.y + 1.2, pilot.z);
+      const pDist = pPos.distanceTo(opts.origin);
+      if (pDist > opts.radius) continue;
+      const dmg = opts.computeDamage(pDist);
+      if (dmg <= 0) continue;
+      hits++;
+      blastDir.subVectors(pPos, opts.origin);
+      if (blastDir.lengthSq() < 1e-4) blastDir.set(0, 1, 0);
+      else blastDir.normalize();
+      resolvePilotHitAuthority(
+        pilot.playerId,
+        getLocalPilotId(),
+        opts.weapon,
+        dmg,
+        opts.bankShot,
+        pPos,
+        blastDir,
+      );
+    }
+
+    return { kills, hits };
+  };
+
+  const triggerMirrorResonancePulse = (
+    point: THREE.Vector3,
+    weapon: PilotHitWeaponKind,
+  ): { radius: number; damage: number; kills: number } => {
+    const mods = upgradeStore.getModifiers(controller.mode);
+    const radius = mods.mirrorPulseRadius;
+    const damage = mods.mirrorPulseDamage;
+    mirrorPulseCount++;
+
+    syncRingFx.triggerMirrorPulse(point, radius, 0x7efaff);
+    const dist = controller.getState().position.distanceTo(point);
+    const proximity = Math.max(0.28, 1 - dist / 160);
+    cameraRig.addTrauma(0.32 * proximity);
+
+    const outcome = applyRadialAreaDamage({
+      origin: point,
+      radius,
+      weapon,
+      bankShot: true,
+      includeDestructibles: true,
+      computeDamage: (d) => computeMirrorPulseFalloffDamage(d, radius, damage),
+    });
+
+    if (outcome.kills >= 2) {
+      quantaSystem.spawnShards(point, 1, 1.4, sectorManager, 2);
+      hud.notifyWorldEvent(
+        `MIRROR RESONANCE MULTI-KILL (${outcome.kills}×) · GOLD QUANTA CORE`,
+        '#ffbe2e',
+      );
+    } else if (outcome.hits > 0) {
+      hud.notifyWorldEvent(
+        `MIRROR RESONANCE PULSE · ${radius}M AoE · ${damage} DMG`,
+        '#7efaff',
+      );
+    }
+    return { radius, damage, kills: outcome.kills };
+  };
+
+  const triggerPrismRefractionSplit = (point: THREE.Vector3): void => {
+    const mods = upgradeStore.getModifiers(controller.mode);
+    if (!mods.prismRefractionSplit || prismSplitCooldown > 0) return;
+    prismSplitCooldown = 0.45;
+    syncRingFx.triggerMirrorPulse(point, 12, 0xc084fc);
+    applyRadialAreaDamage({
+      origin: point,
+      radius: 12,
+      weapon: 'beam',
+      bankShot: true,
+      includeDestructibles: true,
+      computeDamage: (d) => computeMirrorPulseFalloffDamage(d, 12, 22),
+    });
+  };
+
+  const triggerSiegeRepulsorNova = (pos: THREE.Vector3): boolean => {
+    const mods = upgradeStore.getModifiers(controller.mode);
+    if (!mods.siegeRepulsorNova || repulsorNovaCooldown > 0) return false;
+    if (!energyPool.trySpend(14, 0.85)) return false;
+    repulsorNovaCooldown = 4.0;
+    const radius = mods.siegeRepulsorNovaRadius;
+    syncRingFx.triggerRepulsorNova(pos, radius);
+    cameraRig.addTrauma(0.54);
+    audio.playElasticBounce(1.15, false);
+    audio.playSfx('bolt_impact', { volume: 0.78, playbackRate: 0.68 });
+    applyRadialAreaDamage({
+      origin: pos,
+      radius,
+      weapon: 'seismic',
+      bankShot: false,
+      includeDestructibles: false,
+      knockbackSpeed: 34,
+      computeDamage: (d) => computeSeismicFalloffDamage(d, radius, 36, 16),
+    });
+    hud.notifyWorldEvent(`REPULSOR NOVA · ${radius}M SHOCKWAVE`, '#24ff9e');
+    return true;
+  };
+
   const boltSystem = new EnergyBoltSystem({
     energyPool,
     boltDamage: 38,
@@ -1801,6 +2178,11 @@ function bootstrap(): void {
       const proximity = Math.max(0.25, 1 - dist / 150);
       audio.playRicochetChime(event.bounceIndex, proximity);
       onboardingGuide.markCompleted('mirror_ricochet');
+      if (event.surfaceClass === 'mirror') {
+        const weapon: PilotHitWeaponKind =
+          controller.activeFormId === 'delta_wing' ? 'salvo' : 'bolt';
+        triggerMirrorResonancePulse(event.point, weapon);
+      }
     },
     onBoltImpact: (hit, direction, damage, bounces) => {
       audio.playSfx('bolt_impact', { volume: 0.65 });
@@ -1823,9 +2205,14 @@ function bootstrap(): void {
       const proximity = Math.max(0.25, 1 - dist / 160);
       audio.playRicochetChime(bounceIndex, proximity);
       onboardingGuide.markCompleted('mirror_ricochet');
+      triggerPrismRefractionSplit(point);
+    },
+    onMirrorPulse: (point) => {
+      triggerMirrorResonancePulse(point, 'beam');
     },
     onBeamDamage: (hit, direction, damage, bounces) => {
       applyWeaponHitDamage(hit, direction, damage, bounces, false, 'beam');
+      triggerPrismRefractionSplit(hit.point);
     },
     onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
   });
@@ -1852,92 +2239,67 @@ function bootstrap(): void {
     onDetonate: (event) => {
       const dist = controller.getState().position.distanceTo(event.point);
       const proximity = Math.max(0.35, 1 - dist / 140);
-      cameraRig.addTrauma(0.72 * proximity);
-      playSpatialSfx('structure_collapse', event.point, 0.9, 150, 0.25, 1.0);
-      audio.playSfx('bolt_impact', { volume: 0.85 * proximity, playbackRate: 0.62 });
+      cameraRig.addTrauma((event.isAftershock ? 0.48 : 0.72) * proximity);
+      playSpatialSfx('structure_collapse', event.point, event.isAftershock ? 0.65 : 0.9, 150, 0.25, 1.0);
+      audio.playSfx('bolt_impact', {
+        volume: (event.isAftershock ? 0.68 : 0.85) * proximity,
+        playbackRate: event.isAftershock ? 0.74 : 0.62,
+      });
 
-      const blastDir = new THREE.Vector3();
-      const hitDestructibles = sectorManager.getDestructiblesInRadius(event.point, event.radius);
-      for (const item of hitDestructibles) {
-        const dmg = computeSeismicFalloffDamage(
-          item.distance,
-          event.radius,
-          event.maxDamage,
-          event.minDamage,
-        );
-        if (dmg <= 0) continue;
-        blastDir.subVectors(item.position, event.point);
-        if (blastDir.lengthSq() < 1e-4) blastDir.set(0, 1, 0);
-        else blastDir.normalize();
-
-        const ownerFaction =
-          item.factionId ??
-          biomeToOwnerFaction(sectorManager.getBiomeInfoAt(item.position.x, item.position.z).id);
-        if (item.kind === 'blueprint_vault') {
-          triggerVaultHeistAlarm(item.id, ownerFaction);
-        }
-        const res = destruction.applyHit(item.id, item.position, blastDir, dmg);
-        if (!isApplyingRemoteDelta && netSessionRef?.isInRoom() && !netSessionRef.isHost()) {
-          netSessionRef.sendStructureHit(
-            item.id,
-            worldToSectorCoord(item.position.x),
-            worldToSectorCoord(item.position.z),
-            dmg,
-            [item.position.x, item.position.y, item.position.z],
-            [blastDir.x, blastDir.y, blastDir.z],
-          );
-        }
-        if (res.destroyed) {
-          factionSystem.recordStructureDestroyed(ownerFaction);
-        }
-      }
-
-      const hitActors = actorSystem.getActorsInRadius(event.point, event.radius);
-      for (const a of hitActors) {
-        const dmg = computeSeismicFalloffDamage(
-          a.distance,
-          event.radius,
-          event.maxDamage,
-          event.minDamage,
-        );
-        if (dmg <= 0) continue;
-        blastDir.subVectors(a.position, event.point);
-        if (blastDir.lengthSq() < 1e-4) blastDir.set(0, 1, 0);
-        else blastDir.normalize();
-        actorSystem.damageActor(a.actorId, dmg, a.position, blastDir);
-      }
-
-      if (isPilotCombatEnabled()) {
-        for (const pilot of remotePlayerManager.getRemoteMapPilots()) {
-          if (!isPilotHostileToLocal(pilot)) continue;
-          const pPos = new THREE.Vector3(pilot.x, pilot.y + 1.2, pilot.z);
-          const pDist = pPos.distanceTo(event.point);
-          if (pDist > event.radius) continue;
-          const dmg = computeSeismicFalloffDamage(
-            pDist,
-            event.radius,
-            event.maxDamage,
-            event.minDamage,
-          );
-          if (dmg <= 0) continue;
-          blastDir.subVectors(pPos, event.point);
-          if (blastDir.lengthSq() < 1e-4) blastDir.set(0, 1, 0);
-          else blastDir.normalize();
-          resolvePilotHitAuthority(
-            pilot.playerId,
-            getLocalPilotId(),
-            'seismic',
-            dmg,
-            false,
-            pPos,
-            blastDir,
-          );
-        }
-      }
+      applyRadialAreaDamage({
+        origin: event.point,
+        radius: event.radius,
+        weapon: 'seismic',
+        bankShot: false,
+        includeDestructibles: true,
+        computeDamage: (d) =>
+          computeSeismicFalloffDamage(d, event.radius, event.maxDamage, event.minDamage),
+      });
     },
     onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
   });
   scene.add(seismicCannonSystem.group);
+
+  const syncUpgradeModifiers = (opts?: { silent?: boolean }): void => {
+    const mode = controller.mode;
+    const mods = upgradeStore.getModifiers(mode);
+    energyPool.setFluxModifiers(mods.maxEnergy, mods.energyRegenMultiplier);
+    controller.setUpgradeModifiers(mods);
+    boltSystem.setUpgradeModifiers({
+      maxBounces: mods.maxRicochets,
+      ricochetBonusMultiplier: mods.mirrorRicochetMultiplier,
+    });
+    beamCutterSystem.setBankBonusMultiplier(mods.mirrorRicochetMultiplier);
+    seismicCannonSystem.setUpgradeConfig({
+      blastRadius: mods.siegeSeismicRadius,
+      aftershockEnabled: mods.siegeSeismicAftershock,
+      aftershockDelaySec: mods.siegeAftershockDelaySec,
+    });
+
+    if (!opts?.silent && playing) {
+      if (prevReactorPowered && !mods.powered) {
+        audio.playSfx('ui_chime', { volume: 0.56, playbackRate: 0.72 });
+        hud.notifyWorldEvent('QUANTA DEPLETED · SUBROUTINES STANDBY', '#ff9f2e');
+      } else if (!prevReactorPowered && mods.powered) {
+        audio.playSfx('ui_chime', { volume: 0.56, playbackRate: 1.28 });
+        hud.notifyWorldEvent('REACTOR ONLINE · SUBROUTINES ACTIVE', '#24ff9e');
+      }
+    }
+    prevReactorPowered = mods.powered;
+  };
+  syncUpgradeModifiersRef = syncUpgradeModifiers;
+
+  const syncUpgradeModal = (): void => {
+    upgradeModal.setViewState(
+      createUpgradeModalViewState(
+        upgradeStore,
+        controller.mode,
+        formUnlockStore.getUnlockedList(controller.mode),
+      ),
+    );
+  };
+  syncUpgradeModalRef = syncUpgradeModal;
+  syncUpgradeModifiers({ silent: true });
 
   // 5b. Live GameHub Multiplayer Session, World Snapshot/Delta Replay & Cosmetic Remote FX
   const tmpRemoteOrigin = new THREE.Vector3();
@@ -2547,6 +2909,8 @@ function bootstrap(): void {
     const activeForm = getActiveFormVisual();
     activeForm.getMuzzleWorldPosition(tmpMuzzle);
     cameraRig.getAimRay(tmpAimOrigin, tmpAimDir);
+    const mods = upgradeStore.getModifiers(controller.mode);
+    const twinBolt = mods.cycleTwinBolt && controller.activeFormId === 'cycle';
 
     const lockedEntity = targetingSystem.getLockedEntity();
     if (lockedEntity && targetingSystem.mode !== 'manual') {
@@ -2559,10 +2923,11 @@ function bootstrap(): void {
       return boltSystem.tryFire(tmpMuzzle, tmpAimOrigin, tmpAimDir, combatWorldQuery, {
         overrideAimPoint: solution.aimPoint,
         homingTargetId: solution.homingTargetId,
+        twinBolt,
       });
     }
 
-    return boltSystem.tryFire(tmpMuzzle, tmpAimOrigin, tmpAimDir, combatWorldQuery);
+    return boltSystem.tryFire(tmpMuzzle, tmpAimOrigin, tmpAimDir, combatWorldQuery, { twinBolt });
   };
 
   const tryFireShatterSalvo = (): boolean => {
@@ -2575,12 +2940,15 @@ function bootstrap(): void {
       tmpSalvoMuzzles[0] = tmpMuzzle;
     }
     cameraRig.getAimRay(tmpAimOrigin, tmpAimDir);
+    const mods = upgradeStore.getModifiers(controller.mode);
+    const maxLocks = mods.deltaMaxLocks;
+    const coneDeg = 24 * mods.deltaLockConeMultiplier;
 
     const multiTargets = targetingSystem.acquireMultiLockTargets(
       camera,
       controller.getState().position,
-      3,
-      24,
+      maxLocks,
+      coneDeg,
     );
     const salvoTargets = multiTargets.map((ent) => ({
       id: ent.id,
@@ -2589,6 +2957,7 @@ function bootstrap(): void {
     return (
       boltSystem.tryFireSalvo(tmpSalvoMuzzles, tmpAimOrigin, tmpAimDir, combatWorldQuery, {
         targets: salvoTargets,
+        maxBolts: maxLocks,
       }) > 0
     );
   };
@@ -2722,13 +3091,11 @@ function bootstrap(): void {
         return netSession.sendAiWingmanPing(pilotId, durationSec);
       },
     });
-    if (
-      result.ok &&
-      result.kind === 'builder_overcharge' &&
-      isMatchAuthority() &&
-      matchModeController.getMode() === 'faction_war'
-    ) {
-      matchModeController.recordBuilderOvercharge(candidate.factionId);
+    if (result.ok && result.kind === 'builder_overcharge') {
+      lastBuilderOverchargeAt = elapsedSec;
+      if (isMatchAuthority() && matchModeController.getMode() === 'faction_war') {
+        matchModeController.recordBuilderOvercharge(candidate.factionId);
+      }
     }
     hud.notifyWorldEvent(result.toastMessage, result.accentColor);
     if (signalModal.isOpen) {
@@ -2761,6 +3128,7 @@ function bootstrap(): void {
         ? remotePlayerManager.getProjectedLabels(camera, window.innerWidth, window.innerHeight)
         : [];
     const matchSnap = matchModeController.exportSnapshot();
+    const reactorLoad = upgradeStore.getReactorLoad(state.mode);
     hud.update({
       speed: state.speed,
       maxSpeed: state.maxSpeed,
@@ -2774,9 +3142,20 @@ function bootstrap(): void {
       integrity: state.integrity,
       maxIntegrity: state.maxIntegrity,
       quantaCollected: quantaSystem.collectedCount,
+      quantaBalance: upgradeStore.getQuanta(state.mode),
+      reactorStandby: reactorLoad.brownOut,
+      reactorDrainPerSec: reactorLoad.drainPerSec,
+      reassembly: state.reassembling
+        ? {
+            active: true,
+            progress: state.reassemblyProgress ?? 0,
+            remainingSec: state.reassemblyRemainingSec ?? 0,
+            baseName: state.reassemblyBaseName ?? 'BASE',
+          }
+        : null,
       factionStandings: factionSystem.getAllStandings(),
       targeting: latestTargetingHud,
-      syncCandidate: playing && !isAnyModalOpen() ? latestSyncCandidate : null,
+      syncCandidate: playing && !isAnyModalOpen() && !state.reassembling ? latestSyncCandidate : null,
       signalHud: factionSignalSystem.getHudSnapshot(state.position),
       multiplayerRoom: getActiveRoomPillState(),
       remotePilotLabels: remoteLabels,
@@ -2822,7 +3201,7 @@ function bootstrap(): void {
       },
     });
     matchHud.update({
-      visible: playing && !controller.isGameOver && !isAnyModalOpen(),
+      visible: playing && !controller.isGameOver && !isAnyModalOpen() && !state.reassembling,
       telemetryOpen: hud.isTelemetryVisible,
       snapshot: matchSnap,
       localPilotId: getLocalPilotId(),
@@ -2832,7 +3211,36 @@ function bootstrap(): void {
     renderTacticalMaps(state);
   };
 
-  const startMode = (mode: GameMode, options?: { preserveNetSession?: boolean }): void => {
+  const saveActiveRogueRunIfAlive = (): void => {
+    if (!playing || controller.mode !== 'rogue' || controller.isGameOver || controller.integrity <= 0) {
+      return;
+    }
+    const st = controller.getState();
+    const upgSnap = upgradeStore.getModeSnapshot('rogue');
+    const snapshot: RogueIronmanSnapshot = {
+      version: 1,
+      savedAt: Date.now(),
+      quanta: upgSnap.quanta,
+      coreTiers: { ...upgSnap.coreTiers },
+      overclocks: [...upgSnap.overclocks],
+      unlockedForms: formUnlockStore.getUnlockedList('rogue'),
+      integrity: controller.integrity,
+      position: [st.position.x, st.position.y, st.position.z],
+      yaw: st.yaw,
+      activeFormId: controller.activeFormId,
+      factionStandings: factionSystem.exportStandingsMap(),
+    };
+    upgradeStore.saveRogueRun(snapshot);
+    hud.setRogueResumeAvailable(true);
+  };
+
+  const startMode = (
+    mode: GameMode,
+    options?: { preserveNetSession?: boolean; freshRogue?: boolean },
+  ): void => {
+    if (playing && controller.mode === 'rogue' && mode !== 'rogue') {
+      saveActiveRogueRunIfAlive();
+    }
     audio.unlock();
     audio.playSfx('ui_chime', { volume: 0.72 });
     debugForcedSpeed = null;
@@ -2840,6 +3248,11 @@ function bootstrap(): void {
     cameraZoomChanged = false;
     latestSyncCandidate = null;
     prevFiringBeam = false;
+    wakeZapAccum = 0;
+    prismSplitCooldown = 0;
+    repulsorNovaCooldown = 0;
+    prevJumpHeld = false;
+    reassemblyScanTimer = 0;
     resetInputs();
     settingsModal.setGameMode(mode);
     closeOtherModals();
@@ -2858,22 +3271,57 @@ function bootstrap(): void {
       matchModeController.startMode(currentMatchConfig, buildMatchStartContext());
     }
 
+    let resumedRogue: RogueIronmanSnapshot | null = null;
     if (mode === 'rogue') {
-      formUnlockStore.resetRogueRun();
+      if (options?.freshRogue) {
+        upgradeStore.wipeRogueRun();
+        upgradeStore.resetRogueRuntime();
+        formUnlockStore.resetRogueRun();
+      } else {
+        resumedRogue = upgradeStore.consumeRogueRun();
+        if (resumedRogue) {
+          upgradeStore.applyRogueResume(resumedRogue);
+          formUnlockStore.restoreRogueForms(resumedRogue.unlockedForms);
+        } else {
+          upgradeStore.resetRogueRuntime();
+          formUnlockStore.resetRogueRun();
+        }
+      }
+      hud.setRogueResumeAvailable(false);
     }
+
     vaultAlarmCount.clear();
     factionWarPilotHp.clear();
 
-    sectorManager.warmupAround(spawnPos.x, spawnPos.z, 2);
+    const targetPos = resumedRogue
+      ? new THREE.Vector3(
+          resumedRogue.position[0],
+          resumedRogue.position[1],
+          resumedRogue.position[2],
+        )
+      : spawnPos;
+    const targetYaw = resumedRogue ? resumedRogue.yaw : spawnYaw;
+
+    sectorManager.warmupAround(targetPos.x, targetPos.z, 2);
     sectorManager.syncRelicShrineClaimStates((siteId) =>
       formUnlockStore.isSiteClaimed(siteId, mode),
     );
-    const spawnSurface = sectorManager.sampleSurface(spawnPos.x, spawnPos.z);
+    const spawnSurface = sectorManager.sampleSurface(targetPos.x, targetPos.z, targetPos.y);
     controller.setMode(mode);
-    controller.resetRun(spawnPos, spawnYaw);
-    controller.teleport(spawnPos, spawnYaw, spawnSurface);
+    syncUpgradeModifiers({ silent: true });
+    controller.resetRun(targetPos, targetYaw);
+    if (resumedRogue && resumedRogue.activeFormId !== 'cycle') {
+      controller.tryMorph(resumedRogue.activeFormId, combatWorldQuery, { free: true });
+    }
+    controller.teleport(targetPos, targetYaw, spawnSurface);
+    if (resumedRogue) {
+      controller.setIntegrity(resumedRogue.integrity);
+    }
+    for (const vis of formVisuals.values()) {
+      vis.group.scale.setScalar(1);
+      vis.resetTrail();
+    }
     syncVisibleFormVisual(controller.activeFormId);
-    for (const vis of formVisuals.values()) vis.resetTrail();
     boltSystem.reset();
     beamCutterSystem.reset();
     seismicCannonSystem.reset();
@@ -2885,6 +3333,9 @@ function bootstrap(): void {
     actorSystem.reset(true);
     quantaSystem.reset();
     factionSystem.reset();
+    if (resumedRogue) {
+      factionSystem.restoreStandings(resumedRogue.factionStandings);
+    }
     factionSignalSystem.reset(worldMapStore);
     syncInteractionState.reset();
     worldMapStore.setPingHighlight(null);
@@ -2894,7 +3345,7 @@ function bootstrap(): void {
     if (!options?.preserveNetSession && !netSession.isInRoom()) {
       aiPilotSystem.setPilotCount(
         desiredAiPilotCount,
-        { x: spawnPos.x, z: spawnPos.z - 28 },
+        { x: targetPos.x, z: targetPos.z - 28 },
         WORLD_SEED,
       );
       syncAiSlotsToRemoteManager();
@@ -2903,6 +3354,12 @@ function bootstrap(): void {
     hud.hideModeSelect();
     hud.hideGameOver();
     playing = true;
+    syncUpgradeModifiers({ silent: true });
+    syncUpgradeModal();
+
+    if (resumedRogue) {
+      hud.notifyWorldEvent('IRONMAN RUN RESUMED · SAVE CONSUMED ON LOAD', '#ffbe2e');
+    }
 
     const state = controller.getState();
     const activeVis = getActiveFormVisual();
@@ -2933,7 +3390,17 @@ function bootstrap(): void {
     true,
     `GRID READY · ${pipeline.registry.count} SHADERS PRE-WARMED (${prewarmStats.prewarmTotalMs.toFixed(1)} MS) · ${sectorManager.getActiveSectorCount()} SECTORS`,
   );
+  hud.setRogueResumeAvailable(upgradeStore.hasSavedRogueRun());
   updateHudState(bootState);
+
+  window.addEventListener('pagehide', () => {
+    saveActiveRogueRunIfAlive();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      saveActiveRogueRunIfAlive();
+    }
+  });
 
   // Lazy Multiplayer Auto-Join: ONLY open a WebSocket on boot when `?room=XXXXXX` is explicitly present
   const initialRoomCode = parseRoomCodeFromSearch(window.location.search);
@@ -3001,7 +3468,9 @@ function bootstrap(): void {
       e.preventDefault();
       if (!e.repeat) {
         resetInputs();
-        if (multiplayerModal.isOpen) {
+        if (upgradeModal.isOpen) {
+          upgradeModal.close();
+        } else if (multiplayerModal.isOpen) {
           multiplayerModal.close();
         } else if (worldMapModal.isOpen) {
           worldMapModal.close();
@@ -3014,6 +3483,13 @@ function bootstrap(): void {
         } else {
           settingsModal.toggle();
         }
+      }
+      return;
+    }
+    if (e.code === 'KeyB') {
+      e.preventDefault();
+      if (!e.repeat) {
+        openUpgradeModal();
       }
       return;
     }
@@ -3199,7 +3675,14 @@ function bootstrap(): void {
   });
 
   const setDebugModalOpen = (
-    except: 'settings' | 'changelog' | 'worldMap' | 'fieldGuide' | 'signals' | 'multiplayer',
+    except:
+      | 'settings'
+      | 'changelog'
+      | 'worldMap'
+      | 'fieldGuide'
+      | 'signals'
+      | 'multiplayer'
+      | 'upgrades',
     open: boolean,
     modal: { open(): void; close(): void },
     beforeOpen?: () => void,
@@ -3285,6 +3768,175 @@ function bootstrap(): void {
       setDebugModalOpen('signals', open, signalModal, () => refreshSignalsModalRef?.()),
     setMultiplayerModalOpen: (open: boolean) =>
       setDebugModalOpen('multiplayer', open, multiplayerModal, () => syncMultiplayerModalRef?.()),
+    setUpgradeModalOpen: (open: boolean) =>
+      setDebugModalOpen('upgrades', open, upgradeModal, () => syncUpgradeModal()),
+    stageSubroutinesModalDemo: () => {
+      debugForcedSpeed = null;
+      resetInputs();
+      closeOtherModals();
+      demoRoomPillState = null;
+      settingsStore.update({ showTelemetry: false, touchControls: 'off' });
+      touchControls.setMode('off');
+      if (controller.mode !== 'normal') {
+        startMode('normal');
+      } else {
+        hud.hideModeSelect();
+        hud.hideGameOver();
+        playing = true;
+      }
+
+      // Ensure rich live reactor load with unlocked forms and powered Core Subroutines + Overclocks
+      formUnlockStore.unlock('hover_prism', 'normal', 'relic_shrine', 'demo_shrine_prism');
+      formUnlockStore.unlock('delta_wing', 'normal', 'blueprint_vault', 'demo_vault_delta');
+      formUnlockStore.unlock('siege_monolith', 'normal', 'faction_gift', 'demo_gift_siege');
+      upgradeStore.stripQuantaOnDeath('normal');
+      upgradeStore.addQuanta(365, 'normal');
+      upgradeStore.setCoreTier('flux_capacitor', 2, 'normal');
+      upgradeStore.setCoreTier('prism_resonance', 3, 'normal');
+      upgradeStore.setCoreTier('kinetic_overdrive', 2, 'normal');
+      upgradeStore.setCoreTier('aegis_lattice', 1, 'normal');
+      upgradeStore.setOverclock('cycle_twin_bolt', true, 'normal');
+      upgradeStore.setOverclock('prism_refraction_split', true, 'normal');
+      upgradeStore.setOverclock('delta_storm_salvo', true, 'normal');
+      upgradeStore.setOverclock('siege_seismic_aftershock', false, 'normal');
+      syncUpgradeModifiers({ silent: true });
+
+      setDebugModalOpen('upgrades', true, upgradeModal, () => syncUpgradeModal());
+      updateHudState(controller.getState());
+      const load = upgradeStore.getReactorLoad('normal');
+      return {
+        upgradeModalOpen: upgradeModal.isOpen,
+        quantaBalance: upgradeStore.getQuanta('normal'),
+        drainPerSec: load.drainPerSec,
+        loadMultiplier: load.loadMultiplier,
+      };
+    },
+    stageMirrorResonanceAndQuantaDemo: () => {
+      debugForcedSpeed = null;
+      resetInputs();
+      closeOtherModals();
+      demoRoomPillState = null;
+      settingsStore.update({ showTelemetry: false, touchControls: 'off' });
+      touchControls.setMode('off');
+      hud.hideModeSelect();
+      hud.hideGameOver();
+      playing = true;
+
+      requestFormMorph('cycle', { free: true });
+      upgradeStore.addQuanta(280, controller.mode);
+      upgradeStore.setCoreTier('prism_resonance', 3, controller.mode);
+      syncUpgradeModifiers({ silent: true });
+
+      const mirrors = sectorManager.getMirrorMonolithsInActiveSectors();
+      if (mirrors.length === 0) return null;
+      const playerPos = controller.getState().position;
+      mirrors.sort((a, b) => {
+        const ca = a.node.bounds.getCenter(new THREE.Vector3());
+        const cb = b.node.bounds.getCenter(new THREE.Vector3());
+        return ca.distanceTo(playerPos) - cb.distanceTo(playerPos);
+      });
+      const chosen = mirrors[0]!;
+      const center = chosen.node.bounds.getCenter(new THREE.Vector3());
+
+      // Vantage 30m away looking cleanly across the Mirror Monolith & foreground crystal trio
+      const vantageX = center.x + 21;
+      const vantageZ = center.z + 22;
+      const aimYaw = Math.atan2(-(center.x - vantageX), -(center.z - vantageZ));
+      window.__GLOW_DEBUG__?.teleportTo(vantageX, vantageZ, aimYaw);
+      cameraRig.setZoomImmediate(0.76);
+
+      const st = controller.getState();
+      const activeVis = getActiveFormVisual();
+      activeVis.update(0, st, elapsedSec);
+      cameraRig.update(0, st, sectorManager, activeVis, getActiveFormDef());
+
+      // Spawn a crisp display of Tier 1 (Cyan), Tier 2 (Gold/Amber), and Tier 3 (Magenta-White) Quanta
+      const fwd = new THREE.Vector3(-Math.sin(aimYaw), 0, -Math.cos(aimYaw));
+      const right = new THREE.Vector3(Math.cos(aimYaw), 0, -Math.sin(aimYaw));
+      const baseCrystalPos = st.position.clone().addScaledVector(fwd, 13);
+      const t1Pos = baseCrystalPos.clone().addScaledVector(right, -5.2);
+      const t2Pos = baseCrystalPos.clone().addScaledVector(right, 0.2);
+      const t3Pos = baseCrystalPos.clone().addScaledVector(right, 5.6);
+      t1Pos.y = sectorManager.sampleSurface(t1Pos.x, t1Pos.z).height + 1.6;
+      t2Pos.y = sectorManager.sampleSurface(t2Pos.x, t2Pos.z).height + 2.0;
+      t3Pos.y = sectorManager.sampleSurface(t3Pos.x, t3Pos.z).height + 2.6;
+      quantaSystem.spawnShards(t1Pos, 3, 1.8, sectorManager, 1);
+      quantaSystem.spawnShards(t2Pos, 2, 1.4, sectorManager, 2);
+      quantaSystem.spawnShards(t3Pos, 2, 1.2, sectorManager, 3);
+
+      // Fire Mirror Resonance AoE pulse directly off the Mirror Monolith face
+      const pulsePoint = new THREE.Vector3(
+        center.x + 0.4,
+        Math.max(st.position.y + 4.2, chosen.node.bounds.min.y + 6.5),
+        center.z + 0.4,
+      );
+      const pulse = triggerMirrorResonancePulse(pulsePoint, 'bolt');
+      for (let i = 0; i < 10; i++) {
+        syncRingFx.update(0.022, elapsedSec + i * 0.022);
+        quantaSystem.update(0.022, elapsedSec + i * 0.022, new THREE.Vector3(9999, 0, 9999));
+      }
+      syncBiomeAndBackdrop(st);
+      updateHudState(st);
+
+      return {
+        mirrorId: chosen.node.id,
+        mirrorPulseCount,
+        pulseRadius: pulse.radius,
+        pulseDamage: pulse.damage,
+        quantaTiers: quantaSystem.getActiveTierCounts(),
+      };
+    },
+    stageNormalBaseReassemblyDemo: () => {
+      debugForcedSpeed = null;
+      resetInputs();
+      closeOtherModals();
+      demoRoomPillState = null;
+      settingsStore.update({ showTelemetry: false, touchControls: 'off' });
+      touchControls.setMode('off');
+      startMode('normal');
+      requestFormMorph('cycle', { free: true });
+
+      // Seed active Quanta + modules so Normal derezz visibly strips Quanta -> 0 & Standby
+      upgradeStore.addQuanta(180, 'normal');
+      upgradeStore.setCoreTier('flux_capacitor', 2, 'normal');
+      upgradeStore.setCoreTier('prism_resonance', 2, 'normal');
+      syncUpgradeModifiers({ silent: true });
+
+      // Trigger real Normal-mode derezz -> full Quanta strip + 4.5s Base Reassembly
+      controller.applyDamage(9999);
+      // Advance 2.1s into the 4.5s Base Reassembly so the holographic progress bar & scan rings pop cleanly!
+      for (let i = 0; i < 42; i++) {
+        controller.update(0.05, mergedInput, combatWorldQuery);
+      }
+      const st = controller.getState();
+      const progress = st.reassemblyProgress ?? 0;
+      syncRingFx.triggerReassemblyScan(st.position, progress);
+      for (let i = 0; i < 6; i++) {
+        syncRingFx.update(0.025, elapsedSec + i * 0.025);
+      }
+      const activeVis = getActiveFormVisual();
+      activeVis.update(0, st, elapsedSec);
+      const scale = 0.35 + 0.65 * Math.min(1, progress);
+      activeVis.group.scale.setScalar(scale);
+      const orbitYaw = st.yaw + 0.55;
+      camera.position.set(
+        st.position.x + Math.sin(orbitYaw) * 9.5,
+        st.position.y + 4.0,
+        st.position.z + Math.cos(orbitYaw) * 9.5,
+      );
+      camera.lookAt(st.position.x, st.position.y + 1.4, st.position.z);
+      skyDomeMesh.position.copy(camera.position);
+      syncBiomeAndBackdrop(st);
+      updateHudState(st);
+
+      return {
+        mode: controller.mode,
+        quantaAfterDeath: upgradeStore.getQuanta('normal'),
+        reassembling: controller.isReassembling,
+        reassemblyProgress: progress,
+        baseName: st.reassemblyBaseName ?? 'SPAWN HUB',
+      };
+    },
     setTargetingMode: (mode: TargetingMode) => {
       settingsStore.update({ targetingMode: mode });
       updateHudState(controller.getState());
@@ -4817,6 +5469,7 @@ function bootstrap(): void {
         .getMegastructuresInActiveSectors()
         .filter((mg) => mg.currentStage < 4).length;
       const nextCp = matchModeController.getLightRunNextCheckpoint(getLocalPilotId());
+      const reactorLoad = upgradeStore.getReactorLoad(state.mode);
       return {
         version: APP_VERSION,
         bootReady,
@@ -4907,6 +5560,14 @@ function bootstrap(): void {
         aiWingmanCount: getActiveLocalWingmen().length,
         lightRunCheckpoint: nextCp ? nextCp.index : null,
         prismCrownCarrierId: matchModeController.getCrownCarrierId(),
+        upgradeModalOpen: upgradeModal.isOpen,
+        quantaBalance: upgradeStore.getQuanta(state.mode),
+        reactorDrainPerSec: reactorLoad.drainPerSec,
+        reactorPowered: reactorLoad.powered,
+        reactorStandby: reactorLoad.brownOut,
+        mirrorPulseCount,
+        reassembling: controller.isReassembling,
+        reassemblyProgress: state.reassemblyProgress ?? 0,
       };
     },
   };
@@ -4947,9 +5608,16 @@ function bootstrap(): void {
     pendingSteerYawDelta = 0;
     pendingSteerPitchDelta = 0;
 
+    prismSplitCooldown = Math.max(0, prismSplitCooldown - dt);
+    repulsorNovaCooldown = Math.max(0, repulsorNovaCooldown - dt);
+
     let state: CycleMotionState;
     if (activePlay) {
       elapsedPlaySec += dt;
+      if (!controller.isReassembling) {
+        upgradeStore.tickUpkeep(dt, controller.mode);
+        syncUpgradeModifiers();
+      }
       const anyTouchInput =
         touch.forward ||
         touch.backward ||
@@ -4982,12 +5650,66 @@ function bootstrap(): void {
         controller.setForwardSpeed(debugForcedSpeed);
       }
       state = controller.update(dt, mergedInput, combatWorldQuery);
-      if ((mergedInput.fire || mouseFireHeld) && controller.activeFormId !== 'hover_prism') {
-        tryFireActiveWeapon();
+
+      if (!controller.isReassembling) {
+        if ((mergedInput.fire || mouseFireHeld) && controller.activeFormId !== 'hover_prism') {
+          tryFireActiveWeapon();
+        }
+
+        // Overclock: Siege Hover-Tank Repulsor Nova on Space edge
+        if (controller.activeFormId === 'siege_monolith' && mergedInput.jump && !prevJumpHeld) {
+          triggerSiegeRepulsorNova(state.position);
+        }
+
+        // Overclock: Vector Cycle Hard-Light Wake Surge while boosting (<= 7m behind, 35 DPS in 0.25s ticks)
+        const liveMods = upgradeStore.getModifiers(controller.mode);
+        if (controller.activeFormId === 'cycle' && state.boosting && liveMods.cycleHardlightWake) {
+          wakeZapAccum += dt;
+          if (wakeZapAccum >= 0.25) {
+            wakeZapAccum -= 0.25;
+            const wakeDamage = 35 * 0.25;
+            const wakeOrigin = state.position.clone().addScaledVector(state.forward, -3.5);
+            const wakeActors = actorSystem.getActorsInRadius(wakeOrigin, 5.0);
+            let zapped = false;
+            for (const a of wakeActors) {
+              if (a.role !== 'enforcer') continue;
+              const toTarget = a.position.clone().sub(state.position);
+              if (toTarget.length() > 7.2 || toTarget.dot(state.forward) > 0.5) continue;
+              actorSystem.damageActor(a.actorId, wakeDamage, a.position, toTarget.normalize());
+              syncRingFx.triggerWakeSpark(a.position);
+              zapped = true;
+            }
+            if (isPilotCombatEnabled()) {
+              for (const pilot of remotePlayerManager.getRemoteMapPilots()) {
+                if (!isPilotHostileToLocal(pilot)) continue;
+                const pPos = new THREE.Vector3(pilot.x, pilot.y + 1.2, pilot.z);
+                const toPilot = pPos.clone().sub(state.position);
+                if (toPilot.length() > 7.2 || toPilot.dot(state.forward) > 0.5) continue;
+                resolvePilotHitAuthority(
+                  pilot.playerId,
+                  getLocalPilotId(),
+                  'bolt',
+                  wakeDamage,
+                  false,
+                  pPos,
+                  toPilot.normalize(),
+                );
+                syncRingFx.triggerWakeSpark(pPos);
+                zapped = true;
+              }
+            }
+            if (zapped) {
+              audio.playSfx('ui_chime', { volume: 0.42, playbackRate: 1.65 });
+            }
+          }
+        } else {
+          wakeZapAccum = 0;
+        }
       }
     } else {
       state = controller.getState();
     }
+    prevJumpHeld = mergedInput.jump;
 
     const activeFormVis = getActiveFormVisual();
     const activeFormDef = getActiveFormDef();
@@ -4997,13 +5719,32 @@ function bootstrap(): void {
       ? { ...state, aimYaw: cameraRig.getAimYaw() }
       : state;
     activeFormVis.update(dt, formState, elapsedSec);
+
+    if (playing && controller.isReassembling) {
+      const progress = Math.min(1, Math.max(0, state.reassemblyProgress ?? 0));
+      const eased = 1 - (1 - progress) * (1 - progress);
+      const pulse = 1 + Math.sin(elapsedSec * 22) * 0.035;
+      activeFormVis.group.scale.setScalar((0.35 + 0.65 * eased) * pulse);
+      reassemblyScanTimer += dt;
+      if (reassemblyScanTimer >= 0.9) {
+        reassemblyScanTimer -= 0.9;
+        syncRingFx.triggerReassemblyScan(state.position, progress);
+        audio.playSfx('ui_chime', { volume: 0.52, playbackRate: 0.85 + eased * 0.65 });
+      }
+    } else {
+      reassemblyScanTimer = 0;
+      if (activeFormVis.group.scale.x !== 1) {
+        activeFormVis.group.scale.setScalar(1);
+      }
+    }
+
     remotePlayerManager.update(dt, elapsedSec, nowMs);
     morphEffect.update(dt, elapsedSec);
     elasticSlingshotFx.update(dt, elapsedSec, pipeline.circuitAbyssMaterial);
     syncRingFx.update(dt, elapsedSec);
 
     // Path 1 — Rare World Relic Shrine proximity absorption (within 8m)
-    if (activePlay) {
+    if (activePlay && !controller.isReassembling) {
       const p = state.position;
       for (const shrine of sectorManager.getRelicShrinesInActiveSectors()) {
         if (shrine.claimed) continue;
@@ -5040,7 +5781,15 @@ function bootstrap(): void {
       }
     }
 
-    if (playing) {
+    if (playing && controller.isReassembling) {
+      const orbitYaw = state.yaw + elapsedSec * 0.65;
+      camera.position.set(
+        state.position.x + Math.sin(orbitYaw) * 9.5,
+        state.position.y + 3.8 + Math.sin(elapsedSec * 1.4) * 0.35,
+        state.position.z + Math.cos(orbitYaw) * 9.5,
+      );
+      camera.lookAt(state.position.x, state.position.y + 1.4, state.position.z);
+    } else if (playing) {
       cameraRig.update(dt, state, sectorManager, activeFormVis, activeFormDef);
     } else {
       // Subtle cinematic orbit behind the glowing cycle while the Mode Select overlay is up
@@ -5061,7 +5810,10 @@ function bootstrap(): void {
 
     // Form 2 (Hover Prism) continuous mirror-reflecting Beam Cutter
     const firingBeam =
-      activePlay && controller.activeFormId === 'hover_prism' && (mouseFireHeld || mergedInput.fire);
+      activePlay &&
+      !controller.isReassembling &&
+      controller.activeFormId === 'hover_prism' &&
+      (mouseFireHeld || mergedInput.fire);
     if (firingBeam !== prevFiringBeam) {
       prevFiringBeam = firingBeam;
       if (netSession.isInRoom()) {
@@ -5391,12 +6143,13 @@ function bootstrap(): void {
     const frameAtmo = sectorManager.getBlendedAtmosphere(state.position.x, state.position.z);
     dataStreamSystem.update(dt, elapsedSec, state.position, frameAtmo.auroraColor);
     quantaSystem.update(dt, elapsedSec, state.position);
+    const liveDeltaLocks = upgradeStore.getModifiers(controller.mode).deltaMaxLocks;
     latestTargetingHud = targetingSystem.update(
       camera,
       state.position,
       boltSystem.speed,
       getAllTargetableEntities(),
-      { multiLockCount: controller.activeFormId === 'delta_wing' ? 3 : 1 },
+      { multiLockCount: controller.activeFormId === 'delta_wing' ? liveDeltaLocks : 1 },
     );
     syncBiomeAndBackdrop(state);
 

@@ -28,6 +28,8 @@ export interface BeamCutterSystemOptions {
   ) => void;
   /** Invoked when beam reflects off a mirror surface (throttled to >= 0.35s). */
   onMirrorReflect?: (point: THREE.Vector3, bounceIndex: number) => void;
+  /** Invoked on throttled (0.40s) Mirror Resonance AoE pulse while slicing a mirror surface. */
+  onMirrorPulse?: (point: THREE.Vector3, bounceIndex: number) => void;
   /** Callback to register canonical tronRibbonEffect materials before pipeline.prewarm(). */
   onMaterialCreated?: (material: THREE.ShaderMaterial) => void;
 }
@@ -42,12 +44,13 @@ export interface BeamCutterFrameResult {
 
 const MAX_SEGMENTS = 4;
 const REFLECT_CHIME_COOLDOWN_SEC = 0.35;
+export const BEAM_MIRROR_PULSE_COOLDOWN_SEC = 0.4;
 const REFLECT_OFFSET = 0.14;
 
 /**
  * Pooled 4-segment continuous mirror-reflecting Beam Cutter weapon for Form 2 (Hover Prism).
  * Drains 24 E/s, reflects off 'mirror' surfaces (d' = d - 2(d·n)n), and applies crisp
- * 72 DPS (+25% bank-shot bonus when bounces > 0) using strictly `tronRibbonEffect`.
+ * 72 DPS (+25%..+100% bank-shot bonus when bounces > 0) using strictly `tronRibbonEffect`.
  */
 export class BeamCutterSystem {
   readonly group = new THREE.Group();
@@ -58,7 +61,7 @@ export class BeamCutterSystem {
   private readonly maxRange: number;
   private readonly baseDps: number;
   private readonly tickIntervalSec: number;
-  private readonly bankBonusMultiplier: number;
+  private bankBonusMultiplier: number;
   private readonly onBeamDamage?: (
     hit: WorldHit,
     direction: THREE.Vector3,
@@ -66,6 +69,7 @@ export class BeamCutterSystem {
     bounces: number,
   ) => void;
   private readonly onMirrorReflect?: (point: THREE.Vector3, bounceIndex: number) => void;
+  private readonly onMirrorPulse?: (point: THREE.Vector3, bounceIndex: number) => void;
 
   private readonly beamGeometry: THREE.BufferGeometry;
   private readonly moteGeometry: THREE.BufferGeometry;
@@ -76,6 +80,7 @@ export class BeamCutterSystem {
 
   private damageTickAccum = 0;
   private chimeCooldown = 0;
+  private mirrorPulseCooldown = 0;
   private _active = false;
   private _lastSegmentCount = 0;
   private _lastBounceCount = 0;
@@ -99,6 +104,7 @@ export class BeamCutterSystem {
     this.bankBonusMultiplier = options.bankBonusMultiplier ?? 1.25;
     this.onBeamDamage = options.onBeamDamage;
     this.onMirrorReflect = options.onMirrorReflect;
+    this.onMirrorPulse = options.onMirrorPulse;
 
     this.beamGeometry = createUnitBeamGeometry(1.0);
     this.moteGeometry = new THREE.PlaneGeometry(1.45, 1.45);
@@ -157,6 +163,13 @@ export class BeamCutterSystem {
     return this._lastBounceCount;
   }
 
+  /** Applies live Prism Resonance bank-shot DPS multiplier (`1.25..2.0`). */
+  setBankBonusMultiplier(mult: number): void {
+    if (Number.isFinite(mult)) {
+      this.bankBonusMultiplier = Math.max(1.0, mult);
+    }
+  }
+
   private hideAllSegments(): void {
     for (let i = 0; i < MAX_SEGMENTS; i++) {
       this.beamMeshes[i]!.visible = false;
@@ -169,7 +182,7 @@ export class BeamCutterSystem {
 
   /**
    * Updates continuous Beam Cutter raycasting, mirror reflections, beam geometry,
-   * and 0.12s-ticked continuous DPS delivery.
+   * throttled Mirror Resonance AoE pulses, and 0.12s-ticked continuous DPS delivery.
    */
   update(
     dt: number,
@@ -184,6 +197,9 @@ export class BeamCutterSystem {
     const safeDt = clampScalar(dt, 0, 0.05);
     if (this.chimeCooldown > 0) {
       this.chimeCooldown = Math.max(0, this.chimeCooldown - safeDt);
+    }
+    if (this.mirrorPulseCooldown > 0) {
+      this.mirrorPulseCooldown = Math.max(0, this.mirrorPulseCooldown - safeDt);
     }
 
     if (!firing || safeDt <= 0) {
@@ -278,6 +294,10 @@ export class BeamCutterSystem {
           this.chimeCooldown = REFLECT_CHIME_COOLDOWN_SEC;
           this.onMirrorReflect?.(hit.point.clone(), bounces);
         }
+        if (this.mirrorPulseCooldown <= 0) {
+          this.mirrorPulseCooldown = BEAM_MIRROR_PULSE_COOLDOWN_SEC;
+          this.onMirrorPulse?.(hit.point.clone(), bounces);
+        }
         continue;
       }
 
@@ -290,7 +310,7 @@ export class BeamCutterSystem {
     this._lastSegmentCount = segmentCount;
     this._lastBounceCount = bounces;
 
-    // Continuous 72 DPS delivered in crisp 0.12s ticks (+25% bank-shot bonus when reflected)
+    // Continuous 72 DPS delivered in crisp 0.12s ticks (+25%..+100% bank-shot bonus when reflected)
     let damageApplied = 0;
     if (terminalHit) {
       this.damageTickAccum += safeDt;
@@ -317,6 +337,7 @@ export class BeamCutterSystem {
   reset(): void {
     this.damageTickAccum = 0;
     this.chimeCooldown = 0;
+    this.mirrorPulseCooldown = 0;
     this.hideAllSegments();
   }
 

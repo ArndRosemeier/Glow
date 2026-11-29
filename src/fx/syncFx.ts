@@ -22,7 +22,19 @@ interface PooledSyncRing {
   riseSpeed: number;
 }
 
-const SYNC_RING_POOL_SIZE = 6;
+interface PooledBurstFlash {
+  readonly mesh: THREE.Mesh;
+  readonly material: THREE.ShaderMaterial;
+  active: boolean;
+  age: number;
+  duration: number;
+  startScale: number;
+  endScale: number;
+  baseOpacity: number;
+}
+
+const SYNC_RING_POOL_SIZE = 14;
+const BURST_FLASH_POOL_SIZE = 4;
 
 function setRibbonColor(mat: THREE.ShaderMaterial, colorHex: number): void {
   const u = mat.uniforms['uColor'];
@@ -39,8 +51,8 @@ function setRibbonOpacity(mat: THREE.ShaderMaterial, opacity: number): void {
 }
 
 /**
- * Pooled Tron `[E]` Sync & Signal visual effects:
- * - Expanding crystalline horizontal pulse rings (Handshake Ping, Builder Overcharge, Signal Complete)
+ * Pooled Tron `[E]` Sync, Mirror Resonance AoE, Repulsor Nova, Wake Spark, & Base Reassembly FX:
+ * - Expanding crystalline horizontal pulse rings & central burst flashes
  * - Vertical cyan-gold Relay Gate Sync column beam
  * Strictly reuses canonical `tronRibbonEffect` materials pre-allocated before `pipeline.prewarm()`.
  */
@@ -48,8 +60,10 @@ export class SyncRingFx {
   readonly group = new THREE.Group();
 
   private readonly ringGeom: THREE.BufferGeometry;
+  private readonly flashGeom: THREE.BufferGeometry;
   private readonly beamGeom: THREE.BufferGeometry;
   private readonly rings: PooledSyncRing[] = [];
+  private readonly flashes: PooledBurstFlash[] = [];
   private readonly gateBeamMat: THREE.ShaderMaterial;
   private readonly gateBeamMesh: THREE.Mesh;
   private gateBeamAge = -1;
@@ -59,6 +73,7 @@ export class SyncRingFx {
     this.group.name = 'GlowSyncRingFx';
 
     this.ringGeom = new THREE.RingGeometry(0.76, 1.0, 32);
+    this.flashGeom = new THREE.OctahedronGeometry(1.0, 1);
     this.beamGeom = new THREE.CylinderGeometry(1.15, 2.4, 38, 16, 1, true);
     this.beamGeom.translate(0, 19, 0);
 
@@ -94,6 +109,36 @@ export class SyncRingFx {
       });
     }
 
+    for (let i = 0; i < BURST_FLASH_POOL_SIZE; i++) {
+      const material = createRibbonEffectMaterial({
+        mode: 'mote',
+        color: 0xcffbff,
+        coreColor: 0xffffff,
+        intensity: 4.8,
+        opacity: 0.0,
+        pulseSpeed: 6.4,
+        additive: true,
+      });
+      options.onMaterialCreated?.(material);
+
+      const mesh = new THREE.Mesh(this.flashGeom, material);
+      mesh.name = `PulseBurstFlash_${i}`;
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      this.group.add(mesh);
+
+      this.flashes.push({
+        mesh,
+        material,
+        active: false,
+        age: 0,
+        duration: 0.35,
+        startScale: 0.8,
+        endScale: 5.5,
+        baseOpacity: 0.9,
+      });
+    }
+
     this.gateBeamMat = createRibbonEffectMaterial({
       mode: 'ribbon',
       color: 0x2cf6ff,
@@ -118,17 +163,46 @@ export class SyncRingFx {
     for (const r of this.rings) {
       if (r.active) n++;
     }
+    for (const f of this.flashes) {
+      if (f.active) n++;
+    }
     return n;
   }
 
-  private allocateRing(): PooledSyncRing {
-    const free = this.rings.find((r) => !r.active);
-    if (free) return free;
-    let oldest = this.rings[0]!;
-    for (const r of this.rings) {
-      if (r.age > oldest.age) oldest = r;
+  private allocateSlot<T extends { active: boolean; age: number }>(pool: readonly T[]): T {
+    let oldest = pool[0]!;
+    for (const item of pool) {
+      if (!item.active) return item;
+      if (item.age > oldest.age) oldest = item;
     }
     return oldest;
+  }
+
+  private activateRibbonSlot(
+    slot: {
+      active: boolean;
+      age: number;
+      duration: number;
+      baseOpacity: number;
+      material: THREE.ShaderMaterial;
+      mesh: THREE.Mesh;
+    },
+    pos: THREE.Vector3,
+    yOffset: number,
+    colorHex: number,
+    startScale: number,
+    duration: number,
+    baseOpacity: number,
+  ): void {
+    slot.active = true;
+    slot.age = 0;
+    slot.duration = duration;
+    slot.baseOpacity = baseOpacity;
+    setRibbonColor(slot.material, colorHex);
+    setRibbonOpacity(slot.material, baseOpacity);
+    slot.mesh.position.set(pos.x, pos.y + yOffset, pos.z);
+    slot.mesh.scale.setScalar(startScale);
+    slot.mesh.visible = true;
   }
 
   private spawnRing(
@@ -141,20 +215,60 @@ export class SyncRingFx {
     riseSpeed: number,
     baseOpacity = 0.94,
   ): void {
-    const slot = this.allocateRing();
-    slot.active = true;
-    slot.age = 0;
-    slot.duration = duration;
+    const slot = this.allocateSlot(this.rings);
     slot.startRadius = startRadius;
     slot.endRadius = endRadius;
-    slot.baseOpacity = baseOpacity;
     slot.riseSpeed = riseSpeed;
+    this.activateRibbonSlot(slot, pos, yOffset, colorHex, startRadius, duration, baseOpacity);
+  }
 
-    setRibbonColor(slot.material, colorHex);
-    setRibbonOpacity(slot.material, baseOpacity);
-    slot.mesh.position.set(pos.x, pos.y + yOffset, pos.z);
-    slot.mesh.scale.setScalar(startRadius);
-    slot.mesh.visible = true;
+  private triggerRadialBurst(
+    position: THREE.Vector3,
+    radius: number,
+    outerColor: number,
+    innerColor: number,
+    flashColor: number,
+    outerY: number,
+    innerY: number,
+    outerDuration: number,
+    innerDuration: number,
+    flashEndScale: number,
+    flashDuration: number,
+  ): void {
+    const safeR = Math.max(8, radius);
+    this.spawnRing(position, outerY, outerColor, 1.5, safeR, outerDuration, 0.35, 0.97);
+    this.spawnRing(position, innerY, innerColor, 1.0, safeR * 0.7, innerDuration, 1.6, 0.9);
+    const flash = this.allocateSlot(this.flashes);
+    flash.startScale = 1.0;
+    flash.endScale = flashEndScale;
+    this.activateRibbonSlot(flash, position, 0, flashColor, 1.0, flashDuration, 0.92);
+  }
+
+  /** Detonates a dazzling cyan-white Mirror Resonance AoE shockwave ring + central prism burst flash. */
+  triggerMirrorPulse(position: THREE.Vector3, radius: number, colorHex = 0x7efaff): void {
+    const flashEnd = Math.min(8.5, Math.max(8, radius) * 0.28);
+    this.triggerRadialBurst(position, radius, colorHex, 0xe8fdff, 0xcffbff, 0.35, 0.95, 0.62, 0.46, flashEnd, 0.36);
+  }
+
+  /** Detonates an emerald-gold omnidirectional Repulsor Nova shockwave for Siege Monolith. */
+  triggerRepulsorNova(position: THREE.Vector3, radius = 18): void {
+    this.triggerRadialBurst(position, radius, 0x24ff9e, 0xffd24a, 0x24ff9e, 0.6, 1.2, 0.56, 0.44, 5.2, 0.32);
+  }
+
+  /** Emits a crisp Hard-Light Wake spark burst when zapping pursuing enemies while boosting. */
+  triggerWakeSpark(position: THREE.Vector3, colorHex = 0x2cf6ff): void {
+    this.spawnRing(position, 0.8, colorHex, 0.7, 4.2, 0.28, 1.2, 0.9);
+    const flash = this.allocateSlot(this.flashes);
+    flash.startScale = 0.5;
+    flash.endScale = 2.2;
+    this.activateRibbonSlot(flash, position, 0, 0x9efaff, 0.5, 0.2, 0.84);
+  }
+
+  /** Emits an ascending holographic Base Reassembly scan ring around the reconstructing vehicle. */
+  triggerReassemblyScan(position: THREE.Vector3, progress: number): void {
+    const col = progress > 0.72 ? 0x24ff9e : 0x2cf6ff;
+    this.spawnRing(position, 0.25, col, 4.8, 1.4, 0.88, 4.2, 0.95);
+    this.spawnRing(position, 0.15, 0xffbe2e, 2.2, 6.2, 0.82, 2.1, 0.78);
   }
 
   /** Triggers expanding Tron crystalline sync ring(s) and/or vertical Relay Gate sync column. */
@@ -217,6 +331,28 @@ export class SyncRingFx {
       setRibbonOpacity(slot.material, slot.baseOpacity * Math.pow(1 - t, 1.45));
     }
 
+    for (const flash of this.flashes) {
+      const uTime = flash.material.uniforms['uTime'];
+      if (uTime && typeof uTime.value === 'number') {
+        uTime.value = elapsedSec;
+      }
+      if (!flash.active) continue;
+      flash.age += safeDt;
+      const t = flash.age / flash.duration;
+      if (t >= 1) {
+        flash.active = false;
+        flash.mesh.visible = false;
+        setRibbonOpacity(flash.material, 0);
+        continue;
+      }
+      const ease = 1 - Math.pow(1 - t, 2.6);
+      const scale = flash.startScale + (flash.endScale - flash.startScale) * ease;
+      flash.mesh.scale.setScalar(scale);
+      flash.mesh.rotation.y = elapsedSec * 4.5;
+      flash.mesh.rotation.x = elapsedSec * 2.8;
+      setRibbonOpacity(flash.material, flash.baseOpacity * Math.pow(1 - t, 1.7));
+    }
+
     const beamTime = this.gateBeamMat.uniforms['uTime'];
     if (beamTime && typeof beamTime.value === 'number') {
       beamTime.value = elapsedSec;
@@ -246,6 +382,12 @@ export class SyncRingFx {
       slot.mesh.visible = false;
       setRibbonOpacity(slot.material, 0);
     }
+    for (const flash of this.flashes) {
+      flash.active = false;
+      flash.age = 0;
+      flash.mesh.visible = false;
+      setRibbonOpacity(flash.material, 0);
+    }
     this.gateBeamAge = -1;
     this.gateBeamMesh.visible = false;
     setRibbonOpacity(this.gateBeamMat, 0);
@@ -254,9 +396,13 @@ export class SyncRingFx {
   dispose(): void {
     this.group.removeFromParent();
     this.ringGeom.dispose();
+    this.flashGeom.dispose();
     this.beamGeom.dispose();
     for (const slot of this.rings) {
       slot.material.dispose();
+    }
+    for (const flash of this.flashes) {
+      flash.material.dispose();
     }
     this.gateBeamMat.dispose();
   }

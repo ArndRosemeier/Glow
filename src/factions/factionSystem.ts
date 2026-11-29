@@ -250,6 +250,21 @@ export class FactionSystem {
     }
   }
 
+  exportStandingsMap(): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const id of ALL_FACTION_IDS) {
+      out[id] = this.getStanding(id);
+    }
+    return out;
+  }
+
+  restoreStandings(standings: Readonly<Record<string, number>>): void {
+    for (const id of ALL_FACTION_IDS) {
+      const raw = standings[id];
+      this.standings.set(id, typeof raw === 'number' && Number.isFinite(raw) ? clampStanding(raw) : 0);
+    }
+  }
+
   reset(): void {
     for (const id of ALL_FACTION_IDS) {
       this.standings.set(id, 0);
