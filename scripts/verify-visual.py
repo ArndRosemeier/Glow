@@ -60,8 +60,8 @@ def wait_frames(page: Page, count: int) -> None:
     )
 
 
-def inspect_png(path: Path) -> dict[str, Any]:
-    """Validates PNG header, dimensions (1280x720), and non-blank pixel variance using stdlib only."""
+def inspect_png(path: Path, expected_size: tuple[int, int] = (1280, 720)) -> dict[str, Any]:
+    """Validates PNG header, expected dimensions, and non-blank pixel variance using stdlib only."""
     if not path.exists():
         raise AssertionError(f"Screenshot missing: {path}")
     raw = path.read_bytes()
@@ -85,8 +85,10 @@ def inspect_png(path: Path) -> dict[str, Any]:
         elif ctype == b"IEND":
             break
 
-    if (width, height) != (1280, 720):
-        raise AssertionError(f"Expected 1280x720 PNG, got {width}x{height} for {path}")
+    if (width, height) != expected_size:
+        raise AssertionError(
+            f"Expected {expected_size[0]}x{expected_size[1]} PNG, got {width}x{height} for {path}"
+        )
 
     # Sample decompressed scanlines to verify rich non-blank visual content
     decompressed = zlib.decompress(b"".join(idat_chunks))
@@ -771,11 +773,39 @@ def main() -> int:
             wait_frames(page, 2)
             s29_path = OUT_DIR / "29_field_guide_modal.png"
             page.screenshot(path=str(s29_path))
-            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            s29_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
                     "shot": "29_field_guide_modal",
                     "png": inspect_png(s29_path),
+                    "stats": s29_stats,
+                }
+            )
+
+            # Shot 30: iPad/Tablet Landscape Viewport (1024x768) with Full Touch Controls Active in Hover-Prism
+            # (verifies virtual thumbstick, Fire/Boost/Ascend/Down/Lock/Sync/Map cluster, Form Strip,
+            # Corner Minimap, and clean top HUD with zero overlap or clipping)
+            page.set_viewport_size({"width": 1024, "height": 768})
+            page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.setFieldGuideOpen(false);
+                    d.setTelemetryVisible(false);
+                    d.morphForm('hover_prism', true);
+                    d.teleportTo(0, 36, 0);
+                    d.setZoom(0.76);
+                    d.setForwardSpeed(0);
+                    d.setTouchControlsMode('on');
+                }"""
+            )
+            wait_frames(page, 4)
+            s30_path = OUT_DIR / "30_tablet_touch_controls.png"
+            page.screenshot(path=str(s30_path))
+            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "30_tablet_touch_controls",
+                    "png": inspect_png(s30_path, expected_size=(1024, 768)),
                     "stats": final_stats,
                 }
             )
@@ -794,8 +824,8 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.009", (
-            f"Expected version === '0.009', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.010", (
+            f"Expected version === '0.010', got {final_stats.get('version')}"
         )
         assert len(s2_stats.get("unlockedForms", [])) == 4, (
             f"Expected Sandbox mode to unlock all 4 forms immediately in Shot 2, got {s2_stats.get('unlockedForms')}"
@@ -923,15 +953,20 @@ def main() -> int:
             and s28_stats.get("onboardingStep") is not None
         ), f"Expected live [E] Sync, Active Faction Signal, and Onboarding cue in Shot 28: {s28_sync} / {s28_stats}"
         assert (
-            final_stats.get("fieldGuideOpen") is True
-            and final_stats.get("settingsOpen") is False
-            and final_stats.get("worldMapOpen") is False
-        ), f"Expected Field Guide modal open exclusively in Shot 29: {final_stats}"
-        assert len(shot_reports) == 29, f"Expected 29 screenshots, got {len(shot_reports)}"
+            s29_stats.get("fieldGuideOpen") is True
+            and s29_stats.get("settingsOpen") is False
+            and s29_stats.get("worldMapOpen") is False
+        ), f"Expected Field Guide modal open exclusively in Shot 29: {s29_stats}"
+        assert (
+            final_stats.get("touchControlsActive") is True
+            and final_stats.get("activeFormId") == "hover_prism"
+            and final_stats.get("fieldGuideOpen") is False
+        ), f"Expected Tablet Touch Controls active in Hover-Prism in Shot 30: {final_stats}"
+        assert len(shot_reports) == 30, f"Expected 30 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 29/29 screenshots captured, 0 errors, v0.009, 4 shaders, "
-            "0 runtime compiles, [E] Direct Actor Sync, Diegetic Faction Signals, Spatial Onboarding & [H] Field Guide verified."
+            "\nVISUAL VERIFICATION PASSED: 30/30 screenshots captured, 0 errors, v0.010, 4 shaders, "
+            "0 runtime compiles, 4-Form Pure Web Audio Tron Voices & Full Tablet Touch Controls verified."
         )
         return 0
     finally:

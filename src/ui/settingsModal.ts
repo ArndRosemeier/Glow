@@ -7,6 +7,7 @@ import type {
   SettingsStore,
   TargetingMode,
 } from './settingsStore.ts';
+import type { TouchControlsMode } from './touchControls.ts';
 
 export interface SettingsModalCallbacks {
   onClose?: () => void;
@@ -145,8 +146,8 @@ export class SettingsModal {
         </div>
         <div class="gvec-row">
           <div class="gvec-row-meta">
-            <div class="gvec-row-label">Cycle Engine Hum</div>
-            <div class="gvec-row-desc">Velocity-reactive dual-oscillator harmonic hum.</div>
+            <div class="gvec-row-label">Vehicle Synth Hum</div>
+            <div class="gvec-row-desc">4-form pure Web Audio Tron turbine, prism chord, jet wind &amp; anti-gravity voices.</div>
           </div>
           <button type="button" class="gvec-toggle" data-toggle="engineHumEnabled">
             <span data-label>ON</span><span class="gvec-toggle-pip"></span>
@@ -187,6 +188,17 @@ export class SettingsModal {
           <button type="button" class="gvec-toggle" data-toggle="invertLookY">
             <span data-label>OFF</span><span class="gvec-toggle-pip"></span>
           </button>
+        </div>
+        <div class="gvec-row">
+          <div class="gvec-row-meta">
+            <div class="gvec-row-label">Touch Controls</div>
+            <div class="gvec-row-desc">Tablet virtual thumbstick, touch look/pinch &amp; chamfered action pads.</div>
+          </div>
+          <div class="gvec-seg-group" data-seg="touchControls">
+            <button type="button" class="gvec-seg-btn" data-val="auto">Auto</button>
+            <button type="button" class="gvec-seg-btn" data-val="on">On</button>
+            <button type="button" class="gvec-seg-btn" data-val="off">Off</button>
+          </div>
         </div>
         <div class="gvec-row">
           <div class="gvec-row-meta">
@@ -285,7 +297,8 @@ export class SettingsModal {
         | 'targetingMode'
         | 'autoLockMode'
         | 'bloomPreset'
-        | 'minimapOrientation';
+        | 'minimapOrientation'
+        | 'touchControls';
       group.querySelectorAll<HTMLButtonElement>('[data-val]').forEach((btn) => {
         btn.addEventListener('click', () => {
           this.callbacks.onUiInteract?.();
@@ -298,6 +311,8 @@ export class SettingsModal {
             this.store.update({ bloomPreset: val as BloomPreset });
           } else if (key === 'minimapOrientation' && val) {
             this.store.update({ minimapOrientation: val as MinimapOrientation });
+          } else if (key === 'touchControls' && val) {
+            this.store.update({ touchControls: val as TouchControlsMode });
           }
         });
       });
@@ -348,6 +363,7 @@ export class SettingsModal {
     syncSeg('autoLockMode', s.autoLockMode);
     syncSeg('bloomPreset', s.bloomPreset);
     syncSeg('minimapOrientation', s.minimapOrientation);
+    syncSeg('touchControls', s.touchControls);
 
     const syncToggle = (key: keyof GlowSettings, on: boolean): void => {
       const btn = root.querySelector<HTMLButtonElement>(`[data-toggle="${key}"]`);

@@ -24,6 +24,7 @@ export interface VehicleHumState {
   grounded: boolean;
   active: boolean;
   formId?: PlayerFormId;
+  altitude?: number;
 }
 
 export interface AudioEngineOptions {
@@ -49,6 +50,7 @@ const SFX_FILES: Record<SfxId, string> = {
 const AMBIENT_FILE = 'ambient_grid.mp3';
 
 const MAX_CEILING_FREQ_HZ = 3400;
+const FORM_CROSSFADE_TC = 0.14;
 
 /** Clamps a scalar to [min, max], returning fallback when value is non-finite. */
 function clampFinite(value: number, min: number, max: number, fallback = min): number {
@@ -70,173 +72,77 @@ function setParamSmooth(
   param.setTargetAtTime(value, now, timeConstant);
 }
 
-/** Resolved DSP targets for the procedural Tron multi-form electromagnetic turbine synth. */
-export interface LightCycleSynthParams {
-  /** Pure sine magnetic sub-hum fundamental frequency in Hz. */
+/**
+ * Resolved DSP targets for the 4-form pure Web Audio Tron voice bank:
+ * 1. `cycle`: Liquid-Glass Electric Turbine (220-780 Hz pure sine + 2x octave + clean sub-glow + ionized air whoosh)
+ * 2. `hover_prism`: Ethereal Crystalline Levitation Chord (C4/G4/D5/B5 pure sines + gentle LFO shimmer, zero rev)
+ * 3. `delta_wing`: Aerodynamic Jet-Wind Rush + Afterburner Lowpass Roar + High-Altitude Whistle Pair
+ * 4. `siege_monolith`: Iconic Tron Recognizer Slow-Beating Sub-Bass (42/42.8 -> 46/47.2 Hz) + 112 Hz Cavern Formant
+ */
+export interface FormAudioProfile {
+  /** Per-form voice crossfade mixes: exactly 1.0 for active form, 0.0 for the other 3. */
+  cycleMix: number;
+  prismMix: number;
+  deltaMix: number;
+  siegeMix: number;
+  /** Representative fundamental frequency in Hz for the active form (distinct across all 4 forms). */
   subFreq: number;
-  subGain: number;
-  /** Harmonic turbine choir voices (octave 2.0x triangle, fifth 1.498x sine, upper 3.0x sine). */
-  choirOctaveFreq: number;
-  choirOctaveDetune: number;
-  choirOctaveGain: number;
-  choirFifthFreq: number;
-  choirFifthDetune: number;
-  choirFifthGain: number;
-  choirUpperFreq: number;
-  choirUpperDetune: number;
-  choirUpperGain: number;
-  /** Resonant lowpass filter shaping the harmonic turbine choir. */
-  choirFilterFreq: number;
-  choirFilterQ: number;
-  /** Sine-to-sine FM crystalline shimmer voice (modulator at 1.5x carrier = 3.0x fundamental). */
-  fmCarrierFreq: number;
-  fmModFreq: number;
-  fmModDepth: number;
-  shimmerGain: number;
-  /** Resonant bandpass formant filter sweeping across the FM shimmer sidebands. */
-  formantFreq: number;
-  formantQ: number;
-  /** Soft lowpass ceiling (strictly <= 3400 Hz) preventing harshness or ear fatigue. */
+
+  // Voice 1: Vector Cycle — Liquid-Glass Electric Turbine + Ionized Air Whoosh
+  cycleTurbineFreq: number;
+  cycleOctaveFreq: number;
+  cycleTurbineGain: number;
+  cycleOctaveGain: number;
+  cycleSubFreq: number;
+  cycleSubGain: number;
+  cycleAirFilterFreq: number;
+  cycleAirFilterQ: number;
+  cycleAirGain: number;
+
+  // Voice 2: Hover-Prism — Ethereal Crystalline Levitation Chord + Shimmer LFO
+  prismNote1Freq: number;
+  prismNote2Freq: number;
+  prismNote3Freq: number;
+  prismNote4Freq: number;
+  prismLfoRate: number;
+  prismLfoDepth: number;
+  prismShimmerBase: number;
+
+  // Voice 3: Delta Wing — Aerodynamic Jet-Wind Rush + High-Altitude Whistle
+  deltaWindFilterFreq: number;
+  deltaWindFilterQ: number;
+  deltaWindGain: number;
+  deltaAfterburnerFilterFreq: number;
+  deltaAfterburnerGain: number;
+  deltaWhistleFreq: number;
+  deltaWhistleHarmFreq: number;
+  deltaWhistleGain: number;
+  deltaWhistleHarmGain: number;
+
+  // Voice 4: Siege Monolith — Slow-Beating Anti-Gravity Sub-Bass + 112 Hz Cavern Formant
+  siegeSubAFreq: number;
+  siegeSubBFreq: number;
+  siegeBeatHz: number;
+  siegeSubGain: number;
+  siegeFormantFreq: number;
+  siegeFormantQ: number;
+  siegeFormantGain: number;
+
+  /** Soft lowpass ceiling (strictly <= 3400 Hz) preventing ear fatigue. */
   ceilingFreq: number;
   /** Overall vehicle hum bus gain prior to master volume. */
   masterHumGain: number;
 }
 
-interface FormSynthProfile {
-  subBase: number;
-  subSpeedSpan: number;
-  subBoostLift: number;
-  subAirLift: number;
-  subGainBase: number;
-  detuneBase: number;
-  detuneBoost: number;
-  choirFilterBase: number;
-  choirFilterSpan: number;
-  choirFilterBoost: number;
-  choirQBase: number;
-  fmIndexBase: number;
-  fmIndexBoost: number;
-  shimmerBase: number;
-  shimmerSpan: number;
-  formantBase: number;
-  formantSpan: number;
-  formantBoost: number;
-  ceilingBase: number;
-  ceilingSpan: number;
-  ceilingBoost: number;
-  masterGainBase: number;
-}
-
-const FORM_SYNTH_PROFILES: Record<PlayerFormId, FormSynthProfile> = {
-  // Exact canonical Vector Cycle light-turbine parameters (unchanged)
-  cycle: {
-    subBase: 58,
-    subSpeedSpan: 92,
-    subBoostLift: 55,
-    subAirLift: 14,
-    subGainBase: 0.5,
-    detuneBase: 4.0,
-    detuneBoost: 4.5,
-    choirFilterBase: 240,
-    choirFilterSpan: 740,
-    choirFilterBoost: 670,
-    choirQBase: 3.5,
-    fmIndexBase: 0.22,
-    fmIndexBoost: 0.9,
-    shimmerBase: 0.05,
-    shimmerSpan: 0.29,
-    formantBase: 320,
-    formantSpan: 860,
-    formantBoost: 740,
-    ceilingBase: 2200,
-    ceilingSpan: 750,
-    ceilingBoost: 400,
-    masterGainBase: 0.052,
-  },
-  // Crystalline levitation hum: luminous high fundamental + glassy resonant FM shimmer
-  hover_prism: {
-    subBase: 94,
-    subSpeedSpan: 72,
-    subBoostLift: 46,
-    subAirLift: 8,
-    subGainBase: 0.36,
-    detuneBase: 6.5,
-    detuneBoost: 6.0,
-    choirFilterBase: 520,
-    choirFilterSpan: 920,
-    choirFilterBoost: 580,
-    choirQBase: 4.2,
-    fmIndexBase: 0.55,
-    fmIndexBoost: 1.05,
-    shimmerBase: 0.18,
-    shimmerSpan: 0.34,
-    formantBase: 640,
-    formantSpan: 1120,
-    formantBoost: 680,
-    ceilingBase: 2550,
-    ceilingSpan: 550,
-    ceilingBoost: 280,
-    masterGainBase: 0.058,
-  },
-  // Wide jet-synth choir: soaring detune spread + open bright turbine sweep
-  delta_wing: {
-    subBase: 76,
-    subSpeedSpan: 104,
-    subBoostLift: 74,
-    subAirLift: 12,
-    subGainBase: 0.44,
-    detuneBase: 10.5,
-    detuneBoost: 9.5,
-    choirFilterBase: 440,
-    choirFilterSpan: 1080,
-    choirFilterBoost: 840,
-    choirQBase: 3.8,
-    fmIndexBase: 0.38,
-    fmIndexBoost: 1.15,
-    shimmerBase: 0.12,
-    shimmerSpan: 0.36,
-    formantBase: 520,
-    formantSpan: 1160,
-    formantBoost: 860,
-    ceilingBase: 2450,
-    ceilingSpan: 620,
-    ceilingBoost: 310,
-    masterGainBase: 0.064,
-  },
-  // Deep seismic sub-bass pulse: heavy low fundamental + warm restrained upper filter
-  siege_monolith: {
-    subBase: 38,
-    subSpeedSpan: 44,
-    subBoostLift: 24,
-    subAirLift: 4,
-    subGainBase: 0.68,
-    detuneBase: 2.4,
-    detuneBoost: 2.8,
-    choirFilterBase: 155,
-    choirFilterSpan: 340,
-    choirFilterBoost: 280,
-    choirQBase: 3.6,
-    fmIndexBase: 0.1,
-    fmIndexBoost: 0.36,
-    shimmerBase: 0.02,
-    shimmerSpan: 0.12,
-    formantBase: 210,
-    formantSpan: 380,
-    formantBoost: 300,
-    ceilingBase: 1450,
-    ceilingSpan: 420,
-    ceilingBoost: 220,
-    masterGainBase: 0.068,
-  },
-};
+/** Backwards-compatible alias for FormAudioProfile. */
+export type LightCycleSynthParams = FormAudioProfile;
 
 /**
- * Pure mapping from live multi-form motion state to smooth electromagnetic turbine
- * synth parameters. Always returns finite values within safe acoustic bounds (<= 3400 Hz).
+ * Pure mapping from live multi-form motion state to 4-voice crossfading Tron DSP targets.
+ * Zero sawtooth waves, zero low-frequency FM buzz; every value is strictly finite and <= 3400 Hz.
  */
-export function computeLightCycleSynthParams(state: VehicleHumState): LightCycleSynthParams {
+export function computeFormAudioProfile(state: VehicleHumState): FormAudioProfile {
   const formId: PlayerFormId = state.formId ?? 'cycle';
-  const prof = FORM_SYNTH_PROFILES[formId] ?? FORM_SYNTH_PROFILES.cycle;
 
   const safeSpeed = Number.isFinite(state.speed) ? Math.max(0, state.speed) : 0;
   const safeMaxSpeed = Number.isFinite(state.maxSpeed) && state.maxSpeed > 1 ? state.maxSpeed : 1;
@@ -245,137 +151,237 @@ export function computeLightCycleSynthParams(state: VehicleHumState): LightCycle
   const overSpeed = Math.max(0, speedRatio - 1);
   const boost = state.boosting ? 1 : 0;
   const air = state.grounded ? 0 : 1;
+  const safeAlt =
+    state.altitude !== undefined && Number.isFinite(state.altitude) ? Math.max(0, state.altitude) : 0;
+  const altNorm = clampFinite(safeAlt / 80, 0, 1);
 
-  // 1. Clean Magnetic Sub-Hum fundamental
-  const subFreq = clampFinite(
-    prof.subBase +
-      speedNorm * prof.subSpeedSpan +
-      overSpeed * 32 +
-      boost * prof.subBoostLift +
-      air * prof.subAirLift,
-    30,
-    320,
-    prof.subBase,
-  );
-  const subGain = clampFinite(
-    (prof.subGainBase + speedNorm * 0.08 + boost * 0.06) * (1 - air * 0.16),
-    0,
-    0.82,
-    prof.subGainBase,
-  );
+  const cycleMix = formId === 'cycle' ? 1 : 0;
+  const prismMix = formId === 'hover_prism' ? 1 : 0;
+  const deltaMix = formId === 'delta_wing' ? 1 : 0;
+  const siegeMix = formId === 'siege_monolith' ? 1 : 0;
 
-  // 2. Harmonic Turbine Choir: clean octave (2.0x), fifth (1.498x), and twelfth (3.0x) intervals
-  const detuneSpread = prof.detuneBase + speedNorm * 2.5 + boost * prof.detuneBoost + air * 2;
-  const choirOctaveFreq = subFreq * 2.0;
-  const choirOctaveDetune = -detuneSpread;
-  const choirOctaveGain = clampFinite(0.2 + speedNorm * 0.2 + boost * 0.12 + air * 0.04, 0, 0.7);
-
-  const choirFifthFreq = subFreq * 1.498;
-  const choirFifthDetune = detuneSpread;
-  const choirFifthGain = clampFinite(0.14 + speedNorm * 0.18 + boost * 0.1 + air * 0.04, 0, 0.6);
-
-  const choirUpperFreq = subFreq * 3.0;
-  const choirUpperDetune = 2 + speedNorm * 2 + boost * 4 + air * 2;
-  const choirUpperGain = clampFinite(0.04 + speedNorm * 0.14 + boost * 0.12 + air * 0.05, 0, 0.5);
-
-  const choirFilterFreq = clampFinite(
-    prof.choirFilterBase +
-      speedNorm * prof.choirFilterSpan +
-      overSpeed * 220 +
-      boost * prof.choirFilterBoost +
-      air * 180,
-    120,
-    2600,
-    prof.choirFilterBase,
-  );
-  const choirFilterQ = clampFinite(
-    prof.choirQBase + speedNorm * 0.7 + boost * 0.8 + air * 0.25,
-    3.5,
-    5.4,
-    prof.choirQBase,
-  );
-
-  // 3. Glassy Sine-to-Sine FM Shimmer Voice (modulator at 1.5x carrier -> musical sidebands)
-  const fmCarrierFreq = subFreq * 2.0;
-  const fmModFreq = fmCarrierFreq * 1.5;
-  const fmModIndex =
-    prof.fmIndexBase + speedNorm * 1.03 + overSpeed * 0.25 + boost * prof.fmIndexBoost + air * 0.28;
-  const fmModDepth = clampFinite(fmModIndex * fmModFreq, 0, 2200, 0);
-  const shimmerGain = clampFinite(
-    prof.shimmerBase + speedNorm * prof.shimmerSpan + boost * 0.2 + air * 0.08,
-    0,
-    0.75,
-  );
-
-  // 4. Resonant Bandpass Formant Sweep tracking the FM shimmer sidebands
-  const formantFreq = clampFinite(
-    prof.formantBase +
-      speedNorm * prof.formantSpan +
-      overSpeed * 260 +
-      boost * prof.formantBoost +
-      air * 240,
+  // 1. Vector Cycle — Liquid-Glass Electric Turbine + Clean Sub-Glow + Ionized Air Whoosh
+  const cycleTurbineFreq = clampFinite(
+    220 + speedNorm * 300 + overSpeed * 55 + boost * 260 + air * 22,
     180,
-    2900,
-    prof.formantBase,
+    960,
+    220,
   );
-  const formantQ = clampFinite(3.8 + speedNorm * 0.7 + boost * 0.75 + air * 0.2, 3.5, 5.5, 3.8);
+  const cycleOctaveFreq = clampFinite(cycleTurbineFreq * 2.0, 360, 1920, 440);
+  const cycleTurbineGain = clampFinite(0.16 + speedNorm * 0.18 + boost * 0.1, 0, 0.52, 0.16);
+  const cycleOctaveGain = clampFinite(0.06 + speedNorm * 0.11 + boost * 0.08, 0, 0.34, 0.06);
+  const cycleSubFreq = clampFinite(82 + speedNorm * 24 + boost * 12, 75, 130, 82);
+  const cycleSubGain = clampFinite(
+    (0.28 + speedNorm * 0.08 + boost * 0.05) * (1 - air * 0.12),
+    0,
+    0.5,
+    0.28,
+  );
+  const cycleAirFilterFreq = clampFinite(
+    900 + speedNorm * 1100 + boost * 600 + overSpeed * 180,
+    800,
+    2900,
+    900,
+  );
+  const cycleAirFilterQ = 3.0;
+  const cycleAirGain = clampFinite(
+    0.03 + speedNorm * 0.18 + boost * 0.15 + overSpeed * 0.04,
+    0,
+    0.46,
+    0.03,
+  );
 
-  // 5. Soft Lowpass Ceiling (strictly <= 3400 Hz)
+  // 2. Hover-Prism — Ethereal Crystalline Levitation Chord (Cmaj9, +0..+8% drift, ZERO engine rev)
+  const prismDrift = 1 + clampFinite(altNorm * 0.045 + speedNorm * 0.025 + boost * 0.01, 0, 0.08, 0);
+  const prismNote1Freq = clampFinite(261.6 * prismDrift, 250, 300, 261.6);
+  const prismNote2Freq = clampFinite(392.0 * prismDrift, 375, 440, 392.0);
+  const prismNote3Freq = clampFinite(587.3 * prismDrift, 560, 660, 587.3);
+  const prismNote4Freq = clampFinite(987.8 * prismDrift, 940, 1100, 987.8);
+  const prismLfoRate = clampFinite(
+    0.8 + speedNorm * 1.1 + boost * 1.1 + altNorm * 0.15,
+    0.6,
+    3.2,
+    0.8,
+  );
+  const prismLfoDepth = clampFinite(0.14 + speedNorm * 0.06 + boost * 0.08, 0.05, 0.32, 0.14);
+  const prismShimmerBase = clampFinite(0.76 + speedNorm * 0.08 + boost * 0.06, 0.5, 1.0, 0.76);
+
+  // 3. Delta Wing — Aerodynamic Jet-Wind Rush + Afterburner Lowpass Roar + High-Altitude Whistle
+  const deltaWindFilterFreq = clampFinite(
+    420 + speedNorm * 1280 + boost * 750 + altNorm * 120,
+    380,
+    2900,
+    420,
+  );
+  const deltaWindFilterQ = clampFinite(1.6 + speedNorm * 0.45 + boost * 0.35, 1.2, 2.8, 1.6);
+  const deltaWindGain = clampFinite(0.14 + speedNorm * 0.28 + boost * 0.2, 0, 0.72, 0.14);
+  const deltaAfterburnerFilterFreq = clampFinite(
+    280 + speedNorm * 160 + boost * 320,
+    220,
+    920,
+    280,
+  );
+  const deltaAfterburnerGain = clampFinite(0.02 + speedNorm * 0.07 + boost * 0.34, 0, 0.52, 0.02);
+  const deltaWhistleFreq = clampFinite(
+    440 + speedNorm * 480 + boost * 260 + altNorm * 45,
+    400,
+    1450,
+    440,
+  );
+  const deltaWhistleHarmFreq = clampFinite(deltaWhistleFreq * 1.5, 600, 2200, 660);
+  const deltaWhistleGain = clampFinite(0.09 + speedNorm * 0.12 + boost * 0.08, 0, 0.36, 0.09);
+  const deltaWhistleHarmGain = clampFinite(0.045 + speedNorm * 0.075 + boost * 0.06, 0, 0.24, 0.045);
+
+  // 4. Siege Monolith — Iconic Tron Recognizer Slow-Beating Anti-Gravity Sub-Bass + Cavern Formant
+  const siegeSubAFreq = clampFinite(42.0 + speedNorm * 2.2 + boost * 1.8, 40, 50, 42.0);
+  const siegeBeatHz = clampFinite(0.8 + speedNorm * 0.2 + boost * 0.2, 0.6, 1.4, 0.8);
+  const siegeSubBFreq = clampFinite(siegeSubAFreq + siegeBeatHz, 40.6, 52, 42.8);
+  const siegeSubGain = clampFinite(0.36 + speedNorm * 0.08 + boost * 0.06, 0.2, 0.56, 0.36);
+  const siegeFormantFreq = clampFinite(112 + speedNorm * 10 + boost * 8, 105, 140, 112);
+  const siegeFormantQ = 5.2;
+  const siegeFormantGain = clampFinite(0.11 + speedNorm * 0.13 + boost * 0.11, 0, 0.42, 0.11);
+
+  const subFreq =
+    formId === 'siege_monolith'
+      ? siegeSubAFreq
+      : formId === 'hover_prism'
+        ? prismNote1Freq
+        : formId === 'delta_wing'
+          ? deltaWhistleFreq
+          : cycleSubFreq;
+
   const ceilingFreq = clampFinite(
-    prof.ceilingBase + speedNorm * prof.ceilingSpan + boost * prof.ceilingBoost + air * 50,
+    formId === 'siege_monolith'
+      ? 1400 + speedNorm * 350 + boost * 250
+      : 2500 + speedNorm * 550 + boost * 350,
     1200,
     MAX_CEILING_FREQ_HZ,
-    prof.ceilingBase,
+    2600,
   );
 
-  // 6. Overall hum bus gain
-  const masterHumGain = clampFinite(
-    prof.masterGainBase + speedNorm * 0.082 + boost * 0.048 + air * 0.006,
-    0,
-    0.22,
-    prof.masterGainBase,
-  );
+  const masterHumGain = clampFinite(0.12 + speedNorm * 0.075 + boost * 0.045, 0, 0.26, 0.12);
 
   return {
+    cycleMix,
+    prismMix,
+    deltaMix,
+    siegeMix,
     subFreq,
-    subGain,
-    choirOctaveFreq,
-    choirOctaveDetune,
-    choirOctaveGain,
-    choirFifthFreq,
-    choirFifthDetune,
-    choirFifthGain,
-    choirUpperFreq,
-    choirUpperDetune,
-    choirUpperGain,
-    choirFilterFreq,
-    choirFilterQ,
-    fmCarrierFreq,
-    fmModFreq,
-    fmModDepth,
-    shimmerGain,
-    formantFreq,
-    formantQ,
+    cycleTurbineFreq,
+    cycleOctaveFreq,
+    cycleTurbineGain,
+    cycleOctaveGain,
+    cycleSubFreq,
+    cycleSubGain,
+    cycleAirFilterFreq,
+    cycleAirFilterQ,
+    cycleAirGain,
+    prismNote1Freq,
+    prismNote2Freq,
+    prismNote3Freq,
+    prismNote4Freq,
+    prismLfoRate,
+    prismLfoDepth,
+    prismShimmerBase,
+    deltaWindFilterFreq,
+    deltaWindFilterQ,
+    deltaWindGain,
+    deltaAfterburnerFilterFreq,
+    deltaAfterburnerGain,
+    deltaWhistleFreq,
+    deltaWhistleHarmFreq,
+    deltaWhistleGain,
+    deltaWhistleHarmGain,
+    siegeSubAFreq,
+    siegeSubBFreq,
+    siegeBeatHz,
+    siegeSubGain,
+    siegeFormantFreq,
+    siegeFormantQ,
+    siegeFormantGain,
     ceilingFreq,
     masterHumGain,
   };
 }
 
+/** Backwards-compatible wrapper forwarding to `computeFormAudioProfile`. */
+export function computeLightCycleSynthParams(state: VehicleHumState): LightCycleSynthParams {
+  return computeFormAudioProfile(state);
+}
+
+/** Deterministically generates a 2-second blended pink/white noise buffer for smooth wind & ionized air. */
+function createAirNoiseBuffer(ctx: AudioContext): AudioBuffer | null {
+  if (typeof ctx.createBuffer !== 'function' || typeof ctx.createBufferSource !== 'function') {
+    return null;
+  }
+  const sampleRate = Number.isFinite(ctx.sampleRate) && ctx.sampleRate >= 8000 ? ctx.sampleRate : 44100;
+  const length = Math.max(4096, Math.floor(sampleRate * 2));
+  const buffer = ctx.createBuffer(1, length, sampleRate);
+  const channel = buffer.getChannelData(0);
+
+  let seed = 0x51a7c3d9;
+  let b0 = 0;
+  let b1 = 0;
+  let b2 = 0;
+  for (let i = 0; i < length; i++) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const white = (seed / 0xffffffff) * 2 - 1;
+    b0 = 0.99765 * b0 + white * 0.099046;
+    b1 = 0.963 * b1 + white * 0.2965164;
+    b2 = 0.57 * b2 + white * 1.0526913;
+    const pink = (b0 + b1 + b2 + white * 0.1848) * 0.22;
+    channel[i] = clampScalar(pink * 0.65 + white * 0.25, -0.85, 0.85);
+  }
+  return buffer;
+}
+
 interface VehicleHumVoice {
-  subOsc: OscillatorNode;
-  subGain: GainNode;
-  choirOctaveOsc: OscillatorNode;
-  choirOctaveGain: GainNode;
-  choirFifthOsc: OscillatorNode;
-  choirFifthGain: GainNode;
-  choirUpperOsc: OscillatorNode;
-  choirUpperGain: GainNode;
-  choirFilter: BiquadFilterNode;
-  fmCarrierOsc: OscillatorNode;
-  fmModOsc: OscillatorNode;
-  fmModGain: GainNode;
-  shimmerFormantFilter: BiquadFilterNode;
-  shimmerGain: GainNode;
+  allOscs: OscillatorNode[];
+  noiseSource: AudioBufferSourceNode | null;
+
+  // Voice 1: Vector Cycle
+  cycleTurbineOsc: OscillatorNode;
+  cycleTurbineGain: GainNode;
+  cycleOctaveOsc: OscillatorNode;
+  cycleOctaveGain: GainNode;
+  cycleSubOsc: OscillatorNode;
+  cycleSubGain: GainNode;
+  cycleAirFilter: BiquadFilterNode;
+  cycleAirGain: GainNode;
+  cycleBusGain: GainNode;
+
+  // Voice 2: Hover-Prism
+  prismOsc1: OscillatorNode;
+  prismOsc2: OscillatorNode;
+  prismOsc3: OscillatorNode;
+  prismOsc4: OscillatorNode;
+  prismLfoOsc: OscillatorNode;
+  prismLfoDepthGain: GainNode;
+  prismShimmerGain: GainNode;
+  prismBusGain: GainNode;
+
+  // Voice 3: Delta Wing
+  deltaWindFilter: BiquadFilterNode;
+  deltaWindGain: GainNode;
+  deltaAfterburnerFilter: BiquadFilterNode;
+  deltaAfterburnerGain: GainNode;
+  deltaWhistleOsc: OscillatorNode;
+  deltaWhistleGain: GainNode;
+  deltaWhistleHarmOsc: OscillatorNode;
+  deltaWhistleHarmGain: GainNode;
+  deltaBusGain: GainNode;
+
+  // Voice 4: Siege Monolith
+  siegeSubAOsc: OscillatorNode;
+  siegeSubAGain: GainNode;
+  siegeSubBOsc: OscillatorNode;
+  siegeSubBGain: GainNode;
+  siegeFormantOsc: OscillatorNode;
+  siegeFormantFilter: BiquadFilterNode;
+  siegeFormantGain: GainNode;
+  siegeBusGain: GainNode;
+
+  // Shared Output Stage
   ceilingFilter: BiquadFilterNode;
   busGain: GainNode;
 }
@@ -391,8 +397,9 @@ interface RiftHumVoice {
  * Web Audio + streaming media manager for Glow:
  * - Preloads & decodes verified OpenRouter SFX MP3s into AudioBuffers with ±5% pitch variation.
  * - Streams Lyria ambient soundtrack via HTMLAudioElement with smooth gesture fade-in.
- * - Synthesizes a layered Tron Light Cycle electromagnetic turbine (sine sub-hum, harmonic
- *   octave/fifth choir, sine-to-sine FM crystalline shimmer, resonant formant sweep, and <=3.4 kHz ceiling).
+ * - Synthesizes 4 unmistakably distinct crossfading pure Web Audio Tron voices (Vector Cycle
+ *   liquid-glass turbine + ionized air, Hover-Prism crystalline chord + LFO shimmer, Delta Wing
+ *   aerodynamic jet-wind + whistle, Siege Monolith Recognizer slow-beating sub-bass + cavern formant).
  * - Gracefully degrades to a zero-throw no-op in headless or restricted environments.
  */
 export class AudioEngine {
@@ -479,7 +486,7 @@ export class AudioEngine {
   }
 
   /**
-   * Unlocks Web Audio & starts ambient grid music streaming + procedural Light Cycle turbine.
+   * Unlocks Web Audio & starts ambient grid music streaming + 4-form procedural Tron voice bank.
    * Safe to call repeatedly on any user pointer or keyboard gesture.
    */
   unlock(): void {
@@ -519,131 +526,238 @@ export class AudioEngine {
 
   private initVehicleHumNodes(): void {
     if (!this.ctx || !this.masterGain) return;
-    const oscsToCleanup: OscillatorNode[] = [];
+    const ctx = this.ctx;
+    const allOscs: OscillatorNode[] = [];
+    let noiseSource: AudioBufferSourceNode | null = null;
+
+    const createSine = (freq: number): OscillatorNode => {
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      allOscs.push(osc);
+      return osc;
+    };
+
     try {
-      const idle = computeLightCycleSynthParams({
+      const idle = computeFormAudioProfile({
         speed: 0,
         maxSpeed: 1,
         boosting: false,
         grounded: true,
         active: false,
+        formId: 'cycle',
+        altitude: 0,
       });
 
       // Output stage: soft lowpass ceiling (<= 3400 Hz) -> hum bus gain -> masterGain
-      const ceilingFilter = this.ctx.createBiquadFilter();
+      const ceilingFilter = ctx.createBiquadFilter();
       ceilingFilter.type = 'lowpass';
       ceilingFilter.frequency.value = idle.ceilingFreq;
       ceilingFilter.Q.value = 0.707;
 
-      const busGain = this.ctx.createGain();
+      const busGain = ctx.createGain();
       busGain.gain.value = 0.0;
 
       ceilingFilter.connect(busGain);
       busGain.connect(this.masterGain);
 
-      // 1. Clean Magnetic Sub-Hum (pure sine fundamental -> ceiling)
-      const subOsc = this.ctx.createOscillator();
-      subOsc.type = 'sine';
-      subOsc.frequency.value = idle.subFreq;
-      oscsToCleanup.push(subOsc);
+      // Shared looped pink/white noise source for ionized air & aerodynamic jet-wind
+      const noiseBuffer = createAirNoiseBuffer(ctx);
+      if (noiseBuffer) {
+        noiseSource = ctx.createBufferSource();
+        noiseSource.buffer = noiseBuffer;
+        noiseSource.loop = true;
+      }
 
-      const subGain = this.ctx.createGain();
-      subGain.gain.value = idle.subGain;
-      subOsc.connect(subGain);
-      subGain.connect(ceilingFilter);
+      // === Voice 1: Vector Cycle (Liquid-Glass Electric Turbine + Sub-Glow + Ionized Air Whoosh) ===
+      const cycleBusGain = ctx.createGain();
+      cycleBusGain.gain.value = idle.cycleMix;
+      cycleBusGain.connect(ceilingFilter);
 
-      // 2. Harmonic Turbine Choir (octave triangle + fifth sine + upper sine -> resonant lowpass)
-      const choirFilter = this.ctx.createBiquadFilter();
-      choirFilter.type = 'lowpass';
-      choirFilter.frequency.value = idle.choirFilterFreq;
-      choirFilter.Q.value = idle.choirFilterQ;
-      choirFilter.connect(ceilingFilter);
+      const cycleTurbineOsc = createSine(idle.cycleTurbineFreq);
+      const cycleTurbineGain = ctx.createGain();
+      cycleTurbineGain.gain.value = idle.cycleTurbineGain;
+      cycleTurbineOsc.connect(cycleTurbineGain);
+      cycleTurbineGain.connect(cycleBusGain);
 
-      const choirOctaveOsc = this.ctx.createOscillator();
-      choirOctaveOsc.type = 'triangle';
-      choirOctaveOsc.frequency.value = idle.choirOctaveFreq;
-      choirOctaveOsc.detune.value = idle.choirOctaveDetune;
-      oscsToCleanup.push(choirOctaveOsc);
+      const cycleOctaveOsc = createSine(idle.cycleOctaveFreq);
+      const cycleOctaveGain = ctx.createGain();
+      cycleOctaveGain.gain.value = idle.cycleOctaveGain;
+      cycleOctaveOsc.connect(cycleOctaveGain);
+      cycleOctaveGain.connect(cycleBusGain);
 
-      const choirOctaveGain = this.ctx.createGain();
-      choirOctaveGain.gain.value = idle.choirOctaveGain;
-      choirOctaveOsc.connect(choirOctaveGain);
-      choirOctaveGain.connect(choirFilter);
+      const cycleSubOsc = createSine(idle.cycleSubFreq);
+      const cycleSubGain = ctx.createGain();
+      cycleSubGain.gain.value = idle.cycleSubGain;
+      cycleSubOsc.connect(cycleSubGain);
+      cycleSubGain.connect(cycleBusGain);
 
-      const choirFifthOsc = this.ctx.createOscillator();
-      choirFifthOsc.type = 'sine';
-      choirFifthOsc.frequency.value = idle.choirFifthFreq;
-      choirFifthOsc.detune.value = idle.choirFifthDetune;
-      oscsToCleanup.push(choirFifthOsc);
+      const cycleAirFilter = ctx.createBiquadFilter();
+      cycleAirFilter.type = 'bandpass';
+      cycleAirFilter.frequency.value = idle.cycleAirFilterFreq;
+      cycleAirFilter.Q.value = idle.cycleAirFilterQ;
+      const cycleAirGain = ctx.createGain();
+      cycleAirGain.gain.value = idle.cycleAirGain;
+      if (noiseSource) {
+        noiseSource.connect(cycleAirFilter);
+      }
+      cycleAirFilter.connect(cycleAirGain);
+      cycleAirGain.connect(cycleBusGain);
 
-      const choirFifthGain = this.ctx.createGain();
-      choirFifthGain.gain.value = idle.choirFifthGain;
-      choirFifthOsc.connect(choirFifthGain);
-      choirFifthGain.connect(choirFilter);
+      // === Voice 2: Hover-Prism (Ethereal Crystalline Levitation Chord + Amplitude LFO Shimmer) ===
+      const prismBusGain = ctx.createGain();
+      prismBusGain.gain.value = idle.prismMix;
+      prismBusGain.connect(ceilingFilter);
 
-      const choirUpperOsc = this.ctx.createOscillator();
-      choirUpperOsc.type = 'sine';
-      choirUpperOsc.frequency.value = idle.choirUpperFreq;
-      choirUpperOsc.detune.value = idle.choirUpperDetune;
-      oscsToCleanup.push(choirUpperOsc);
+      const prismShimmerGain = ctx.createGain();
+      prismShimmerGain.gain.value = idle.prismShimmerBase;
+      prismShimmerGain.connect(prismBusGain);
 
-      const choirUpperGain = this.ctx.createGain();
-      choirUpperGain.gain.value = idle.choirUpperGain;
-      choirUpperOsc.connect(choirUpperGain);
-      choirUpperGain.connect(choirFilter);
+      const prismNoteSpecs: ReadonlyArray<readonly [number, number]> = [
+        [idle.prismNote1Freq, 0.22],
+        [idle.prismNote2Freq, 0.18],
+        [idle.prismNote3Freq, 0.14],
+        [idle.prismNote4Freq, 0.09],
+      ];
+      const prismOscs: OscillatorNode[] = [];
+      for (const [freq, weight] of prismNoteSpecs) {
+        const osc = createSine(freq);
+        const noteGain = ctx.createGain();
+        noteGain.gain.value = weight;
+        osc.connect(noteGain);
+        noteGain.connect(prismShimmerGain);
+        prismOscs.push(osc);
+      }
 
-      // 3. Glassy Sine-to-Sine FM Shimmer -> resonant bandpass formant -> ceiling
-      const fmModOsc = this.ctx.createOscillator();
-      fmModOsc.type = 'sine';
-      fmModOsc.frequency.value = idle.fmModFreq;
-      oscsToCleanup.push(fmModOsc);
+      const prismLfoOsc = createSine(idle.prismLfoRate);
+      const prismLfoDepthGain = ctx.createGain();
+      prismLfoDepthGain.gain.value = idle.prismLfoDepth;
+      prismLfoOsc.connect(prismLfoDepthGain);
+      prismLfoDepthGain.connect(prismShimmerGain.gain);
 
-      const fmModGain = this.ctx.createGain();
-      fmModGain.gain.value = idle.fmModDepth;
+      // === Voice 3: Delta Wing (Aerodynamic Jet-Wind Rush + Afterburner Roar + High Whistle) ===
+      const deltaBusGain = ctx.createGain();
+      deltaBusGain.gain.value = idle.deltaMix;
+      deltaBusGain.connect(ceilingFilter);
 
-      const fmCarrierOsc = this.ctx.createOscillator();
-      fmCarrierOsc.type = 'sine';
-      fmCarrierOsc.frequency.value = idle.fmCarrierFreq;
-      oscsToCleanup.push(fmCarrierOsc);
+      const deltaWindFilter = ctx.createBiquadFilter();
+      deltaWindFilter.type = 'bandpass';
+      deltaWindFilter.frequency.value = idle.deltaWindFilterFreq;
+      deltaWindFilter.Q.value = idle.deltaWindFilterQ;
+      const deltaWindGain = ctx.createGain();
+      deltaWindGain.gain.value = idle.deltaWindGain;
 
-      const shimmerFormantFilter = this.ctx.createBiquadFilter();
-      shimmerFormantFilter.type = 'bandpass';
-      shimmerFormantFilter.frequency.value = idle.formantFreq;
-      shimmerFormantFilter.Q.value = idle.formantQ;
+      const deltaAfterburnerFilter = ctx.createBiquadFilter();
+      deltaAfterburnerFilter.type = 'lowpass';
+      deltaAfterburnerFilter.frequency.value = idle.deltaAfterburnerFilterFreq;
+      deltaAfterburnerFilter.Q.value = 1.2;
+      const deltaAfterburnerGain = ctx.createGain();
+      deltaAfterburnerGain.gain.value = idle.deltaAfterburnerGain;
 
-      const shimmerGain = this.ctx.createGain();
-      shimmerGain.gain.value = idle.shimmerGain;
+      if (noiseSource) {
+        noiseSource.connect(deltaWindFilter);
+        noiseSource.connect(deltaAfterburnerFilter);
+      }
+      deltaWindFilter.connect(deltaWindGain);
+      deltaWindGain.connect(deltaBusGain);
+      deltaAfterburnerFilter.connect(deltaAfterburnerGain);
+      deltaAfterburnerGain.connect(deltaBusGain);
 
-      fmModOsc.connect(fmModGain);
-      fmModGain.connect(fmCarrierOsc.frequency);
-      fmCarrierOsc.connect(shimmerFormantFilter);
-      shimmerFormantFilter.connect(shimmerGain);
-      shimmerGain.connect(ceilingFilter);
+      const deltaWhistleOsc = createSine(idle.deltaWhistleFreq);
+      const deltaWhistleGain = ctx.createGain();
+      deltaWhistleGain.gain.value = idle.deltaWhistleGain;
+      deltaWhistleOsc.connect(deltaWhistleGain);
+      deltaWhistleGain.connect(deltaBusGain);
 
-      for (const osc of oscsToCleanup) {
+      const deltaWhistleHarmOsc = createSine(idle.deltaWhistleHarmFreq);
+      const deltaWhistleHarmGain = ctx.createGain();
+      deltaWhistleHarmGain.gain.value = idle.deltaWhistleHarmGain;
+      deltaWhistleHarmOsc.connect(deltaWhistleHarmGain);
+      deltaWhistleHarmGain.connect(deltaBusGain);
+
+      // === Voice 4: Siege Monolith (Slow-Beating Anti-Gravity Sub-Bass + 112 Hz Cavern Formant) ===
+      const siegeBusGain = ctx.createGain();
+      siegeBusGain.gain.value = idle.siegeMix;
+      siegeBusGain.connect(ceilingFilter);
+
+      const siegeSubAOsc = createSine(idle.siegeSubAFreq);
+      const siegeSubAGain = ctx.createGain();
+      siegeSubAGain.gain.value = idle.siegeSubGain;
+      siegeSubAOsc.connect(siegeSubAGain);
+      siegeSubAGain.connect(siegeBusGain);
+
+      const siegeSubBOsc = createSine(idle.siegeSubBFreq);
+      const siegeSubBGain = ctx.createGain();
+      siegeSubBGain.gain.value = idle.siegeSubGain;
+      siegeSubBOsc.connect(siegeSubBGain);
+      siegeSubBGain.connect(siegeBusGain);
+
+      const siegeFormantFilter = ctx.createBiquadFilter();
+      siegeFormantFilter.type = 'bandpass';
+      siegeFormantFilter.frequency.value = idle.siegeFormantFreq;
+      siegeFormantFilter.Q.value = idle.siegeFormantQ;
+      const siegeFormantOsc = createSine(idle.siegeFormantFreq);
+      const siegeFormantGain = ctx.createGain();
+      siegeFormantGain.gain.value = idle.siegeFormantGain;
+      siegeFormantOsc.connect(siegeFormantFilter);
+      if (noiseSource) {
+        const cavernBreathGain = ctx.createGain();
+        cavernBreathGain.gain.value = 0.28;
+        noiseSource.connect(cavernBreathGain);
+        cavernBreathGain.connect(siegeFormantFilter);
+      }
+      siegeFormantFilter.connect(siegeFormantGain);
+      siegeFormantGain.connect(siegeBusGain);
+
+      for (const osc of allOscs) {
         osc.start();
+      }
+      if (noiseSource) {
+        noiseSource.start();
       }
 
       this.humVoice = {
-        subOsc,
-        subGain,
-        choirOctaveOsc,
-        choirOctaveGain,
-        choirFifthOsc,
-        choirFifthGain,
-        choirUpperOsc,
-        choirUpperGain,
-        choirFilter,
-        fmCarrierOsc,
-        fmModOsc,
-        fmModGain,
-        shimmerFormantFilter,
-        shimmerGain,
+        allOscs,
+        noiseSource,
+        cycleTurbineOsc,
+        cycleTurbineGain,
+        cycleOctaveOsc,
+        cycleOctaveGain,
+        cycleSubOsc,
+        cycleSubGain,
+        cycleAirFilter,
+        cycleAirGain,
+        cycleBusGain,
+        prismOsc1: prismOscs[0]!,
+        prismOsc2: prismOscs[1]!,
+        prismOsc3: prismOscs[2]!,
+        prismOsc4: prismOscs[3]!,
+        prismLfoOsc,
+        prismLfoDepthGain,
+        prismShimmerGain,
+        prismBusGain,
+        deltaWindFilter,
+        deltaWindGain,
+        deltaAfterburnerFilter,
+        deltaAfterburnerGain,
+        deltaWhistleOsc,
+        deltaWhistleGain,
+        deltaWhistleHarmOsc,
+        deltaWhistleHarmGain,
+        deltaBusGain,
+        siegeSubAOsc,
+        siegeSubAGain,
+        siegeSubBOsc,
+        siegeSubBGain,
+        siegeFormantOsc,
+        siegeFormantFilter,
+        siegeFormantGain,
+        siegeBusGain,
         ceilingFilter,
         busGain,
       };
     } catch {
-      for (const osc of oscsToCleanup) {
+      for (const osc of allOscs) {
         try {
           osc.stop();
         } catch {
@@ -653,6 +767,18 @@ export class AudioEngine {
           osc.disconnect();
         } catch {
           // Ignore partial-init disconnect errors.
+        }
+      }
+      if (noiseSource) {
+        try {
+          noiseSource.stop();
+        } catch {
+          // Ignore
+        }
+        try {
+          noiseSource.disconnect();
+        } catch {
+          // Ignore
         }
       }
       this.humVoice = null;
@@ -1059,8 +1185,8 @@ export class AudioEngine {
   }
 
   /**
-   * Updates the synthesized Tron Light Cycle electromagnetic turbine & smooth ambient fade-in
-   * from live vehicle speed, boost intensity, and airtime state.
+   * Updates the 4-form pure Web Audio Tron voice bank & smooth ambient fade-in
+   * from live vehicle speed, altitude, boost intensity, and active morph form.
    */
   updateVehicleHum(state: VehicleHumState, dt = 1 / 60): void {
     const safeDt = clampFinite(dt, 0, 0.1, 1 / 60);
@@ -1088,35 +1214,56 @@ export class AudioEngine {
       return;
     }
 
-    const p = computeLightCycleSynthParams(state);
+    const p = computeFormAudioProfile(state);
 
-    // Smooth exponential ramping across all oscillators, detunes, FM depth, filters, and gains
-    setParamSmooth(voice.subOsc.frequency, p.subFreq, now, 0.055);
-    setParamSmooth(voice.subGain.gain, p.subGain, now, 0.07);
+    // Smooth 0.14s crossfade between the 4 distinct form voice buses
+    setParamSmooth(voice.cycleBusGain.gain, p.cycleMix, now, FORM_CROSSFADE_TC);
+    setParamSmooth(voice.prismBusGain.gain, p.prismMix, now, FORM_CROSSFADE_TC);
+    setParamSmooth(voice.deltaBusGain.gain, p.deltaMix, now, FORM_CROSSFADE_TC);
+    setParamSmooth(voice.siegeBusGain.gain, p.siegeMix, now, FORM_CROSSFADE_TC);
 
-    setParamSmooth(voice.choirOctaveOsc.frequency, p.choirOctaveFreq, now, 0.055);
-    setParamSmooth(voice.choirOctaveOsc.detune, p.choirOctaveDetune, now, 0.07);
-    setParamSmooth(voice.choirOctaveGain.gain, p.choirOctaveGain, now, 0.07);
+    // Voice 1: Vector Cycle (Liquid-Glass Electric Turbine + Sub-Glow + Ionized Air Whoosh)
+    setParamSmooth(voice.cycleTurbineOsc.frequency, p.cycleTurbineFreq, now, 0.055);
+    setParamSmooth(voice.cycleTurbineGain.gain, p.cycleTurbineGain, now, 0.07);
+    setParamSmooth(voice.cycleOctaveOsc.frequency, p.cycleOctaveFreq, now, 0.055);
+    setParamSmooth(voice.cycleOctaveGain.gain, p.cycleOctaveGain, now, 0.07);
+    setParamSmooth(voice.cycleSubOsc.frequency, p.cycleSubFreq, now, 0.06);
+    setParamSmooth(voice.cycleSubGain.gain, p.cycleSubGain, now, 0.07);
+    setParamSmooth(voice.cycleAirFilter.frequency, p.cycleAirFilterFreq, now, 0.065);
+    setParamSmooth(voice.cycleAirFilter.Q, p.cycleAirFilterQ, now, 0.08);
+    setParamSmooth(voice.cycleAirGain.gain, p.cycleAirGain, now, 0.07);
 
-    setParamSmooth(voice.choirFifthOsc.frequency, p.choirFifthFreq, now, 0.055);
-    setParamSmooth(voice.choirFifthOsc.detune, p.choirFifthDetune, now, 0.07);
-    setParamSmooth(voice.choirFifthGain.gain, p.choirFifthGain, now, 0.07);
+    // Voice 2: Hover-Prism (Ethereal Crystalline Levitation Chord + Shimmer LFO)
+    setParamSmooth(voice.prismOsc1.frequency, p.prismNote1Freq, now, 0.09);
+    setParamSmooth(voice.prismOsc2.frequency, p.prismNote2Freq, now, 0.09);
+    setParamSmooth(voice.prismOsc3.frequency, p.prismNote3Freq, now, 0.09);
+    setParamSmooth(voice.prismOsc4.frequency, p.prismNote4Freq, now, 0.09);
+    setParamSmooth(voice.prismLfoOsc.frequency, p.prismLfoRate, now, 0.09);
+    setParamSmooth(voice.prismLfoDepthGain.gain, p.prismLfoDepth, now, 0.09);
+    setParamSmooth(voice.prismShimmerGain.gain, p.prismShimmerBase, now, 0.09);
 
-    setParamSmooth(voice.choirUpperOsc.frequency, p.choirUpperFreq, now, 0.055);
-    setParamSmooth(voice.choirUpperOsc.detune, p.choirUpperDetune, now, 0.07);
-    setParamSmooth(voice.choirUpperGain.gain, p.choirUpperGain, now, 0.07);
+    // Voice 3: Delta Wing (Aerodynamic Jet-Wind Rush + Afterburner + High Whistle)
+    setParamSmooth(voice.deltaWindFilter.frequency, p.deltaWindFilterFreq, now, 0.065);
+    setParamSmooth(voice.deltaWindFilter.Q, p.deltaWindFilterQ, now, 0.08);
+    setParamSmooth(voice.deltaWindGain.gain, p.deltaWindGain, now, 0.07);
+    setParamSmooth(voice.deltaAfterburnerFilter.frequency, p.deltaAfterburnerFilterFreq, now, 0.065);
+    setParamSmooth(voice.deltaAfterburnerGain.gain, p.deltaAfterburnerGain, now, 0.07);
+    setParamSmooth(voice.deltaWhistleOsc.frequency, p.deltaWhistleFreq, now, 0.055);
+    setParamSmooth(voice.deltaWhistleGain.gain, p.deltaWhistleGain, now, 0.07);
+    setParamSmooth(voice.deltaWhistleHarmOsc.frequency, p.deltaWhistleHarmFreq, now, 0.055);
+    setParamSmooth(voice.deltaWhistleHarmGain.gain, p.deltaWhistleHarmGain, now, 0.07);
 
-    setParamSmooth(voice.choirFilter.frequency, p.choirFilterFreq, now, 0.065);
-    setParamSmooth(voice.choirFilter.Q, p.choirFilterQ, now, 0.07);
+    // Voice 4: Siege Monolith (Slow-Beating Anti-Gravity Sub-Bass + Cavern Formant)
+    setParamSmooth(voice.siegeSubAOsc.frequency, p.siegeSubAFreq, now, 0.09);
+    setParamSmooth(voice.siegeSubAGain.gain, p.siegeSubGain, now, 0.08);
+    setParamSmooth(voice.siegeSubBOsc.frequency, p.siegeSubBFreq, now, 0.09);
+    setParamSmooth(voice.siegeSubBGain.gain, p.siegeSubGain, now, 0.08);
+    setParamSmooth(voice.siegeFormantOsc.frequency, p.siegeFormantFreq, now, 0.08);
+    setParamSmooth(voice.siegeFormantFilter.frequency, p.siegeFormantFreq, now, 0.08);
+    setParamSmooth(voice.siegeFormantFilter.Q, p.siegeFormantQ, now, 0.08);
+    setParamSmooth(voice.siegeFormantGain.gain, p.siegeFormantGain, now, 0.08);
 
-    setParamSmooth(voice.fmCarrierOsc.frequency, p.fmCarrierFreq, now, 0.055);
-    setParamSmooth(voice.fmModOsc.frequency, p.fmModFreq, now, 0.055);
-    setParamSmooth(voice.fmModGain.gain, p.fmModDepth, now, 0.07);
-
-    setParamSmooth(voice.shimmerFormantFilter.frequency, p.formantFreq, now, 0.065);
-    setParamSmooth(voice.shimmerFormantFilter.Q, p.formantQ, now, 0.07);
-    setParamSmooth(voice.shimmerGain.gain, p.shimmerGain, now, 0.07);
-
+    // Shared output ceiling & bus level
     setParamSmooth(voice.ceilingFilter.frequency, p.ceilingFreq, now, 0.07);
     setParamSmooth(voice.busGain.gain, p.masterHumGain, now, 0.07);
   }
@@ -1172,31 +1319,26 @@ export class AudioEngine {
       }
       this.ambientEl = null;
     }
-    const oscillators: OscillatorNode[] = [];
+    const stoppables: Array<{ stop(): void; disconnect(): void }> = [];
     if (this.humVoice) {
-      const voice = this.humVoice;
-      oscillators.push(
-        voice.subOsc,
-        voice.choirOctaveOsc,
-        voice.choirFifthOsc,
-        voice.choirUpperOsc,
-        voice.fmCarrierOsc,
-        voice.fmModOsc,
-      );
+      stoppables.push(...this.humVoice.allOscs);
+      if (this.humVoice.noiseSource) {
+        stoppables.push(this.humVoice.noiseSource);
+      }
       this.humVoice = null;
     }
     if (this.riftHumVoice) {
-      oscillators.push(this.riftHumVoice.lowOsc, this.riftHumVoice.shimmerOsc);
+      stoppables.push(this.riftHumVoice.lowOsc, this.riftHumVoice.shimmerOsc);
       this.riftHumVoice = null;
     }
-    for (const osc of oscillators) {
+    for (const node of stoppables) {
       try {
-        osc.stop();
+        node.stop();
       } catch {
         // Ignore
       }
       try {
-        osc.disconnect();
+        node.disconnect();
       } catch {
         // Ignore
       }

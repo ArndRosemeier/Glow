@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.009';
+export const APP_VERSION = '0.010';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,16 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.010',
+    title: '4-Form Pure Web Audio Tron Voice Overhaul & Full Tablet Multi-Touch Controls',
+    date: '2026-11-29',
+    highlights: [
+      '4 Unmistakably Distinct Pure Web Audio Tron Voices (Zero Motorcycle Buzz): replaced the low-frequency FM buzz oscillator with 4 pre-built, 0.14s crossfading pure-sine + filtered-air voices (zero sawtooth waves, zero low-FM combustion rumble) — [1] Vector Cycle liquid-glass electric turbine (220–780 Hz + 2x octave + clean sub-glow + sweeping 900–2600 Hz ionized air whoosh), [2] Hover-Prism ethereal crystalline Cmaj9 levitation chord (C4/G4/D5/B5 with subtle +0..+8% altitude/speed drift & shimmering amplitude LFO, zero engine rev), [3] Delta Wing soaring aerodynamic jet-wind rush + warm lowpass afterburner roar + high-altitude turbine whistle pair, and [4] Siege Hover-Tank iconic Tron Recognizer slow-beating twin sub-bass pulse (42/42.8 → 46/47.2 Hz) + hollow 112 Hz cavern formant.',
+      'Full Tablet Multi-Touch Controls & Vector Touch HUD: integrated TouchControlsOverlay and canvas gesture locking (preventing browser zoom, scrolling, and callout menus on iPad/Android tablets) with simultaneous left octagonal virtual thumbstick, free-viewport drag camera look (respecting Invert Orbit Y), two-finger 1P ↔ 3P pinch zoom, and right-hand chamfered FIRE, BOOST, form-adaptive JUMP/ASCEND/CLIMB + DOWN, LOCK, pulsing [E] SYNC, and MAP pads.',
+      'Settings & Tablet Responsive HUD Polish: added a chamfered TOUCH CONTROLS (AUTO / ON / OFF) segmented control under Display & Camera in Settings, automatically hiding desktop keybind hints and harmonizing the Form Strip and Corner Minimap spacing cleanly at tablet landscape viewports (exact 4 canonical shaders, 0 runtime compiles).',
+    ],
+  },
   {
     version: '0.009',
     title: '[E] Direct Actor & Relay Gate Sync, Diegetic Faction Signals, Spatial Zero-Nag Onboarding & [H] Vector UI Field Guide',

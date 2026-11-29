@@ -468,6 +468,11 @@ const HUD_CSS = /* css */ `
   margin: 5px auto 0;
   background: linear-gradient(90deg, transparent, rgba(44, 246, 255, 0.85), transparent);
 }
+@media (max-width: 1160px) {
+  .glow-hud-biome {
+    top: 54px;
+  }
+}
 
 .glow-hud-reticle-layer {
   position: absolute;

@@ -70,12 +70,15 @@ import {
   SettingsModal,
   SettingsStore,
   SignalModal,
+  TouchControlsOverlay,
   VectorMinimap,
   WorldMapModal,
   WorldMapStore,
+  applyCanvasTouchLock,
   type FormStripSlotHud,
   type GlowSettings,
   type TargetingMode,
+  type TouchControlsMode,
 } from './ui/index.ts';
 import { APP_VERSION } from './version.ts';
 import {
@@ -165,6 +168,7 @@ export interface GlowDebugStats {
   elasticBounces: number;
   activeTunnels: number;
   activeCenterpieces: number;
+  touchControlsActive: boolean;
 }
 
 export interface DebugDestructibleTarget {
@@ -203,6 +207,7 @@ export interface GlowDebugHook {
   setFieldGuideOpen(open: boolean): void;
   setSignalModalOpen(open: boolean): void;
   setTargetingMode(mode: TargetingMode): void;
+  setTouchControlsMode(mode: TouchControlsMode): void;
   cycleTargetLock(): string | null;
   getNearbyDestructible(maxDist?: number, preferWithChildren?: boolean): DebugDestructibleTarget | null;
   damageStructure(id: string, damage: number, hitDir?: [number, number, number]): DamageResult;
@@ -413,6 +418,7 @@ function bootstrap(): void {
   );
 
   const pipeline = new RendererPipeline({ canvas, scene, camera });
+  applyCanvasTouchLock(pipeline.renderer.domElement);
   const skyDomeMesh = pipeline.createSkyDomeMesh(1950);
   scene.add(skyDomeMesh);
 
@@ -505,6 +511,19 @@ function bootstrap(): void {
     descend: false,
     fire: false,
   };
+  const mergedInput: PlayerInputState = {
+    forward: false,
+    backward: false,
+    left: false,
+    right: false,
+    boost: false,
+    jump: false,
+    descend: false,
+    fire: false,
+  };
+
+  let touchControlsRef: TouchControlsOverlay | null = null;
+  let tryExecuteSyncRef: (() => void) | null = null;
 
   const resetInputs = (): void => {
     input.forward = false;
@@ -516,6 +535,7 @@ function bootstrap(): void {
     input.descend = false;
     input.fire = false;
     mouseFireHeld = false;
+    touchControlsRef?.resetInputs();
   };
 
   const appContainer = document.getElementById('app');
@@ -675,6 +695,41 @@ function bootstrap(): void {
   let requestFormMorphRef: ((formId: PlayerFormId, options?: { free?: boolean }) => MorphResult) | null =
     null;
 
+  const touchControls = new TouchControlsOverlay(
+    appContainer,
+    {
+      onSync: () => {
+        if (!playing || isAnyModalOpen()) return;
+        audio.unlock();
+        tryExecuteSyncRef?.();
+      },
+      onCycleLock: () => {
+        if (!playing || isAnyModalOpen()) return;
+        audio.unlock();
+        const picked = targetingSystem.cycleTabLock(
+          camera,
+          controller.getState().position,
+          actorSystem.getTargetableActors(),
+        );
+        if (picked) {
+          audio.playSfx('ui_chime', { volume: 0.45, playbackRate: 1.38 });
+        }
+      },
+      onToggleMap: () => {
+        if (!playing) return;
+        audio.unlock();
+        openWorldMap();
+      },
+      onSelectForm: (formId) => {
+        if (!playing || isAnyModalOpen()) return;
+        audio.unlock();
+        requestFormMorphRef?.(formId);
+      },
+    },
+    settingsStore.get().touchControls,
+  );
+  touchControlsRef = touchControls;
+
   const hud = new GlowHud(appContainer, {
     onSelectMode: (mode) => startMode(mode),
     onSelectForm: (formId) => {
@@ -714,6 +769,7 @@ function bootstrap(): void {
     pipeline.setBloomMultiplier(BLOOM_PRESET_MULTIPLIER[s.bloomPreset]);
     cameraRig.setShakeScale(s.cameraShake);
     cameraRig.setInvertY(s.invertLookY);
+    touchControls.setMode(s.touchControls);
     hud.setHintsVisible(s.showHints);
     hud.setTelemetryVisible(s.showTelemetry);
     minimap.setVisible(s.showMinimap);
@@ -1464,6 +1520,9 @@ function bootstrap(): void {
     }
     return result;
   };
+  tryExecuteSyncRef = () => {
+    tryExecuteSync();
+  };
 
   const updateHudState = (state: CycleMotionState): void => {
     const m = sampleEngineMetrics(state);
@@ -1924,6 +1983,16 @@ function bootstrap(): void {
     },
     setTargetingMode: (mode: TargetingMode) => {
       settingsStore.update({ targetingMode: mode });
+      updateHudState(controller.getState());
+    },
+    setTouchControlsMode: (mode: TouchControlsMode) => {
+      settingsStore.update({ touchControls: mode });
+      touchControls.updateContext({
+        activeFormId: controller.activeFormId,
+        modalOpen: !playing || controller.isGameOver || isAnyModalOpen(),
+        syncAvailable: Boolean(latestSyncCandidate),
+        syncLabel: latestSyncCandidate?.label,
+      });
       updateHudState(controller.getState());
     },
     cycleTargetLock: () => {
@@ -2949,6 +3018,7 @@ function bootstrap(): void {
         elasticBounces: controller.elasticBounceCount,
         activeTunnels: sectorManager.getTunnelsInActiveSectors().length,
         activeCenterpieces: sectorManager.getCenterpiecesInActiveSectors().length,
+        touchControlsActive: touchControls.isActive(),
       };
     },
   };
@@ -2967,14 +3037,56 @@ function bootstrap(): void {
     smoothFps = 1000 / Math.max(1, smoothFrameMs);
 
     const activePlay = playing && !controller.isGameOver && !isAnyModalOpen();
+    touchControls.updateContext({
+      activeFormId: controller.activeFormId,
+      modalOpen: !activePlay,
+      syncAvailable: activePlay && Boolean(latestSyncCandidate),
+      syncLabel: latestSyncCandidate?.label,
+    });
+    const touch = touchControls.consumeSnapshot();
+
+    mergedInput.forward = input.forward || touch.forward;
+    mergedInput.backward = input.backward || touch.backward;
+    mergedInput.left = input.left || touch.turnLeft;
+    mergedInput.right = input.right || touch.turnRight;
+    mergedInput.boost = input.boost || touch.boost;
+    mergedInput.jump = input.jump || touch.jump;
+    mergedInput.descend = Boolean(input.descend) || touch.descend;
+    mergedInput.fire = input.fire || touch.fire;
+
     let state: CycleMotionState;
     if (activePlay) {
       elapsedPlaySec += dt;
+      const anyTouchInput =
+        touch.forward ||
+        touch.backward ||
+        touch.turnLeft ||
+        touch.turnRight ||
+        touch.boost ||
+        touch.jump ||
+        touch.descend ||
+        touch.fire ||
+        touch.lookDeltaX !== 0 ||
+        touch.lookDeltaY !== 0 ||
+        touch.pinchZoomDelta !== 0;
+      if (anyTouchInput) {
+        audio.unlock();
+      }
+      if (touch.forward || touch.backward || touch.turnLeft || touch.turnRight) {
+        debugForcedSpeed = null;
+      }
+      if (touch.lookDeltaX !== 0 || touch.lookDeltaY !== 0) {
+        cameraRig.applyLookDelta(touch.lookDeltaX, touch.lookDeltaY);
+      }
+      if (touch.pinchZoomDelta !== 0) {
+        cameraRig.applyZoomWheel(touch.pinchZoomDelta);
+        cameraZoomChanged = true;
+      }
       if (debugForcedSpeed !== null) {
         controller.setForwardSpeed(debugForcedSpeed);
       }
-      state = controller.update(dt, input, combatWorldQuery);
-      if ((input.fire || mouseFireHeld) && controller.activeFormId !== 'hover_prism') {
+      state = controller.update(dt, mergedInput, combatWorldQuery);
+      if ((mergedInput.fire || mouseFireHeld) && controller.activeFormId !== 'hover_prism') {
         tryFireActiveWeapon();
       }
     } else {
@@ -3052,7 +3164,7 @@ function bootstrap(): void {
 
     // Form 2 (Hover Prism) continuous mirror-reflecting Beam Cutter
     const firingBeam =
-      activePlay && controller.activeFormId === 'hover_prism' && (mouseFireHeld || input.fire);
+      activePlay && controller.activeFormId === 'hover_prism' && (mouseFireHeld || mergedInput.fire);
     if (firingBeam) {
       activeFormVis.getMuzzleWorldPosition(tmpMuzzle);
       cameraRig.getAimRay(tmpAimOrigin, tmpAimDir);
@@ -3185,7 +3297,8 @@ function bootstrap(): void {
         boosting: state.boosting,
         grounded: state.grounded,
         active: activePlay,
-        formId: state.formId,
+        formId: state.formId ?? controller.activeFormId,
+        altitude: state.altitude ?? 0,
       },
       dt,
     );

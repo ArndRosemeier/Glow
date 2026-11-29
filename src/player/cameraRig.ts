@@ -111,6 +111,11 @@ export class CameraRig {
     this._targetZoom = clampScalar(this._targetZoom + scaled, 0, 1);
   }
 
+  /** Applies wheel-equivalent zoom delta (e.g. two-finger tablet pinch zoom). */
+  applyZoomWheel(deltaY: number): void {
+    this.onWheel(deltaY);
+  }
+
   /** Immediately locks both current and target zoom (ideal for crisp camera presets & tests). */
   setZoomImmediate(level: number): void {
     const clamped = clampScalar(level, 0, 1);
@@ -129,6 +134,13 @@ export class CameraRig {
     this.lookYawOffset = clampScalar(this.lookYawOffset - dx * sensitivity, -1.25, 1.25);
     this.lookPitchOffset = clampScalar(this.lookPitchOffset + dy * sensitivity * ySign, -0.58, 0.68);
     this.orbitIdleTimer = 0;
+  }
+
+  /** Applies relative look drag deltas (e.g. tablet touch look zone), respecting invertY. */
+  applyLookDelta(dx: number, dy: number): void {
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+    if (dx === 0 && dy === 0) return;
+    this.onMouseMove(dx, dy, true);
   }
 
   /**

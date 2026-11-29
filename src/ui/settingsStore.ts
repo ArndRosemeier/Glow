@@ -1,3 +1,5 @@
+import type { TouchControlsMode } from './touchControls.ts';
+
 export type TargetingMode = 'homing' | 'predictive' | 'manual';
 export type AutoLockMode = 'autoCone' | 'tabOnly';
 export type BloomPreset = 'low' | 'medium' | 'high';
@@ -12,6 +14,7 @@ export interface GlowSettings {
   bloomPreset: BloomPreset;
   cameraShake: number;
   invertLookY: boolean;
+  touchControls: TouchControlsMode;
   showHints: boolean;
   showTelemetry: boolean;
   showMinimap: boolean;
@@ -27,6 +30,7 @@ export const DEFAULT_GLOW_SETTINGS: Readonly<GlowSettings> = Object.freeze({
   bloomPreset: 'medium',
   cameraShake: 1.0,
   invertLookY: false,
+  touchControls: 'auto',
   showHints: true,
   showTelemetry: false,
   showMinimap: true,
@@ -64,6 +68,10 @@ function sanitizeSettings(raw: Partial<GlowSettings> | null | undefined): GlowSe
     s.minimapOrientation === 'headingUp' || s.minimapOrientation === 'northUp'
       ? s.minimapOrientation
       : DEFAULT_GLOW_SETTINGS.minimapOrientation;
+  const touchControls: TouchControlsMode =
+    s.touchControls === 'auto' || s.touchControls === 'on' || s.touchControls === 'off'
+      ? s.touchControls
+      : DEFAULT_GLOW_SETTINGS.touchControls;
 
   return {
     targetingMode,
@@ -79,6 +87,7 @@ function sanitizeSettings(raw: Partial<GlowSettings> | null | undefined): GlowSe
     cameraShake: clamp01(s.cameraShake, DEFAULT_GLOW_SETTINGS.cameraShake),
     invertLookY:
       typeof s.invertLookY === 'boolean' ? s.invertLookY : DEFAULT_GLOW_SETTINGS.invertLookY,
+    touchControls,
     showHints: typeof s.showHints === 'boolean' ? s.showHints : DEFAULT_GLOW_SETTINGS.showHints,
     showTelemetry:
       typeof s.showTelemetry === 'boolean' ? s.showTelemetry : DEFAULT_GLOW_SETTINGS.showTelemetry,
