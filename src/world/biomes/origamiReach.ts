@@ -144,6 +144,7 @@ function emitGroundedOrigamiOutcrops(ctx: SectorGenContext): void {
     const ox = originX + Math.cos(angle) * dist;
     const oz = originZ + Math.sin(angle) * dist;
     if (getHighwayClearance(ox, oz, seed) < 12) continue;
+    if (ctx.isInsideMegastructure(ox, oz, 6.5)) continue;
 
     const groundY = sampleGroundedElevation(ox, oz, seed);
     if (groundY === null) continue;
@@ -154,45 +155,57 @@ function emitGroundedOrigamiOutcrops(ctx: SectorGenContext): void {
     const leanX = rng.range(-5.0, 5.0);
     const leanZ = rng.range(-5.0, 5.0);
     const sides = rng.chance(0.5) ? 4 : 5;
-
-    ctx.builder.addTaperedPrism({
-      baseCenter: [ox, baseY, oz],
-      height,
-      bottomRadius: [rad, rad * 0.72],
-      topRadius: 0,
-      sides,
-      phaseAngle: rng.range(0, Math.PI),
-      topOffset: [leanX, 0, leanZ],
-      capBottom: true,
-      style: i % 2 === 0 ? SPIRE_STYLE : WALL_ACCENT_STYLE,
-    });
+    const mainPhase = rng.range(0, Math.PI);
+    const mainStyle = i % 2 === 0 ? SPIRE_STYLE : WALL_ACCENT_STYLE;
 
     // Companion folded shoulder crystal embedded into the same solid ground outcrop
     const subAngle = angle + rng.range(0.7, 1.8);
-    const subX = ox + Math.cos(subAngle) * (rad * 1.15);
-    const subZ = oz + Math.sin(subAngle) * (rad * 1.15);
+    const subDx = Math.cos(subAngle) * (rad * 1.15);
+    const subDz = Math.sin(subAngle) * (rad * 1.15);
     const subH = height * rng.range(0.45, 0.68);
     const subRad = rad * rng.range(0.55, 0.78);
-    ctx.builder.addTaperedPrism({
-      baseCenter: [subX, baseY, subZ],
-      height: subH,
-      bottomRadius: [subRad, subRad * 0.8],
-      topRadius: 0,
-      sides: 4,
-      phaseAngle: rng.range(0, Math.PI),
-      topOffset: [leanX * 0.5, 0, leanZ * 0.5],
-      capBottom: true,
-      style: WALL_STYLE,
+    const subPhase = rng.range(0, Math.PI);
+
+    const halfH = height * 0.5;
+    const geom = buildCenteredLandmarkGeometry((b) => {
+      b.addTaperedPrism({
+        baseCenter: [0, -halfH, 0],
+        height,
+        bottomRadius: [rad, rad * 0.72],
+        topRadius: 0,
+        sides,
+        phaseAngle: mainPhase,
+        topOffset: [leanX, 0, leanZ],
+        capBottom: true,
+        style: mainStyle,
+      });
+      b.addTaperedPrism({
+        baseCenter: [subDx, -halfH, subDz],
+        height: subH,
+        bottomRadius: [subRad, subRad * 0.8],
+        topRadius: 0,
+        sides: 4,
+        phaseAngle: subPhase,
+        topOffset: [leanX * 0.5, 0, leanZ * 0.5],
+        capBottom: true,
+        style: WALL_STYLE,
+      });
     });
 
-    ctx.addStructuralNode(
-      `origami_outcrop_${i}`,
-      'pylon',
-      boxFromCenter(
-        [ox + leanX * 0.4, baseY + height * 0.5, oz + leanZ * 0.4],
-        [rad + 2.0, height * 0.5, rad + 2.0],
+    const centerPos: [number, number, number] = [ox, baseY + halfH, oz];
+    ctx.addDestructiblePart({
+      localId: `origami_outcrop_${i}`,
+      kind: 'pylon',
+      geometry: geom,
+      position: centerPos,
+      bounds: boxFromCenter(
+        [ox + leanX * 0.4, baseY + halfH, oz + leanZ * 0.4],
+        [rad + 3.0, halfH, rad + 3.0],
       ),
-    );
+      maxHp: 80,
+      baseColor: mainStyle.baseColor,
+      glowColor: mainStyle.glowColor,
+    });
   }
 }
 
@@ -215,6 +228,7 @@ function emitHeroObsidianSpires(ctx: SectorGenContext): void {
     const px = originX + ox;
     const pz = originZ + oz;
     if (getHighwayClearance(px, pz, seed) < 10.5) continue;
+    if (ctx.isInsideMegastructure(px, pz, 6.5)) continue;
 
     const groundY = sampleGroundedElevation(px, pz, seed);
     if (groundY === null) continue;
@@ -288,7 +302,8 @@ function emitGroundedTerracePlates(ctx: SectorGenContext): void {
 
     if (
       getHighwayClearance(tipX, pz, seed) < 6.5 ||
-      getHighwayClearance((rootX + tipX) * 0.5, pz, seed) < 7.0
+      getHighwayClearance((rootX + tipX) * 0.5, pz, seed) < 7.0 ||
+      ctx.isInsideMegastructure((rootX + tipX) * 0.5, pz, 9.0)
     ) {
       continue;
     }

@@ -55,6 +55,7 @@ const SAFE_RECORD_INTERVAL_SEC = 0.35;
 const MAX_INTEGRITY = 100;
 const INTEGRITY_REGEN_DELAY_SEC = 4.0;
 const INTEGRITY_REGEN_RATE = 10;
+export const CYCLE_HEAD_CLEARANCE = 2.15;
 
 /**
  * Arcade-weighty driving physics controller for the autonomous Vector Cycle.
@@ -374,11 +375,11 @@ export class CycleController {
       this.velocity.y -= GRAVITY * safeDt;
     }
 
-    // 5b. Sub-stepped horizontal integration & smooth sliding deflection against live visual wall geometry
+    // 5b. Sub-stepped horizontal integration, ramp following & smooth sliding deflection against live visual wall geometry
     const stepX = this.velocity.x * safeDt;
     const stepZ = this.velocity.z * safeDt;
     const horizDist = Math.hypot(stepX, stepZ);
-    const subSteps = horizDist > 0.75 ? Math.min(6, Math.ceil(horizDist / 0.75)) : 1;
+    const subSteps = horizDist > 0.75 ? Math.min(8, Math.ceil(horizDist / 0.75)) : 1;
     const invSub = 1 / subSteps;
     const subDy = (this.velocity.y * safeDt) * invSub;
 
@@ -386,6 +387,22 @@ export class CycleController {
       this.position.x += this.velocity.x * safeDt * invSub;
       this.position.y += subDy;
       this.position.z += this.velocity.z * safeDt * invSub;
+
+      // Grounded ramp/deck tracking per substep enables silky 82 m/s climbs up 28-32 deg ramps
+      if (this._grounded) {
+        const subSurface = world.sampleSurface(
+          this.position.x,
+          this.position.z,
+          this.position.y,
+          1.15,
+        );
+        if (subSurface.surfaceType !== 'abyss') {
+          const dy = subSurface.height - this.position.y;
+          if (dy >= -1.2 && dy <= 1.15) {
+            this.position.y = subSurface.height;
+          }
+        }
+      }
 
       const wallHit = world.resolveHorizontalCollision?.(
         this.position.x,
@@ -407,17 +424,37 @@ export class CycleController {
       }
     }
 
+    // 5c. Ceiling head-bump clearance (prevents jumping or boosting through roofs & mezzanines)
+    const ceilingQueryY = Math.min(this.prevPosition.y, this.position.y);
+    const ceilingSearchH =
+      Math.max(0, this.position.y - ceilingQueryY) + CYCLE_HEAD_CLEARANCE + 1.2;
+    const ceiling = world.sampleCeiling?.(
+      this.position.x,
+      ceilingQueryY,
+      this.position.z,
+      0.95,
+      ceilingSearchH,
+    );
+    if (ceiling && this.position.y + CYCLE_HEAD_CLEARANCE > ceiling.height) {
+      this.position.y = Math.min(this.position.y, ceiling.height - CYCLE_HEAD_CLEARANCE);
+      if (this.velocity.y > 0) {
+        this.velocity.y = Math.min(0, -this.velocity.y * 0.15);
+      }
+    }
+
     // 6. Height-aware surface sampling, grounding, slope alignment & air pitch
-    const surface = world.sampleSurface(this.position.x, this.position.z, this.position.y);
+    const maxStepUp = this._grounded ? 1.15 : 0.45;
+    const surface = world.sampleSurface(this.position.x, this.position.z, this.position.y, maxStepUp);
     this._surfaceType = surface.surfaceType;
     this.trackBiome(surface.biomeId);
 
     const isDrivable = surface.surfaceType !== 'abyss';
     const snapMargin = this._grounded ? 1.25 : 0.34;
+    const underSnapMargin = this._grounded ? 1.2 : 0.45;
     const hittingSurface =
       isDrivable &&
       this.position.y <= surface.height + snapMargin &&
-      this.position.y >= surface.height - 2.6 &&
+      this.position.y >= surface.height - underSnapMargin &&
       this.velocity.y <= 2.5;
 
     if (hittingSurface) {

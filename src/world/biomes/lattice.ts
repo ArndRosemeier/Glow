@@ -148,6 +148,9 @@ function emitSkyscrapersAndTrusses(ctx: SectorGenContext): void {
       if (getHighwayClearance(tx, tz, seed) < radius + 6.0) {
         continue;
       }
+      if (ctx.isInsideMegastructure(tx, tz, radius + 3.0)) {
+        continue;
+      }
 
       const groundY = sampleGroundedElevation(tx, tz, seed);
       if (groundY === null) continue;
@@ -239,50 +242,65 @@ function emitSkyscrapersAndTrusses(ctx: SectorGenContext): void {
           destructible: true,
         });
       } else {
-        ctx.builder.addTaperedPrism({
+        const botAspect = rng.range(0.8, 1.15);
+        const topAspect = rng.range(0.8, 1.1);
+        const twistVal = rng.chance(0.35) ? rng.range(-0.22, 0.22) : 0;
+        const crownYaw = rng.range(0, Math.PI);
+        const hLower = Math.max(22, height * 0.48);
+        const hUpper = Math.max(18, height - hLower);
+        const rMidX = radius * (0.55 + topScale * 0.45);
+        const rMidZ = radius * botAspect * (0.55 + topScale * 0.45);
+
+        const parts = addDestructibleTieredSpire(ctx, {
+          localIdPrefix: `tower_${gx}_${gz}`,
           baseCenter: [tx, baseY, tz],
-          height,
-          bottomRadius: [radius, radius * rng.range(0.8, 1.15)],
-          topRadius: [radius * topScale, radius * topScale * rng.range(0.8, 1.1)],
           sides,
-          twist: rng.chance(0.35) ? rng.range(-0.22, 0.22) : 0,
-          phaseAngle: Math.PI / sides,
-          topOffset: [leanX, 0, leanZ],
-          capBottom: false,
-          style: bodyStyle,
-          capStyle: TOWER_CROWN_STYLE,
+          parcelId: parcel.id,
+          tiers: [
+            {
+              suffix: 'lower',
+              height: hLower,
+              bottomRadius: [radius, radius * botAspect],
+              topRadius: [rMidX, rMidZ],
+              kind: 'tower',
+              maxHp: 110,
+              style: bodyStyle,
+              capStyle: TOWER_CROWN_STYLE,
+              lean: [leanX * 0.48, leanZ * 0.48],
+            },
+            {
+              suffix: 'upper',
+              height: hUpper,
+              bottomRadius: [rMidX * 0.96, rMidZ * 0.96],
+              topRadius: [radius * topScale, radius * topScale * topAspect],
+              kind: 'tower',
+              maxHp: 85,
+              style: bodyStyle,
+              capStyle: TOWER_CROWN_STYLE,
+              twist: twistVal,
+              lean: [leanX * 0.52, leanZ * 0.52],
+              crownFin: {
+                size: [crownW, crownH, crownW * 0.65],
+                yaw: crownYaw,
+                style: TOWER_CROWN_STYLE,
+              },
+            },
+          ],
         });
-
-        ctx.builder.addBox({
-          center: [tx + leanX, topY + crownH * 0.5, tz + leanZ],
-          size: [crownW, crownH, crownW * 0.65],
-          rotation: [0, rng.range(0, Math.PI), 0],
-          style: TOWER_CROWN_STYLE,
-          skipFaces: ['-y'],
-        });
-
-        const node = ctx.addStructuralNode(
-          `tower_${gx}_${gz}`,
-          'tower',
-          boxFromCenter(
-            [tx + leanX * 0.5, baseY + (height + crownH) * 0.5, tz + leanZ * 0.5],
-            [radius + Math.abs(leanX) * 0.5, (height + crownH) * 0.5, radius + Math.abs(leanZ) * 0.5],
-          ),
-        );
 
         towers.push({
           x: tx,
           z: tz,
           topY,
           radius,
-          supportNodeId: node.id,
-          destructible: false,
+          supportNodeId: parts[0]!.id,
+          destructible: true,
         });
       }
     }
   }
 
-  // Link neighboring towers with hollow triangular truss sky-bridges
+  // Link neighboring towers with hollow triangular truss sky-bridges (all destructible with dual-tower DAG supports)
   const linked = new Set<string>();
   let bridgeCount = 0;
 
@@ -317,39 +335,11 @@ function emitSkyscrapersAndTrusses(ctx: SectorGenContext): void {
       [midX, bridgeY, midZ],
       [Math.abs(b.x - a.x) * 0.5 + 3, 3.2, Math.abs(b.z - a.z) * 0.5 + 3],
     );
-    const parentId = a.destructible ? a.supportNodeId : b.destructible ? b.supportNodeId : a.supportNodeId;
 
-    if (a.destructible || b.destructible) {
-      const geom = buildCenteredLandmarkGeometry((lb) => {
-        lb.addTrussSpan({
-          start: [a.x - midX, 0, a.z - midZ],
-          end: [b.x - midX, 0, b.z - midZ],
-          width: 5.4,
-          height: 5.2,
-          segments,
-          crossSection: 'triangle',
-          strutThickness: 0.42,
-          includeDeck: true,
-          style: TRUSS_STYLE,
-          deckStyle: TRUSS_DECK_STYLE,
-        });
-      });
-
-      ctx.addDestructiblePart({
-        localId: `skybridge_${bridgeCount}`,
-        kind: 'truss',
-        geometry: geom,
-        position: [midX, bridgeY, midZ],
-        bounds,
-        maxHp: 55,
-        supportParentId: parentId,
-        baseColor: TRUSS_STYLE.baseColor,
-        glowColor: TRUSS_STYLE.glowColor,
-      });
-    } else {
-      ctx.builder.addTrussSpan({
-        start: [a.x, bridgeY, a.z],
-        end: [b.x, bridgeY, b.z],
+    const geom = buildCenteredLandmarkGeometry((lb) => {
+      lb.addTrussSpan({
+        start: [a.x - midX, 0, a.z - midZ],
+        end: [b.x - midX, 0, b.z - midZ],
         width: 5.4,
         height: 5.2,
         segments,
@@ -359,9 +349,20 @@ function emitSkyscrapersAndTrusses(ctx: SectorGenContext): void {
         style: TRUSS_STYLE,
         deckStyle: TRUSS_DECK_STYLE,
       });
+    });
 
-      ctx.addStructuralNode(`skybridge_${bridgeCount}`, 'truss', bounds, parentId);
-    }
+    ctx.addDestructiblePart({
+      localId: `skybridge_${bridgeCount}`,
+      kind: 'truss',
+      geometry: geom,
+      position: [midX, bridgeY, midZ],
+      bounds,
+      maxHp: 55,
+      supportParentIds: [a.supportNodeId, b.supportNodeId],
+      minSupportsRequired: 2,
+      baseColor: TRUSS_STYLE.baseColor,
+      glowColor: TRUSS_STYLE.glowColor,
+    });
     bridgeCount++;
   }
 }
@@ -381,6 +382,7 @@ function emitElevatedPlazas(ctx: SectorGenContext): void {
     const radius = 15 + rng.range(0, 5);
 
     if (getHighwayClearance(px, pz, seed) < radius + 3.5) continue;
+    if (ctx.isInsideMegastructure(px, pz, radius + 2.0)) continue;
 
     const groundY = sampleGroundedElevation(px, pz, seed);
     if (groundY === null) continue;

@@ -8,4 +8,5 @@ export * from './biomes/origamiReach.ts';
 export * from './biomes/lattice.ts';
 export * from './biomes/alabasterArchive.ts';
 export * from './biomes/overclockForge.ts';
+export * from './architecture/index.ts';
 export * from './sectorManager.ts';

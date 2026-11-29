@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { RgbTuple, SeededRandom, Vec3, VectorMeshBuilder } from '../geometry/index.ts';
 import type { BiomeAtmosphereParams } from '../render/index.ts';
+import type { MegastructureMeta } from './architecture/grammarTypes.ts';
 import type { MeshWallCollider } from './meshWallCollider.ts';
 
 export type BiomeId = 'origamiReach' | 'lattice' | 'alabasterArchive' | 'overclockForge';
@@ -52,6 +53,12 @@ export interface SpatialParcel {
   purpose?: ParcelPurpose;
 }
 
+export interface CeilingSample {
+  height: number;
+  normal: THREE.Vector3;
+  sourceId: string;
+}
+
 export type StructuralKind =
   | 'tower'
   | 'arch'
@@ -60,7 +67,13 @@ export type StructuralKind =
   | 'truss'
   | 'pylon'
   | 'relay_gate'
-  | 'mirror_monolith';
+  | 'mirror_monolith'
+  | 'pillar'
+  | 'wall'
+  | 'rib'
+  | 'roof'
+  | 'ramp'
+  | 'deck';
 
 /** Metadata linking a destructible Faction Relay Gate to its physical spawn origin. */
 export interface RelayGateMeta {
@@ -84,12 +97,16 @@ export interface RelayGateSnapshot {
   readonly maxHp: number;
 }
 
-/** Milestone 2 Vector Destruction structural dependency graph hook. */
+/** Structural dependency graph node supporting both legacy single-parent and multi-support DAGs. */
 export interface StructuralNode {
   id: string;
   kind: StructuralKind;
   bounds: THREE.Box3;
   supportParentId: string | null;
+  supportParentIds?: readonly string[];
+  minSupportsRequired?: number;
+  buildStage?: 0 | 1 | 2 | 3 | 4;
+  megastructureId?: string;
 }
 
 /** Individually detachable hero destructible mesh & structural metadata. */
@@ -102,6 +119,10 @@ export interface DestructiblePartSpec {
   bounds: THREE.Box3;
   maxHp: number;
   supportParentId: string | null;
+  supportParentIds?: readonly string[];
+  minSupportsRequired?: number;
+  buildStage?: 0 | 1 | 2 | 3 | 4;
+  megastructureId?: string;
   parcelId: string | null;
   plateId?: string | null;
   factionId?: 'architects' | 'reclaimers' | 'weavers' | 'archivists';
@@ -119,6 +140,10 @@ export interface DestructiblePartInput {
   bounds: THREE.Box3;
   maxHp: number;
   supportParentId?: string | null;
+  supportParentIds?: readonly string[];
+  minSupportsRequired?: number;
+  buildStage?: 0 | 1 | 2 | 3 | 4;
+  megastructureId?: string;
   parcelId?: string | null;
   plateId?: string | null;
   factionId?: 'architects' | 'reclaimers' | 'weavers' | 'archivists';
@@ -184,6 +209,7 @@ export interface SectorGenContext {
   readonly destructibleParts: DestructiblePartSpec[];
   readonly plateColliders: PlateCollider[];
   readonly animatedLandmarks: AnimatedLandmark[];
+  readonly megastructures: MegastructureMeta[];
 
   addPlateCollider(
     vertices: readonly Vec3[],
@@ -211,6 +237,10 @@ export interface SectorGenContext {
   addDestructiblePart(input: DestructiblePartInput): DestructiblePartSpec;
 
   addAnimatedLandmark(landmark: AnimatedLandmark): void;
+
+  addMegastructure(meta: MegastructureMeta): void;
+
+  isInsideMegastructure(x: number, z: number, padding?: number): boolean;
 }
 
 export interface BiomeGenerator {
@@ -235,6 +265,7 @@ export interface SectorRecord {
   parcels: SpatialParcel[];
   structuralNodes: StructuralNode[];
   plateColliders: PlateCollider[];
+  megastructures: MegastructureMeta[];
 }
 
 export type BiomeWeights = Record<BiomeId, number>;

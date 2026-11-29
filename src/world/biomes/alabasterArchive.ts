@@ -117,6 +117,7 @@ function emitTieredAlabasterMonoliths(ctx: SectorGenContext): void {
     const baseRad = rng.range(8.5, 13.5);
 
     if (getHighwayClearance(mx, mz, seed) < baseRad + 5.5) continue;
+    if (ctx.isInsideMegastructure(mx, mz, baseRad + 3.0)) continue;
 
     const groundY = sampleGroundedElevation(mx, mz, seed);
     if (groundY === null) continue;
@@ -140,92 +141,50 @@ function emitTieredAlabasterMonoliths(ctx: SectorGenContext): void {
       'alabasterArchive',
     );
 
-    if (i >= 4) {
-      addDestructibleTieredSpire(ctx, {
-        localIdPrefix: `alabaster_monolith_${i}`,
-        baseCenter: [mx, baseY, mz],
-        sides,
-        parcelId: parcel.id,
-        tiers: [
-          {
-            suffix: 't0',
-            height: h0,
-            bottomRadius: baseRad,
-            topRadius: r0Top,
-            kind: 'monolith',
-            maxHp: 70,
-            style: ALABASTER_GOLD_STYLE,
-            capStyle: ALABASTER_GOLD_STYLE,
-          },
-          {
-            suffix: 't1',
-            height: h1,
-            bottomRadius: r1Bot,
-            topRadius: r1Top,
-            kind: 'monolith',
-            maxHp: 55,
-            style: SILVER_VIOLET_STYLE,
-            capStyle: ALABASTER_GOLD_STYLE,
-          },
-          {
-            suffix: 't2',
-            height: h2,
-            bottomRadius: r2Bot,
-            topRadius: r2Top,
-            kind: 'monolith',
-            maxHp: 45,
-            style: ALABASTER_GOLD_STYLE,
-            capStyle: ALABASTER_GOLD_STYLE,
-            crownDiamond: {
-              radius: Math.max(3.2, r2Top * 0.65),
-              offsetY: 7.5,
-              style: SILVER_VIOLET_STYLE,
-            },
-          },
-        ],
-      });
-    } else {
-      const heights = [h0, h1, h2];
-      const botRads = [baseRad, r1Bot, r2Bot];
-      const topRads = [r0Top, r1Top, r2Top];
-      let currentY = baseY;
-      let parentId: string | null = null;
-
-      for (let t = 0; t < 3; t++) {
-        const tierH = heights[t]!;
-        const bRad = botRads[t]!;
-        const tRad = topRads[t]!;
-        const style = t % 2 === 0 ? ALABASTER_GOLD_STYLE : SILVER_VIOLET_STYLE;
-
-        ctx.builder.addTaperedPrism({
-          baseCenter: [mx, currentY, mz],
-          height: tierH,
-          bottomRadius: bRad,
-          topRadius: tRad,
-          sides,
-          phaseAngle: Math.PI / sides,
-          capBottom: t > 0,
-          style,
+    const isOuter = i < 4;
+    addDestructibleTieredSpire(ctx, {
+      localIdPrefix: `alabaster_monolith_${i}`,
+      baseCenter: [mx, baseY, mz],
+      sides,
+      parcelId: parcel.id,
+      tiers: [
+        {
+          suffix: 't0',
+          height: h0,
+          bottomRadius: baseRad,
+          topRadius: r0Top,
+          kind: 'monolith',
+          maxHp: isOuter ? 105 : 70,
+          style: ALABASTER_GOLD_STYLE,
           capStyle: ALABASTER_GOLD_STYLE,
-        });
-
-        const tierNode = ctx.addStructuralNode(
-          `alabaster_monolith_${i}_t${t}`,
-          'monolith',
-          boxFromCenter([mx, currentY + tierH * 0.5, mz], [bRad, tierH * 0.5, bRad]),
-          parentId,
-        );
-        parentId = tierNode.id;
-        currentY += tierH;
-      }
-
-      ctx.builder.addPolyhedron({
-        center: [mx, currentY + 7.5, mz],
-        radius: Math.max(3.2, r2Top * 0.65),
-        kind: 'diamond',
-        style: SILVER_VIOLET_STYLE,
-      });
-    }
+        },
+        {
+          suffix: 't1',
+          height: h1,
+          bottomRadius: r1Bot,
+          topRadius: r1Top,
+          kind: 'monolith',
+          maxHp: isOuter ? 80 : 55,
+          style: SILVER_VIOLET_STYLE,
+          capStyle: ALABASTER_GOLD_STYLE,
+        },
+        {
+          suffix: 't2',
+          height: h2,
+          bottomRadius: r2Bot,
+          topRadius: r2Top,
+          kind: 'monolith',
+          maxHp: isOuter ? 60 : 45,
+          style: ALABASTER_GOLD_STYLE,
+          capStyle: ALABASTER_GOLD_STYLE,
+          crownDiamond: {
+            radius: Math.max(3.2, r2Top * 0.65),
+            offsetY: 7.5,
+            style: SILVER_VIOLET_STYLE,
+          },
+        },
+      ],
+    });
   }
 }
 
@@ -245,6 +204,7 @@ function emitReflectiveSanctuaryPlazas(ctx: SectorGenContext): void {
     const radius = 16 + rng.range(0, 4);
 
     if (getHighwayClearance(px, pz, seed) < radius + 3.5) continue;
+    if (ctx.isInsideMegastructure(px, pz, radius + 2.0)) continue;
 
     const groundY = sampleGroundedElevation(px, pz, seed);
     if (groundY === null) continue;
@@ -326,6 +286,12 @@ function emitInterlockingGoldenRings(ctx: SectorGenContext): void {
     });
   });
 
+  const outerNode = ctx.addStructuralNode(
+    'archive_outer_ring',
+    'monolith',
+    boxFromCenter(centerPos, [outerRadius, outerRadius, outerRadius]),
+  );
+
   ctx.addAnimatedLandmark({
     id: `archive_outer_ring_${sx}_${sz}`,
     geometry: outerGeom,
@@ -336,6 +302,10 @@ function emitInterlockingGoldenRings(ctx: SectorGenContext): void {
     bobFrequency: 0.32,
     bobPhase: 0,
     hitRadius: outerRadius * 1.05,
+    nodeId: outerNode.id,
+    maxHp: 95,
+    baseColor: GOLD_RING_STYLE.baseColor,
+    glowColor: GOLD_RING_STYLE.glowColor,
   });
 
   // Interlocking counter-rotating inner golden-violet truss ring
@@ -352,6 +322,12 @@ function emitInterlockingGoldenRings(ctx: SectorGenContext): void {
     });
   });
 
+  const innerNode = ctx.addStructuralNode(
+    'archive_inner_ring',
+    'monolith',
+    boxFromCenter(centerPos, [innerRadius, innerRadius, innerRadius]),
+  );
+
   ctx.addAnimatedLandmark({
     id: `archive_inner_ring_${sx}_${sz}`,
     geometry: innerGeom,
@@ -362,13 +338,11 @@ function emitInterlockingGoldenRings(ctx: SectorGenContext): void {
     bobFrequency: 0.32,
     bobPhase: 0,
     hitRadius: innerRadius * 1.05,
+    nodeId: innerNode.id,
+    maxHp: 80,
+    baseColor: VIOLET_RING_ACCENT_STYLE.baseColor,
+    glowColor: VIOLET_RING_ACCENT_STYLE.glowColor,
   });
-
-  ctx.addStructuralNode(
-    'archive_orbital_rings',
-    'monolith',
-    boxFromCenter(centerPos, [outerRadius, outerRadius, outerRadius]),
-  );
 }
 
 export const alabasterArchiveBiome: BiomeGenerator = {

@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.002';
+export const APP_VERSION = '0.003';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,17 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.003',
+    title: 'True 3D Multi-Level Physics, Combinatorial Enterable Megastructures & Full Destructible Skyline',
+    date: '2026-11-29',
+    highlights: [
+      'True 3D Multi-Level Driving & Indoor Camera Physics: upgraded SectorManager and CycleController with reference-elevation multi-tier floor sampling, downward ceiling detection (`sampleCeiling`), sub-stepped boost ramp climbing, overhead head-bump stops, and ceiling-clamped indoor camera wall pull-in.',
+      'Combinatorial Enterable Indoor Megastructures (>1M Variations): every sector now compiles a unique multi-tier vaulted hall synthesized across 7 floorplan topologies, 7 overhead vault styles, 7 vertical circulation layouts (switchbacks, mezzanines, cross-bridges, exterior wrap ramps, dual decks), 5 drive-through portal configs, annexes, and interior centerpieces — with 4-color neighbor anti-repeat salt so adjacent sectors never repeat.',
+      'Multi-Support Structural DAG & Full Destructible Skyline: deepened 3D terrain elevation relief, promoted all standing non-mirror skyline towers across all 4 biomes to live destructible assemblies, and wired 4-tier multi-support collapse cascades (`supportParentIds`, `minSupportsRequired`, `buildStage 0–4`) so blasting load-bearing indoor columns drops mezzanines, vault ribs, and hanging cores with instant collider & ceiling teardown.',
+      'Enterable Megastructure Map Markers: Corner Minimap and Tactical World Map (M Key) now display glowing hollow chamfered octagon markers for every explored megastructure hall, complete with legend entries and hover readouts showing topology, vault style, and circulation.',
+    ],
+  },
   {
     version: '0.002',
     title: 'Faction Relay Gates, Tactical World Map & Mirror Ricochet Physics',

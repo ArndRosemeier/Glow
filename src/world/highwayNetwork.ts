@@ -69,7 +69,7 @@ function corridorEnvelope(coord: number): number {
 export function getHubHeight(kx: number, kz: number, seed: number): number {
   if (kx === 0 && kz === 0) return BASE_HIGHWAY_Y;
   const ground = evalBaseTerrainHeight(kx * HIGHWAY_SPACING, kz * HIGHWAY_SPACING, seed);
-  return ground + ROAD_CROWN_OFFSET;
+  return Math.max(1.5, ground + ROAD_CROWN_OFFSET);
 }
 
 interface AxisCorridorEval {
@@ -125,10 +125,23 @@ function evalGroundedCorridorHeight(
       : evalBaseTerrainHeight(s, lat, seed);
   };
 
-  // Smooth 3-tap longitudinal filter keeps highway grade silky smooth over hills & valleys
+  // Smooth 5-tap Gaussian longitudinal filter blended via C-infinity smooth-max with a gently
+  // filtered local crest so highways glide over deep valleys and ridges at <= 0.20 m/m grade
+  const gM16 = sampleAt(along - 16.0);
+  const g0 = sampleAt(along);
+  const gP16 = sampleAt(along + 16.0);
   const smoothGround =
-    sampleAt(along - 16.0) * 0.25 + sampleAt(along) * 0.5 + sampleAt(along + 16.0) * 0.25;
-  let h = smoothGround + ROAD_CROWN_OFFSET;
+    sampleAt(along - 32.0) * 0.14 +
+    gM16 * 0.22 +
+    g0 * 0.28 +
+    gP16 * 0.22 +
+    sampleAt(along + 32.0) * 0.14;
+  const localCrest = gM16 * 0.25 + g0 * 0.5 + gP16 * 0.25;
+  const deckGround =
+    0.5 * (smoothGround + localCrest + Math.hypot(smoothGround - localCrest, 0.5));
+  const rawH = deckGround + ROAD_CROWN_OFFSET;
+  // C-infinity smooth floor above +1.5m so spans across deep basins & calderas become viaducts with zero kink
+  let h = 0.5 * (1.5 + rawH + Math.hypot(rawH - 1.5, 0.6));
 
   // Blend cleanly onto nearest octagonal hub elevation so interchanges are 100% flush
   const nearestHubIdx = Math.round(along / HIGHWAY_SPACING);
@@ -142,6 +155,26 @@ function evalGroundedCorridorHeight(
   }
 
   return h;
+}
+
+/** Fast pure-trig highway lateral centerline offset (zero terrain noise calls). */
+export function evaluateHighwayLateral(
+  along: number,
+  gridIndex: number,
+  isNS: boolean,
+  seed: number,
+): { offset: number; dOffset: number } {
+  return evalCorridorLateral(along, gridIndex, isNS, seed);
+}
+
+/** Fast grounded highway deck height without finite-difference slope evaluation. */
+export function evaluateHighwayHeight(
+  along: number,
+  gridIndex: number,
+  isNS: boolean,
+  seed: number,
+): number {
+  return evalGroundedCorridorHeight(along, gridIndex, isNS, seed);
 }
 
 function evalCorridorAxis(
@@ -191,7 +224,7 @@ function hubSignedDistance(dx: number, dz: number, apothem: number): number {
 
 /**
  * Fast O(1) analytical sample of the grounded arterial light-highway network.
- * Returns null if (x, z) is outside the highway deck & interchange hubs.
+ * Returns null immediately via pure-trig lateral check if (x, z) is off-highway.
  */
 export function sampleHighwayAt(x: number, z: number, seed: number): HighwaySample | null {
   const kx = Math.round(x / HIGHWAY_SPACING);
@@ -214,11 +247,11 @@ export function sampleHighwayAt(x: number, z: number, seed: number): HighwaySamp
     };
   }
 
-  // 2. Evaluate nearest N-S and E-W arterial splines
-  const ns = evaluateNSHighway(z, kx, seed);
-  const dNS = Math.abs(x - ns.offset);
-  const ew = evaluateEWHighway(x, kz, seed);
-  const dEW = Math.abs(z - ew.offset);
+  // 2. Fast lateral-only check (zero terrain noise calls when off-highway!)
+  const nsLat = evalCorridorLateral(z, kx, true, seed);
+  const dNS = Math.abs(x - nsLat.offset);
+  const ewLat = evalCorridorLateral(x, kz, false, seed);
+  const dEW = Math.abs(z - ewLat.offset);
 
   const onNS = dNS <= HIGHWAY_HALF_WIDTH;
   const onEW = dEW <= HIGHWAY_HALF_WIDTH;
@@ -226,6 +259,7 @@ export function sampleHighwayAt(x: number, z: number, seed: number): HighwaySamp
   if (!onNS && !onEW) return null;
 
   if (onNS && (!onEW || dNS <= dEW)) {
+    const ns = evaluateNSHighway(z, kx, seed);
     const tLen = Math.hypot(ns.dOffset, 1);
     const nx = 0;
     const ny = 1;
@@ -242,6 +276,7 @@ export function sampleHighwayAt(x: number, z: number, seed: number): HighwaySamp
     };
   }
 
+  const ew = evaluateEWHighway(x, kz, seed);
   const tLen = Math.hypot(1, ew.dOffset);
   const nx = -ew.dHeight;
   const ny = 1;
@@ -270,10 +305,10 @@ export function getHighwayClearance(x: number, z: number, seed: number): number 
     z - kz * HIGHWAY_SPACING,
     HUB_APOTHEM + APRON_WIDTH,
   );
-  const ns = evaluateNSHighway(z, kx, seed);
-  const ew = evaluateEWHighway(x, kz, seed);
-  const nsDist = Math.abs(x - ns.offset) - (HIGHWAY_HALF_WIDTH + APRON_WIDTH);
-  const ewDist = Math.abs(z - ew.offset) - (HIGHWAY_HALF_WIDTH + APRON_WIDTH);
+  const nsLat = evalCorridorLateral(z, kx, true, seed);
+  const ewLat = evalCorridorLateral(x, kz, false, seed);
+  const nsDist = Math.abs(x - nsLat.offset) - (HIGHWAY_HALF_WIDTH + APRON_WIDTH);
+  const ewDist = Math.abs(z - ewLat.offset) - (HIGHWAY_HALF_WIDTH + APRON_WIDTH);
   return Math.min(hubDist, nsDist, ewDist);
 }
 

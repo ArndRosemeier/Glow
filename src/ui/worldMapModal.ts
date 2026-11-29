@@ -7,6 +7,7 @@ import {
   BIOME_MAP_PALETTE,
   drawActorSymbol,
   drawAnalyticalHighways,
+  drawMegastructureSymbol,
   drawPlayerArrow,
   drawRelayGateSymbol,
   indexRelayGateStates,
@@ -194,6 +195,7 @@ export class WorldMapModal {
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#e8fdff;clip-path:polygon(50% 0,100% 100%,50% 72%,0 100%);"></span>Cycle</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="height:2px;background:#2cf6ff;"></span>Highway</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #2cf6ff;transform:rotate(45deg);"></span>Active Gate</span>
+            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #2cf6ff;clip-path:polygon(30% 0,70% 0,100% 30%,100% 70%,70% 100%,30% 100%,0 70%,0 30%);background:rgba(44,246,255,0.22);"></span>Megastructure</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:rgba(255,58,92,0.5);border:1.5px solid #ff3a5c;border-radius:50%;"></span>Dispatching</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1px solid rgba(148,176,198,0.6);transform:rotate(45deg);"></span>Silenced Gate</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:rgba(255,42,118,0.55);"></span>Fault Rift</span>
@@ -376,9 +378,14 @@ export class WorldMapModal {
     const explored = state.store.getExploredSectors();
     let liveGates = 0;
     let silencedGates = 0;
+    let megaCount = 0;
     const liveGateMap = indexRelayGateStates(state.gateStates);
     for (const sec of explored) {
       for (const m of sec.markers) {
+        if (m.kind === 'megastructure_interior') {
+          megaCount++;
+          continue;
+        }
         if (m.kind !== 'relay_gate') continue;
         const rt = liveGateMap.get(m.id);
         if (rt ? rt.live : m.live) liveGates++;
@@ -387,7 +394,7 @@ export class WorldMapModal {
     }
     if (this.statsEl) {
       this.statsEl.textContent =
-        `${explored.length} SECTORS · ${liveGates} LIVE GATES · ${silencedGates} SILENCED · ${Math.round(this.zoomPxPerMeter * 100)}%`;
+        `${explored.length} SECTORS · ${megaCount} HALLS · ${liveGates} LIVE GATES · ${silencedGates} SILENCED · ${Math.round(this.zoomPxPerMeter * 100)}%`;
     }
 
     const ctx = this.ctx;
@@ -507,6 +514,8 @@ export class WorldMapModal {
             symbolScale,
             state.lockedTargetId === m.id,
           );
+        } else if (m.kind === 'megastructure_interior') {
+          drawMegastructureSymbol(ctx, mx, my, BIOME_MAP_PALETTE[sec.biomeId].accent, symbolScale);
         } else if (m.kind === 'landmark') {
           ctx.save();
           ctx.translate(mx, my);
@@ -553,7 +562,7 @@ export class WorldMapModal {
 
     ctx.restore();
 
-    // 8. Hover tooltip for Relay Gates & explored sectors
+    // 8. Hover tooltip for Relay Gates, Megastructure Interiors & explored sectors
     this.updateHoverTooltip(cssW, cssH, screenToWorld, worldToScreen, state, liveGateMap);
   }
 
@@ -577,29 +586,42 @@ export class WorldMapModal {
     const sz = worldToSectorCoord(wz);
     const sec: ExploredSectorSnapshot | undefined = state.store.getSector(sx, sz);
 
-    // Check proximity to any Relay Gate marker first
+    // Check proximity to Relay Gates and Enterable Megastructures first
     let html = '';
     for (const s of state.store.getExploredSectors()) {
       for (const m of s.markers) {
-        if (m.kind !== 'relay_gate' || !m.factionId) continue;
-        const [gx, gy] = worldToScreen(m.x, m.z);
-        if (Math.hypot(gx - hx, gy - hy) <= 14) {
-          const def = FACTION_DEFINITIONS[m.factionId];
-          const rt = liveGateMap.get(m.id);
-          const live = rt ? rt.live : m.live;
-          const status = !live
-            ? 'SILENCED'
-            : rt?.dispatching
-              ? 'DISPATCHING ENFORCER'
-              : (rt?.cooldownRemaining ?? 0) > 0
-                ? `SUPPRESSED (${Math.ceil(rt!.cooldownRemaining)}S)`
-                : 'ACTIVE';
-          const statusColor = !live ? '#9bb2c4' : rt?.dispatching ? '#ff3a5c' : def.cssColor;
-          html =
-            `<div style="color:${def.cssColor};font-weight:700;">${def.displayName.toUpperCase()} RELAY GATE</div>` +
-            `<div>STATUS: <span style="color:${statusColor};font-weight:700;">${status}</span></div>` +
-            `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)}</div>`;
-          break;
+        if (m.kind === 'relay_gate' && m.factionId) {
+          const [gx, gy] = worldToScreen(m.x, m.z);
+          if (Math.hypot(gx - hx, gy - hy) <= 14) {
+            const def = FACTION_DEFINITIONS[m.factionId];
+            const rt = liveGateMap.get(m.id);
+            const live = rt ? rt.live : m.live;
+            const status = !live
+              ? 'SILENCED'
+              : rt?.dispatching
+                ? 'DISPATCHING ENFORCER'
+                : (rt?.cooldownRemaining ?? 0) > 0
+                  ? `SUPPRESSED (${Math.ceil(rt!.cooldownRemaining)}S)`
+                  : 'ACTIVE';
+            const statusColor = !live ? '#9bb2c4' : rt?.dispatching ? '#ff3a5c' : def.cssColor;
+            html =
+              `<div style="color:${def.cssColor};font-weight:700;">${def.displayName.toUpperCase()} RELAY GATE</div>` +
+              `<div>STATUS: <span style="color:${statusColor};font-weight:700;">${status}</span></div>` +
+              `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)}</div>`;
+            break;
+          }
+        } else if (m.kind === 'megastructure_interior') {
+          const [gx, gy] = worldToScreen(m.x, m.z);
+          if (Math.hypot(gx - hx, gy - hy) <= 15) {
+            const pal = BIOME_MAP_PALETTE[s.biomeId];
+            const vaultTxt = m.vaultLabel ? `VAULT: ${m.vaultLabel}` : 'ENTERABLE INTERIOR';
+            const circTxt = m.circulationLabel ? ` &middot; ${m.circulationLabel}` : '';
+            html =
+              `<div style="color:${pal.accent};font-weight:700;">${m.label}</div>` +
+              `<div>${vaultTxt}${circTxt}</div>` +
+              `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)}</div>`;
+            break;
+          }
         }
       }
       if (html) break;

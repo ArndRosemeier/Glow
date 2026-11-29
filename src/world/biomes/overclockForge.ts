@@ -106,6 +106,7 @@ function emitSplitSpiresAndMonoliths(ctx: SectorGenContext): void {
     const cx = originX + ox + rng.range(-8, 8);
     const cz = originZ + oz + rng.range(-8, 8);
     if (getHighwayClearance(cx, cz, seed) < 15) continue;
+    if (ctx.isInsideMegastructure(cx, cz, 10.5)) continue;
 
     const groundY = sampleGroundedElevation(cx, cz, seed);
     if (groundY === null) continue;
@@ -171,39 +172,78 @@ function emitSplitSpiresAndMonoliths(ctx: SectorGenContext): void {
         ],
       });
     } else {
+      const spireIds: string[] = [];
       for (const dir of [-1, 1] as const) {
         const spX = cx + sx * dir * 3.8;
         const spZ = cz + sz * dir * 3.8;
         const h = mainH * (dir === 1 ? 1.0 : rng.range(0.72, 0.92));
         const lean = rng.range(6.0, 12.0);
+        const leanX = sx * dir * lean;
+        const leanZ = sz * dir * lean;
+        const style = dir === 1 ? FORGE_CHARCOAL_STYLE : FORGE_MOLTEN_STYLE;
+        const halfH = h * 0.5;
 
-        ctx.builder.addTaperedPrism({
-          baseCenter: [spX, baseY, spZ],
-          height: h,
-          bottomRadius: [rad, rad * 0.68],
-          topRadius: 0,
-          sides: 4,
-          phaseAngle: splitAngle + Math.PI * 0.25,
-          topOffset: [sx * dir * lean, 0, sz * dir * lean],
-          capBottom: false,
-          style: dir === 1 ? FORGE_CHARCOAL_STYLE : FORGE_MOLTEN_STYLE,
+        const geom = buildCenteredLandmarkGeometry((b) => {
+          b.addTaperedPrism({
+            baseCenter: [-leanX * 0.5, -halfH, -leanZ * 0.5],
+            height: h,
+            bottomRadius: [rad, rad * 0.68],
+            topRadius: 0,
+            sides: 4,
+            phaseAngle: splitAngle + Math.PI * 0.25,
+            topOffset: [leanX, 0, leanZ],
+            capBottom: true,
+            style,
+          });
         });
+
+        const worldPos: [number, number, number] = [
+          spX + leanX * 0.5,
+          baseY + halfH,
+          spZ + leanZ * 0.5,
+        ];
+        const part = ctx.addDestructiblePart({
+          localId: `forge_split_spire_${i}_${dir === 1 ? 'pos' : 'neg'}`,
+          kind: 'monolith',
+          geometry: geom,
+          position: worldPos,
+          bounds: boxFromCenter(worldPos, [
+            rad + Math.abs(leanX) * 0.5,
+            halfH,
+            rad + Math.abs(leanZ) * 0.5,
+          ]),
+          maxHp: dir === 1 ? 105 : 90,
+          parcelId: parcel.id,
+          baseColor: style.baseColor,
+          glowColor: style.glowColor,
+        });
+        spireIds.push(part.id);
       }
 
       const coreH = mainH * 0.62;
-      ctx.builder.addBox({
-        center: [cx, baseY + coreH * 0.5, cz],
-        size: [3.2, coreH, 3.2],
-        rotation: [0, splitAngle, 0],
-        style: CONDUIT_STYLE,
-        skipFaces: ['-y'],
+      const corePos: [number, number, number] = [cx, baseY + coreH * 0.5, cz];
+      const coreGeom = buildCenteredLandmarkGeometry((b) => {
+        b.addBox({
+          center: [0, 0, 0],
+          size: [3.2, coreH, 3.2],
+          rotation: [0, splitAngle, 0],
+          style: CONDUIT_STYLE,
+        });
       });
 
-      ctx.addStructuralNode(
-        `forge_split_spire_${i}`,
-        'monolith',
-        boxFromCenter([cx, baseY + mainH * 0.5, cz], [rad + 10, mainH * 0.5, rad + 10]),
-      );
+      ctx.addDestructiblePart({
+        localId: `forge_split_spire_${i}_core`,
+        kind: 'pylon',
+        geometry: coreGeom,
+        position: corePos,
+        bounds: boxFromCenter(corePos, [2.4, coreH * 0.5, 2.4]),
+        maxHp: 80,
+        supportParentIds: spireIds,
+        minSupportsRequired: 1,
+        parcelId: parcel.id,
+        baseColor: CONDUIT_STYLE.baseColor,
+        glowColor: CONDUIT_STYLE.glowColor,
+      });
     }
   }
 }
@@ -219,37 +259,48 @@ function emitSuspendedSlabsAndConduits(ctx: SectorGenContext): void {
     [58, 16],
   ];
 
-  // Overhead industrial molten-orange power conduits spanning high above the forge valley
+  // Overhead industrial molten-orange power conduits spanning high above the forge valley (destructible)
   const centerGround = sampleGroundedElevation(originX, originZ, seed) ?? 6.0;
   const conduitY = centerGround + 24.0;
-  ctx.builder.addTrussSpan({
-    start: [originX - 68, conduitY, originZ - 32],
-    end: [originX + 68, conduitY, originZ - 32],
-    width: 4.5,
-    height: 3.6,
-    segments: 8,
-    crossSection: 'box',
-    strutThickness: 0.45,
-    includeDeck: false,
-    style: CONDUIT_STYLE,
-  });
-  ctx.builder.addTrussSpan({
-    start: [originX - 68, conduitY + 3.0, originZ + 32],
-    end: [originX + 68, conduitY + 3.0, originZ + 32],
-    width: 4.5,
-    height: 3.6,
-    segments: 8,
-    crossSection: 'box',
-    strutThickness: 0.45,
-    includeDeck: false,
-    style: CONDUIT_STYLE,
+  const northConduitPos: [number, number, number] = [originX, conduitY, originZ - 32];
+  const southConduitPos: [number, number, number] = [originX, conduitY + 3.0, originZ + 32];
+
+  const buildConduitGeom = () =>
+    buildCenteredLandmarkGeometry((b) => {
+      b.addTrussSpan({
+        start: [-68, 0, 0],
+        end: [68, 0, 0],
+        width: 4.5,
+        height: 3.6,
+        segments: 8,
+        crossSection: 'box',
+        strutThickness: 0.45,
+        includeDeck: false,
+        style: CONDUIT_STYLE,
+      });
+    });
+
+  const northConduit = ctx.addDestructiblePart({
+    localId: 'molten_conduit_north',
+    kind: 'truss',
+    geometry: buildConduitGeom(),
+    position: northConduitPos,
+    bounds: boxFromCenter(northConduitPos, [68, 2.4, 2.6]),
+    maxHp: 90,
+    baseColor: CONDUIT_STYLE.baseColor,
+    glowColor: CONDUIT_STYLE.glowColor,
   });
 
-  const conduitNode = ctx.addStructuralNode(
-    'molten_conduits',
-    'truss',
-    boxFromCenter([originX, conduitY + 1.5, originZ], [68, 4.5, 36]),
-  );
+  const southConduit = ctx.addDestructiblePart({
+    localId: 'molten_conduit_south',
+    kind: 'truss',
+    geometry: buildConduitGeom(),
+    position: southConduitPos,
+    bounds: boxFromCenter(southConduitPos, [68, 2.4, 2.6]),
+    maxHp: 90,
+    baseColor: CONDUIT_STYLE.baseColor,
+    glowColor: CONDUIT_STYLE.glowColor,
+  });
 
   for (let i = 0; i < slabPositions.length; i++) {
     const [ox, oz] = slabPositions[i]!;
@@ -257,6 +308,7 @@ function emitSuspendedSlabsAndConduits(ctx: SectorGenContext): void {
     const cz = originZ + oz + rng.range(-4, 4);
 
     if (getHighwayClearance(cx, cz, seed) < 14.5) continue;
+    if (ctx.isInsideMegastructure(cx, cz, 8.0)) continue;
 
     const radius = rng.range(11, 15);
     const angle = rng.range(0, Math.PI * 2);
@@ -287,6 +339,7 @@ function emitSuspendedSlabsAndConduits(ctx: SectorGenContext): void {
       'overclockForge',
     );
 
+    const parentConduitId = cz < originZ ? northConduit.id : southConduit.id;
     addFracturedTriPlate(ctx, {
       p0,
       p1,
@@ -297,7 +350,7 @@ function emitSuspendedSlabsAndConduits(ctx: SectorGenContext): void {
       biomeId: 'overclockForge',
       surfaceType: 'plate',
       nodeId: `forge_slab_${i}`,
-      supportParentId: conduitNode.id,
+      supportParentId: parentConduitId,
       destructible: true,
       maxHp: 35,
       parcelId: parcel.id,

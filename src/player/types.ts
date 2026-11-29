@@ -22,6 +22,12 @@ export interface WorldHit {
 }
 
 /** Shared contract implemented by SectorManager so player systems stay decoupled from world generation. */
+export interface CeilingSample {
+  height: number;
+  normal: THREE.Vector3;
+  sourceId: string;
+}
+
 export interface HorizontalCollisionResult {
   pushX: number;
   pushZ: number;
@@ -30,8 +36,20 @@ export interface HorizontalCollisionResult {
 }
 
 export interface WorldQuery {
-  sampleSurface(x: number, z: number, referenceY?: number): SurfaceSample;
+  sampleSurface(x: number, z: number, referenceY?: number, maxStepUp?: number): SurfaceSample;
+  sampleCeiling?(
+    x: number,
+    y: number,
+    z: number,
+    radius?: number,
+    maxSearchHeight?: number,
+  ): CeilingSample | null;
   raycast(origin: THREE.Vector3, direction: THREE.Vector3, maxDistance: number): WorldHit | null;
+  raycastWalls?(
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxDist: number,
+  ): { distance: number; point: THREE.Vector3; normal: THREE.Vector3 } | null;
   resolveHorizontalCollision?(
     x: number,
     y: number,

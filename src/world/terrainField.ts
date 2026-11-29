@@ -14,8 +14,9 @@ import {
   HIGHWAY_HALF_WIDTH,
   HIGHWAY_SPACING,
   HUB_APOTHEM,
-  evaluateEWHighway,
-  evaluateNSHighway,
+  evaluateHighwayHeight,
+  evaluateHighwayLateral,
+  getHubHeight,
 } from './highwayNetwork.ts';
 import { ABYSS_Y, SECTOR_SIZE, smoothstep, type BiomeId } from './sectorTypes.ts';
 import {
@@ -36,6 +37,7 @@ export {
 };
 
 const CELLS_PER_SECTOR = SECTOR_SIZE / TERRAIN_CELL_SIZE; // 10
+const APRON_MAX_DIST = 28.0;
 
 export interface TerrainSurfaceSample {
   isChasm: boolean;
@@ -49,7 +51,7 @@ function sampleNearestHighwayApron(
   x: number,
   z: number,
   seed: number,
-): { dist: number; height: number } {
+): { dist: number; height: number } | null {
   const kx = Math.round(x / HIGHWAY_SPACING);
   const kz = Math.round(z / HIGHWAY_SPACING);
 
@@ -57,23 +59,24 @@ function sampleNearestHighwayApron(
   const hubDz = Math.abs(z - kz * HIGHWAY_SPACING);
   const hubDist = Math.max(hubDx, hubDz) - HUB_APOTHEM;
 
-  const ns = evaluateNSHighway(z, kx, seed);
-  const ew = evaluateEWHighway(x, kz, seed);
-  const nsDist = Math.abs(x - ns.offset) - HIGHWAY_HALF_WIDTH;
-  const ewDist = Math.abs(z - ew.offset) - HIGHWAY_HALF_WIDTH;
+  // Fast pure-trig lateral distances before paying any terrain-height filter cost
+  const nsOffset = evaluateHighwayLateral(z, kx, true, seed).offset;
+  const ewOffset = evaluateHighwayLateral(x, kz, false, seed).offset;
+  const nsDist = Math.abs(x - nsOffset) - HIGHWAY_HALF_WIDTH;
+  const ewDist = Math.abs(z - ewOffset) - HIGHWAY_HALF_WIDTH;
 
-  let bestDist = nsDist;
-  let bestHeight = ns.height;
+  const minDist = Math.min(nsDist, ewDist, hubDist);
+  if (minDist >= APRON_MAX_DIST) return null;
 
-  if (ewDist < bestDist) {
-    bestDist = ewDist;
-    bestHeight = ew.height;
+  let bestHeight: number;
+  if (hubDist <= nsDist && hubDist <= ewDist) {
+    bestHeight = getHubHeight(kx, kz, seed);
+  } else if (nsDist <= ewDist) {
+    bestHeight = evaluateHighwayHeight(z, kx, true, seed);
+  } else {
+    bestHeight = evaluateHighwayHeight(x, kz, false, seed);
   }
-  if (hubDist < bestDist) {
-    bestDist = hubDist;
-    bestHeight = Math.min(ns.height, ew.height);
-  }
-  return { dist: Math.max(0, bestDist), height: bestHeight };
+  return { dist: Math.max(0, minDist), height: bestHeight };
 }
 
 /** Deterministic drivable faceted ground elevation at integer grid vertex (gx, gz). */
@@ -94,14 +97,19 @@ export function evalTerrainVertexHeight(gx: number, gz: number, seed: number): n
     h -= lipT * 2.1;
   }
 
-  // Smooth flush apron blending near grounded highways so driving off-road & rejoining is seamless
+  // Smooth flush apron blending near grounded highways (fading out under elevated viaducts)
   if (chasmSd > 6.0) {
     const hw = sampleNearestHighwayApron(x, z, seed);
-    if (hw.dist < 24.0) {
-      const apronBlend = 1.0 - smoothstep(2.0, 24.0, hw.dist);
-      // Tuck slightly below road crown (-0.18m) so highway lanes stay razor crisp with zero Z-fighting
-      const targetApronY = hw.height - 0.18;
-      h = h * (1.0 - apronBlend) + targetApronY * apronBlend;
+    if (hw) {
+      const viaductGap = hw.height - h;
+      const groundedMask = 1.0 - smoothstep(2.0, 4.5, viaductGap);
+      if (groundedMask > 1e-4) {
+        const apronBlend = (1.0 - smoothstep(10.0, APRON_MAX_DIST, hw.dist)) * groundedMask;
+        // Tuck cleanly below road crown (-0.48m, inside the -0.58m beveled road skirt)
+        // so 16m terrain chords never poke through curved highways or Z-fight
+        const targetApronY = hw.height - 0.48;
+        h = h * (1.0 - apronBlend) + targetApronY * apronBlend;
+      }
     }
   }
 

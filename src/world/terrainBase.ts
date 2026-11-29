@@ -99,57 +99,73 @@ export function isChasmAt(x: number, z: number, seed: number): boolean {
 
 /**
  * Continuous open-world base topography evaluated at arbitrary world (x, z).
- * Produces sculpted, readable biome-distinct valleys, origami ridges, stepped megacity decks,
- * sunlit alabaster terraces, and volcanic basalt basins — all smoothly drivable (<= 24 deg).
+ * Produces deep, unmistakable macro 3D landforms per biome:
+ * - Origami Reach: folded ridges & mesas (-4m .. +28m)
+ * - The Lattice: multi-tier urban basins & upper decks (-6m .. +22m)
+ * - Alabaster Archive: sweeping stepped amphitheaters (0m .. +24m)
+ * - Overclock Forge: basalt plateaus & calderas (-8m .. +26m)
+ * Keeps cell slopes smoothly drivable (<= 28 deg) and pins the spawn hub (0, 0..44) flat.
  */
 export function evalBaseTerrainHeight(x: number, z: number, seed: number): number {
   const weights = sampleBiomeWeights(x, z, seed);
 
   // Broad sweeping macro-valley undulation so horizons show unmistakable 3D terrain silhouettes
   const macroRoll =
-    fbm2D(x * 0.0022 - 4.3, z * 0.0022 + 9.1, { seed: seed + 11, octaves: 2 }) * 4.2;
+    fbm2D(x * 0.0018 - 4.3, z * 0.0018 + 9.1, { seed: seed + 11, octaves: 2 }) * 3.2;
 
-  // Origami Reach: sculpted indigo-slate folded ridges & broad drivable mesas (2.8m .. 14.5m)
-  const origamiRidge = ridged2D(x * 0.0052, z * 0.0052, { seed: seed + 17, octaves: 3 });
-  const origamiFold = fbm2D(x * 0.0038 + 4.2, z * 0.0038 - 2.8, { seed: seed + 53, octaves: 2 }) * 0.5 + 0.5;
-  const origamiStep = smoothstep(0.32, 0.42, origamiFold) * 2.2 + smoothstep(0.68, 0.78, origamiFold) * 2.4;
-  const origamiY = 3.2 + origamiRidge * 6.4 + origamiStep;
+  // Origami Reach: sculpted indigo-slate folded ridges & high drivable mesas (-4m .. +28m)
+  const origamiRidge = ridged2D(x * 0.0034, z * 0.0034, { seed: seed + 17, octaves: 3 });
+  const origamiFold =
+    fbm2D(x * 0.0026 + 4.2, z * 0.0026 - 2.8, { seed: seed + 53, octaves: 2 }) * 0.5 + 0.5;
+  const origamiMesa =
+    smoothstep(0.30, 0.46, origamiFold) * 7.6 + smoothstep(0.62, 0.78, origamiFold) * 8.6;
+  const origamiY = -3.6 + origamiRidge * 14.5 + origamiMesa;
 
-  // The Lattice: wide architectural stepped megacity decks & sunken circuit boulevards (3.2m .. 11.4m)
-  const latticeMacro = fbm2D(x * 0.0045, z * 0.0045, { seed: seed + 109, octaves: 2 }) * 0.5 + 0.5;
+  // The Lattice: multi-tier stepped urban basins & upper architectural decks (-6m .. +22m)
+  const latticeMacro = fbm2D(x * 0.0030, z * 0.0030, { seed: seed + 109, octaves: 2 }) * 0.5 + 0.5;
   const latticeTerrace =
-    smoothstep(0.28, 0.36, latticeMacro) * 2.6 +
-    smoothstep(0.58, 0.66, latticeMacro) * 2.8 +
-    smoothstep(0.8, 0.88, latticeMacro) * 2.4;
-  const latticeY = 3.4 + latticeTerrace;
+    smoothstep(0.24, 0.36, latticeMacro) * 7.4 +
+    smoothstep(0.50, 0.62, latticeMacro) * 8.2 +
+    smoothstep(0.74, 0.86, latticeMacro) * 8.4;
+  const latticeY = -5.6 + latticeTerrace;
 
-  // Alabaster Archive: expansive sunlit ceramic plateaus & serene stepped terraces (4.2m .. 12.2m)
-  const alabMacro = fbm2D(x * 0.0038 + 2.1, z * 0.0038 - 5.4, { seed: seed + 223, octaves: 2 }) * 0.5 + 0.5;
+  // Alabaster Archive: expansive sunlit ceramic plateaus & sweeping stepped amphitheaters (0m .. +24m)
+  const alabMacro =
+    fbm2D(x * 0.0026 + 2.1, z * 0.0026 - 5.4, { seed: seed + 223, octaves: 2 }) * 0.5 + 0.5;
+  const alabRing =
+    Math.sin(Math.hypot(x * 0.0036, z * 0.0036) + alabMacro * 3.0) * 0.5 + 0.5;
   const alabTerrace =
-    smoothstep(0.35, 0.44, alabMacro) * 2.5 +
-    smoothstep(0.66, 0.75, alabMacro) * 3.1;
-  const alabY = 4.4 + alabTerrace + Math.sin(x * 0.006 + z * 0.005) * 0.85;
+    smoothstep(0.28, 0.42, alabMacro) * 6.8 +
+    smoothstep(0.58, 0.72, alabMacro) * 7.8 +
+    smoothstep(0.45, 0.63, alabRing) * 5.0;
+  const alabY = 1.4 + alabTerrace;
 
-  // Overclock Forge: stepped volcanic basalt salvage basins & sharp obsidian-amber ridges (2.6m .. 14.0m)
-  const forgeRidge = ridged2D(x * 0.0058 - 3.0, z * 0.0058 + 6.0, { seed: seed + 337, octaves: 3 });
-  const forgeBasin = fbm2D(x * 0.004 + 8.0, z * 0.004 - 3.0, { seed: seed + 449, octaves: 2 }) * 0.5 + 0.5;
-  const forgeY = 2.8 + forgeRidge * 7.2 + smoothstep(0.55, 0.68, forgeBasin) * 2.2;
+  // Overclock Forge: stepped volcanic basalt plateaus & sunken calderas (-8m .. +26m)
+  const forgeRidge = ridged2D(x * 0.0036 - 3.0, z * 0.0036 + 6.0, { seed: seed + 337, octaves: 3 });
+  const forgeBasin =
+    fbm2D(x * 0.0028 + 8.0, z * 0.0028 - 3.0, { seed: seed + 449, octaves: 2 }) * 0.5 + 0.5;
+  const forgeY =
+    -7.6 +
+    forgeRidge * 15.2 +
+    smoothstep(0.38, 0.52, forgeBasin) * 8.4 +
+    smoothstep(0.68, 0.82, forgeBasin) * 7.6;
 
   let h =
     origamiY * weights.origamiReach +
     latticeY * weights.lattice +
     alabY * weights.alabasterArchive +
     forgeY * weights.overclockForge +
-    macroRoll * 0.65;
+    macroRoll;
 
-  // Gently seat origin hub (0, 0) cleanly onto ORIGIN_GROUND_Y so spawn interchange rests flush on ground
-  const originDist = Math.hypot(x, z);
-  if (originDist < 54.0) {
-    const pinT = 1.0 - smoothstep(14.0, 54.0, originDist);
+  // Gently seat spawn hub corridor (0, 0..44) flat onto ORIGIN_GROUND_Y so spawn interchange rests flush
+  const clampedSpawnZ = Math.max(0, Math.min(44, z));
+  const originDist = Math.hypot(x, z - clampedSpawnZ);
+  if (originDist < 62.0) {
+    const pinT = 1.0 - smoothstep(18.0, 62.0, originDist);
     h = h * (1.0 - pinT) + ORIGIN_GROUND_Y * pinT;
   }
 
-  return Number.isFinite(h) ? Math.max(1.6, h) : ORIGIN_GROUND_Y;
+  return Number.isFinite(h) ? Math.max(-8.0, Math.min(28.0, h)) : ORIGIN_GROUND_Y;
 }
 
 /** Curated biome-distinct ground surface palettes for near sectors and seamless far-horizon landforms. */

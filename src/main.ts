@@ -106,6 +106,7 @@ export interface GlowDebugStats {
   activeDispatches: number;
   exploredSectors: number;
   totalRicochets: number;
+  activeMegastructures: number;
 }
 
 export interface DebugDestructibleTarget {
@@ -114,6 +115,20 @@ export interface DebugDestructibleTarget {
   position: { x: number; y: number; z: number };
   distance: number;
   hasChildren: boolean;
+}
+
+export interface DebugMegastructureSummary {
+  id: string;
+  sx: number;
+  sz: number;
+  biomeId: string;
+  center: { x: number; y: number; z: number };
+  radius: number;
+  topology: string;
+  vaultStyle: string;
+  circulation: string;
+  portalConfig: string;
+  portalCount: number;
 }
 
 export interface GlowDebugHook {
@@ -148,6 +163,16 @@ export interface GlowDebugHook {
     mirrorPos: { x: number; y: number; z: number };
     fired: boolean;
   } | null;
+  getMegastructures(): DebugMegastructureSummary[];
+  teleportToMegastructureInterior(
+    targetSx?: number,
+    targetSz?: number,
+    upperTier?: boolean,
+  ): DebugMegastructureSummary | null;
+  stageMegastructureCollapseDemo(
+    targetSx?: number,
+    targetSz?: number,
+  ): { megastructureId: string; blastedColumns: number; totalCascaded: number } | null;
   getActorStats(): ActorSystemStats;
   getFactionStandings(): FactionStandingEntry[];
   getStats(): GlowDebugStats;
@@ -536,7 +561,11 @@ function bootstrap(): void {
 
   const ACTOR_HIT_PREFIX = 'actor:';
   const combatWorldQuery: WorldQuery = {
-    sampleSurface: (x, z, referenceY) => sectorManager.sampleSurface(x, z, referenceY),
+    sampleSurface: (x, z, referenceY, maxStepUp) =>
+      sectorManager.sampleSurface(x, z, referenceY, maxStepUp),
+    sampleCeiling: (x, y, z, radius, maxSearchHeight) =>
+      sectorManager.sampleCeiling(x, y, z, radius, maxSearchHeight),
+    raycastWalls: (origin, dir, maxDist) => sectorManager.raycastWalls(origin, dir, maxDist),
     resolveHorizontalCollision: (x, y, z, radius) =>
       sectorManager.resolveHorizontalCollision(x, y, z, radius),
     raycast: (origin, direction, maxDistance): WorldHit | null => {
@@ -1163,6 +1192,125 @@ function bootstrap(): void {
         fired,
       };
     },
+    getMegastructures: (): DebugMegastructureSummary[] => {
+      return sectorManager.getMegastructuresInActiveSectors().map((m) => ({
+        id: m.id,
+        sx: m.sx,
+        sz: m.sz,
+        biomeId: m.biomeId,
+        center: { x: m.center[0], y: m.center[1], z: m.center[2] },
+        radius: m.radius,
+        topology: m.dna.topology,
+        vaultStyle: m.dna.vaultStyle,
+        circulation: m.dna.circulation,
+        portalConfig: m.dna.portalConfig,
+        portalCount: m.portalEntries.length,
+      }));
+    },
+    teleportToMegastructureInterior: (
+      targetSx = 0,
+      targetSz = 0,
+      upperTier = false,
+    ): DebugMegastructureSummary | null => {
+      sectorManager.warmupAround(targetSx * 160, targetSz * 160, 1);
+      const list = sectorManager.getMegastructuresInActiveSectors();
+      const mega =
+        list.find((m) => m.sx === targetSx && m.sz === targetSz) ?? list[0];
+      if (!mega || mega.portalEntries.length === 0) return null;
+
+      debugForcedSpeed = null;
+      resetInputs();
+
+      const portal = mega.portalEntries[0]!;
+      let px = portal.x + portal.dirX * 5.0;
+      let pz = portal.z + portal.dirZ * 5.0;
+      let refY = mega.center[1] + 0.5;
+      let aimYaw = Math.atan2(-portal.dirX, -portal.dirZ);
+
+      if (upperTier) {
+        const sec = sectorManager.getSector(mega.sx, mega.sz);
+        const upperDeck = sec
+          ? Array.from(sec.destructibleParts.values()).find(
+              (p) =>
+                !p.destroyed &&
+                p.spec.megastructureId === mega.id &&
+                p.spec.kind === 'deck' &&
+                p.spec.buildStage === 2 &&
+                p.spec.bounds.max.y > mega.center[1] + 5.0,
+            )
+          : undefined;
+        if (upperDeck) {
+          const c = upperDeck.spec.bounds.getCenter(new THREE.Vector3());
+          px = c.x;
+          pz = c.z;
+          refY = upperDeck.spec.bounds.max.y + 0.4;
+          aimYaw = Math.atan2(-(mega.center[0] - px), -(mega.center[2] - pz));
+        }
+      }
+
+      const surface = sectorManager.sampleSurface(px, pz, refY, 2.5);
+      const pos = new THREE.Vector3(px, surface.height, pz);
+      controller.teleport(pos, aimYaw, surface);
+      cycleForm.resetTrail();
+      boltSystem.reset();
+      cameraRig.reset();
+      cameraRig.setZoomImmediate(0.68);
+
+      const state = controller.getState();
+      cycleForm.update(0, state, elapsedSec);
+      cameraRig.update(0, state, sectorManager, cycleForm);
+      syncBiomeAndBackdrop(state);
+      updateHudState(state);
+
+      return {
+        id: mega.id,
+        sx: mega.sx,
+        sz: mega.sz,
+        biomeId: mega.biomeId,
+        center: { x: mega.center[0], y: mega.center[1], z: mega.center[2] },
+        radius: mega.radius,
+        topology: mega.dna.topology,
+        vaultStyle: mega.dna.vaultStyle,
+        circulation: mega.dna.circulation,
+        portalConfig: mega.dna.portalConfig,
+        portalCount: mega.portalEntries.length,
+      };
+    },
+    stageMegastructureCollapseDemo: (targetSx = 0, targetSz = 0) => {
+      const mega = window.__GLOW_DEBUG__?.teleportToMegastructureInterior(
+        targetSx,
+        targetSz,
+        false,
+      );
+      if (!mega) return null;
+      const sec = sectorManager.getSector(mega.sx, mega.sz);
+      if (!sec) return null;
+
+      // Pick 2 primary Stage-0 structural columns ahead of the player to blast for a dramatic vault cascade
+      const columns = Array.from(sec.destructibleParts.values())
+        .filter(
+          (p) =>
+            !p.destroyed &&
+            p.spec.megastructureId === mega.id &&
+            p.spec.kind === 'pillar' &&
+            p.spec.buildStage === 0,
+        )
+        .slice(0, 3);
+
+      let blastedColumns = 0;
+      let totalCascaded = 0;
+      const playerPos = controller.getState().position;
+      for (const col of columns) {
+        const dir = col.mesh.position.clone().sub(playerPos).normalize();
+        const res = destruction.applyHit(col.spec.id, col.mesh.position.clone(), dir, 220);
+        if (res.destroyed) {
+          blastedColumns++;
+          totalCascaded += res.cascadedCount;
+        }
+      }
+      updateHudState(controller.getState());
+      return { megastructureId: mega.id, blastedColumns, totalCascaded };
+    },
     getActorStats: () => actorSystem.getStats(),
     getFactionStandings: () => factionSystem.getAllStandings(),
     getStats: (): GlowDebugStats => {
@@ -1219,6 +1367,7 @@ function bootstrap(): void {
         activeDispatches: m.aStats.activeDispatches,
         exploredSectors: worldMapStore.exploredCount,
         totalRicochets: boltSystem.totalRicochets,
+        activeMegastructures: sectorManager.getMegastructuresInActiveSectors().length,
       };
     },
   };

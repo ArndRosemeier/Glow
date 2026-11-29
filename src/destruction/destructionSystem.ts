@@ -117,6 +117,14 @@ const SHARD_GRAVITY = 26;
 const BODY_GRAVITY = 24;
 const HIT_FLASH_DURATION = 0.16;
 
+function isSlabKind(kind: StructuralKind): boolean {
+  return kind === 'plate' || kind === 'deck' || kind === 'roof' || kind === 'ramp';
+}
+
+function isSupportKind(kind: StructuralKind): boolean {
+  return kind === 'pillar' || kind === 'wall' || kind === 'rib';
+}
+
 /**
  * Heats the sheared fracture seam vertices (bottom band of a detached upper section)
  * to blazing molten white-orange HDR so collapsing towers reveal a glowing laser cut.
@@ -345,8 +353,8 @@ export class DestructionSystem {
     const burstOrigin = this.tmpCenter.clone();
     const spreadR = Math.min(8, Math.max(1.8, Math.hypot(this.tmpSize.x, this.tmpSize.z) * 0.28));
 
-    if (spec.kind === 'plate') {
-      // Cantilevered plate tilts downward as a falling rigid slab into the abyss + edge fracture burst
+    if (isSlabKind(spec.kind)) {
+      // Cantilevered plate/deck/roof/ramp tilts downward as a falling rigid slab + edge fracture burst
       this.spawnShardBurst(
         hitPoint,
         hitDir,
@@ -370,7 +378,7 @@ export class DestructionSystem {
       );
     }
 
-    // Structural Support-Graph Cascade (recursive BFS across all unsupported upper tiers & trusses)
+    // Structural Support-Graph Cascade (recursive BFS across all unsupported upper tiers, decks, roofs & trusses)
     let cascadedCount = 0;
     const queue: Array<{ parentId: string; depth: number }> = [{ parentId: nodeId, depth: 0 }];
 
@@ -407,7 +415,7 @@ export class DestructionSystem {
           detachedChild.part.spec,
           hitDir,
           current.depth + 1,
-          false,
+          isSlabKind(detachedChild.part.spec.kind),
         );
         cascadedCount++;
         queue.push({ parentId: childId, depth: current.depth + 1 });
@@ -421,7 +429,12 @@ export class DestructionSystem {
       cascadedCount,
     });
 
-    if (cascadedCount > 0 || spec.kind === 'plate' || spec.kind === 'arch') {
+    if (
+      cascadedCount > 0 ||
+      isSlabKind(spec.kind) ||
+      isSupportKind(spec.kind) ||
+      spec.kind === 'arch'
+    ) {
       this.onStructureCollapse?.({
         structureId: nodeId,
         kind: spec.kind,
@@ -740,7 +753,8 @@ export class DestructionSystem {
       shatterDir.set(0, 1, 0);
     }
 
-    const burstCount = body.kind === 'plate' ? 12 : 16;
+    const isSlab = isSlabKind(body.kind);
+    const burstCount = isSlab ? 12 : 16;
     this.spawnShardBurst(shatterPoint, shatterDir, burstCount, body.baseColor, body.glowColor, {
       scaleMin: 0.9,
       scaleMax: 2.25,
@@ -753,7 +767,7 @@ export class DestructionSystem {
       structureId: body.id,
       kind: body.kind,
       point: shatterPoint,
-      severity: body.kind === 'plate' ? 0.55 : 0.92,
+      severity: isSlab ? 0.55 : 0.92,
       phase: 'impact',
     });
 

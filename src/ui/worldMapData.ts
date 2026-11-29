@@ -1,10 +1,14 @@
 import type { MapActorSnapshot, RelayGateRuntimeState } from '../actors/actorSystem.ts';
 import { FACTION_DEFINITIONS, biomeToOwnerFaction, type FactionId } from '../factions/index.ts';
 import {
+  CIRCULATION_LABELS,
   HIGHWAY_SPACING,
   SECTOR_SIZE,
+  TOPOLOGY_LABELS,
+  VAULT_STYLE_LABELS,
   evaluateEWHighway,
   evaluateNSHighway,
+  formatMegastructureLabel,
   sectorKey,
   type BiomeId,
   type SectorManager,
@@ -13,8 +17,8 @@ import { TERRAIN_CELL_SIZE, isChasmAt } from '../world/terrainBase.ts';
 
 /**
  * Forward-compatible POI taxonomy for the Tactical World Map & Minimap:
- * - `relay_gate` & `landmark`: active in v0.002
- * - `megastructure_interior`: reserved for v0.003 enterable interiors
+ * - `relay_gate` & `landmark`: active in v0.002+
+ * - `megastructure_interior`: active in v0.003 enterable indoor megastructures
  * - `grand_plan_site`: reserved for v0.004 faction megaproject sites
  */
 export type WorldMapPoiKind =
@@ -28,6 +32,9 @@ export interface WorldMapMarker {
   readonly kind: WorldMapPoiKind;
   readonly label: string;
   readonly factionId?: FactionId;
+  readonly topologyLabel?: string;
+  readonly vaultLabel?: string;
+  readonly circulationLabel?: string;
   readonly x: number;
   readonly z: number;
   readonly live: boolean;
@@ -148,6 +155,20 @@ export class WorldMapStore {
       }
 
       const markers: WorldMapMarker[] = [...(gatesBySector.get(key) ?? [])];
+      for (const mega of sector.megastructures) {
+        markers.push({
+          id: mega.id,
+          kind: 'megastructure_interior',
+          label: formatMegastructureLabel(mega.dna),
+          factionId: biomeToOwnerFaction(mega.biomeId),
+          topologyLabel: TOPOLOGY_LABELS[mega.dna.topology],
+          vaultLabel: VAULT_STYLE_LABELS[mega.dna.vaultStyle],
+          circulationLabel: CIRCULATION_LABELS[mega.dna.circulation],
+          x: mega.center[0],
+          z: mega.center[2],
+          live: true,
+        });
+      }
       for (const item of sector.landmarkMeshes) {
         markers.push({
           id: item.landmark.id,
@@ -357,6 +378,52 @@ export function drawRelayGateSymbol(
   if (locked) {
     drawTargetLockRing(ctx, 0, 0, r * 1.85, scale);
   }
+  ctx.restore();
+}
+
+/**
+ * Shared vector renderer for enterable `megastructure_interior` halls:
+ * glowing hollow chamfered octagon with crisp inner vault ring.
+ */
+export function drawMegastructureSymbol(
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  accentColor: string,
+  scale = 1,
+): void {
+  const outerR = 6.2 * scale;
+  const innerR = 3.2 * scale;
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  // Outer hollow chamfered octagon
+  ctx.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
+    const px = Math.cos(a) * outerR;
+    const py = Math.sin(a) * outerR;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(4, 12, 24, 0.72)';
+  ctx.fill();
+  ctx.strokeStyle = accentColor;
+  ctx.lineWidth = 1.65 * scale;
+  ctx.stroke();
+
+  // Inner luminous sanctuary diamond ring
+  ctx.beginPath();
+  ctx.moveTo(0, -innerR);
+  ctx.lineTo(innerR, 0);
+  ctx.lineTo(0, innerR);
+  ctx.lineTo(-innerR, 0);
+  ctx.closePath();
+  ctx.strokeStyle = '#e8fdff';
+  ctx.lineWidth = 1.0 * scale;
+  ctx.stroke();
+
   ctx.restore();
 }
 

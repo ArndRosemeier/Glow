@@ -48,6 +48,7 @@ export class CameraRig {
   private readonly tmpTpLook = new THREE.Vector3();
   private readonly tmpBlendedPos = new THREE.Vector3();
   private readonly tmpBlendedLook = new THREE.Vector3();
+  private readonly tmpEyePos = new THREE.Vector3();
   private readonly tmpDir = new THREE.Vector3();
   private readonly tmpUp = new THREE.Vector3(0, 1, 0);
   private readonly tmpRollAxis = new THREE.Vector3();
@@ -239,11 +240,45 @@ export class CameraRig {
     }
 
     // 6. Terrain clearance floor clamp so camera never clips underground (height-aware under bridges/plazas)
-    const groundSample = world.sampleSurface(this.smoothPos.x, this.smoothPos.z, state.position.y);
-    if (groundSample.surfaceType !== 'abyss') {
-      const minY = groundSample.height + this.terrainClearance;
-      if (this.smoothPos.y < minY) {
-        this.smoothPos.y = minY;
+    const clampFloor = (): void => {
+      const groundSample = world.sampleSurface(this.smoothPos.x, this.smoothPos.z, state.position.y);
+      if (groundSample.surfaceType !== 'abyss') {
+        const minY = groundSample.height + this.terrainClearance;
+        if (this.smoothPos.y < minY) {
+          this.smoothPos.y = minY;
+        }
+      }
+    };
+    clampFloor();
+
+    // 6b. Indoor wall boom pull-in so 3rd-person camera never clips outside indoor vaults
+    if (blend > 0.15 && world.raycastWalls) {
+      this.tmpEyePos.set(state.position.x, state.position.y + 1.35, state.position.z);
+      this.tmpDir.subVectors(this.smoothPos, this.tmpEyePos);
+      const boomDist = this.tmpDir.length();
+      if (boomDist > 0.6) {
+        this.tmpDir.divideScalar(boomDist);
+        const wallHit = world.raycastWalls(this.tmpEyePos, this.tmpDir, boomDist);
+        if (wallHit && wallHit.distance < boomDist) {
+          const pullDist = Math.max(0.55, wallHit.distance - 0.45);
+          this.smoothPos.copy(this.tmpEyePos).addScaledVector(this.tmpDir, pullDist);
+          clampFloor();
+        }
+      }
+    }
+
+    // 6c. Ceiling clamp so camera stays cleanly below indoor roofs, arches, and mezzanines
+    const ceiling = world.sampleCeiling?.(
+      this.smoothPos.x,
+      state.position.y,
+      this.smoothPos.z,
+      0.45,
+      8.5,
+    );
+    if (ceiling) {
+      const maxCamY = Math.max(state.position.y + 1.05, ceiling.height - 0.55);
+      if (this.smoothPos.y > maxCamY) {
+        this.smoothPos.y = maxCamY;
       }
     }
 

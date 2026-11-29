@@ -28,10 +28,15 @@ import {
   getDominantBiome,
   sampleBiomeWeights,
 } from './biomeField.ts';
+import {
+  emitSectorMegastructure,
+  type MegastructureMeta,
+} from './architecture/index.ts';
 import { emitMirrorMonoliths, emitSectorRelayGate } from './biomes/biomeHelpers.ts';
 import { getBiomeGenerator } from './biomes/registry.ts';
 import { buildSectorHighwayGeometry, sampleHighwayAt } from './highwayNetwork.ts';
 import {
+  DEFAULT_CEILING_SEARCH_HEIGHT,
   DEFAULT_PLAYER_HEIGHT,
   DEFAULT_STEP_UP_CLEARANCE,
   MeshWallCollider,
@@ -53,6 +58,7 @@ import {
   type AnimatedLandmark,
   type BiomeId,
   type BiomeWeights,
+  type CeilingSample,
   type DestructiblePartInput,
   type DestructiblePartSpec,
   type MountedDestructiblePart,
@@ -80,6 +86,7 @@ export interface GeneratedSectorData {
   parcels: SpatialParcel[];
   structuralNodes: StructuralNode[];
   plateColliders: PlateCollider[];
+  megastructures: MegastructureMeta[];
 }
 
 export interface SectorManagerOptions {
@@ -201,6 +208,7 @@ export function generateSectorData(
   const destructibleParts: DestructiblePartSpec[] = [];
   const plateColliders: PlateCollider[] = [];
   const animatedLandmarks: AnimatedLandmark[] = [];
+  const megastructures: MegastructureMeta[] = [];
   const prefix = `s_${sx}_${sz}`;
 
   const ctx: SectorGenContext = {
@@ -220,6 +228,7 @@ export function generateSectorData(
     destructibleParts,
     plateColliders,
     animatedLandmarks,
+    megastructures,
 
     addPlateCollider(vertices, surfaceType, bId, plateId): PlateCollider | null {
       const col = createPlateCollider(vertices, surfaceType, bId, plateId);
@@ -266,6 +275,13 @@ export function generateSectorData(
     addDestructiblePart(input: DestructiblePartInput): DestructiblePartSpec {
       const id = `${prefix}_n_${input.localId}`;
       const supportParentId = input.supportParentId ?? null;
+      const supportParentIds =
+        input.supportParentIds && input.supportParentIds.length > 0
+          ? [...input.supportParentIds]
+          : undefined;
+      const minSupportsRequired = input.minSupportsRequired;
+      const buildStage = input.buildStage;
+      const megastructureId = input.megastructureId;
       const rotation: [number, number, number] = input.rotation ?? [0, 0, 0];
       const exactBounds = computeTransformedGeometryBounds(
         input.geometry,
@@ -282,6 +298,10 @@ export function generateSectorData(
         bounds,
         maxHp: input.maxHp,
         supportParentId,
+        supportParentIds,
+        minSupportsRequired,
+        buildStage,
+        megastructureId,
         parcelId: input.parcelId ?? null,
         plateId: input.plateId ?? null,
         factionId: input.factionId,
@@ -295,12 +315,32 @@ export function generateSectorData(
         kind: input.kind,
         bounds,
         supportParentId,
+        supportParentIds,
+        minSupportsRequired,
+        buildStage,
+        megastructureId,
       });
       return spec;
     },
 
     addAnimatedLandmark(landmark: AnimatedLandmark): void {
       animatedLandmarks.push(landmark);
+    },
+
+    addMegastructure(meta: MegastructureMeta): void {
+      megastructures.push(meta);
+    },
+
+    isInsideMegastructure(x: number, z: number, padding = 0): boolean {
+      for (const m of megastructures) {
+        const dx = x - m.center[0];
+        const dz = z - m.center[2];
+        const r = m.radius + padding;
+        if (dx * dx + dz * dz < r * r) {
+          return true;
+        }
+      }
+      return false;
     },
   };
 
@@ -311,10 +351,13 @@ export function generateSectorData(
   // 2. Grounded arterial spline highways & viaduct bridges over rare rifts
   buildSectorHighwayGeometry(builder, sx, sz, seed, biomeId);
 
-  // 3. Dominant biome grounded architecture, terraces & sky landmarks
+  // 3. Combinatorial enterable indoor megastructure (emitted first so biome scatter respects its footprint)
+  emitSectorMegastructure(ctx, biomeId);
+
+  // 4. Dominant biome grounded architecture, terraces & sky landmarks
   getBiomeGenerator(biomeId).generateSector(ctx);
 
-  // 4. Physical Faction Relay Gate (local finite spawn anchor) & high-sheen Mirror Monoliths
+  // 5. Physical Faction Relay Gate (local finite spawn anchor) & high-sheen Mirror Monoliths
   emitSectorRelayGate(ctx, biomeId);
   emitMirrorMonoliths(ctx);
 
@@ -329,6 +372,7 @@ export function generateSectorData(
     parcels,
     structuralNodes,
     plateColliders,
+    megastructures,
   };
 }
 
@@ -741,6 +785,7 @@ export class SectorManager {
       parcels: data.parcels,
       structuralNodes: liveNodes,
       plateColliders: livePlates,
+      megastructures: data.megastructures,
     };
     this.activeSectors.set(key, record);
 
@@ -949,13 +994,138 @@ export class SectorManager {
   }
 
   /**
+   * Iterates all live MeshWallColliders (`staticWallCollider` + live `destructibleParts`)
+   * in the 3x3 sector neighborhood around world `(x, z)`, pruning neighbor sectors that
+   * are outside `edgeMargin` when provided.
+   */
+  private forEachNeighborhoodCollider(
+    x: number,
+    z: number,
+    visit: (collider: MeshWallCollider) => void,
+    edgeMargin?: number,
+  ): void {
+    const sx = worldToSectorCoord(x);
+    const sz = worldToSectorCoord(z);
+    if (edgeMargin !== undefined) {
+      const half = SECTOR_SIZE * 0.5;
+      const localX = x - sx * SECTOR_SIZE;
+      const localZ = z - sz * SECTOR_SIZE;
+      const dxs: number[] = [0];
+      if (localX > half - edgeMargin) dxs.push(1);
+      else if (localX < -half + edgeMargin) dxs.push(-1);
+      const dzs: number[] = [0];
+      if (localZ > half - edgeMargin) dzs.push(1);
+      else if (localZ < -half + edgeMargin) dzs.push(-1);
+
+      for (const dx of dxs) {
+        for (const dz of dzs) {
+          const record = this.activeSectors.get(sectorKey(sx + dx, sz + dz));
+          if (!record) continue;
+          visit(record.staticWallCollider);
+          for (const part of record.destructibleParts.values()) {
+            if (part.destroyed) continue;
+            visit(part.wallCollider);
+          }
+        }
+      }
+      return;
+    }
+
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        const record = this.activeSectors.get(sectorKey(sx + dx, sz + dz));
+        if (!record) continue;
+        visit(record.staticWallCollider);
+        for (const part of record.destructibleParts.values()) {
+          if (part.destroyed) continue;
+          visit(part.wallCollider);
+        }
+      }
+    }
+  }
+
+  /**
+   * Samples the lowest live downward-facing ceiling directly above `(x, y, z)` within
+   * horizontal cylinder `radius` and vertical window `[y + 0.35, y + maxSearchHeight]`.
+   */
+  sampleCeiling(
+    x: number,
+    y: number,
+    z: number,
+    radius = 0.85,
+    maxSearchHeight = DEFAULT_CEILING_SEARCH_HEIGHT,
+  ): CeilingSample | null {
+    let bestHeight = Infinity;
+    let bestNormalX = 0;
+    let bestNormalY = -1;
+    let bestNormalZ = 0;
+    let bestSourceId = '';
+
+    this.forEachNeighborhoodCollider(
+      x,
+      z,
+      (collider) => {
+        const hit = collider.sampleCeiling(x, y, z, radius, maxSearchHeight);
+        if (hit && hit.height < bestHeight) {
+          bestHeight = hit.height;
+          bestNormalX = hit.normalX;
+          bestNormalY = hit.normalY;
+          bestNormalZ = hit.normalZ;
+          bestSourceId = hit.sourceId;
+        }
+      },
+      48,
+    );
+
+    if (!Number.isFinite(bestHeight)) return null;
+    return {
+      height: bestHeight,
+      normal: new THREE.Vector3(bestNormalX, bestNormalY, bestNormalZ).normalize(),
+      sourceId: bestSourceId,
+    };
+  }
+
+  /**
+   * Raycasts against live rendered solid wall geometry (`staticWallCollider` + live
+   * `destructibleParts`) in the 3x3 sector neighborhood around `origin`. Used for indoor
+   * camera-boom occlusion pull-in and direct wall sightline checks.
+   */
+  raycastWalls(
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxDist: number,
+  ): { distance: number; point: THREE.Vector3; normal: THREE.Vector3 } | null {
+    if (maxDist <= 1e-4 || dir.lengthSq() < 1e-12) return null;
+
+    let bestDist = maxDist;
+    let bestPoint: THREE.Vector3 | null = null;
+    let bestNormal: THREE.Vector3 | null = null;
+
+    this.forEachNeighborhoodCollider(origin.x, origin.z, (collider) => {
+      const hit = collider.raycast(origin, dir, bestDist);
+      if (hit && hit.distance > 1e-4 && hit.distance < bestDist) {
+        bestDist = hit.distance;
+        bestPoint = hit.point;
+        bestNormal = hit.normal;
+      }
+    });
+
+    if (!bestPoint || !bestNormal) return null;
+    return {
+      distance: bestDist,
+      point: bestPoint,
+      normal: bestNormal,
+    };
+  }
+
+  /**
    * Samples the drivable surface height, facet normal, surface classification, slope,
    * and dominant biome at world coordinates (x, z).
-   * When `referenceY` is provided, selects the highest drivable surface reachable from
-   * `referenceY` (preventing overhead highways/plazas from pulling ground vehicles into the
-   * abyss and preventing buried plates from pulling vehicles below visible terrain).
+   * When `referenceY` is provided, partitions candidates around `referenceY` with a live
+   * ceiling guard so stacked multi-level floors, ramps, and low overhangs resolve cleanly
+   * without teleporting upward through ceilings.
    */
-  sampleSurface(x: number, z: number, referenceY?: number): SurfaceSample {
+  sampleSurface(x: number, z: number, referenceY?: number, maxStepUp = 1.15): SurfaceSample {
     const biomeId = getDominantBiome(x, z, this.seed);
     const candidates: SurfaceSample[] = [];
 
@@ -972,12 +1142,12 @@ export class SectorManager {
       });
     }
 
-    // 2. Live drivable cantilevered plates, fractured plazas & canyon terraces
+    // 2. Live drivable cantilevered plates, fractured plazas, ramps & stacked decks
     const sx = worldToSectorCoord(x);
     const sz = worldToSectorCoord(z);
     const localX = x - sx * SECTOR_SIZE;
     const localZ = z - sz * SECTOR_SIZE;
-    const edgeMargin = 22;
+    const edgeMargin = 44;
 
     const candidateSX: number[] = [sx];
     if (localX > SECTOR_SIZE * 0.5 - edgeMargin) candidateSX.push(sx + 1);
@@ -1041,11 +1211,75 @@ export class SectorManager {
       };
 
       if (referenceY !== undefined && Number.isFinite(referenceY)) {
-        const maxReachY = referenceY + 2.2;
-        const reachable = candidates.filter((c) => c.height <= maxReachY);
-        if (reachable.length > 0) {
-          return pickHighest(reachable);
+        const belowCut = referenceY + 0.06;
+        let stepCap = referenceY + maxStepUp;
+        let hasPotentialStepUp = false;
+        for (let i = 0; i < candidates.length; i++) {
+          const h = candidates[i]!.height;
+          if (h > belowCut && h <= stepCap) {
+            hasPotentialStepUp = true;
+            break;
+          }
         }
+
+        // Only pay ceiling-guard cost when a candidate floor actually exists in the step-up band
+        if (hasPotentialStepUp) {
+          const ceiling = this.sampleCeiling(x, referenceY, z, 0.85, maxStepUp + 0.6);
+          if (
+            ceiling &&
+            ceiling.height > referenceY + 0.4 &&
+            ceiling.height <= referenceY + maxStepUp + 0.5
+          ) {
+            stepCap = Math.min(stepCap, ceiling.height - 0.1);
+          }
+        }
+
+        const belowOrAt: SurfaceSample[] = [];
+        const stepUp: SurfaceSample[] = [];
+
+        for (const cand of candidates) {
+          if (cand.height <= belowCut) {
+            belowOrAt.push(cand);
+          } else if (cand.height <= stepCap) {
+            stepUp.push(cand);
+          }
+        }
+
+        const highwayBias = (a: SurfaceSample, b: SurfaceSample): number => {
+          if (Math.abs(a.height - b.height) > 0.12) return 0;
+          if (a.surfaceType === 'highway' && b.surfaceType === 'canyon') return 0.08;
+          if (b.surfaceType === 'highway' && a.surfaceType === 'canyon') return -0.08;
+          return 0;
+        };
+
+        let bestBelow: SurfaceSample | null = null;
+        for (const cand of belowOrAt) {
+          if (!bestBelow || cand.height + highwayBias(cand, bestBelow) > bestBelow.height) {
+            bestBelow = cand;
+          }
+        }
+
+        let bestStep: SurfaceSample | null = null;
+        for (const cand of stepUp) {
+          if (!bestStep || cand.height - highwayBias(cand, bestStep) < bestStep.height) {
+            bestStep = cand;
+          }
+        }
+
+        if (bestStep && bestBelow) {
+          if (
+            bestBelow.surfaceType === 'highway' &&
+            bestStep.surfaceType === 'canyon' &&
+            bestStep.height - bestBelow.height <= 0.12 &&
+            bestStep.height <= bestBelow.height + 0.08
+          ) {
+            return bestBelow;
+          }
+          return bestStep;
+        }
+        if (bestStep) return bestStep;
+        if (bestBelow) return bestBelow;
+
         // Below all surfaces: return the lowest drivable surface so gravity stays consistent
         let lowest = candidates[0]!;
         for (let i = 1; i < candidates.length; i++) {
@@ -1084,8 +1318,6 @@ export class SectorManager {
     stepUpClearance = DEFAULT_STEP_UP_CLEARANCE,
     playerHeight = DEFAULT_PLAYER_HEIGHT,
   ): { pushX: number; pushZ: number; normalX: number; normalZ: number } | null {
-    const sx = worldToSectorCoord(x);
-    const sz = worldToSectorCoord(z);
     const accum = createWallCollisionAccumulator();
 
     // Two relaxation passes cleanly settle multi-face corners without snagging or overshoot
@@ -1093,35 +1325,14 @@ export class SectorManager {
       const prevPushX = accum.pushX;
       const prevPushZ = accum.pushZ;
 
-      for (let dx = -1; dx <= 1; dx++) {
-        for (let dz = -1; dz <= 1; dz++) {
-          const record = this.activeSectors.get(sectorKey(sx + dx, sz + dz));
-          if (!record) continue;
-
-          record.staticWallCollider.resolveCircle(
-            x,
-            y,
-            z,
-            radius,
-            accum,
-            stepUpClearance,
-            playerHeight,
-          );
-
-          for (const part of record.destructibleParts.values()) {
-            if (part.destroyed) continue;
-            part.wallCollider.resolveCircle(
-              x,
-              y,
-              z,
-              radius,
-              accum,
-              stepUpClearance,
-              playerHeight,
-            );
-          }
-        }
-      }
+      this.forEachNeighborhoodCollider(
+        x,
+        z,
+        (collider) => {
+          collider.resolveCircle(x, y, z, radius, accum, stepUpClearance, playerHeight);
+        },
+        48,
+      );
 
       if (
         Math.abs(accum.pushX - prevPushX) < 1e-4 &&
@@ -1144,11 +1355,11 @@ export class SectorManager {
   getActiveSolidColliders(): MeshWallCollider[] {
     const out: MeshWallCollider[] = [];
     for (const sector of this.activeSectors.values()) {
-      if (sector.staticWallCollider.isLive()) {
+      if (sector.staticWallCollider.isLive() && sector.staticWallCollider.wallTriangleCount > 0) {
         out.push(sector.staticWallCollider);
       }
       for (const part of sector.destructibleParts.values()) {
-        if (!part.destroyed && part.wallCollider.isLive()) {
+        if (!part.destroyed && part.wallCollider.isLive() && part.wallCollider.wallTriangleCount > 0) {
           out.push(part.wallCollider);
         }
       }
@@ -1491,6 +1702,11 @@ export class SectorManager {
     return this.collectFromSectors((s) => s.structuralNodes);
   }
 
+  /** Lists all compiled enterable megastructures across currently active streamed sectors. */
+  getMegastructuresInActiveSectors(): MegastructureMeta[] {
+    return this.collectFromSectors((s) => s.megastructures);
+  }
+
   /** Finds a live mounted destructible part by its full node ID across active sectors. */
   findDestructibleById(
     nodeId: string,
@@ -1519,12 +1735,40 @@ export class SectorManager {
     return null;
   }
 
-  /** Returns all live destructible parts in the same sector directly supported by `parentNodeId`. */
-  getSupportChildren(parentNodeId: string): MountedDestructiblePart[] {
+  private isSupportNodeLive(sector: SectorRecord, nodeId: string): boolean {
+    const localPart = sector.destructibleParts.get(nodeId);
+    if (localPart) return !localPart.destroyed;
+    if (this.findDestructibleById(nodeId)) return true;
+    return sector.structuralNodes.some((n) => n.id === nodeId);
+  }
+
+  /**
+   * Returns all live destructible parts whose structural support fails when `destroyedNodeId`
+   * is removed. Handles both legacy single-parent (`supportParentId`) and multi-parent DAGs
+   * (`supportParentIds` + `minSupportsRequired`, defaulting to 1).
+   */
+  getSupportChildren(destroyedNodeId: string): MountedDestructiblePart[] {
     const out: MountedDestructiblePart[] = [];
     for (const sector of this.activeSectors.values()) {
       for (const part of sector.destructibleParts.values()) {
-        if (!part.destroyed && part.spec.supportParentId === parentNodeId) {
+        if (part.destroyed) continue;
+        const multiParents = part.spec.supportParentIds;
+        if (multiParents && multiParents.length > 0) {
+          if (!multiParents.includes(destroyedNodeId)) continue;
+          let liveSupports = 0;
+          for (const pid of multiParents) {
+            if (pid === destroyedNodeId) continue;
+            if (this.isSupportNodeLive(sector, pid)) {
+              liveSupports++;
+            }
+          }
+          const required = Math.max(1, part.spec.minSupportsRequired ?? 1);
+          if (liveSupports < required) {
+            out.push(part);
+          }
+          continue;
+        }
+        if (part.spec.supportParentId === destroyedNodeId) {
           out.push(part);
         }
       }
@@ -1630,7 +1874,11 @@ export class SectorManager {
         if (dist > maxDist) continue;
         let hasChildren = false;
         for (const candidate of sector.destructibleParts.values()) {
-          if (!candidate.destroyed && candidate.spec.supportParentId === part.spec.id) {
+          if (
+            !candidate.destroyed &&
+            (candidate.spec.supportParentId === part.spec.id ||
+              (candidate.spec.supportParentIds?.includes(part.spec.id) ?? false))
+          ) {
             hasChildren = true;
             break;
           }

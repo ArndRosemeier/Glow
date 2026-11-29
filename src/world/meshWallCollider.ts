@@ -7,6 +7,12 @@ import * as THREE from 'three';
 export const WALL_NORMAL_Y_MAX = 0.58;
 
 /**
+ * Maximum normal.y for a triangle to be classified as a downward-facing solid ceiling.
+ * Matches roof undersides, indoor vault slabs, mezzanine soffits, and overhanging undersides.
+ */
+export const CEILING_NORMAL_Y_MAX = -0.45;
+
+/**
  * Default vertical step-up clearance in meters above the cycle's wheels.
  * Allows smooth traversal over low highway curbs (0.56-0.64m), road aprons, and terrain rims,
  * while solidly colliding with any rendered wall rising above step height.
@@ -16,7 +22,10 @@ export const DEFAULT_STEP_UP_CLEARANCE = 0.95;
 /** Default vertical body height of the player cycle in meters for overhead clearance checks. */
 export const DEFAULT_PLAYER_HEIGHT = 2.0;
 
-/** Floats stored per extracted wall triangle: v0(3), v1(3), v2(3), n(3), bounds(6). */
+/** Default upward ceiling search height in meters above player feet. */
+export const DEFAULT_CEILING_SEARCH_HEIGHT = 12.0;
+
+/** Floats stored per extracted triangle: v0(3), v1(3), v2(3), n(3), bounds(6). */
 const TRI_STRIDE = 18;
 
 /** Maximum penetration behind a front-facing wall plane still resolved outward along its normal. */
@@ -32,6 +41,102 @@ export interface MeshRaycastHit {
   readonly normal: THREE.Vector3;
   readonly distance: number;
   readonly triangleIndex: number;
+}
+
+export interface MeshCeilingHit {
+  readonly height: number;
+  readonly normalX: number;
+  readonly normalY: number;
+  readonly normalZ: number;
+  readonly sourceId: string;
+}
+
+interface XZTriangleGrid {
+  readonly cols: number;
+  readonly rows: number;
+  readonly minX: number;
+  readonly minZ: number;
+  readonly invCellX: number;
+  readonly invCellZ: number;
+  readonly cells: Int32Array[];
+  readonly stamps: Int32Array;
+  queryStamp: number;
+}
+
+function buildXZTriangleGrid(
+  tris: Float32Array,
+  triCount: number,
+  bounds: THREE.Box3,
+): XZTriangleGrid | null {
+  if (triCount < GRID_MIN_TRIS || bounds.isEmpty()) return null;
+
+  const spanX = Math.max(1, bounds.max.x - bounds.min.x);
+  const spanZ = Math.max(1, bounds.max.z - bounds.min.z);
+  const cols = Math.max(1, Math.min(GRID_MAX_DIM, Math.ceil(spanX / GRID_TARGET_CELL)));
+  const rows = Math.max(1, Math.min(GRID_MAX_DIM, Math.ceil(spanZ / GRID_TARGET_CELL)));
+  const invCellX = cols / spanX;
+  const invCellZ = rows / spanZ;
+  const buckets: number[][] = Array.from({ length: cols * rows }, () => []);
+
+  for (let ti = 0; ti < triCount; ti++) {
+    const off = ti * TRI_STRIDE;
+    const minX = tris[off + 12]!;
+    const maxX = tris[off + 13]!;
+    const minZ = tris[off + 16]!;
+    const maxZ = tris[off + 17]!;
+
+    const c0 = Math.max(0, Math.min(cols - 1, Math.floor((minX - bounds.min.x) * invCellX)));
+    const c1 = Math.max(0, Math.min(cols - 1, Math.floor((maxX - bounds.min.x) * invCellX)));
+    const r0 = Math.max(0, Math.min(rows - 1, Math.floor((minZ - bounds.min.z) * invCellZ)));
+    const r1 = Math.max(0, Math.min(rows - 1, Math.floor((maxZ - bounds.min.z) * invCellZ)));
+
+    for (let r = r0; r <= r1; r++) {
+      const rowBase = r * cols;
+      for (let c = c0; c <= c1; c++) {
+        buckets[rowBase + c]!.push(ti);
+      }
+    }
+  }
+
+  return {
+    cols,
+    rows,
+    minX: bounds.min.x,
+    minZ: bounds.min.z,
+    invCellX,
+    invCellZ,
+    cells: buckets.map((b) => Int32Array.from(b)),
+    stamps: new Int32Array(triCount),
+    queryStamp: 0,
+  };
+}
+
+function forEachGridTri(
+  grid: XZTriangleGrid,
+  minX: number,
+  maxX: number,
+  minZ: number,
+  maxZ: number,
+  visit: (ti: number) => void,
+): void {
+  const stamp = ++grid.queryStamp;
+  const c0 = Math.max(0, Math.min(grid.cols - 1, Math.floor((minX - grid.minX) * grid.invCellX)));
+  const c1 = Math.max(0, Math.min(grid.cols - 1, Math.floor((maxX - grid.minX) * grid.invCellX)));
+  const r0 = Math.max(0, Math.min(grid.rows - 1, Math.floor((minZ - grid.minZ) * grid.invCellZ)));
+  const r1 = Math.max(0, Math.min(grid.rows - 1, Math.floor((maxZ - grid.minZ) * grid.invCellZ)));
+
+  for (let r = r0; r <= r1; r++) {
+    const rowBase = r * grid.cols;
+    for (let c = c0; c <= c1; c++) {
+      const bucket = grid.cells[rowBase + c]!;
+      for (let k = 0; k < bucket.length; k++) {
+        const ti = bucket[k]!;
+        if (grid.stamps[ti] === stamp) continue;
+        grid.stamps[ti] = stamp;
+        visit(ti);
+      }
+    }
+  }
 }
 
 export interface WallCollisionAccumulator {
@@ -330,22 +435,18 @@ export class MeshWallCollider {
   readonly worldBounds: THREE.Box3;
   readonly wallBounds: THREE.Box3;
   readonly wallTriangleCount: number;
+  readonly ceilingBounds: THREE.Box3;
+  readonly ceilingTriangleCount: number;
 
   private readonly tris: Float32Array;
+  private readonly ceilingTris: Float32Array;
   private readonly originX: number;
   private readonly originY: number;
   private readonly originZ: number;
 
-  // Optional 2D XZ uniform grid spatial index for dense meshes
-  private readonly gridCols: number;
-  private readonly gridRows: number;
-  private readonly gridMinX: number;
-  private readonly gridMinZ: number;
-  private readonly gridInvCellX: number;
-  private readonly gridInvCellZ: number;
-  private readonly gridCells: Int32Array[] | null;
-  private readonly triStamps: Int32Array | null;
-  private queryStamp = 0;
+  // Optional 2D XZ uniform grid spatial indices for dense meshes
+  private readonly wallGrid: XZTriangleGrid | null;
+  private readonly ceilingGrid: XZTriangleGrid | null;
 
   private constructor(
     mesh: THREE.Mesh,
@@ -354,6 +455,9 @@ export class MeshWallCollider {
     wallBounds: THREE.Box3,
     tris: Float32Array,
     wallTriangleCount: number,
+    ceilingBounds: THREE.Box3,
+    ceilingTris: Float32Array,
+    ceilingTriangleCount: number,
   ) {
     this.mesh = mesh;
     this.sourceId = sourceId;
@@ -361,75 +465,84 @@ export class MeshWallCollider {
     this.wallBounds = wallBounds;
     this.tris = tris;
     this.wallTriangleCount = wallTriangleCount;
+    this.ceilingBounds = ceilingBounds;
+    this.ceilingTris = ceilingTris;
+    this.ceilingTriangleCount = ceilingTriangleCount;
     this.originX = mesh.position.x;
     this.originY = mesh.position.y;
     this.originZ = mesh.position.z;
 
-    if (wallTriangleCount >= GRID_MIN_TRIS && !wallBounds.isEmpty()) {
-      const spanX = Math.max(1, wallBounds.max.x - wallBounds.min.x);
-      const spanZ = Math.max(1, wallBounds.max.z - wallBounds.min.z);
-      const cols = Math.max(1, Math.min(GRID_MAX_DIM, Math.ceil(spanX / GRID_TARGET_CELL)));
-      const rows = Math.max(1, Math.min(GRID_MAX_DIM, Math.ceil(spanZ / GRID_TARGET_CELL)));
-      const invCellX = cols / spanX;
-      const invCellZ = rows / spanZ;
-      const buckets: number[][] = Array.from({ length: cols * rows }, () => []);
-
-      for (let ti = 0; ti < wallTriangleCount; ti++) {
-        const off = ti * TRI_STRIDE;
-        const minX = tris[off + 12]!;
-        const maxX = tris[off + 13]!;
-        const minZ = tris[off + 16]!;
-        const maxZ = tris[off + 17]!;
-
-        const c0 = Math.max(0, Math.min(cols - 1, Math.floor((minX - wallBounds.min.x) * invCellX)));
-        const c1 = Math.max(0, Math.min(cols - 1, Math.floor((maxX - wallBounds.min.x) * invCellX)));
-        const r0 = Math.max(0, Math.min(rows - 1, Math.floor((minZ - wallBounds.min.z) * invCellZ)));
-        const r1 = Math.max(0, Math.min(rows - 1, Math.floor((maxZ - wallBounds.min.z) * invCellZ)));
-
-        for (let r = r0; r <= r1; r++) {
-          const rowBase = r * cols;
-          for (let c = c0; c <= c1; c++) {
-            buckets[rowBase + c]!.push(ti);
-          }
-        }
-      }
-
-      this.gridCols = cols;
-      this.gridRows = rows;
-      this.gridMinX = wallBounds.min.x;
-      this.gridMinZ = wallBounds.min.z;
-      this.gridInvCellX = invCellX;
-      this.gridInvCellZ = invCellZ;
-      this.gridCells = buckets.map((b) => Int32Array.from(b));
-      this.triStamps = new Int32Array(wallTriangleCount);
-    } else {
-      this.gridCols = 0;
-      this.gridRows = 0;
-      this.gridMinX = 0;
-      this.gridMinZ = 0;
-      this.gridInvCellX = 0;
-      this.gridInvCellZ = 0;
-      this.gridCells = null;
-      this.triStamps = null;
-    }
+    this.wallGrid = buildXZTriangleGrid(tris, wallTriangleCount, wallBounds);
+    this.ceilingGrid = buildXZTriangleGrid(ceilingTris, ceilingTriangleCount, ceilingBounds);
   }
 
   /** Builds a MeshWallCollider directly from a live rendered THREE.Mesh in world space. */
   static fromMesh(mesh: THREE.Mesh, sourceId: string): MeshWallCollider {
     const worldBounds = new THREE.Box3();
     const wallBounds = new THREE.Box3();
+    const ceilingBounds = new THREE.Box3();
     const geometry = mesh.geometry;
     const posAttr = geometry.getAttribute('position');
 
     if (!posAttr || posAttr.count < 3) {
-      return new MeshWallCollider(mesh, sourceId, worldBounds, wallBounds, new Float32Array(0), 0);
+      return new MeshWallCollider(
+        mesh,
+        sourceId,
+        worldBounds,
+        wallBounds,
+        new Float32Array(0),
+        0,
+        ceilingBounds,
+        new Float32Array(0),
+        0,
+      );
     }
 
     mesh.updateMatrixWorld(true);
     const mat = mesh.matrixWorld;
     const indexAttr = geometry.getIndex();
     const triCount = indexAttr ? Math.floor(indexAttr.count / 3) : Math.floor(posAttr.count / 3);
-    const extracted: number[] = [];
+    const wallExtracted: number[] = [];
+    const ceilingExtracted: number[] = [];
+
+    const pushTri = (
+      target: number[],
+      bounds: THREE.Box3,
+      minX: number,
+      maxX: number,
+      minY: number,
+      maxY: number,
+      minZ: number,
+      maxZ: number,
+    ): void => {
+      bounds.min.x = Math.min(bounds.min.x, minX);
+      bounds.max.x = Math.max(bounds.max.x, maxX);
+      bounds.min.y = Math.min(bounds.min.y, minY);
+      bounds.max.y = Math.max(bounds.max.y, maxY);
+      bounds.min.z = Math.min(bounds.min.z, minZ);
+      bounds.max.z = Math.max(bounds.max.z, maxZ);
+
+      target.push(
+        scratchV0.x,
+        scratchV0.y,
+        scratchV0.z,
+        scratchV1.x,
+        scratchV1.y,
+        scratchV1.z,
+        scratchV2.x,
+        scratchV2.y,
+        scratchV2.z,
+        scratchN.x,
+        scratchN.y,
+        scratchN.z,
+        minX,
+        maxX,
+        minY,
+        maxY,
+        minZ,
+        maxZ,
+      );
+    };
 
     for (let i = 0; i < triCount; i++) {
       const i0 = indexAttr ? indexAttr.getX(i * 3) : i * 3;
@@ -451,8 +564,9 @@ export class MeshWallCollider {
       if (!Number.isFinite(area2) || area2 < 1e-6) continue;
       scratchN.divideScalar(area2);
 
-      // Keep only vertical/steep wall faces (drivable floors & ceilings are excluded)
-      if (Math.abs(scratchN.y) >= WALL_NORMAL_Y_MAX) continue;
+      const isWall = Math.abs(scratchN.y) < WALL_NORMAL_Y_MAX;
+      const isCeiling = !isWall && scratchN.y <= CEILING_NORMAL_Y_MAX;
+      if (!isWall && !isCeiling) continue;
 
       const minX = Math.min(scratchV0.x, scratchV1.x, scratchV2.x);
       const maxX = Math.max(scratchV0.x, scratchV1.x, scratchV2.x);
@@ -461,49 +575,35 @@ export class MeshWallCollider {
       const minZ = Math.min(scratchV0.z, scratchV1.z, scratchV2.z);
       const maxZ = Math.max(scratchV0.z, scratchV1.z, scratchV2.z);
 
-      wallBounds.min.x = Math.min(wallBounds.min.x, minX);
-      wallBounds.max.x = Math.max(wallBounds.max.x, maxX);
-      wallBounds.min.y = Math.min(wallBounds.min.y, minY);
-      wallBounds.max.y = Math.max(wallBounds.max.y, maxY);
-      wallBounds.min.z = Math.min(wallBounds.min.z, minZ);
-      wallBounds.max.z = Math.max(wallBounds.max.z, maxZ);
-
-      extracted.push(
-        scratchV0.x,
-        scratchV0.y,
-        scratchV0.z,
-        scratchV1.x,
-        scratchV1.y,
-        scratchV1.z,
-        scratchV2.x,
-        scratchV2.y,
-        scratchV2.z,
-        scratchN.x,
-        scratchN.y,
-        scratchN.z,
-        minX,
-        maxX,
-        minY,
-        maxY,
-        minZ,
-        maxZ,
-      );
+      if (isWall) {
+        pushTri(wallExtracted, wallBounds, minX, maxX, minY, maxY, minZ, maxZ);
+      } else {
+        pushTri(ceilingExtracted, ceilingBounds, minX, maxX, minY, maxY, minZ, maxZ);
+      }
     }
 
-    const wallTriCount = extracted.length / TRI_STRIDE;
+    const wallTriCount = wallExtracted.length / TRI_STRIDE;
+    const ceilingTriCount = ceilingExtracted.length / TRI_STRIDE;
     return new MeshWallCollider(
       mesh,
       sourceId,
       worldBounds,
       wallBounds,
-      Float32Array.from(extracted),
+      Float32Array.from(wallExtracted),
       wallTriCount,
+      ceilingBounds,
+      Float32Array.from(ceilingExtracted),
+      ceilingTriCount,
     );
   }
 
-  /** True if and only if the backing visual mesh is currently mounted, visible, and has wall faces. */
+  /** True if and only if the backing visual mesh is currently mounted, visible, and has solid faces. */
   isLive(): boolean {
-    return this.wallTriangleCount > 0 && this.mesh.visible && this.mesh.parent !== null;
+    return (
+      (this.wallTriangleCount > 0 || this.ceilingTriangleCount > 0) &&
+      this.mesh.visible &&
+      this.mesh.parent !== null
+    );
   }
 
   private resolveTriangle(
@@ -619,7 +719,7 @@ export class MeshWallCollider {
     stepUpClearance = DEFAULT_STEP_UP_CLEARANCE,
     playerHeight = DEFAULT_PLAYER_HEIGHT,
   ): void {
-    if (!this.isLive()) return;
+    if (!this.isLive() || this.wallTriangleCount === 0) return;
 
     // Account for any live mesh translation relative to bake origin (e.g., hit recoil)
     const shiftX = this.mesh.position.x - this.originX;
@@ -647,43 +747,132 @@ export class MeshWallCollider {
 
     const radiusSq = radius * radius;
 
-    if (this.gridCells && this.triStamps) {
-      const stamp = ++this.queryStamp;
-      const c0 = Math.max(
-        0,
-        Math.min(this.gridCols - 1, Math.floor((curX - radius - this.gridMinX) * this.gridInvCellX)),
+    if (this.wallGrid) {
+      forEachGridTri(
+        this.wallGrid,
+        curX - radius,
+        curX + radius,
+        curZ - radius,
+        curZ + radius,
+        (ti) => this.resolveTriangle(ti, baseX, baseZ, yLo, yHi, radius, radiusSq, accum),
       );
-      const c1 = Math.max(
-        0,
-        Math.min(this.gridCols - 1, Math.floor((curX + radius - this.gridMinX) * this.gridInvCellX)),
-      );
-      const r0 = Math.max(
-        0,
-        Math.min(this.gridRows - 1, Math.floor((curZ - radius - this.gridMinZ) * this.gridInvCellZ)),
-      );
-      const r1 = Math.max(
-        0,
-        Math.min(this.gridRows - 1, Math.floor((curZ + radius - this.gridMinZ) * this.gridInvCellZ)),
-      );
-
-      for (let r = r0; r <= r1; r++) {
-        const rowBase = r * this.gridCols;
-        for (let c = c0; c <= c1; c++) {
-          const bucket: Int32Array = this.gridCells[rowBase + c]!;
-          for (let k = 0; k < bucket.length; k++) {
-            const ti = bucket[k]!;
-            if (this.triStamps[ti] === stamp) continue;
-            this.triStamps[ti] = stamp;
-            this.resolveTriangle(ti, baseX, baseZ, yLo, yHi, radius, radiusSq, accum);
-          }
-        }
-      }
       return;
     }
 
     for (let ti = 0; ti < this.wallTriangleCount; ti++) {
       this.resolveTriangle(ti, baseX, baseZ, yLo, yHi, radius, radiusSq, accum);
     }
+  }
+
+  /**
+   * Samples the lowest live downward-facing ceiling triangle intersecting the vertical cylinder
+   * centered at `(x, z)` with horizontal `radius` inside `[playerY + 0.35, playerY + maxSearchHeight]`.
+   * Returns `null` immediately when the backing mesh is hidden or removed (Visual == Collider).
+   */
+  sampleCeiling(
+    x: number,
+    playerY: number,
+    z: number,
+    radius: number,
+    maxSearchHeight = DEFAULT_CEILING_SEARCH_HEIGHT,
+  ): MeshCeilingHit | null {
+    if (!this.isLive() || this.ceilingTriangleCount === 0) return null;
+
+    const shiftX = this.mesh.position.x - this.originX;
+    const shiftY = this.mesh.position.y - this.originY;
+    const shiftZ = this.mesh.position.z - this.originZ;
+
+    const qx = x - shiftX;
+    const qz = z - shiftZ;
+    const minY = playerY - shiftY + 0.35;
+    const maxY = playerY - shiftY + maxSearchHeight;
+    if (maxY < minY) return null;
+
+    const cb = this.ceilingBounds;
+    if (
+      maxY < cb.min.y ||
+      minY > cb.max.y ||
+      qx + radius < cb.min.x ||
+      qx - radius > cb.max.x ||
+      qz + radius < cb.min.z ||
+      qz - radius > cb.max.z
+    ) {
+      return null;
+    }
+
+    const radiusSq = radius * radius;
+    const cArr = this.ceilingTris;
+    let bestY = Infinity;
+    let bestNx = 0;
+    let bestNy = -1;
+    let bestNz = 0;
+
+    const testCeilingTri = (ti: number): void => {
+      const off = ti * TRI_STRIDE;
+      const triMinY = cArr[off + 14]!;
+      const triMaxY = cArr[off + 15]!;
+      if (triMaxY < minY || triMinY > maxY || triMinY >= bestY) return;
+      if (
+        qx + radius < cArr[off + 12]! ||
+        qx - radius > cArr[off + 13]! ||
+        qz + radius < cArr[off + 16]! ||
+        qz - radius > cArr[off + 17]!
+      ) {
+        return;
+      }
+
+      const x0 = cArr[off]!;
+      const y0 = cArr[off + 1]!;
+      const z0 = cArr[off + 2]!;
+      clipBx[0] = x0;
+      clipBy[0] = y0;
+      clipBz[0] = z0;
+      clipBx[1] = cArr[off + 3]!;
+      clipBy[1] = cArr[off + 4]!;
+      clipBz[1] = cArr[off + 5]!;
+      clipBx[2] = cArr[off + 6]!;
+      clipBy[2] = cArr[off + 7]!;
+      clipBz[2] = cArr[off + 8]!;
+
+      const closest = closestPointOnClippedXZ(qx, qz, 3);
+      if (closest.distSq > radiusSq) return;
+
+      const nx = cArr[off + 9]!;
+      const ny = cArr[off + 10]!;
+      const nz = cArr[off + 11]!;
+      const rawY = y0 - ((closest.nearX - x0) * nx + (closest.nearZ - z0) * nz) / ny;
+      const planeY = Math.max(triMinY, Math.min(triMaxY, rawY));
+      if (planeY >= minY && planeY <= maxY && planeY < bestY) {
+        bestY = planeY;
+        bestNx = nx;
+        bestNy = ny;
+        bestNz = nz;
+      }
+    };
+
+    if (this.ceilingGrid) {
+      forEachGridTri(
+        this.ceilingGrid,
+        qx - radius,
+        qx + radius,
+        qz - radius,
+        qz + radius,
+        testCeilingTri,
+      );
+    } else {
+      for (let ti = 0; ti < this.ceilingTriangleCount; ti++) {
+        testCeilingTri(ti);
+      }
+    }
+
+    if (!Number.isFinite(bestY)) return null;
+    return {
+      height: bestY + shiftY,
+      normalX: bestNx,
+      normalY: bestNy,
+      normalZ: bestNz,
+      sourceId: this.sourceId,
+    };
   }
 
   /**
@@ -698,7 +887,7 @@ export class MeshWallCollider {
     stepUpClearance = DEFAULT_STEP_UP_CLEARANCE,
     playerHeight = DEFAULT_PLAYER_HEIGHT,
   ): number {
-    if (!this.isLive()) return Infinity;
+    if (!this.isLive() || this.wallTriangleCount === 0) return Infinity;
     const shiftX = this.mesh.position.x - this.originX;
     const shiftY = this.mesh.position.y - this.originY;
     const shiftZ = this.mesh.position.z - this.originZ;
@@ -715,6 +904,11 @@ export class MeshWallCollider {
     for (let ti = 0; ti < this.wallTriangleCount; ti++) {
       const off = ti * TRI_STRIDE;
       if (t[off + 15]! <= yLo || t[off + 14]! >= yHi) continue;
+      const dxBox =
+        qx < t[off + 12]! ? t[off + 12]! - qx : qx > t[off + 13]! ? qx - t[off + 13]! : 0;
+      const dzBox =
+        qz < t[off + 16]! ? t[off + 16]! - qz : qz > t[off + 17]! ? qz - t[off + 17]! : 0;
+      if (dxBox * dxBox + dzBox * dzBox >= minDistSq) continue;
       const count = clipTriangleToYSlab(
         t[off]!,
         t[off + 1]!,
@@ -741,14 +935,14 @@ export class MeshWallCollider {
   /**
    * Grid-accelerated Möller–Trumbore raycast against this mesh's live wall triangles.
    * Returns exact world-space hit point and outward unit triangle facet normal (oriented
-   * opposing the incoming ray so mirror reflections always bounce cleanly outward).
+   * opposing the incoming ray so mirror reflections and camera boom pull-ins work cleanly).
    */
   raycast(
     origin: THREE.Vector3,
     dir: THREE.Vector3,
     maxDist: number,
   ): MeshRaycastHit | null {
-    if (!this.isLive() || maxDist <= 1e-4) return null;
+    if (!this.isLive() || this.wallTriangleCount === 0 || maxDist <= 1e-4) return null;
 
     const dirLen = dir.length();
     if (dirLen < 1e-6) return null;
@@ -836,47 +1030,19 @@ export class MeshWallCollider {
       }
     };
 
-    if (this.gridCells && this.triStamps) {
-      const stamp = ++this.queryStamp;
+    if (this.wallGrid) {
       const segStartX = ox + dx * tEnter;
       const segStartZ = oz + dz * tEnter;
       const segEndX = ox + dx * tExit;
       const segEndZ = oz + dz * tExit;
-
-      const minSegX = Math.min(segStartX, segEndX);
-      const maxSegX = Math.max(segStartX, segEndX);
-      const minSegZ = Math.min(segStartZ, segEndZ);
-      const maxSegZ = Math.max(segStartZ, segEndZ);
-
-      const c0 = Math.max(
-        0,
-        Math.min(this.gridCols - 1, Math.floor((minSegX - this.gridMinX) * this.gridInvCellX)),
+      forEachGridTri(
+        this.wallGrid,
+        Math.min(segStartX, segEndX),
+        Math.max(segStartX, segEndX),
+        Math.min(segStartZ, segEndZ),
+        Math.max(segStartZ, segEndZ),
+        testTriangle,
       );
-      const c1 = Math.max(
-        0,
-        Math.min(this.gridCols - 1, Math.floor((maxSegX - this.gridMinX) * this.gridInvCellX)),
-      );
-      const r0 = Math.max(
-        0,
-        Math.min(this.gridRows - 1, Math.floor((minSegZ - this.gridMinZ) * this.gridInvCellZ)),
-      );
-      const r1 = Math.max(
-        0,
-        Math.min(this.gridRows - 1, Math.floor((maxSegZ - this.gridMinZ) * this.gridInvCellZ)),
-      );
-
-      for (let r = r0; r <= r1; r++) {
-        const rowBase = r * this.gridCols;
-        for (let c = c0; c <= c1; c++) {
-          const bucket: Int32Array = this.gridCells[rowBase + c]!;
-          for (let k = 0; k < bucket.length; k++) {
-            const ti = bucket[k]!;
-            if (this.triStamps[ti] === stamp) continue;
-            this.triStamps[ti] = stamp;
-            testTriangle(ti);
-          }
-        }
-      }
     } else {
       for (let ti = 0; ti < this.wallTriangleCount; ti++) {
         testTriangle(ti);

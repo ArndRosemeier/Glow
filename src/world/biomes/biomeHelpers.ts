@@ -654,6 +654,7 @@ function findClearGroundedSite(
     const x = rng.range(loX, hiX);
     const z = rng.range(loZ, hiZ);
     if (getHighwayClearance(x, z, ctx.seed) < minHighwayClearance) continue;
+    if (ctx.isInsideMegastructure(x, z, Math.max(24, footprintRadius + 6))) continue;
 
     const y = sampleGroundedElevation(x, z, ctx.seed);
     if (y === null) continue;

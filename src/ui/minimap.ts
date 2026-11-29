@@ -7,6 +7,7 @@ import {
   BIOME_MAP_PALETTE,
   drawActorSymbol,
   drawAnalyticalHighways,
+  drawMegastructureSymbol,
   drawPlayerArrow,
   drawRelayGateSymbol,
   indexRelayGateStates,
@@ -301,6 +302,8 @@ export class VectorMinimap {
             0.95,
             state.lockedTargetId === marker.id,
           );
+        } else if (marker.kind === 'megastructure_interior') {
+          drawMegastructureSymbol(ctx, mx, my, BIOME_MAP_PALETTE[sec.biomeId].accent, 0.9);
         } else if (marker.kind === 'landmark') {
           ctx.save();
           ctx.translate(mx, my);

@@ -465,9 +465,60 @@ def main() -> int:
             wait_frames(page, 3)
             s13_path = OUT_DIR / "13_tactical_world_map.png"
             page.screenshot(path=str(s13_path))
+            s13_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {"shot": "13_tactical_world_map", "png": inspect_png(s13_path), "stats": s13_stats}
+            )
+
+            # Shot 14: Inside Combinatorial Enterable Indoor Megastructure (soaring vaulted ribs,
+            # skylight shafts, grounded columns, and climbable interior ramp/mezzanine)
+            s14_mega = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.setWorldMapOpen(false);
+                    d.setTelemetryVisible(false);
+                    const info = d.teleportToMegastructureInterior(0, 0, false);
+                    d.setZoom(0.62);
+                    return info;
+                }"""
+            )
+            if not s14_mega:
+                raise AssertionError("Shot 14 megastructure interior teleport failed.")
+            wait_frames(page, 6)
+            s14_path = OUT_DIR / "14_indoor_megastructure_interior.png"
+            page.screenshot(path=str(s14_path))
+            s14_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "14_indoor_megastructure_interior",
+                    "png": inspect_png(s14_path),
+                    "stats": s14_stats,
+                    "megastructure": s14_mega,
+                }
+            )
+
+            # Shot 15: Indoor Multi-Support Vault Collapse Cascade (blasting Stage-0 columns inside
+            # the vaulted megastructure cascades overhead ribs, vault bays & mezzanine into tumbling bodies)
+            s15_collapse = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.setTelemetryVisible(true);
+                    return d.stageMegastructureCollapseDemo(0, 0);
+                }"""
+            )
+            if not s15_collapse:
+                raise AssertionError("Shot 15 megastructure indoor collapse staging failed.")
+            wait_frames(page, 10)
+            s15_path = OUT_DIR / "15_indoor_upper_tier_and_collapse.png"
+            page.screenshot(path=str(s15_path))
             final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
-                {"shot": "13_tactical_world_map", "png": inspect_png(s13_path), "stats": final_stats}
+                {
+                    "shot": "15_indoor_upper_tier_and_collapse",
+                    "png": inspect_png(s15_path),
+                    "stats": final_stats,
+                    "collapse": s15_collapse,
+                }
             )
 
             context.close()
@@ -484,8 +535,8 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.002", (
-            f"Expected version === '0.002', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.003", (
+            f"Expected version === '0.003', got {final_stats.get('version')}"
         )
         assert final_stats.get("registeredShaders") == 4, (
             f"Expected registeredShaders === 4, got {final_stats.get('registeredShaders')}"
@@ -498,6 +549,9 @@ def main() -> int:
         )
         assert final_stats.get("activeSectors", 0) >= 15, (
             f"Expected activeSectors >= 15, got {final_stats.get('activeSectors')}"
+        )
+        assert final_stats.get("activeMegastructures", 0) >= 7, (
+            f"Expected activeMegastructures >= 7, got {final_stats.get('activeMegastructures')}"
         )
         assert final_stats.get("drawCalls", 0) > 10, (
             f"Expected real scene drawCalls > 10, got {final_stats.get('drawCalls')}"
@@ -542,16 +596,22 @@ def main() -> int:
             f"Expected >= 1 Mirror Monolith ricochet in Shot 12: {s12_stats}"
         )
         assert (
-            final_stats.get("worldMapOpen") is True
-            and final_stats.get("settingsOpen") is False
-            and final_stats.get("changelogOpen") is False
-            and final_stats.get("exploredSectors", 0) >= 25
-        ), f"Expected Tactical World Map open exclusively with explored sectors in Shot 13: {final_stats}"
-        assert len(shot_reports) == 13, f"Expected 13 screenshots, got {len(shot_reports)}"
+            s13_stats.get("worldMapOpen") is True
+            and s13_stats.get("settingsOpen") is False
+            and s13_stats.get("changelogOpen") is False
+            and s13_stats.get("exploredSectors", 0) >= 25
+        ), f"Expected Tactical World Map open exclusively with explored sectors in Shot 13: {s13_stats}"
+        assert s14_stats.get("surfaceType") == "plate", (
+            f"Expected cycle parked on indoor megastructure plate in Shot 14, got {s14_stats.get('surfaceType')}"
+        )
+        assert s15_collapse.get("blastedColumns", 0) >= 2 and s15_collapse.get("totalCascaded", 0) >= 2, (
+            f"Expected indoor multi-support collapse cascade in Shot 15: {s15_collapse}"
+        )
+        assert len(shot_reports) == 15, f"Expected 15 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 13/13 screenshots captured, 0 errors, v0.002, 4 shaders, "
-            "0 runtime compiles, Relay Gate dispatch, Mirror Ricochet & Tactical World Map verified."
+            "\nVISUAL VERIFICATION PASSED: 15/15 screenshots captured, 0 errors, v0.003, 4 shaders, "
+            "0 runtime compiles, Combinatorial Enterable Megastructures & Multi-Support Collapse verified."
         )
         return 0
     finally:
