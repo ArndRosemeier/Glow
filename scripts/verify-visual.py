@@ -311,9 +311,59 @@ def main() -> int:
             wait_frames(page, 1)
             s6_path = OUT_DIR / "06_overclock_forge_telemetry.png"
             page.screenshot(path=str(s6_path))
+            s6_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {"shot": "06_overclock_forge_telemetry", "png": inspect_png(s6_path), "stats": s6_stats}
+            )
+
+            # Shot 7: Milestone 2 Vector Destruction & Rigid-Body Collapse in Origami Reach
+            # Teleport facing the hero 3-tier obsidian crystal spire & adjacent cantilevered plate,
+            # shear the spire's base & nearby plate, fire a live bolt, and advance ~0.55s of live physics
+            # so the upper spire topples mid-air surrounded by blazing hot-orange-edged vector shards!
+            destruction_setup = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.teleportTo(0, 16, 0.56);
+                    d.setZoom(0.74);
+                    d.setForwardSpeed(0);
+                    d.setTelemetryVisible(true);
+                    const spire = d.getNearbyDestructible(110, true);
+                    if (!spire) return { ok: false, reason: 'no spire found' };
+                    // Aim yaw cleanly toward the hero multi-tier spire so it sits center-frame
+                    const st = d.getStats();
+                    const dx = spire.position.x - st.playerPos.x;
+                    const dz = spire.position.z - st.playerPos.z;
+                    const aimYaw = Math.atan2(-dx, -dz);
+                    d.teleportTo(st.playerPos.x, st.playerPos.z, aimYaw);
+                    // Shear the base sideways-back so upper mid+crown sections dramatically topple across the vista
+                    const baseRes = d.damageStructure(spire.id, 85, [0.58, 0.16, -0.8]);
+                    // Also crack a nearby cantilevered plate if available
+                    const nextTarget = d.getNearbyDestructible(75, false);
+                    let plateRes = null;
+                    if (nextTarget && nextTarget.kind === 'plate') {
+                        plateRes = d.damageStructure(nextTarget.id, 45, [0.2, -0.4, -0.9]);
+                    }
+                    return { ok: true, spire, baseRes, plateRes };
+                }"""
+            )
+            if not destruction_setup.get("ok"):
+                raise AssertionError(f"Shot 7 destruction setup failed: {destruction_setup}")
+
+            # Advance ~11 animation frames (~0.55s at MAX_FRAME_DT=0.05s) so rigid-body collapse & shards fan out
+            wait_frames(page, 11)
+            page.mouse.move(640, 310)
+            page.evaluate("() => window.__GLOW_DEBUG__.fireBolt()")
+            wait_frames(page, 1)
+            s7_path = OUT_DIR / "07_destruction_collapse.png"
+            page.screenshot(path=str(s7_path))
             final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
-                {"shot": "06_overclock_forge_telemetry", "png": inspect_png(s6_path), "stats": final_stats}
+                {
+                    "shot": "07_destruction_collapse",
+                    "png": inspect_png(s7_path),
+                    "stats": final_stats,
+                    "destructionSetup": destruction_setup,
+                }
             )
 
             context.close()
@@ -336,6 +386,9 @@ def main() -> int:
         assert final_stats.get("runtimeCompiles") == 0, (
             f"Expected runtimeCompiles === 0, got {final_stats.get('runtimeCompiles')}"
         )
+        assert final_stats.get("budgetViolations", 0) == 0, (
+            f"Expected budgetViolations === 0, got {final_stats.get('budgetViolations')}"
+        )
         assert final_stats.get("activeSectors", 0) >= 15, (
             f"Expected activeSectors >= 15, got {final_stats.get('activeSectors')}"
         )
@@ -345,9 +398,21 @@ def main() -> int:
         assert final_stats.get("triangles", 0) > 1000, (
             f"Expected real scene triangles > 1000, got {final_stats.get('triangles')}"
         )
-        assert len(shot_reports) == 6, f"Expected 6 screenshots, got {len(shot_reports)}"
+        assert final_stats.get("destroyedStructures", 0) >= 3, (
+            f"Expected destroyedStructures >= 3 in Shot 7, got {final_stats.get('destroyedStructures')}"
+        )
+        assert final_stats.get("activeFallingBodies", 0) >= 1, (
+            f"Expected activeFallingBodies >= 1 mid-collapse in Shot 7, got {final_stats.get('activeFallingBodies')}"
+        )
+        assert final_stats.get("activeShards", 0) >= 10, (
+            f"Expected activeShards >= 10 mid-collapse in Shot 7, got {final_stats.get('activeShards')}"
+        )
+        assert len(shot_reports) == 7, f"Expected 7 screenshots, got {len(shot_reports)}"
 
-        print("\nVISUAL VERIFICATION PASSED: 6/6 screenshots captured, 0 errors, 4 shaders, 0 runtime compiles.")
+        print(
+            "\nVISUAL VERIFICATION PASSED: 7/7 screenshots captured, 0 errors, 4 shaders, "
+            "0 runtime compiles, active rigid-body collapse & shards verified."
+        )
         return 0
     finally:
         try:

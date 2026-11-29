@@ -1,6 +1,12 @@
 import * as THREE from 'three';
 import { AudioEngine } from './audio/index.ts';
 import {
+  DestructionSystem,
+  SectorDeltaLog,
+  type DamageResult,
+  type DestructionStats,
+} from './destruction/index.ts';
+import {
   CameraRig,
   CycleController,
   EnergyBoltSystem,
@@ -51,6 +57,18 @@ export interface GlowDebugStats {
   biomeName: string;
   activeBolts: number;
   zoom: number;
+  destroyedStructures: number;
+  activeFallingBodies: number;
+  activeShards: number;
+  clearedParcels: number;
+}
+
+export interface DebugDestructibleTarget {
+  id: string;
+  kind: string;
+  position: { x: number; y: number; z: number };
+  distance: number;
+  hasChildren: boolean;
 }
 
 export interface GlowDebugHook {
@@ -60,6 +78,9 @@ export interface GlowDebugHook {
   setForwardSpeed(speed: number): void;
   fireBolt(): boolean;
   setTelemetryVisible(visible: boolean): void;
+  getNearbyDestructible(maxDist?: number, preferWithChildren?: boolean): DebugDestructibleTarget | null;
+  damageStructure(id: string, damage: number, hitDir?: [number, number, number]): DamageResult;
+  getDestructionStats(): DestructionStats;
   getStats(): GlowDebugStats;
 }
 
@@ -144,10 +165,12 @@ function bootstrap(): void {
   scene.add(skyDomeMesh);
   scene.add(abyssMesh);
 
-  // 2. Streaming multi-biome world (reuses canonical tronVectorSurface + tronRibbonEffect)
+  // 2. Persistent delta log & streaming multi-biome world (reuses canonical tronVectorSurface + tronRibbonEffect)
+  const deltaLog = new SectorDeltaLog();
   const sectorManager = new SectorManager({
     scene,
     surfaceMaterial: pipeline.vectorSurfaceMaterial,
+    deltaLog,
     seed: WORLD_SEED,
     streamRadius: 2,
     maxBuildsPerFrame: 2,
@@ -168,7 +191,7 @@ function bootstrap(): void {
   const spawnPos = new THREE.Vector3(spawnHw.offset, spawnHw.height, SPAWN_Z);
   const spawnYaw = Math.atan2(spawnHw.dOffset, 1);
 
-  // 5. Audio, HUD, EnergyPool, CycleController, CameraRig, and EnergyBoltSystem
+  // 5. Audio, HUD, EnergyPool, CycleController, CameraRig, DestructionSystem, and EnergyBoltSystem
   const audio = new AudioEngine();
   const energyPool = new EnergyPool();
   const cameraRig = new CameraRig(camera, { initialZoom: 0.76 });
@@ -239,15 +262,57 @@ function bootstrap(): void {
     },
   });
 
+  const playSpatialSfx = (
+    sfxId: 'structure_collapse' | 'shard_shatter',
+    point: THREE.Vector3,
+    baseVolume: number,
+    maxRange: number,
+    minProximity: number,
+    maxVolume: number,
+  ): number => {
+    const dist = controller.getState().position.distanceTo(point);
+    const proximity = Math.max(minProximity, 1 - dist / maxRange);
+    audio.playSfx(sfxId, { volume: Math.min(maxVolume, baseVolume * proximity) });
+    return proximity;
+  };
+
+  const destruction = new DestructionSystem({
+    scene,
+    sectorManager,
+    surfaceMaterial: pipeline.vectorSurfaceMaterial,
+    onStructureCollapse: (event) => {
+      const proximity = playSpatialSfx(
+        'structure_collapse',
+        event.point,
+        0.45 + event.severity * 0.5,
+        140,
+        0.18,
+        1.0,
+      );
+      cameraRig.addTrauma(event.severity * proximity * 0.65);
+    },
+    onShardBurst: (event) => {
+      playSpatialSfx('shard_shatter', event.point, 0.35 + event.intensity * 0.5, 130, 0.15, 0.92);
+    },
+  });
+
   const boltSystem = new EnergyBoltSystem({
     energyPool,
+    boltDamage: 38,
     onBoltFire: () => {
       controller.recordBoltFired();
       hud.notifyBoltFired();
       audio.playSfx('bolt_fire', { volume: 0.72 });
     },
-    onBoltImpact: () => {
+    onBoltImpact: (hit, direction, damage) => {
       audio.playSfx('bolt_impact', { volume: 0.65 });
+      const dist = controller.getState().position.distanceTo(hit.point);
+      if (dist < 48) {
+        cameraRig.addTrauma((1 - dist / 48) * 0.22);
+      }
+      if (hit.structureId) {
+        destruction.applyHit(hit.structureId, hit.point, direction, damage);
+      }
     },
     onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
   });
@@ -276,9 +341,23 @@ function bootstrap(): void {
     }
   };
 
-  const updateHudState = (state: CycleMotionState): void => {
+  const sampleEngineMetrics = (state: CycleMotionState) => {
     const biomeInfo = sectorManager.getBiomeInfoAt(state.position.x, state.position.z);
     const compileStats = pipeline.getCompileStats();
+    const dStats = destruction.getStats();
+    return {
+      biomeInfo,
+      compileStats,
+      dStats,
+      drawCalls: pipeline.renderer.info.render.calls,
+      triangles: pipeline.renderer.info.render.triangles,
+      activeSectors: sectorManager.getActiveSectorCount(),
+      registeredShaders: pipeline.registry.count,
+    };
+  };
+
+  const updateHudState = (state: CycleMotionState): void => {
+    const m = sampleEngineMetrics(state);
     hud.update({
       speed: state.speed,
       maxSpeed: state.maxSpeed,
@@ -292,15 +371,15 @@ function bootstrap(): void {
       muted: audio.isMuted,
       reticleNdcX: cameraRig.reticleNdc.x,
       reticleNdcY: cameraRig.reticleNdc.y,
-      biomeLabel: biomeInfo.displayName,
+      biomeLabel: m.biomeInfo.displayName,
       telemetry: {
         fps: smoothFps,
         frameTimeMs: smoothFrameMs,
-        drawCalls: pipeline.renderer.info.render.calls,
-        triangles: pipeline.renderer.info.render.triangles,
-        activeSectors: sectorManager.getActiveSectorCount(),
-        registeredShaders: pipeline.registry.count,
-        compileStats,
+        drawCalls: m.drawCalls,
+        triangles: m.triangles,
+        activeSectors: m.activeSectors,
+        registeredShaders: m.registeredShaders,
+        compileStats: m.compileStats,
         playerX: state.position.x,
         playerY: state.position.y,
         playerZ: state.position.z,
@@ -309,7 +388,11 @@ function bootstrap(): void {
         maxEnergy: energyPool.maxEnergy,
         lockoutRemaining: energyPool.lockoutRemaining,
         surfaceType: state.surfaceType,
-        biomeId: biomeInfo.id,
+        biomeId: m.biomeInfo.id,
+        destroyedStructures: m.dStats.destroyedStructures,
+        activeShards: m.dStats.activeShards,
+        activeFallingBodies: m.dStats.activeFallingBodies,
+        clearedParcels: m.dStats.clearedParcels,
       },
     });
   };
@@ -530,25 +613,54 @@ function bootstrap(): void {
       hud.setTelemetryVisible(visible);
       updateHudState(controller.getState());
     },
+    getNearbyDestructible: (maxDist = 180, preferWithChildren = true) => {
+      const target = sectorManager.getNearbyDestructible(
+        controller.getState().position,
+        maxDist,
+        preferWithChildren,
+      );
+      if (!target) return null;
+      return {
+        id: target.id,
+        kind: target.kind,
+        position: { x: target.position.x, y: target.position.y, z: target.position.z },
+        distance: target.distance,
+        hasChildren: target.hasChildren,
+      };
+    },
+    damageStructure: (id: string, damage: number, hitDir?: [number, number, number]) => {
+      const playerPos = controller.getState().position;
+      const found = sectorManager.findDestructibleById(id);
+      const foundLm = found ? null : sectorManager.findLandmarkByNodeId(id);
+      const targetPos = found
+        ? found.part.mesh.position.clone()
+        : foundLm
+          ? foundLm.item.mesh.position.clone()
+          : playerPos.clone().add(new THREE.Vector3(0, 6, -24));
+      const dir = hitDir
+        ? new THREE.Vector3(hitDir[0], hitDir[1], hitDir[2]).normalize()
+        : targetPos.clone().sub(playerPos).normalize();
+      return destruction.applyHit(id, targetPos, dir, damage);
+    },
+    getDestructionStats: () => destruction.getStats(),
     getStats: (): GlowDebugStats => {
       const state = controller.getState();
-      const biomeInfo = sectorManager.getBiomeInfoAt(state.position.x, state.position.z);
-      const cs = pipeline.getCompileStats();
+      const m = sampleEngineMetrics(state);
       return {
         bootReady,
         mode: state.mode,
         playing,
         fps: smoothFps,
         frameTimeMs: smoothFrameMs,
-        drawCalls: pipeline.renderer.info.render.calls,
-        triangles: pipeline.renderer.info.render.triangles,
-        activeSectors: sectorManager.getActiveSectorCount(),
-        registeredShaders: pipeline.registry.count,
-        runtimeCompiles: cs.totalRuntimeCompiles,
-        prewarmCount: cs.prewarmCount,
-        prewarmTotalMs: cs.prewarmTotalMs,
-        maxCompileMs: cs.maxCompileMs,
-        budgetViolations: cs.budgetViolations,
+        drawCalls: m.drawCalls,
+        triangles: m.triangles,
+        activeSectors: m.activeSectors,
+        registeredShaders: m.registeredShaders,
+        runtimeCompiles: m.compileStats.totalRuntimeCompiles,
+        prewarmCount: m.compileStats.prewarmCount,
+        prewarmTotalMs: m.compileStats.prewarmTotalMs,
+        maxCompileMs: m.compileStats.maxCompileMs,
+        budgetViolations: m.compileStats.budgetViolations,
         playerPos: {
           x: state.position.x,
           y: state.position.y,
@@ -558,10 +670,14 @@ function bootstrap(): void {
         speed: state.speed,
         energy: energyPool.energy,
         surfaceType: state.surfaceType,
-        biomeId: biomeInfo.id,
-        biomeName: biomeInfo.displayName,
+        biomeId: m.biomeInfo.id,
+        biomeName: m.biomeInfo.displayName,
         activeBolts: boltSystem.activeBoltCount,
         zoom: cameraRig.zoom,
+        destroyedStructures: m.dStats.destroyedStructures,
+        activeFallingBodies: m.dStats.activeFallingBodies,
+        activeShards: m.dStats.activeShards,
+        clearedParcels: m.dStats.clearedParcels,
       };
     },
   };
@@ -615,6 +731,7 @@ function bootstrap(): void {
     }
 
     boltSystem.update(dt, sectorManager, camera.position);
+    destruction.update(dt, sectorManager);
     syncBiomeAndBackdrop(state);
 
     audio.updateVehicleHum(

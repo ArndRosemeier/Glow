@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { SeededRandom, Vec3, VectorMeshBuilder } from '../geometry/index.ts';
+import type { RgbTuple, SeededRandom, Vec3, VectorMeshBuilder } from '../geometry/index.ts';
 import type { BiomeAtmosphereParams } from '../render/index.ts';
 
 export type BiomeId = 'origamiReach' | 'lattice' | 'alabasterArchive' | 'overclockForge';
@@ -55,6 +55,45 @@ export interface StructuralNode {
   supportParentId: string | null;
 }
 
+/** Individually detachable hero destructible mesh & structural metadata. */
+export interface DestructiblePartSpec {
+  id: string;
+  kind: StructuralKind;
+  geometry: THREE.BufferGeometry;
+  position: [number, number, number];
+  rotation: [number, number, number];
+  bounds: THREE.Box3;
+  maxHp: number;
+  supportParentId: string | null;
+  parcelId: string | null;
+  plateId?: string | null;
+  baseColor: RgbTuple;
+  glowColor: RgbTuple;
+}
+
+export interface DestructiblePartInput {
+  localId: string;
+  kind: StructuralKind;
+  geometry: THREE.BufferGeometry;
+  position: [number, number, number];
+  rotation?: [number, number, number];
+  bounds: THREE.Box3;
+  maxHp: number;
+  supportParentId?: string | null;
+  parcelId?: string | null;
+  plateId?: string | null;
+  baseColor: RgbTuple;
+  glowColor: RgbTuple;
+}
+
+export interface MountedDestructiblePart {
+  readonly spec: DestructiblePartSpec;
+  readonly mesh: THREE.Mesh;
+  readonly sx: number;
+  readonly sz: number;
+  destroyed: boolean;
+}
+
 /** Analytical convex 3- or 4-vertex drivable surface facet used by SectorManager.sampleSurface. */
 export interface PlateCollider {
   vertices: readonly Vec3[];
@@ -66,6 +105,7 @@ export interface PlateCollider {
   maxZ: number;
   surfaceType: 'plate' | 'canyon';
   biomeId: BiomeId;
+  plateId?: string;
 }
 
 /** Animated sky or hovering megastructure rendered with the shared tronVectorSurface material. */
@@ -79,6 +119,10 @@ export interface AnimatedLandmark {
   bobFrequency: number;
   bobPhase: number;
   hitRadius: number;
+  nodeId?: string;
+  maxHp?: number;
+  baseColor?: RgbTuple;
+  glowColor?: RgbTuple;
 }
 
 export interface SectorGenContext {
@@ -95,6 +139,7 @@ export interface SectorGenContext {
   readonly builder: VectorMeshBuilder;
   readonly parcels: SpatialParcel[];
   readonly structuralNodes: StructuralNode[];
+  readonly destructibleParts: DestructiblePartSpec[];
   readonly plateColliders: PlateCollider[];
   readonly animatedLandmarks: AnimatedLandmark[];
 
@@ -102,6 +147,7 @@ export interface SectorGenContext {
     vertices: readonly Vec3[],
     surfaceType: 'plate' | 'canyon',
     biomeId: BiomeId,
+    plateId?: string,
   ): PlateCollider | null;
 
   addParcel(
@@ -118,6 +164,8 @@ export interface SectorGenContext {
     bounds: THREE.Box3,
     supportParentId?: string | null,
   ): StructuralNode;
+
+  addDestructiblePart(input: DestructiblePartInput): DestructiblePartSpec;
 
   addAnimatedLandmark(landmark: AnimatedLandmark): void;
 }
@@ -138,6 +186,7 @@ export interface SectorRecord {
   group: THREE.Group;
   staticMesh: THREE.Mesh;
   landmarkMeshes: Array<{ landmark: AnimatedLandmark; mesh: THREE.Mesh }>;
+  destructibleParts: Map<string, MountedDestructiblePart>;
   parcels: SpatialParcel[];
   structuralNodes: StructuralNode[];
   plateColliders: PlateCollider[];

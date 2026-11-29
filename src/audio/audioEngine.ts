@@ -5,7 +5,10 @@ export type SfxId =
   | 'bolt_impact'
   | 'boost_surge'
   | 'jump_launch'
-  | 'ui_chime';
+  | 'ui_chime'
+  | 'structure_collapse'
+  | 'shard_shatter'
+  | 'form_morph';
 
 export interface PlaySfxOptions {
   /** Gain multiplier [0..1.5] (default 0.72). */
@@ -37,6 +40,9 @@ const SFX_FILES: Record<SfxId, string> = {
   boost_surge: 'boost_surge.mp3',
   jump_launch: 'jump_launch.mp3',
   ui_chime: 'ui_chime.mp3',
+  structure_collapse: 'structure_collapse.mp3',
+  shard_shatter: 'shard_shatter.mp3',
+  form_morph: 'form_morph.mp3',
 };
 
 const AMBIENT_FILE = 'ambient_grid.mp3';
@@ -106,6 +112,7 @@ export class AudioEngine {
       const response = await fetch(url);
       if (!response.ok) return;
       const bytes = await response.arrayBuffer();
+      if (bytes.byteLength < 64) return;
       this.rawSfxBytes.set(id, bytes);
       if (this.ctx) {
         await this.decodeSfxBuffer(id, bytes);

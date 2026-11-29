@@ -1,5 +1,5 @@
 {
-  "milestone": "Milestone 1",
+  "milestone": "Milestones 1-4",
   "format": "MP3 128 kbps 44.1 kHz (SFX: mono, loudnorm -16 LUFS, -1.5 dB ceiling; Music: stereo, loudnorm -18 LUFS, 0.6s fade in/out)",
   "assets": [
     {
@@ -84,6 +84,48 @@
       "mean_volume_db": -19.5,
       "max_volume_db": -4.1,
       "bytes": 493235,
+      "decode_verified": true
+    },
+    {
+      "filename": "structure_collapse.mp3",
+      "kind": "sfx",
+      "model": "bytedance-seed/seed-audio-1-0",
+      "prompt": "The sound of a massive futuristic obsidian and glass tower fracturing and collapsing, deep resonant tectonic bass groan followed by sharp cascading crystalline monolith slabs crashing",
+      "codec": "mp3",
+      "sample_rate": 44100,
+      "channels": 1,
+      "duration_sec": 2.403,
+      "mean_volume_db": -16.9,
+      "max_volume_db": -5.1,
+      "bytes": 38914,
+      "decode_verified": true
+    },
+    {
+      "filename": "shard_shatter.mp3",
+      "kind": "sfx",
+      "model": "bytedance-seed/seed-audio-1-0",
+      "prompt": "The sound of razor-sharp futuristic crystal and obsidian slabs shearing apart under a laser beam, crisp high-tech glass shatter with electric neon crackle",
+      "codec": "mp3",
+      "sample_rate": 44100,
+      "channels": 1,
+      "duration_sec": 1.411,
+      "mean_volume_db": -18.2,
+      "max_volume_db": -4.1,
+      "bytes": 23031,
+      "decode_verified": true
+    },
+    {
+      "filename": "form_morph.mp3",
+      "kind": "sfx",
+      "model": "bytedance-seed/seed-audio-1-0",
+      "prompt": "The sound of a sleek futuristic geometric vehicle transforming mid-air, rapid crisp metallic prism panels unfolding and locking together with a resonant electronic harmonic chime",
+      "codec": "mp3",
+      "sample_rate": 44100,
+      "channels": 1,
+      "duration_sec": 1.123,
+      "mean_volume_db": -15.6,
+      "max_volume_db": -2.1,
+      "bytes": 18434,
       "decode_verified": true
     }
   ]

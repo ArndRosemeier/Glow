@@ -8,6 +8,8 @@ import type { BiomeAtmosphereParams } from '../../render/index.ts';
 import { getHighwayClearance } from '../highwayNetwork.ts';
 import { ABYSS_Y, SECTOR_SIZE, type BiomeGenerator, type SectorGenContext } from '../sectorTypes.ts';
 import {
+  addDestructibleArch,
+  addDestructibleTieredSpire,
   addFracturedTriPlate,
   addOrigamiWallRidge,
   boxFromCenter,
@@ -195,6 +197,82 @@ function emitCanyonWallsAndSpires(ctx: SectorGenContext): void {
   }
 }
 
+function emitHeroObsidianSpires(ctx: SectorGenContext): void {
+  const { originX, originZ, sx, sz, rng, seed } = ctx;
+  const isSpawn = sx === 0 && sz === 0;
+  const spots: ReadonlyArray<readonly [number, number]> = isSpawn
+    ? [
+        [-24, -22],
+        [25, -16],
+        [-26, 28],
+      ]
+    : [
+        [-27 + rng.range(-4, 4), -28 + rng.range(-8, 8)],
+        [27 + rng.range(-4, 4), 24 + rng.range(-8, 8)],
+      ];
+
+  for (let i = 0; i < spots.length; i++) {
+    const [ox, oz] = spots[i]!;
+    const px = originX + ox;
+    const pz = originZ + oz;
+    if (getHighwayClearance(px, pz, seed) < 8.5) continue;
+
+    const baseY = -12;
+    const baseR = 4.6 + rng.range(0, 1.4);
+    const baseH = 22 + rng.range(0, 4);
+    const midH = 18 + rng.range(0, 5);
+    const crownH = 15 + rng.range(0, 6);
+    const sideSign = ox >= 0 ? 1 : -1;
+    const parcel = ctx.addParcel(
+      `hero_spire_lot_${i}`,
+      [px, 6, pz],
+      [baseR + 2, 3, baseR + 2],
+      'occupied',
+      'origamiReach',
+    );
+
+    addDestructibleTieredSpire(ctx, {
+      localIdPrefix: `hero_spire_${i}`,
+      baseCenter: [px, baseY, pz],
+      sides: i % 2 === 0 ? 5 : 6,
+      parcelId: parcel.id,
+      tiers: [
+        {
+          suffix: 'base',
+          height: baseH,
+          bottomRadius: baseR,
+          topRadius: baseR * 0.78,
+          kind: 'tower',
+          maxHp: 70,
+          style: WALL_STYLE,
+          capStyle: SPIRE_STYLE,
+        },
+        {
+          suffix: 'mid',
+          height: midH,
+          bottomRadius: baseR * 0.76,
+          topRadius: baseR * 0.48,
+          kind: 'tower',
+          maxHp: 55,
+          style: SPIRE_STYLE,
+          capStyle: ARCH_INNER_STYLE,
+          lean: [-sideSign * 1.4, rng.range(-1.2, 1.2)],
+        },
+        {
+          suffix: 'crown',
+          height: crownH,
+          bottomRadius: baseR * 0.46,
+          topRadius: 0,
+          kind: 'pylon',
+          maxHp: 40,
+          style: ARCH_INNER_STYLE,
+          lean: [-sideSign * 1.8, rng.range(-1.5, 1.5)],
+        },
+      ],
+    });
+  }
+}
+
 function emitCantileveredPlates(ctx: SectorGenContext): void {
   const { originX, originZ, rng, seed } = ctx;
   const plateCount = 8;
@@ -222,6 +300,17 @@ function emitCantileveredPlates(ctx: SectorGenContext): void {
     const p1: Vec3 = [rootX + side * rng.range(-2, 4), baseElev + rng.range(-0.9, 0.9), pz + halfSpanZ];
     const p2: Vec3 = [tipX, baseElev + tiltDrop, pz + rng.range(-halfSpanZ * 0.45, halfSpanZ * 0.45)];
 
+    const cx = (p0[0] + p1[0] + p2[0]) / 3;
+    const cy = (p0[1] + p1[1] + p2[1]) / 3;
+    const cz = (p0[2] + p1[2] + p2[2]) / 3;
+    const parcel = ctx.addParcel(
+      `plate_parcel_${i}`,
+      [cx, cy, cz],
+      [7.5, 2.0, 7.5],
+      i % 3 === 0 ? 'anchor' : 'cleared',
+      'origamiReach',
+    );
+
     const underStyle = i % 2 === 0 ? PLATE_UNDER_HOT_STYLE : PLATE_UNDER_CYAN_STYLE;
     addFracturedTriPlate(ctx, {
       p0,
@@ -233,19 +322,10 @@ function emitCantileveredPlates(ctx: SectorGenContext): void {
       biomeId: 'origamiReach',
       surfaceType: 'plate',
       nodeId: `cantilever_plate_${i}`,
+      destructible: true,
+      maxHp: 35,
+      parcelId: parcel.id,
     });
-
-    // Register clear buildable parcel on larger cantilevered decks
-    const cx = (p0[0] + p1[0] + p2[0]) / 3;
-    const cy = (p0[1] + p1[1] + p2[1]) / 3;
-    const cz = (p0[2] + p1[2] + p2[2]) / 3;
-    ctx.addParcel(
-      `plate_parcel_${i}`,
-      [cx, cy, cz],
-      [7.5, 2.0, 7.5],
-      i % 3 === 0 ? 'anchor' : 'cleared',
-      'origamiReach',
-    );
   }
 }
 
@@ -261,7 +341,8 @@ function emitCanyonArches(ctx: SectorGenContext): void {
     const yaw = isSpawn ? (i === 0 ? 0.08 : -0.1) : rng.range(-0.22, 0.22);
     const archBaseY = -8;
 
-    ctx.builder.addSegmentedArch({
+    addDestructibleArch(ctx, {
+      localId: `canyon_arch_${i}`,
       center: [originX, archBaseY, az],
       span,
       height,
@@ -272,13 +353,8 @@ function emitCanyonArches(ctx: SectorGenContext): void {
       yaw,
       style: ARCH_OUTER_STYLE,
       innerStyle: ARCH_INNER_STYLE,
+      maxHp: 60,
     });
-
-    ctx.addStructuralNode(
-      `canyon_arch_${i}`,
-      'arch',
-      boxFromCenter([originX, archBaseY + height * 0.55, az], [span * 0.52, height * 0.55, 5.5]),
-    );
   }
 }
 
@@ -318,6 +394,12 @@ function emitFloatingMengerMonoliths(ctx: SectorGenContext): void {
       });
     });
 
+    const node = ctx.addStructuralNode(
+      `menger_node_${i}`,
+      'monolith',
+      boxFromCenter(spec.pos, [spec.size[0] * 0.55, spec.size[1] * 0.55, spec.size[2] * 0.55]),
+    );
+
     const tiltX = rng.range(-0.28, 0.28);
     const tiltZ = rng.range(-0.28, 0.28);
     const id = `menger_${sx}_${sz}_${i}`;
@@ -331,13 +413,11 @@ function emitFloatingMengerMonoliths(ctx: SectorGenContext): void {
       bobFrequency: 0.55 + i * 0.14,
       bobPhase: rng.range(0, Math.PI * 2),
       hitRadius: Math.max(spec.size[0], spec.size[1], spec.size[2]) * 0.65,
+      nodeId: node.id,
+      maxHp: 65,
+      baseColor: MENGER_OUTER_STYLE.baseColor,
+      glowColor: MENGER_OUTER_STYLE.glowColor,
     });
-
-    ctx.addStructuralNode(
-      `menger_node_${i}`,
-      'monolith',
-      boxFromCenter(spec.pos, [spec.size[0] * 0.55, spec.size[1] * 0.55, spec.size[2] * 0.55]),
-    );
   }
 }
 
@@ -348,6 +428,7 @@ export const origamiReachBiome: BiomeGenerator = {
   atmosphere: ORIGAMI_REACH_ATMOSPHERE,
   generateSector(ctx: SectorGenContext): void {
     emitCanyonWallsAndSpires(ctx);
+    emitHeroObsidianSpires(ctx);
     emitCantileveredPlates(ctx);
     emitCanyonArches(ctx);
     emitFloatingMengerMonoliths(ctx);

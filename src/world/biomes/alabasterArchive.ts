@@ -11,6 +11,8 @@ import {
   type SectorGenContext,
 } from '../sectorTypes.ts';
 import {
+  addDestructibleArch,
+  addDestructibleTieredSpire,
   addFracturedPlaza,
   boxFromCenter,
   buildCenteredLandmarkGeometry,
@@ -115,57 +117,112 @@ function emitTieredAlabasterMonoliths(ctx: SectorGenContext): void {
 
     if (getHighwayClearance(mx, mz, seed) < baseRad + 5.0) continue;
 
-    // 3-tier monumental alabaster & brushed-silver ziggurat monolith rising from the abyss
-    const tierCount = 3;
-    let currentY = ABYSS_Y - 2;
-    let currentRad = baseRad;
-    let parentId: string | null = null;
     const sides = rng.chance(0.5) ? 6 : 8;
+    const h0 = rng.range(42, 54);
+    const h1 = rng.range(18, 30);
+    const h2 = rng.range(18, 30);
+    const r0Top = baseRad * 0.76;
+    const r1Bot = r0Top * 0.88;
+    const r1Top = r1Bot * 0.76;
+    const r2Bot = r1Top * 0.88;
+    const r2Top = r2Bot * 0.58;
+    const totalTopY = ABYSS_Y - 2 + h0 + h1 + h2;
 
-    for (let t = 0; t < tierCount; t++) {
-      const tierH = t === 0 ? rng.range(42, 54) : rng.range(18, 30);
-      const nextRad = currentRad * (t === tierCount - 1 ? 0.58 : 0.76);
-      const style = t % 2 === 0 ? ALABASTER_GOLD_STYLE : SILVER_VIOLET_STYLE;
-
-      ctx.builder.addTaperedPrism({
-        baseCenter: [mx, currentY, mz],
-        height: tierH,
-        bottomRadius: currentRad,
-        topRadius: nextRad,
-        sides,
-        phaseAngle: Math.PI / sides,
-        capBottom: t > 0,
-        style,
-        capStyle: ALABASTER_GOLD_STYLE,
-      });
-
-      const tierNode = ctx.addStructuralNode(
-        `alabaster_monolith_${i}_t${t}`,
-        'monolith',
-        boxFromCenter([mx, currentY + tierH * 0.5, mz], [currentRad, tierH * 0.5, currentRad]),
-        parentId,
-      );
-      parentId = tierNode.id;
-
-      currentY += tierH;
-      currentRad = nextRad * 0.88;
-    }
-
-    // Floating crystalline gold-and-alabaster finial obelisk cap above the top tier
-    ctx.builder.addPolyhedron({
-      center: [mx, currentY + 7.5, mz],
-      radius: Math.max(3.2, currentRad * 0.65),
-      kind: 'diamond',
-      style: SILVER_VIOLET_STYLE,
-    });
-
-    ctx.addParcel(
+    const parcel = ctx.addParcel(
       `archive_terrace_${i}`,
-      [mx, currentY, mz],
+      [mx, totalTopY, mz],
       [baseRad * 0.7, 2.5, baseRad * 0.7],
       'occupied',
       'alabasterArchive',
     );
+
+    if (i >= 4) {
+      // Hero inner 3-tier destructible alabaster & silver ziggurat monoliths
+      addDestructibleTieredSpire(ctx, {
+        localIdPrefix: `alabaster_monolith_${i}`,
+        baseCenter: [mx, ABYSS_Y - 2, mz],
+        sides,
+        parcelId: parcel.id,
+        tiers: [
+          {
+            suffix: 't0',
+            height: h0,
+            bottomRadius: baseRad,
+            topRadius: r0Top,
+            kind: 'monolith',
+            maxHp: 70,
+            style: ALABASTER_GOLD_STYLE,
+            capStyle: ALABASTER_GOLD_STYLE,
+          },
+          {
+            suffix: 't1',
+            height: h1,
+            bottomRadius: r1Bot,
+            topRadius: r1Top,
+            kind: 'monolith',
+            maxHp: 55,
+            style: SILVER_VIOLET_STYLE,
+            capStyle: ALABASTER_GOLD_STYLE,
+          },
+          {
+            suffix: 't2',
+            height: h2,
+            bottomRadius: r2Bot,
+            topRadius: r2Top,
+            kind: 'monolith',
+            maxHp: 45,
+            style: ALABASTER_GOLD_STYLE,
+            capStyle: ALABASTER_GOLD_STYLE,
+            crownDiamond: {
+              radius: Math.max(3.2, r2Top * 0.65),
+              offsetY: 7.5,
+              style: SILVER_VIOLET_STYLE,
+            },
+          },
+        ],
+      });
+    } else {
+      const heights = [h0, h1, h2];
+      const botRads = [baseRad, r1Bot, r2Bot];
+      const topRads = [r0Top, r1Top, r2Top];
+      let currentY = ABYSS_Y - 2;
+      let parentId: string | null = null;
+
+      for (let t = 0; t < 3; t++) {
+        const tierH = heights[t]!;
+        const bRad = botRads[t]!;
+        const tRad = topRads[t]!;
+        const style = t % 2 === 0 ? ALABASTER_GOLD_STYLE : SILVER_VIOLET_STYLE;
+
+        ctx.builder.addTaperedPrism({
+          baseCenter: [mx, currentY, mz],
+          height: tierH,
+          bottomRadius: bRad,
+          topRadius: tRad,
+          sides,
+          phaseAngle: Math.PI / sides,
+          capBottom: t > 0,
+          style,
+          capStyle: ALABASTER_GOLD_STYLE,
+        });
+
+        const tierNode = ctx.addStructuralNode(
+          `alabaster_monolith_${i}_t${t}`,
+          'monolith',
+          boxFromCenter([mx, currentY + tierH * 0.5, mz], [bRad, tierH * 0.5, bRad]),
+          parentId,
+        );
+        parentId = tierNode.id;
+        currentY += tierH;
+      }
+
+      ctx.builder.addPolyhedron({
+        center: [mx, currentY + 7.5, mz],
+        radius: Math.max(3.2, r2Top * 0.65),
+        kind: 'diamond',
+        style: SILVER_VIOLET_STYLE,
+      });
+    }
   }
 }
 
@@ -201,9 +258,10 @@ function emitReflectiveSanctuaryPlazas(ctx: SectorGenContext): void {
       parcelState: i === 0 ? 'anchor' : 'cleared',
     });
 
-    // Ceremonial alabaster arch framing every second reflection court
+    // Ceremonial destructible alabaster arch framing every second reflection court
     if (i % 2 === 0) {
-      ctx.builder.addSegmentedArch({
+      addDestructibleArch(ctx, {
+        localId: `archive_arch_${i}`,
         center: [px, py, pz],
         span: radius * 1.45,
         height: 22 + rng.range(0, 8),
@@ -214,14 +272,9 @@ function emitReflectiveSanctuaryPlazas(ctx: SectorGenContext): void {
         yaw: i === 0 ? Math.PI * 0.25 : -Math.PI * 0.25,
         style: ALABASTER_GOLD_STYLE,
         innerStyle: SILVER_VIOLET_STYLE,
+        maxHp: 60,
+        supportParentId: plazaNode.id,
       });
-
-      ctx.addStructuralNode(
-        `archive_arch_${i}`,
-        'arch',
-        boxFromCenter([px, py + 12, pz], [radius * 0.85, 13, radius * 0.85]),
-        plazaNode.id,
-      );
     }
 
     // Tapered alabaster pedestal anchoring the reflection plaza to the abyss

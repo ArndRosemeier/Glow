@@ -9,9 +9,9 @@ import {
   ABYSS_Y,
   type BiomeGenerator,
   type SectorGenContext,
-  type StructuralNode,
 } from '../sectorTypes.ts';
 import {
+  addDestructibleTieredSpire,
   addFracturedPlaza,
   boxFromCenter,
   buildCenteredLandmarkGeometry,
@@ -127,7 +127,8 @@ interface PlacedTower {
   z: number;
   topY: number;
   radius: number;
-  node: StructuralNode;
+  supportNodeId: string;
+  destructible: boolean;
 }
 
 function emitSkyscrapersAndTrusses(ctx: SectorGenContext): void {
@@ -157,42 +158,11 @@ function emitSkyscrapersAndTrusses(ctx: SectorGenContext): void {
       const topScale = rng.range(0.55, 0.85);
       const leanX = rng.range(-4.5, 4.5);
       const leanZ = rng.range(-4.5, 4.5);
-
-      ctx.builder.addTaperedPrism({
-        baseCenter: [tx, baseY, tz],
-        height,
-        bottomRadius: [radius, radius * rng.range(0.8, 1.15)],
-        topRadius: [radius * topScale, radius * topScale * rng.range(0.8, 1.1)],
-        sides,
-        twist: rng.chance(0.35) ? rng.range(-0.22, 0.22) : 0,
-        phaseAngle: Math.PI / sides,
-        topOffset: [leanX, 0, leanZ],
-        capBottom: false,
-        style: bodyStyle,
-        capStyle: TOWER_CROWN_STYLE,
-      });
-
-      // Stepped architectural crown fin / illuminated antenna block
       const crownH = rng.range(6, 16);
       const crownW = radius * topScale * 0.95;
-      ctx.builder.addBox({
-        center: [tx + leanX, topY + crownH * 0.5, tz + leanZ],
-        size: [crownW, crownH, crownW * 0.65],
-        rotation: [0, rng.range(0, Math.PI), 0],
-        style: TOWER_CROWN_STYLE,
-        skipFaces: ['-y'],
-      });
+      const isHeroInner = gx === 1 || gx === 2;
 
-      const node = ctx.addStructuralNode(
-        `tower_${gx}_${gz}`,
-        'tower',
-        boxFromCenter(
-          [tx + leanX * 0.5, baseY + (height + crownH) * 0.5, tz + leanZ * 0.5],
-          [radius + Math.abs(leanX) * 0.5, (height + crownH) * 0.5, radius + Math.abs(leanZ) * 0.5],
-        ),
-      );
-
-      ctx.addParcel(
+      const parcel = ctx.addParcel(
         `tower_lot_${gx}_${gz}`,
         [tx, topY, tz],
         [radius, 3.0, radius],
@@ -200,7 +170,113 @@ function emitSkyscrapersAndTrusses(ctx: SectorGenContext): void {
         'lattice',
       );
 
-      towers.push({ x: tx, z: tz, topY, radius, node });
+      if (isHeroInner) {
+        // Hero inner megacity skyscraper: 3 detachable structural tiers (base -> mid -> crown)
+        const hBase = Math.max(40, 16 - baseY);
+        const remH = Math.max(30, height - hBase);
+        const hMid = remH * 0.56;
+        const hCrown = remH - hMid;
+        const rMid = radius * (0.82 + topScale * 0.14);
+        const rUpper = radius * (0.62 + topScale * 0.25);
+        const rTop = radius * topScale;
+        const twistVal = rng.chance(0.35) ? rng.range(-0.14, 0.14) : 0;
+
+        const parts = addDestructibleTieredSpire(ctx, {
+          localIdPrefix: `tower_${gx}_${gz}`,
+          baseCenter: [tx, baseY, tz],
+          sides,
+          parcelId: parcel.id,
+          tiers: [
+            {
+              suffix: 'base',
+              height: hBase,
+              bottomRadius: radius,
+              topRadius: rMid,
+              kind: 'tower',
+              maxHp: 70,
+              style: bodyStyle,
+              capStyle: TOWER_CROWN_STYLE,
+              lean: [leanX * 0.35, leanZ * 0.35],
+            },
+            {
+              suffix: 'mid',
+              height: hMid,
+              bottomRadius: rMid * 0.96,
+              topRadius: rUpper,
+              kind: 'tower',
+              maxHp: 58,
+              style: bodyStyle,
+              capStyle: TOWER_CROWN_STYLE,
+              twist: twistVal,
+              lean: [leanX * 0.4, leanZ * 0.4],
+            },
+            {
+              suffix: 'crown',
+              height: hCrown,
+              bottomRadius: rUpper * 0.94,
+              topRadius: rTop,
+              kind: 'tower',
+              maxHp: 45,
+              style: TOWER_CROWN_STYLE,
+              lean: [leanX * 0.25, leanZ * 0.25],
+              crownFin: {
+                size: [crownW, crownH, crownW * 0.65],
+                yaw: rng.range(0, Math.PI),
+                style: TOWER_CROWN_STYLE,
+              },
+            },
+          ],
+        });
+
+        towers.push({
+          x: tx,
+          z: tz,
+          topY,
+          radius,
+          supportNodeId: parts[1]?.id ?? parts[0]!.id,
+          destructible: true,
+        });
+      } else {
+        ctx.builder.addTaperedPrism({
+          baseCenter: [tx, baseY, tz],
+          height,
+          bottomRadius: [radius, radius * rng.range(0.8, 1.15)],
+          topRadius: [radius * topScale, radius * topScale * rng.range(0.8, 1.1)],
+          sides,
+          twist: rng.chance(0.35) ? rng.range(-0.22, 0.22) : 0,
+          phaseAngle: Math.PI / sides,
+          topOffset: [leanX, 0, leanZ],
+          capBottom: false,
+          style: bodyStyle,
+          capStyle: TOWER_CROWN_STYLE,
+        });
+
+        ctx.builder.addBox({
+          center: [tx + leanX, topY + crownH * 0.5, tz + leanZ],
+          size: [crownW, crownH, crownW * 0.65],
+          rotation: [0, rng.range(0, Math.PI), 0],
+          style: TOWER_CROWN_STYLE,
+          skipFaces: ['-y'],
+        });
+
+        const node = ctx.addStructuralNode(
+          `tower_${gx}_${gz}`,
+          'tower',
+          boxFromCenter(
+            [tx + leanX * 0.5, baseY + (height + crownH) * 0.5, tz + leanZ * 0.5],
+            [radius + Math.abs(leanX) * 0.5, (height + crownH) * 0.5, radius + Math.abs(leanZ) * 0.5],
+          ),
+        );
+
+        towers.push({
+          x: tx,
+          z: tz,
+          topY,
+          radius,
+          supportNodeId: node.id,
+          destructible: false,
+        });
+      }
     }
   }
 
@@ -233,30 +309,57 @@ function emitSkyscrapersAndTrusses(ctx: SectorGenContext): void {
 
     const bridgeY = rng.range(22, Math.min(62, maxBridgeY));
     const segments = Math.max(4, Math.min(10, Math.round(bestDist / 8)));
-    ctx.builder.addTrussSpan({
-      start: [a.x, bridgeY, a.z],
-      end: [b.x, bridgeY, b.z],
-      width: 5.4,
-      height: 5.2,
-      segments,
-      crossSection: 'triangle',
-      strutThickness: 0.42,
-      includeDeck: true,
-      style: TRUSS_STYLE,
-      deckStyle: TRUSS_DECK_STYLE,
-    });
-
     const midX = (a.x + b.x) * 0.5;
     const midZ = (a.z + b.z) * 0.5;
-    ctx.addStructuralNode(
-      `skybridge_${bridgeCount}`,
-      'truss',
-      boxFromCenter(
-        [midX, bridgeY, midZ],
-        [Math.abs(b.x - a.x) * 0.5 + 3, 3.2, Math.abs(b.z - a.z) * 0.5 + 3],
-      ),
-      a.node.id,
+    const bounds = boxFromCenter(
+      [midX, bridgeY, midZ],
+      [Math.abs(b.x - a.x) * 0.5 + 3, 3.2, Math.abs(b.z - a.z) * 0.5 + 3],
     );
+    const parentId = a.destructible ? a.supportNodeId : b.destructible ? b.supportNodeId : a.supportNodeId;
+
+    if (a.destructible || b.destructible) {
+      const geom = buildCenteredLandmarkGeometry((lb) => {
+        lb.addTrussSpan({
+          start: [a.x - midX, 0, a.z - midZ],
+          end: [b.x - midX, 0, b.z - midZ],
+          width: 5.4,
+          height: 5.2,
+          segments,
+          crossSection: 'triangle',
+          strutThickness: 0.42,
+          includeDeck: true,
+          style: TRUSS_STYLE,
+          deckStyle: TRUSS_DECK_STYLE,
+        });
+      });
+
+      ctx.addDestructiblePart({
+        localId: `skybridge_${bridgeCount}`,
+        kind: 'truss',
+        geometry: geom,
+        position: [midX, bridgeY, midZ],
+        bounds,
+        maxHp: 55,
+        supportParentId: parentId,
+        baseColor: TRUSS_STYLE.baseColor,
+        glowColor: TRUSS_STYLE.glowColor,
+      });
+    } else {
+      ctx.builder.addTrussSpan({
+        start: [a.x, bridgeY, a.z],
+        end: [b.x, bridgeY, b.z],
+        width: 5.4,
+        height: 5.2,
+        segments,
+        crossSection: 'triangle',
+        strutThickness: 0.42,
+        includeDeck: true,
+        style: TRUSS_STYLE,
+        deckStyle: TRUSS_DECK_STYLE,
+      });
+
+      ctx.addStructuralNode(`skybridge_${bridgeCount}`, 'truss', bounds, parentId);
+    }
     bridgeCount++;
   }
 }
@@ -338,6 +441,12 @@ function emitGeodesicSkyPolyhedron(ctx: SectorGenContext): void {
     });
   });
 
+  const node = ctx.addStructuralNode(
+    'geodesic_megastructure',
+    'monolith',
+    boxFromCenter(skyPos, [radius * 1.2, radius * 1.2, radius * 1.2]),
+  );
+
   ctx.addAnimatedLandmark({
     id: `lattice_geodesic_${sx}_${sz}`,
     geometry: geom,
@@ -348,13 +457,11 @@ function emitGeodesicSkyPolyhedron(ctx: SectorGenContext): void {
     bobFrequency: 0.35,
     bobPhase: rng.range(0, Math.PI * 2),
     hitRadius: radius * 1.15,
+    nodeId: node.id,
+    maxHp: 110,
+    baseColor: GEODESIC_OUTER_STYLE.baseColor,
+    glowColor: GEODESIC_OUTER_STYLE.glowColor,
   });
-
-  ctx.addStructuralNode(
-    'geodesic_megastructure',
-    'monolith',
-    boxFromCenter(skyPos, [radius * 1.2, radius * 1.2, radius * 1.2]),
-  );
 }
 
 export const latticeBiome: BiomeGenerator = {

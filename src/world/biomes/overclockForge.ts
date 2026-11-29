@@ -12,6 +12,7 @@ import {
   type SectorGenContext,
 } from '../sectorTypes.ts';
 import {
+  addDestructibleTieredSpire,
   addFracturedTriPlate,
   boxFromCenter,
   buildCenteredLandmarkGeometry,
@@ -112,49 +113,96 @@ function emitSplitSpiresAndMonoliths(ctx: SectorGenContext): void {
     const sx = Math.cos(splitAngle);
     const sz = Math.sin(splitAngle);
 
-    // Twin jagged split spires splaying outward from a blazing molten core seam
-    for (const dir of [-1, 1] as const) {
-      const spX = cx + sx * dir * 3.8;
-      const spZ = cz + sz * dir * 3.8;
-      const h = mainH * (dir === 1 ? 1.0 : rng.range(0.72, 0.92));
-      const lean = rng.range(6.0, 12.0);
-
-      ctx.builder.addTaperedPrism({
-        baseCenter: [spX, baseY, spZ],
-        height: h,
-        bottomRadius: [rad, rad * 0.68],
-        topRadius: 0,
-        sides: 4,
-        phaseAngle: splitAngle + Math.PI * 0.25,
-        topOffset: [sx * dir * lean, 0, sz * dir * lean],
-        capBottom: false,
-        style: dir === 1 ? FORGE_CHARCOAL_STYLE : FORGE_MOLTEN_STYLE,
-      });
-    }
-
-    // Glowing molten thermal core spine wedged between the split halves
-    const coreH = mainH * 0.62;
-    ctx.builder.addBox({
-      center: [cx, baseY + coreH * 0.5, cz],
-      size: [3.2, coreH, 3.2],
-      rotation: [0, splitAngle, 0],
-      style: CONDUIT_STYLE,
-      skipFaces: ['-y'],
-    });
-
-    ctx.addStructuralNode(
-      `forge_split_spire_${i}`,
-      'monolith',
-      boxFromCenter([cx, baseY + mainH * 0.5, cz], [rad + 10, mainH * 0.5, rad + 10]),
-    );
-
-    ctx.addParcel(
+    const parcel = ctx.addParcel(
       `forge_zone_${i}`,
       [cx, 8, cz],
       [11, 4, 11],
       'occupied',
       'overclockForge',
     );
+
+    if (i >= 4) {
+      // Hero inner 3-tier destructible molten forge spire
+      const hBase = Math.max(40, 14 - baseY);
+      const remH = Math.max(26, mainH - hBase);
+      const hMid = remH * 0.55;
+      const hCrown = remH - hMid;
+      addDestructibleTieredSpire(ctx, {
+        localIdPrefix: `forge_split_spire_${i}`,
+        baseCenter: [cx, baseY, cz],
+        sides: 4,
+        phaseAngle: splitAngle + Math.PI * 0.25,
+        parcelId: parcel.id,
+        tiers: [
+          {
+            suffix: 'base',
+            height: hBase,
+            bottomRadius: [rad * 1.15, rad * 0.85],
+            topRadius: [rad * 0.9, rad * 0.68],
+            kind: 'monolith',
+            maxHp: 70,
+            style: FORGE_CHARCOAL_STYLE,
+            capStyle: CONDUIT_STYLE,
+          },
+          {
+            suffix: 'mid',
+            height: hMid,
+            bottomRadius: [rad * 0.86, rad * 0.64],
+            topRadius: [rad * 0.52, rad * 0.42],
+            kind: 'monolith',
+            maxHp: 55,
+            style: FORGE_MOLTEN_STYLE,
+            capStyle: CONDUIT_STYLE,
+            lean: [sx * 2.5, sz * 2.5],
+          },
+          {
+            suffix: 'crown',
+            height: hCrown,
+            bottomRadius: [rad * 0.5, rad * 0.4],
+            topRadius: 0,
+            kind: 'pylon',
+            maxHp: 40,
+            style: CONDUIT_STYLE,
+            lean: [sx * 3.5, sz * 3.5],
+          },
+        ],
+      });
+    } else {
+      // Twin jagged split spires splaying outward from a blazing molten core seam
+      for (const dir of [-1, 1] as const) {
+        const spX = cx + sx * dir * 3.8;
+        const spZ = cz + sz * dir * 3.8;
+        const h = mainH * (dir === 1 ? 1.0 : rng.range(0.72, 0.92));
+        const lean = rng.range(6.0, 12.0);
+
+        ctx.builder.addTaperedPrism({
+          baseCenter: [spX, baseY, spZ],
+          height: h,
+          bottomRadius: [rad, rad * 0.68],
+          topRadius: 0,
+          sides: 4,
+          phaseAngle: splitAngle + Math.PI * 0.25,
+          topOffset: [sx * dir * lean, 0, sz * dir * lean],
+          capBottom: false,
+          style: dir === 1 ? FORGE_CHARCOAL_STYLE : FORGE_MOLTEN_STYLE,
+        });
+      }
+
+      const coreH = mainH * 0.62;
+      ctx.builder.addBox({
+        center: [cx, baseY + coreH * 0.5, cz],
+        size: [3.2, coreH, 3.2],
+        rotation: [0, splitAngle, 0],
+        style: CONDUIT_STYLE,
+        skipFaces: ['-y'],
+      });
+
+      ctx.addStructuralNode(
+        `forge_split_spire_${i}`,
+        'monolith',
+        boxFromCenter([cx, baseY + mainH * 0.5, cz], [rad + 10, mainH * 0.5, rad + 10]),
+      );
+    }
   }
 }
 
@@ -225,6 +273,14 @@ function emitSuspendedSlabsAndConduits(ctx: SectorGenContext): void {
       cz - Math.sin(angle + 4.25) * radius,
     ];
 
+    const parcel = ctx.addParcel(
+      `forge_pad_${i}`,
+      [cx, cy, cz],
+      [radius * 0.65, 2.5, radius * 0.65],
+      i % 2 === 0 ? 'anchor' : 'cleared',
+      'overclockForge',
+    );
+
     addFracturedTriPlate(ctx, {
       p0,
       p1,
@@ -236,15 +292,10 @@ function emitSuspendedSlabsAndConduits(ctx: SectorGenContext): void {
       surfaceType: 'plate',
       nodeId: `forge_slab_${i}`,
       supportParentId: conduitNode.id,
+      destructible: true,
+      maxHp: 35,
+      parcelId: parcel.id,
     });
-
-    ctx.addParcel(
-      `forge_pad_${i}`,
-      [cx, cy, cz],
-      [radius * 0.65, 2.5, radius * 0.65],
-      i % 2 === 0 ? 'anchor' : 'cleared',
-      'overclockForge',
-    );
   }
 }
 
@@ -283,6 +334,12 @@ function emitFloatingDiamondPylons(ctx: SectorGenContext): void {
       });
     });
 
+    const node = ctx.addStructuralNode(
+      `diamond_pylon_${i}`,
+      'pylon',
+      boxFromCenter([px, py, pz], [radius * 1.3, radius * 2.1, radius * 1.3]),
+    );
+
     ctx.addAnimatedLandmark({
       id: `forge_pylon_${sx}_${sz}_${i}`,
       geometry: geom,
@@ -293,13 +350,11 @@ function emitFloatingDiamondPylons(ctx: SectorGenContext): void {
       bobFrequency: 0.85 + i * 0.15,
       bobPhase: rng.range(0, Math.PI * 2),
       hitRadius: radius * 1.5,
+      nodeId: node.id,
+      maxHp: 55,
+      baseColor: DIAMOND_PYLON_STYLE.baseColor,
+      glowColor: DIAMOND_PYLON_STYLE.glowColor,
     });
-
-    ctx.addStructuralNode(
-      `diamond_pylon_${i}`,
-      'pylon',
-      boxFromCenter([px, py, pz], [radius * 1.3, radius * 2.1, radius * 1.3]),
-    );
   }
 }
 

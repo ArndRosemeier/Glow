@@ -33,6 +33,8 @@ export class CameraRig {
   private lookYawOffset = 0;
   private lookPitchOffset = 0;
   private orbitIdleTimer = 0;
+  private trauma = 0;
+  private shakeTime = 0;
 
   private readonly smoothPos = new THREE.Vector3();
   private readonly smoothLook = new THREE.Vector3();
@@ -70,6 +72,16 @@ export class CameraRig {
 
   get isFirstPerson(): boolean {
     return this._zoom < FIRST_PERSON_THRESHOLD;
+  }
+
+  get currentTrauma(): number {
+    return this.trauma;
+  }
+
+  /** Injects additive camera trauma [0..1] for tactile collapse/impact shake. */
+  addTrauma(amount: number): void {
+    if (!Number.isFinite(amount) || amount <= 0) return;
+    this.trauma = clampScalar(this.trauma + amount, 0, 1);
   }
 
   /** Smoothly adjusts target zoom in [0, 1] from mouse wheel scroll delta. */
@@ -116,6 +128,7 @@ export class CameraRig {
     this.lookYawOffset = 0;
     this.lookPitchOffset = 0;
     this.orbitIdleTimer = 0;
+    this.trauma = 0;
   }
 
   /** Computes the world-space aim ray originating from the camera through the HUD reticle. */
@@ -223,13 +236,25 @@ export class CameraRig {
       }
     }
 
-    // 7. Apply camera transform + subtle turn banking roll
+    // 7. Apply camera transform + subtle turn banking roll + trauma impact shake
+    this.trauma = Math.max(0, this.trauma - safeDt * 1.45);
     this.camera.position.copy(this.smoothPos);
+
+    let shakeRoll = 0;
+    if (this.trauma > 1e-4) {
+      this.shakeTime += safeDt * 38;
+      const shake = this.trauma * this.trauma;
+      this.camera.position.x += Math.sin(this.shakeTime * 1.13) * 0.42 * shake;
+      this.camera.position.y += Math.cos(this.shakeTime * 1.47) * 0.34 * shake;
+      this.camera.position.z += Math.sin(this.shakeTime * 0.89 + 1.4) * 0.28 * shake;
+      shakeRoll = Math.sin(this.shakeTime * 1.71 + 0.6) * 0.035 * shake;
+    }
+
     this.camera.up.copy(this.tmpUp);
     this.camera.lookAt(this.smoothLook);
 
     const rollScale = this.isFirstPerson ? 0.24 : 0.13;
-    const rollAngle = state.bankAngle * rollScale;
+    const rollAngle = state.bankAngle * rollScale + shakeRoll;
     if (Math.abs(rollAngle) > 1e-4) {
       this.tmpRollAxis.set(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
       this.tmpRollQuat.setFromAxisAngle(this.tmpRollAxis, rollAngle);

@@ -10,8 +10,10 @@ import {
 } from '../../geometry/index.ts';
 import type {
   BiomeId,
+  DestructiblePartSpec,
   PlateCollider,
   SectorGenContext,
+  StructuralKind,
   StructuralNode,
 } from '../sectorTypes.ts';
 
@@ -57,11 +59,44 @@ export interface FracturedTriPlateOptions {
   surfaceType?: 'plate' | 'canyon';
   nodeId?: string;
   supportParentId?: string | null;
+  destructible?: boolean;
+  maxHp?: number;
+  parcelId?: string | null;
+}
+
+function emitTriPlateFaces(
+  builder: VectorMeshBuilder,
+  a: Vec3,
+  b: Vec3,
+  c: Vec3,
+  thickness: number,
+  topStyle: SurfaceStyle,
+  underStyle: SurfaceStyle,
+  sideStyle: SurfaceStyle,
+): { aB: Vec3; bB: Vec3; cB: Vec3 } {
+  const cx = (a[0] + b[0] + c[0]) / 3;
+  const cz = (a[2] + b[2] + c[2]) / 3;
+  const inset = (v: Vec3): Vec3 => [
+    cx + (v[0] - cx) * 0.9,
+    v[1] - thickness,
+    cz + (v[2] - cz) * 0.9,
+  ];
+  const aB = inset(a);
+  const bB = inset(b);
+  const cB = inset(c);
+
+  builder.addTri(a, b, c, topStyle, EDGE_ALL_TRI);
+  builder.addTri(aB, cB, bB, underStyle, EDGE_ALL_TRI);
+  builder.addQuad(aB, bB, b, a, sideStyle, QUAD_EDGE_ALL);
+  builder.addQuad(bB, cB, c, b, sideStyle, QUAD_EDGE_ALL);
+  builder.addQuad(cB, aB, a, c, sideStyle, QUAD_EDGE_ALL);
+  return { aB, bB, cB };
 }
 
 /**
  * Emits a beveled, cracked triangular tectonic floor plate with glowing sub-strata
- * underside and registers both a drivable PlateCollider and optional StructuralNode.
+ * underside and registers both a drivable PlateCollider and optional StructuralNode
+ * (or individually detachable DestructiblePartSpec when `destructible` is true).
  */
 export function addFracturedTriPlate(
   ctx: SectorGenContext,
@@ -71,41 +106,69 @@ export function addFracturedTriPlate(
   const t = Math.max(0.4, options.thickness);
   const sideStyle = options.sideStyle ?? options.underStyle;
 
-  // Slightly inset the underside vertices to give a crisp dramatic chamfered undercut
-  const cx = (a[0] + b[0] + c[0]) / 3;
-  const cz = (a[2] + b[2] + c[2]) / 3;
-  const inset = (v: Vec3): Vec3 => [
-    cx + (v[0] - cx) * 0.9,
-    v[1] - t,
-    cz + (v[2] - cz) * 0.9,
-  ];
-  const aB = inset(a);
-  const bB = inset(b);
-  const cB = inset(c);
+  const minX = Math.min(a[0], b[0], c[0]);
+  const maxX = Math.max(a[0], b[0], c[0]);
+  const minY = Math.min(a[1], b[1], c[1]) - t;
+  const maxY = Math.max(a[1], b[1], c[1]);
+  const minZ = Math.min(a[2], b[2], c[2]);
+  const maxZ = Math.max(a[2], b[2], c[2]);
+  const bounds = new THREE.Box3(
+    new THREE.Vector3(minX, minY, minZ),
+    new THREE.Vector3(maxX, maxY, maxZ),
+  );
 
-  // Top drivable facet
-  ctx.builder.addTri(a, b, c, options.topStyle, EDGE_ALL_TRI);
-  // Glowing sub-strata underside facet (downward normal)
-  ctx.builder.addTri(aB, cB, bB, options.underStyle, EDGE_ALL_TRI);
-  // Three chamfered side bevels
-  ctx.builder.addQuad(aB, bB, b, a, sideStyle, QUAD_EDGE_ALL);
-  ctx.builder.addQuad(bB, cB, c, b, sideStyle, QUAD_EDGE_ALL);
-  ctx.builder.addQuad(cB, aB, a, c, sideStyle, QUAD_EDGE_ALL);
+  if (options.destructible && options.nodeId) {
+    const cx = (a[0] + b[0] + c[0]) / 3;
+    const cy = (a[1] + b[1] + c[1]) / 3 - t * 0.5;
+    const cz = (a[2] + b[2] + c[2]) / 3;
+    const shift = (v: Vec3): Vec3 => [v[0] - cx, v[1] - cy, v[2] - cz];
 
+    const geom = buildCenteredLandmarkGeometry((localBuilder) => {
+      emitTriPlateFaces(
+        localBuilder,
+        shift(a),
+        shift(b),
+        shift(c),
+        t,
+        options.topStyle,
+        options.underStyle,
+        sideStyle,
+      );
+    });
+
+    const fullId = `s_${ctx.sx}_${ctx.sz}_n_${options.nodeId}`;
+    const part = ctx.addDestructiblePart({
+      localId: options.nodeId,
+      kind: 'plate',
+      geometry: geom,
+      position: [cx, cy, cz],
+      bounds,
+      maxHp: options.maxHp ?? 35,
+      supportParentId: options.supportParentId ?? null,
+      parcelId: options.parcelId ?? null,
+      plateId: fullId,
+      baseColor: options.topStyle.baseColor,
+      glowColor: options.topStyle.glowColor,
+    });
+    const collider = ctx.addPlateCollider(
+      [a, b, c],
+      options.surfaceType ?? 'plate',
+      options.biomeId,
+      part.id,
+    );
+    const node = ctx.structuralNodes[ctx.structuralNodes.length - 1] ?? null;
+    return { collider, node };
+  }
+
+  emitTriPlateFaces(ctx.builder, a, b, c, t, options.topStyle, options.underStyle, sideStyle);
   const collider = ctx.addPlateCollider([a, b, c], options.surfaceType ?? 'plate', options.biomeId);
 
   let node: StructuralNode | null = null;
   if (options.nodeId) {
-    const minX = Math.min(a[0], b[0], c[0]);
-    const maxX = Math.max(a[0], b[0], c[0]);
-    const minY = Math.min(aB[1], bB[1], cB[1]);
-    const maxY = Math.max(a[1], b[1], c[1]);
-    const minZ = Math.min(a[2], b[2], c[2]);
-    const maxZ = Math.max(a[2], b[2], c[2]);
     node = ctx.addStructuralNode(
       options.nodeId,
       'plate',
-      new THREE.Box3(new THREE.Vector3(minX, minY, minZ), new THREE.Vector3(maxX, maxY, maxZ)),
+      bounds,
       options.supportParentId ?? null,
     );
   }
@@ -268,7 +331,7 @@ export function addOrigamiWallRidge(ctx: SectorGenContext, opts: OrigamiWallOpti
   }
 }
 
-/** Builds a centered BufferGeometry for an AnimatedLandmark using a dedicated VectorMeshBuilder. */
+/** Builds a centered BufferGeometry for a landmark or destructible part using a dedicated VectorMeshBuilder. */
 export function buildCenteredLandmarkGeometry(
   build: (builder: VectorMeshBuilder) => void,
 ): THREE.BufferGeometry {
@@ -276,3 +339,205 @@ export function buildCenteredLandmarkGeometry(
   build(localBuilder);
   return localBuilder.toBufferGeometry();
 }
+
+export interface DestructibleArchOptions {
+  localId: string;
+  center: Vec3;
+  span: number;
+  height: number;
+  depth: number;
+  ringWidth: number;
+  segments?: number;
+  pointed?: number;
+  yaw?: number;
+  style: SurfaceStyle;
+  innerStyle: SurfaceStyle;
+  maxHp?: number;
+  supportParentId?: string | null;
+  parcelId?: string | null;
+}
+
+/** Emits an individually detachable segmented arch centered on its geometric midpoint. */
+export function addDestructibleArch(
+  ctx: SectorGenContext,
+  opts: DestructibleArchOptions,
+): DestructiblePartSpec {
+  const halfH = opts.height * 0.5;
+  const geom = buildCenteredLandmarkGeometry((b) => {
+    b.addSegmentedArch({
+      center: [0, -halfH, 0],
+      span: opts.span,
+      height: opts.height,
+      depth: opts.depth,
+      ringWidth: opts.ringWidth,
+      segments: opts.segments ?? 12,
+      pointed: opts.pointed ?? 0.35,
+      yaw: opts.yaw ?? 0,
+      style: opts.style,
+      innerStyle: opts.innerStyle,
+    });
+  });
+
+  const worldCenter: [number, number, number] = [
+    opts.center[0],
+    opts.center[1] + halfH,
+    opts.center[2],
+  ];
+  const halfSpan = opts.span * 0.52;
+  const halfD = Math.max(opts.depth, opts.ringWidth) * 1.15;
+  const yaw = opts.yaw ?? 0;
+  const cosY = Math.abs(Math.cos(yaw));
+  const sinY = Math.abs(Math.sin(yaw));
+  const bx = halfSpan * cosY + halfD * sinY;
+  const bz = halfSpan * sinY + halfD * cosY;
+
+  return ctx.addDestructiblePart({
+    localId: opts.localId,
+    kind: 'arch',
+    geometry: geom,
+    position: worldCenter,
+    bounds: boxFromCenter(worldCenter, [bx, halfH + opts.ringWidth * 0.4, bz]),
+    maxHp: opts.maxHp ?? 60,
+    supportParentId: opts.supportParentId ?? null,
+    parcelId: opts.parcelId ?? null,
+    baseColor: opts.style.baseColor,
+    glowColor: opts.style.glowColor,
+  });
+}
+
+export interface TieredSpireSegment {
+  suffix: string;
+  height: number;
+  bottomRadius: number | readonly [number, number];
+  topRadius: number | readonly [number, number];
+  kind: StructuralKind;
+  maxHp: number;
+  style: SurfaceStyle;
+  capStyle?: SurfaceStyle;
+  twist?: number;
+  lean?: readonly [number, number];
+  crownFin?: {
+    size: Vec3;
+    yaw?: number;
+    style: SurfaceStyle;
+  };
+  crownDiamond?: {
+    radius: number;
+    offsetY: number;
+    style: SurfaceStyle;
+  };
+}
+
+export interface DestructibleTieredSpireOptions {
+  localIdPrefix: string;
+  baseCenter: Vec3;
+  sides: number;
+  phaseAngle?: number;
+  parcelId?: string | null;
+  tiers: readonly TieredSpireSegment[];
+}
+
+/**
+ * Emits a multi-tier destructible tower/spire with linked `base -> mid -> crown`
+ * `supportParentId` dependencies so shearing the base cascades every upper tier
+ * into falling rigid-body physics.
+ */
+export function addDestructibleTieredSpire(
+  ctx: SectorGenContext,
+  opts: DestructibleTieredSpireOptions,
+): DestructiblePartSpec[] {
+  const parts: DestructiblePartSpec[] = [];
+  let curX = opts.baseCenter[0];
+  let curY = opts.baseCenter[1];
+  let curZ = opts.baseCenter[2];
+  let parentId: string | null = null;
+  const phaseAngle = opts.phaseAngle ?? Math.PI / opts.sides;
+
+  for (const tier of opts.tiers) {
+    const leanX = tier.lean?.[0] ?? 0;
+    const leanZ = tier.lean?.[1] ?? 0;
+    const halfH = tier.height * 0.5;
+    const extraTopH =
+      tier.crownFin
+        ? tier.crownFin.size[1]
+        : tier.crownDiamond
+          ? tier.crownDiamond.offsetY + tier.crownDiamond.radius
+          : 0;
+
+    const geom = buildCenteredLandmarkGeometry((b) => {
+      b.addTaperedPrism({
+        baseCenter: [-leanX * 0.5, -halfH, -leanZ * 0.5],
+        height: tier.height,
+        bottomRadius: tier.bottomRadius,
+        topRadius: tier.topRadius,
+        sides: opts.sides,
+        twist: tier.twist ?? 0,
+        phaseAngle,
+        topOffset: [leanX, 0, leanZ],
+        capTop: true,
+        capBottom: true,
+        style: tier.style,
+        capStyle: tier.capStyle ?? tier.style,
+      });
+
+      if (tier.crownFin) {
+        b.addBox({
+          center: [leanX * 0.5, halfH + tier.crownFin.size[1] * 0.5, leanZ * 0.5],
+          size: tier.crownFin.size,
+          rotation: [0, tier.crownFin.yaw ?? 0, 0],
+          style: tier.crownFin.style,
+          skipFaces: ['-y'],
+        });
+      }
+
+      if (tier.crownDiamond) {
+        b.addPolyhedron({
+          center: [leanX * 0.5, halfH + tier.crownDiamond.offsetY, leanZ * 0.5],
+          radius: tier.crownDiamond.radius,
+          kind: 'diamond',
+          style: tier.crownDiamond.style,
+        });
+      }
+    });
+
+    const maxBotR = Array.isArray(tier.bottomRadius)
+      ? Math.max(tier.bottomRadius[0], tier.bottomRadius[1])
+      : (tier.bottomRadius as number);
+    const maxTopR = Array.isArray(tier.topRadius)
+      ? Math.max(tier.topRadius[0], tier.topRadius[1])
+      : (tier.topRadius as number);
+    const boundR = Math.max(maxBotR, maxTopR) + Math.max(Math.abs(leanX), Math.abs(leanZ)) * 0.5 + 0.5;
+
+    const worldPos: [number, number, number] = [
+      curX + leanX * 0.5,
+      curY + halfH,
+      curZ + leanZ * 0.5,
+    ];
+    const bounds = boxFromCenter(
+      [worldPos[0], curY + (tier.height + extraTopH) * 0.5, worldPos[2]],
+      [boundR, (tier.height + extraTopH) * 0.5, boundR],
+    );
+
+    const part = ctx.addDestructiblePart({
+      localId: `${opts.localIdPrefix}_${tier.suffix}`,
+      kind: tier.kind,
+      geometry: geom,
+      position: worldPos,
+      bounds,
+      maxHp: tier.maxHp,
+      supportParentId: parentId,
+      parcelId: opts.parcelId ?? null,
+      baseColor: tier.style.baseColor,
+      glowColor: tier.style.glowColor,
+    });
+
+    parts.push(part);
+    parentId = part.id;
+    curX += leanX;
+    curY += tier.height;
+    curZ += leanZ;
+  }
+
+  return parts;
+}
+

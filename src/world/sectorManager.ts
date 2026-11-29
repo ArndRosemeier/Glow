@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { SectorDeltaLog } from '../destruction/sectorDelta.ts';
 import {
   SeededRandom,
   VectorMeshBuilder,
@@ -25,6 +26,9 @@ import {
   type AnimatedLandmark,
   type BiomeId,
   type BiomeWeights,
+  type DestructiblePartInput,
+  type DestructiblePartSpec,
+  type MountedDestructiblePart,
   type ParcelState,
   type PlateCollider,
   type SectorGenContext,
@@ -42,6 +46,7 @@ export interface GeneratedSectorData {
   biomeId: BiomeId;
   staticGeometry: THREE.BufferGeometry;
   animatedLandmarks: AnimatedLandmark[];
+  destructibleParts: DestructiblePartSpec[];
   parcels: SpatialParcel[];
   structuralNodes: StructuralNode[];
   plateColliders: PlateCollider[];
@@ -53,6 +58,8 @@ export interface SectorManagerOptions {
   surfaceMaterial?: THREE.ShaderMaterial;
   /** Optional shared tronRibbonEffect ('mote') ShaderMaterial. */
   moteMaterial?: THREE.ShaderMaterial;
+  /** Optional persistent sector mutation log (creates internal log when omitted). */
+  deltaLog?: SectorDeltaLog;
   /** Deterministic world seed (default: 4201). */
   seed?: number;
   /** Active streaming radius in sectors (default: 2 -> 5x5 ring). */
@@ -70,10 +77,19 @@ export interface BiomeInfo {
   weights: BiomeWeights;
 }
 
+export interface NearbyDestructibleInfo {
+  id: string;
+  kind: StructuralKind;
+  position: THREE.Vector3;
+  distance: number;
+  hasChildren: boolean;
+}
+
 function createPlateCollider(
   vertices: readonly Vec3[],
   surfaceType: 'plate' | 'canyon',
   biomeId: BiomeId,
+  plateId?: string,
 ): PlateCollider | null {
   if (vertices.length < 3) return null;
   const p0 = vertices[0]!;
@@ -125,6 +141,7 @@ function createPlateCollider(
     maxZ,
     surfaceType,
     biomeId,
+    plateId,
   };
 }
 
@@ -149,6 +166,7 @@ export function generateSectorData(
 
   const parcels: SpatialParcel[] = [];
   const structuralNodes: StructuralNode[] = [];
+  const destructibleParts: DestructiblePartSpec[] = [];
   const plateColliders: PlateCollider[] = [];
   const animatedLandmarks: AnimatedLandmark[] = [];
   const prefix = `s_${sx}_${sz}`;
@@ -167,11 +185,12 @@ export function generateSectorData(
     builder,
     parcels,
     structuralNodes,
+    destructibleParts,
     plateColliders,
     animatedLandmarks,
 
-    addPlateCollider(vertices, surfaceType, bId): PlateCollider | null {
-      const col = createPlateCollider(vertices, surfaceType, bId);
+    addPlateCollider(vertices, surfaceType, bId, plateId): PlateCollider | null {
+      const col = createPlateCollider(vertices, surfaceType, bId, plateId);
       if (col) plateColliders.push(col);
       return col;
     },
@@ -210,6 +229,33 @@ export function generateSectorData(
       return node;
     },
 
+    addDestructiblePart(input: DestructiblePartInput): DestructiblePartSpec {
+      const id = `${prefix}_n_${input.localId}`;
+      const supportParentId = input.supportParentId ?? null;
+      const spec: DestructiblePartSpec = {
+        id,
+        kind: input.kind,
+        geometry: input.geometry,
+        position: input.position,
+        rotation: input.rotation ?? [0, 0, 0],
+        bounds: input.bounds,
+        maxHp: input.maxHp,
+        supportParentId,
+        parcelId: input.parcelId ?? null,
+        plateId: input.plateId ?? null,
+        baseColor: input.baseColor,
+        glowColor: input.glowColor,
+      };
+      destructibleParts.push(spec);
+      structuralNodes.push({
+        id,
+        kind: input.kind,
+        bounds: input.bounds,
+        supportParentId,
+      });
+      return spec;
+    },
+
     addAnimatedLandmark(landmark: AnimatedLandmark): void {
       animatedLandmarks.push(landmark);
     },
@@ -227,6 +273,7 @@ export function generateSectorData(
     biomeId,
     staticGeometry: builder.toBufferGeometry(),
     animatedLandmarks,
+    destructibleParts,
     parcels,
     structuralNodes,
     plateColliders,
@@ -332,6 +379,7 @@ export class SectorManager {
   readonly scene: THREE.Scene;
   readonly surfaceMaterial: THREE.ShaderMaterial;
   readonly moteMaterial: THREE.ShaderMaterial;
+  readonly deltaLog: SectorDeltaLog;
   readonly seed: number;
   readonly streamRadius: number;
   readonly maxBuildsPerFrame: number;
@@ -356,6 +404,7 @@ export class SectorManager {
 
   constructor(options: SectorManagerOptions) {
     this.scene = options.scene;
+    this.deltaLog = options.deltaLog ?? new SectorDeltaLog();
     this.seed = options.seed ?? 4201;
     this.streamRadius = Math.max(0, Math.floor(options.streamRadius ?? 2));
     this.maxBuildsPerFrame = Math.max(1, Math.floor(options.maxBuildsPerFrame ?? 2));
@@ -522,8 +571,55 @@ export class SectorManager {
     staticMesh.name = `SectorStatic_${sx}_${sz}`;
     group.add(staticMesh);
 
+    // Synchronize persistent parcel states from SectorDeltaLog
+    for (const parcel of data.parcels) {
+      if (this.deltaLog.isParcelCleared(sx, sz, parcel.id)) {
+        parcel.state = 'cleared';
+      }
+    }
+
+    // Filter out destroyed structural nodes & plate colliders recorded in SectorDeltaLog
+    const liveNodes = data.structuralNodes.filter(
+      (node) => !this.deltaLog.isNodeDestroyed(sx, sz, node.id),
+    );
+    const livePlates = data.plateColliders.filter((plate) => {
+      if (!plate.plateId) return true;
+      return (
+        !this.deltaLog.isPlateDestroyed(sx, sz, plate.plateId) &&
+        !this.deltaLog.isNodeDestroyed(sx, sz, plate.plateId)
+      );
+    });
+
+    // Mount live destructible meshes sharing the exact ONE canonical tronVectorSurface material
+    const destructibleParts = new Map<string, MountedDestructiblePart>();
+    for (const part of data.destructibleParts) {
+      const alreadyDestroyed =
+        this.deltaLog.isNodeDestroyed(sx, sz, part.id) ||
+        (part.plateId ? this.deltaLog.isPlateDestroyed(sx, sz, part.plateId) : false);
+      if (alreadyDestroyed) {
+        part.geometry.dispose();
+        continue;
+      }
+      const mesh = new THREE.Mesh(part.geometry, this.surfaceMaterial);
+      mesh.name = part.id;
+      mesh.position.set(part.position[0], part.position[1], part.position[2]);
+      mesh.rotation.set(part.rotation[0], part.rotation[1], part.rotation[2]);
+      group.add(mesh);
+      destructibleParts.set(part.id, {
+        spec: part,
+        mesh,
+        sx,
+        sz,
+        destroyed: false,
+      });
+    }
+
     const landmarkMeshes: Array<{ landmark: AnimatedLandmark; mesh: THREE.Mesh }> = [];
     for (const lm of data.animatedLandmarks) {
+      if (lm.nodeId && this.deltaLog.isNodeDestroyed(sx, sz, lm.nodeId)) {
+        lm.geometry.dispose();
+        continue;
+      }
       const mesh = new THREE.Mesh(lm.geometry, this.surfaceMaterial);
       mesh.name = lm.id;
       mesh.position.set(lm.basePosition[0], lm.basePosition[1], lm.basePosition[2]);
@@ -542,9 +638,10 @@ export class SectorManager {
       group,
       staticMesh,
       landmarkMeshes,
+      destructibleParts,
       parcels: data.parcels,
-      structuralNodes: data.structuralNodes,
-      plateColliders: data.plateColliders,
+      structuralNodes: liveNodes,
+      plateColliders: livePlates,
     };
     this.activeSectors.set(key, record);
     return record;
@@ -556,6 +653,10 @@ export class SectorManager {
     for (const item of record.landmarkMeshes) {
       item.mesh.geometry.dispose();
     }
+    for (const part of record.destructibleParts.values()) {
+      part.mesh.geometry.dispose();
+    }
+    record.destructibleParts.clear();
   }
 
   private updateMotes(elapsedTime: number, playerPos: THREE.Vector3): void {
@@ -729,7 +830,7 @@ export class SectorManager {
             point: hit.clone(),
             normal: hit.clone().sub(item.mesh.position).normalize(),
             distance: dist,
-            structureId: item.landmark.id,
+            structureId: item.landmark.nodeId ?? item.landmark.id,
           };
         }
       }
@@ -744,6 +845,7 @@ export class SectorManager {
               point: origin.clone().addScaledVector(normDir, t),
               normal: new THREE.Vector3(plate.normal[0], plate.normal[1], plate.normal[2]),
               distance: t,
+              structureId: plate.plateId,
             };
           }
         }
@@ -857,6 +959,166 @@ export class SectorManager {
 
   getAllStructuralNodes(): StructuralNode[] {
     return this.collectFromSectors((s) => s.structuralNodes);
+  }
+
+  /** Finds a live mounted destructible part by its full node ID across active sectors. */
+  findDestructibleById(
+    nodeId: string,
+  ): { sector: SectorRecord; part: MountedDestructiblePart } | null {
+    for (const sector of this.activeSectors.values()) {
+      const part = sector.destructibleParts.get(nodeId);
+      if (part && !part.destroyed) {
+        return { sector, part };
+      }
+    }
+    return null;
+  }
+
+  /** Finds a live animated sky landmark by its structural nodeId or landmark id. */
+  findLandmarkByNodeId(
+    nodeId: string,
+  ): { sector: SectorRecord; item: { landmark: AnimatedLandmark; mesh: THREE.Mesh }; index: number } | null {
+    for (const sector of this.activeSectors.values()) {
+      for (let i = 0; i < sector.landmarkMeshes.length; i++) {
+        const item = sector.landmarkMeshes[i]!;
+        if (item.landmark.nodeId === nodeId || item.landmark.id === nodeId) {
+          return { sector, item, index: i };
+        }
+      }
+    }
+    return null;
+  }
+
+  /** Returns all live destructible parts in the same sector directly supported by `parentNodeId`. */
+  getSupportChildren(parentNodeId: string): MountedDestructiblePart[] {
+    const out: MountedDestructiblePart[] = [];
+    for (const sector of this.activeSectors.values()) {
+      for (const part of sector.destructibleParts.values()) {
+        if (!part.destroyed && part.spec.supportParentId === parentNodeId) {
+          out.push(part);
+        }
+      }
+    }
+    return out;
+  }
+
+  private removeSectorStructuralNode(sector: SectorRecord, nodeId: string): void {
+    const idx = sector.structuralNodes.findIndex((n) => n.id === nodeId);
+    if (idx >= 0) {
+      sector.structuralNodes.splice(idx, 1);
+    }
+  }
+
+  /**
+   * Detaches a live destructible part from its sector, records persistent destruction
+   * in SectorDeltaLog, removes synced StructuralNode & PlateCollider entries, clears
+   * its parcel when no live parts remain on that parcel, and transfers mesh ownership
+   * to the caller (DestructionSystem).
+   */
+  detachDestructiblePart(nodeId: string): {
+    sector: SectorRecord;
+    part: MountedDestructiblePart;
+    clearedParcel: SpatialParcel | null;
+  } | null {
+    const found = this.findDestructibleById(nodeId);
+    if (!found) return null;
+
+    const { sector, part } = found;
+    part.destroyed = true;
+    sector.destructibleParts.delete(nodeId);
+    sector.group.remove(part.mesh);
+
+    this.removeSectorStructuralNode(sector, nodeId);
+    this.deltaLog.markNodeDestroyed(sector.sx, sector.sz, nodeId);
+
+    if (part.spec.plateId) {
+      const plateId = part.spec.plateId;
+      this.deltaLog.markPlateDestroyed(sector.sx, sector.sz, plateId);
+      for (let i = sector.plateColliders.length - 1; i >= 0; i--) {
+        if (sector.plateColliders[i]!.plateId === plateId) {
+          sector.plateColliders.splice(i, 1);
+        }
+      }
+    }
+
+    let clearedParcel: SpatialParcel | null = null;
+    const parcelId = part.spec.parcelId;
+    if (parcelId) {
+      let hasRemaining = false;
+      for (const other of sector.destructibleParts.values()) {
+        if (!other.destroyed && other.spec.parcelId === parcelId) {
+          hasRemaining = true;
+          break;
+        }
+      }
+      if (!hasRemaining) {
+        const parcel = sector.parcels.find((p) => p.id === parcelId) ?? null;
+        if (parcel && parcel.state !== 'cleared') {
+          parcel.state = 'cleared';
+          this.deltaLog.markParcelCleared(sector.sx, sector.sz, parcelId);
+          clearedParcel = parcel;
+        }
+      }
+    }
+
+    return { sector, part, clearedParcel };
+  }
+
+  /** Detaches a live destructible animated landmark, recording its destruction in SectorDeltaLog. */
+  detachLandmarkByNodeId(nodeId: string): {
+    sector: SectorRecord;
+    landmark: AnimatedLandmark;
+    mesh: THREE.Mesh;
+  } | null {
+    const found = this.findLandmarkByNodeId(nodeId);
+    if (!found) return null;
+
+    const { sector, item, index } = found;
+    sector.landmarkMeshes.splice(index, 1);
+    sector.group.remove(item.mesh);
+
+    const recordNodeId = item.landmark.nodeId ?? item.landmark.id;
+    this.removeSectorStructuralNode(sector, recordNodeId);
+    this.deltaLog.markNodeDestroyed(sector.sx, sector.sz, recordNodeId);
+    return { sector, landmark: item.landmark, mesh: item.mesh };
+  }
+
+  /** Finds the nearest live destructible part within `maxDist`, optionally preferring multi-tier bases. */
+  getNearbyDestructible(
+    origin: THREE.Vector3,
+    maxDist = 180,
+    preferWithChildren = false,
+  ): NearbyDestructibleInfo | null {
+    let best: NearbyDestructibleInfo | null = null;
+    let bestScore = Infinity;
+
+    for (const sector of this.activeSectors.values()) {
+      for (const part of sector.destructibleParts.values()) {
+        if (part.destroyed) continue;
+        const pos = part.mesh.position;
+        const dist = origin.distanceTo(pos);
+        if (dist > maxDist) continue;
+        let hasChildren = false;
+        for (const candidate of sector.destructibleParts.values()) {
+          if (!candidate.destroyed && candidate.spec.supportParentId === part.spec.id) {
+            hasChildren = true;
+            break;
+          }
+        }
+        const score = preferWithChildren && hasChildren ? dist * 0.35 : dist;
+        if (score < bestScore) {
+          bestScore = score;
+          best = {
+            id: part.spec.id,
+            kind: part.spec.kind,
+            position: pos.clone(),
+            distance: dist,
+            hasChildren,
+          };
+        }
+      }
+    }
+    return best;
   }
 
   getBiomeInfoAt(x: number, z: number): BiomeInfo {

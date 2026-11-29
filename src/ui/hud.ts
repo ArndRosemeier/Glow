@@ -23,6 +23,10 @@ export interface HudTelemetrySnapshot {
   lockoutRemaining: number;
   surfaceType: SurfaceSample['surfaceType'];
   biomeId: string;
+  destroyedStructures?: number;
+  activeShards?: number;
+  activeFallingBodies?: number;
+  clearedParcels?: number;
 }
 
 export interface HudUpdateState {
@@ -811,6 +815,8 @@ export class GlowHud {
       <div class="glow-hud-telemetry-row"><span class="k">Pos (X,Y,Z)</span><span>${t.playerX.toFixed(1)}, ${t.playerY.toFixed(1)}, ${t.playerZ.toFixed(1)}</span></div>
       <div class="glow-hud-telemetry-row"><span class="k">Speed / Surface</span><span>${t.speed.toFixed(1)} m/s (${t.surfaceType})</span></div>
       <div class="glow-hud-telemetry-row"><span class="k">Energy / Lockout</span><span>${t.energy.toFixed(0)}/${t.maxEnergy} (${t.lockoutRemaining.toFixed(2)}s)</span></div>
+      <div class="glow-hud-telemetry-row"><span class="k">Destroyed / Shards</span><span>${t.destroyedStructures ?? 0} / ${t.activeShards ?? 0} (${t.activeFallingBodies ?? 0} fall)</span></div>
+      <div class="glow-hud-telemetry-row"><span class="k">Cleared Parcels</span><span>${t.clearedParcels ?? 0}</span></div>
       <div class="glow-hud-telemetry-row"><span class="k">Biome</span><span>${formatBiomeTitle(t.biomeId)}</span></div>
     `;
   }

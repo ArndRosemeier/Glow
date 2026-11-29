@@ -13,10 +13,12 @@ export interface EnergyBoltSystemOptions {
   cooldownSec?: number;
   /** Projectile velocity in m/s (default 165). */
   boltSpeed?: number;
+  /** Structural damage dealt per Energy Bolt impact (default 38). */
+  boltDamage?: number;
   /** Optional callback invoked when a bolt fires. */
   onBoltFire?: (origin: THREE.Vector3, direction: THREE.Vector3) => void;
-  /** Optional callback invoked when a bolt impacts world geometry. */
-  onBoltImpact?: (hit: WorldHit) => void;
+  /** Optional callback invoked when a bolt impacts world geometry or a destructible structure. */
+  onBoltImpact?: (hit: WorldHit, direction: THREE.Vector3, damage: number) => void;
   /** Optional callback to register canonical ShaderMaterials with RendererPipeline. */
   onMaterialCreated?: (material: THREE.ShaderMaterial) => void;
 }
@@ -95,8 +97,9 @@ export class EnergyBoltSystem {
   private readonly lockoutSec: number;
   private readonly cooldownSec: number;
   private readonly boltSpeed: number;
+  private readonly boltDamage: number;
   private readonly onBoltFire?: (origin: THREE.Vector3, direction: THREE.Vector3) => void;
-  private readonly onBoltImpact?: (hit: WorldHit) => void;
+  private readonly onBoltImpact?: (hit: WorldHit, direction: THREE.Vector3, damage: number) => void;
 
   private readonly boltGeometry: THREE.BufferGeometry;
   private readonly sparkGeometry: THREE.BufferGeometry;
@@ -130,6 +133,7 @@ export class EnergyBoltSystem {
     this.lockoutSec = options.lockoutSec ?? 0.55;
     this.cooldownSec = options.cooldownSec ?? 0.18;
     this.boltSpeed = options.boltSpeed ?? 165;
+    this.boltDamage = options.boltDamage ?? 38;
     this.onBoltFire = options.onBoltFire;
     this.onBoltImpact = options.onBoltImpact;
 
@@ -414,7 +418,7 @@ export class EnergyBoltSystem {
 
     this.spawnSparkBurst(hit.point, hit.normal);
     this.spawnScorchDecal(hit.point, hit.normal);
-    this.onBoltImpact?.(hit);
+    this.onBoltImpact?.(hit, bolt.direction.clone(), this.boltDamage);
   }
 
   private nextRand(): number {
