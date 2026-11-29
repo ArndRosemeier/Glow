@@ -61,7 +61,7 @@ export interface WorldQuery {
 export type GameMode = 'sandbox' | 'rogue';
 
 /** Vertical altitude threshold below which the player derezzes into the sub-grid abyss. */
-export const DEREZZ_Y = -26;
+export const DEREZZ_Y = -48;
 
 /** Continuous + edge-triggered player control input state. */
 export interface PlayerInputState {

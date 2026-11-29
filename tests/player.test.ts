@@ -336,6 +336,37 @@ describe('CycleController (Sandbox Recompile vs. Rogue Permadeath)', () => {
     expect(summary.distanceTravelled).toBeGreaterThan(0);
     expect(summary.biomesVisited.length).toBeGreaterThan(0);
   });
+
+  it('keeps steering non-inverted in reverse: A always turns left (yaw+) and D always turns right (yaw-)', () => {
+    const world = createFlatWorld({ height: 6.0 });
+    const controller = new CycleController({
+      spawnPosition: new THREE.Vector3(0, 6.0, 0),
+      spawnYaw: 0,
+    });
+
+    // Accelerate smoothly into reverse (S held) until forwardSpeed < -6 m/s
+    let state = controller.getState();
+    for (let i = 0; i < 30; i++) {
+      state = controller.update(0.025, emptyInput({ backward: true }), world);
+    }
+    expect(state.forwardSpeed).toBeLessThan(-6);
+
+    // Hold A (left) while reversing -> yaw MUST strictly increase (CCW / left turn)
+    const yawBeforeLeft = controller.yaw;
+    for (let i = 0; i < 15; i++) {
+      state = controller.update(0.025, emptyInput({ backward: true, left: true }), world);
+    }
+    expect(state.forwardSpeed).toBeLessThan(-6);
+    expect(controller.yaw).toBeGreaterThan(yawBeforeLeft + 0.35);
+
+    // Hold D (right) while reversing -> yaw MUST strictly decrease (CW / right turn)
+    const yawBeforeRight = controller.yaw;
+    for (let i = 0; i < 15; i++) {
+      state = controller.update(0.025, emptyInput({ backward: true, right: true }), world);
+    }
+    expect(state.forwardSpeed).toBeLessThan(-6);
+    expect(controller.yaw).toBeLessThan(yawBeforeRight - 0.35);
+  });
 });
 
 describe('EnergyBoltSystem', () => {

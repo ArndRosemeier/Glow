@@ -87,11 +87,19 @@ export function emitExternalWrapRoofRamp(
       ? [pierTop.id, opts.anchorColumnIds[opts.anchorColumnIds.length - 1]!]
       : [pierTop.id];
 
-  // Lower exterior climb flight: ground -> mid-landing
+  // Lower exterior climb flight: ground -> mid-landing (dynamically rooted to hillside terrain)
+  const wrapStartX = corner ? -7.6 : laneX;
+  const wrapStartZ = corner ? southZ : zFront - 1.5;
+  const worldWrapStart = frameToWorld(frame, [wrapStartX, 0, wrapStartZ]);
+  const wrapStartGround = sampleGroundedElevation(worldWrapStart[0], worldWrapStart[2], ctx.seed);
+  const wrapStartLocalY =
+    wrapStartGround !== null
+      ? Math.max(-10.0, Math.min(0.1, wrapStartGround - frame.originY - 0.1))
+      : 0;
   parts.push(
     emitDrivableRamp(ctx, frame, {
       localId: `${opts.idPrefix}_wrap_ramp_lo`,
-      start: corner ? [-7.6, 0, southZ] : [laneX, 0, zFront - 1.5],
+      start: [wrapStartX, wrapStartLocalY, wrapStartZ],
       end: corner ? [westX + 2.8, midY, southZ] : [laneX, midY, zBack + 3.2],
       width: rampW,
       thickness: 0.95,
@@ -219,7 +227,7 @@ export function emitElevatedSkywaySpan(
     // Abort exterior ramp only if touchdown lands directly inside a rare fault rift
     return parts;
   }
-  const footLocalY = Math.max(-3.5, Math.min(ay - 2.0, groundAtFoot - frame.originY + 0.15));
+  const footLocalY = Math.max(-10.0, Math.min(ay - 2.0, groundAtFoot - frame.originY + 0.15));
 
   // Grounded pier beneath the skyway elbow (Stage 0)
   const pier = emitStructuralColumn(ctx, frame, {

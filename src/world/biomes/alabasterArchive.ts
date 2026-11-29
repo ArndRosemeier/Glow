@@ -10,13 +10,14 @@ import {
   type BiomeGenerator,
   type SectorGenContext,
 } from '../sectorTypes.ts';
+import { evalBaseTerrainHeight } from '../terrainBase.ts';
 import {
   addDestructibleArch,
   addDestructibleTieredSpire,
   addFracturedPlaza,
   boxFromCenter,
   buildCenteredLandmarkGeometry,
-  sampleGroundedElevation,
+  sampleSiteFootprintGround,
 } from './biomeHelpers.ts';
 
 export const ALABASTER_ARCHIVE_ATMOSPHERE: BiomeAtmosphereParams = {
@@ -119,12 +120,13 @@ function emitTieredAlabasterMonoliths(ctx: SectorGenContext): void {
     if (getHighwayClearance(mx, mz, seed) < baseRad + 5.5) continue;
     if (ctx.isInsideMegastructure(mx, mz, baseRad + 3.0)) continue;
 
-    const groundY = sampleGroundedElevation(mx, mz, seed);
-    if (groundY === null) continue;
+    const fp = sampleSiteFootprintGround(mx, mz, baseRad, seed);
+    if (!fp || fp.minNormalY < 0.72) continue;
 
+    const groundY = fp.centerY;
     const sides = rng.chance(0.5) ? 6 : 8;
-    const baseY = groundY - 5.0;
-    const h0 = rng.range(18, 28);
+    const baseY = fp.minY - 5.0;
+    const h0 = rng.range(18, 28) + fp.relief;
     const h1 = rng.range(16, 26);
     const h2 = rng.range(16, 26);
     const r0Top = baseRad * 0.76;
@@ -206,10 +208,10 @@ function emitReflectiveSanctuaryPlazas(ctx: SectorGenContext): void {
     if (getHighwayClearance(px, pz, seed) < radius + 3.5) continue;
     if (ctx.isInsideMegastructure(px, pz, radius + 2.0)) continue;
 
-    const groundY = sampleGroundedElevation(px, pz, seed);
-    if (groundY === null) continue;
+    const fp = sampleSiteFootprintGround(px, pz, radius, seed);
+    if (!fp || fp.minNormalY < 0.72 || fp.relief > 7.5) continue;
 
-    const py = groundY + 0.65 + rng.range(0, 0.45);
+    const py = fp.maxY + 0.65 + rng.range(0, 0.45);
     const plazaNode = addFracturedPlaza(ctx, {
       center: [px, py, pz],
       radius,
@@ -242,11 +244,12 @@ function emitReflectiveSanctuaryPlazas(ctx: SectorGenContext): void {
       });
     }
 
-    // Grounded ceramic plinth seating the mirror court firmly into solid terrain
+    // Grounded ceramic retaining plinth seating the mirror court deep into hillside terrain
+    const plinthBaseY = fp.minY - 5.5;
     ctx.builder.addTaperedPrism({
-      baseCenter: [px, groundY - 5.0, pz],
-      height: py - 1.4 - (groundY - 5.0),
-      bottomRadius: radius * 0.72,
+      baseCenter: [px, plinthBaseY, pz],
+      height: Math.max(3.0, py - 1.4 - plinthBaseY),
+      bottomRadius: radius * 0.78,
       topRadius: radius * 0.64,
       sides: 6,
       capTop: false,
@@ -257,20 +260,24 @@ function emitReflectiveSanctuaryPlazas(ctx: SectorGenContext): void {
 }
 
 function emitInterlockingGoldenRings(ctx: SectorGenContext): void {
-  const { sx, sz, originX, originZ, rng } = ctx;
+  const { sx, sz, originX, originZ, rng, seed } = ctx;
   const isHeroSector =
     (sx === 2 && sz === 0) ||
     (sx === 1 && sz === 1) ||
     (Math.abs(sx * 7 + sz * 3) % 3 === 0);
   if (!isHeroSector) return;
 
-  const centerPos: [number, number, number] = [
-    originX + rng.range(-10, 10),
-    88 + rng.range(-6, 14),
-    originZ + rng.range(-10, 10),
-  ];
+  const ringX = originX + rng.range(-10, 10);
+  const ringZ = originZ + rng.range(-10, 10);
+  const baseRingY = 88 + rng.range(-6, 14);
   const outerRadius = sx === 2 && sz === 0 ? 40 : rng.range(30, 38);
   const innerRadius = outerRadius * 0.72;
+  const terrainY = evalBaseTerrainHeight(ringX, ringZ, seed);
+  const centerPos: [number, number, number] = [
+    ringX,
+    Math.max(baseRingY, terrainY + outerRadius + 30),
+    ringZ,
+  ];
 
   // Outer colossal golden truss ring
   const outerGeom = buildCenteredLandmarkGeometry((b) => {

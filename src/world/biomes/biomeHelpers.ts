@@ -34,6 +34,62 @@ export function sampleGroundedElevation(x: number, z: number, seed: number): num
   return sample.isChasm ? null : sample.height;
 }
 
+export interface SiteFootprintSample {
+  readonly centerY: number;
+  readonly minY: number;
+  readonly maxY: number;
+  readonly relief: number;
+  readonly minNormalY: number;
+}
+
+/**
+ * Samples terrain elevation and slope normals across a structure's horizontal footprint
+ * (center + 4 cardinal perimeter points, plus 4 diagonals for larger footprints).
+ * Returns null if any corner falls inside a rare fault rift chasm.
+ */
+export function sampleSiteFootprintGround(
+  x: number,
+  z: number,
+  radius: number,
+  seed: number,
+): SiteFootprintSample | null {
+  const center = sampleTerrainSurface(x, z, seed);
+  if (center.isChasm) return null;
+
+  let minY = center.height;
+  let maxY = center.height;
+  let minNormalY = center.normal.y;
+
+  const r = Math.max(1.5, radius);
+  const offsets: Array<readonly [number, number]> = [
+    [r, 0],
+    [-r, 0],
+    [0, r],
+    [0, -r],
+  ];
+  if (r >= 7.0) {
+    const d = r * Math.SQRT1_2;
+    offsets.push([d, d], [-d, d], [d, -d], [-d, -d]);
+  }
+
+  for (let i = 0; i < offsets.length; i++) {
+    const off = offsets[i]!;
+    const s = sampleTerrainSurface(x + off[0], z + off[1], seed);
+    if (s.isChasm) return null;
+    if (s.height < minY) minY = s.height;
+    if (s.height > maxY) maxY = s.height;
+    if (s.normal.y < minNormalY) minNormalY = s.normal.y;
+  }
+
+  return {
+    centerY: center.height,
+    minY,
+    maxY,
+    relief: maxY - minY,
+    minNormalY,
+  };
+}
+
 /** Creates a THREE.Box3 from center coordinates and half-extents. */
 export function boxFromCenter(
   center: readonly [number, number, number],
@@ -627,12 +683,16 @@ export function addDestructibleTieredSpire(
 interface ClearGroundedSite {
   readonly x: number;
   readonly y: number;
+  readonly minY: number;
+  readonly maxY: number;
+  readonly relief: number;
   readonly z: number;
 }
 
 /**
  * Deterministically locates a solid grounded site inside a sector clear of highways,
- * chasms, existing parcels, and existing destructible structures.
+ * chasms, steep mountain cliff walls (normalY < 0.72), existing parcels, and destructibles.
+ * Prefers gentle relief <= 5.5m with a fallback up to 9.0m so mountainous sectors always ground cleanly.
  */
 function findClearGroundedSite(
   ctx: SectorGenContext,
@@ -641,7 +701,7 @@ function findClearGroundedSite(
   minStructureClearance: number,
   footprintRadius: number,
   extraAvoid: ReadonlyArray<readonly [number, number]>,
-  attempts = 36,
+  attempts = 44,
 ): ClearGroundedSite | null {
   const margin = Math.max(16, footprintRadius + 8);
   const loX = ctx.minX + margin;
@@ -649,6 +709,7 @@ function findClearGroundedSite(
   const loZ = ctx.minZ + margin;
   const hiZ = ctx.maxZ - margin;
   const minClearSq = minStructureClearance * minStructureClearance;
+  let fallback: ClearGroundedSite | null = null;
 
   for (let attempt = 0; attempt < attempts; attempt++) {
     const x = rng.range(loX, hiX);
@@ -656,18 +717,8 @@ function findClearGroundedSite(
     if (getHighwayClearance(x, z, ctx.seed) < minHighwayClearance) continue;
     if (ctx.isInsideMegastructure(x, z, Math.max(24, footprintRadius + 6))) continue;
 
-    const y = sampleGroundedElevation(x, z, ctx.seed);
-    if (y === null) continue;
-
-    // Verify surrounding plinth corners are also grounded (no chasm overhang)
-    if (
-      sampleGroundedElevation(x + footprintRadius, z, ctx.seed) === null ||
-      sampleGroundedElevation(x - footprintRadius, z, ctx.seed) === null ||
-      sampleGroundedElevation(x, z + footprintRadius, ctx.seed) === null ||
-      sampleGroundedElevation(x, z - footprintRadius, ctx.seed) === null
-    ) {
-      continue;
-    }
+    const fp = sampleSiteFootprintGround(x, z, footprintRadius, ctx.seed);
+    if (!fp || fp.minNormalY < 0.72 || fp.relief > 9.0) continue;
 
     let blocked = false;
     for (const parcel of ctx.parcels) {
@@ -700,9 +751,22 @@ function findClearGroundedSite(
     }
     if (blocked) continue;
 
-    return { x, y, z };
+    const candidate: ClearGroundedSite = {
+      x,
+      y: fp.centerY,
+      minY: fp.minY,
+      maxY: fp.maxY,
+      relief: fp.relief,
+      z,
+    };
+    if (fp.relief <= 5.5) {
+      return candidate;
+    }
+    if (!fallback || fp.relief < fallback.relief) {
+      fallback = candidate;
+    }
   }
-  return null;
+  return fallback;
 }
 
 /**
@@ -723,14 +787,14 @@ export function emitSectorRelayGate(
   const rng = new SeededRandom(gateSeed);
 
   const site =
-    findClearGroundedSite(ctx, rng, 16, 18, 5.8, [], 42) ??
-    findClearGroundedSite(ctx, rng, 12, 12, 4.5, [], 42);
+    findClearGroundedSite(ctx, rng, 16, 18, 5.8, [], 56) ??
+    findClearGroundedSite(ctx, rng, 12, 12, 4.5, [], 56);
   if (!site) return null;
 
   const factionId = biomeToOwnerFaction(biomeId);
   const def = FACTION_DEFINITIONS[factionId];
   const yaw = rng.range(0, Math.PI * 2);
-  const groundY = site.y;
+  const groundY = Math.max(site.y, site.maxY - 0.6);
   const baseY = groundY - 0.35;
   const spawnPoint: readonly [number, number, number] = [site.x, groundY + 17.5, site.z];
   const gateId = `s_${ctx.sx}_${ctx.sz}_n_relay_gate`;
@@ -803,7 +867,7 @@ export function emitMirrorMonoliths(ctx: SectorGenContext): StructuralNode[] {
   const placed: Array<readonly [number, number]> = [];
 
   for (let i = 0; i < count; i++) {
-    const site = findClearGroundedSite(ctx, rng, 15, 16, 4.2, placed, 34);
+    const site = findClearGroundedSite(ctx, rng, 15, 16, 4.2, placed, 48);
     if (!site) continue;
     placed.push([site.x, site.z]);
 
@@ -812,14 +876,16 @@ export function emitMirrorMonoliths(ctx: SectorGenContext): StructuralNode[] {
     const topR = bottomR * rng.range(0.72, 0.86);
     const phaseAngle = rng.range(0, Math.PI / 3);
     const twist = rng.range(-0.14, 0.14);
-    const baseY = site.y - 0.6;
+    const plinthBaseY = site.minY - 4.5;
+    const plinthTopY = site.maxY + 1.0;
+    const plinthH = Math.max(2.0, plinthTopY - plinthBaseY);
     const crownH = 2.6;
 
-    // Grounded beveled obsidian mirror plinth
+    // Grounded beveled obsidian mirror retaining plinth anchored deep into slope
     ctx.builder.addTaperedPrism({
-      baseCenter: [site.x, baseY, site.z],
-      height: 1.6,
-      bottomRadius: bottomR * 1.18,
+      baseCenter: [site.x, plinthBaseY, site.z],
+      height: plinthH,
+      bottomRadius: bottomR * 1.24,
       topRadius: bottomR * 1.02,
       sides: 6,
       phaseAngle,
@@ -829,7 +895,7 @@ export function emitMirrorMonoliths(ctx: SectorGenContext): StructuralNode[] {
 
     // Main tall high-sheen 6-sided reflector prism
     ctx.builder.addTaperedPrism({
-      baseCenter: [site.x, baseY + 1.6, site.z],
+      baseCenter: [site.x, plinthTopY, site.z],
       height,
       bottomRadius: bottomR,
       topRadius: topR,
@@ -842,7 +908,7 @@ export function emitMirrorMonoliths(ctx: SectorGenContext): StructuralNode[] {
 
     // Sharp crystalline beveled crown spire
     ctx.builder.addTaperedPrism({
-      baseCenter: [site.x, baseY + 1.6 + height, site.z],
+      baseCenter: [site.x, plinthTopY + height, site.z],
       height: crownH,
       bottomRadius: topR,
       topRadius: 0.0,
@@ -852,10 +918,9 @@ export function emitMirrorMonoliths(ctx: SectorGenContext): StructuralNode[] {
     });
 
     const boundR = bottomR * 1.25;
-    const totalH = 1.6 + height + crownH;
     const bounds = new THREE.Box3(
-      new THREE.Vector3(site.x - boundR, baseY, site.z - boundR),
-      new THREE.Vector3(site.x + boundR, baseY + totalH, site.z + boundR),
+      new THREE.Vector3(site.x - boundR, plinthBaseY, site.z - boundR),
+      new THREE.Vector3(site.x + boundR, plinthTopY + height + crownH, site.z + boundR),
     );
     nodes.push(ctx.addStructuralNode(`mirror_monolith_${i}`, 'mirror_monolith', bounds, null));
   }

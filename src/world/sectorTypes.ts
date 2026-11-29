@@ -17,7 +17,7 @@ export const ALL_BIOME_IDS: readonly BiomeId[] = [
 export const SECTOR_SIZE = 160;
 
 /** Elevation of the glowing sub-grid circuit chasm floor in meters. */
-export const ABYSS_Y = -34;
+export const ABYSS_Y = -58;
 
 export type SurfaceType = 'highway' | 'plate' | 'canyon' | 'abyss';
 

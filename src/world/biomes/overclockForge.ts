@@ -11,12 +11,14 @@ import {
   type BiomeGenerator,
   type SectorGenContext,
 } from '../sectorTypes.ts';
+import { evalBaseTerrainHeight } from '../terrainBase.ts';
 import {
   addDestructibleTieredSpire,
   addFracturedTriPlate,
   boxFromCenter,
   buildCenteredLandmarkGeometry,
   sampleGroundedElevation,
+  sampleSiteFootprintGround,
 } from './biomeHelpers.ts';
 
 export const OVERCLOCK_FORGE_ATMOSPHERE: BiomeAtmosphereParams = {
@@ -108,11 +110,12 @@ function emitSplitSpiresAndMonoliths(ctx: SectorGenContext): void {
     if (getHighwayClearance(cx, cz, seed) < 15) continue;
     if (ctx.isInsideMegastructure(cx, cz, 10.5)) continue;
 
-    const groundY = sampleGroundedElevation(cx, cz, seed);
-    if (groundY === null) continue;
+    const fp = sampleSiteFootprintGround(cx, cz, 9.5, seed);
+    if (!fp || fp.minNormalY < 0.72) continue;
 
-    const baseY = groundY - 6.0;
-    const mainH = rng.range(46, 86);
+    const groundY = fp.centerY;
+    const baseY = fp.minY - 5.0;
+    const mainH = rng.range(46, 86) + fp.relief;
     const rad = rng.range(5.5, 9.0);
     const splitAngle = rng.range(0, Math.PI * 2);
     const sx = Math.cos(splitAngle);
@@ -259,11 +262,19 @@ function emitSuspendedSlabsAndConduits(ctx: SectorGenContext): void {
     [58, 16],
   ];
 
-  // Overhead industrial molten-orange power conduits spanning high above the forge valley (destructible)
-  const centerGround = sampleGroundedElevation(originX, originZ, seed) ?? 6.0;
-  const conduitY = centerGround + 24.0;
-  const northConduitPos: [number, number, number] = [originX, conduitY, originZ - 32];
-  const southConduitPos: [number, number, number] = [originX, conduitY + 3.0, originZ + 32];
+  // Overhead industrial molten-orange power conduits clamped safely above local peaks along span
+  const maxTerrainAlong = (cz: number): number => {
+    let hi = evalBaseTerrainHeight(originX, cz, seed);
+    for (const dx of [-64, -32, 32, 64]) {
+      const h = evalBaseTerrainHeight(originX + dx, cz, seed);
+      if (h > hi) hi = h;
+    }
+    return hi;
+  };
+  const northConduitY = maxTerrainAlong(originZ - 32) + 28.0;
+  const southConduitY = maxTerrainAlong(originZ + 32) + 31.0;
+  const northConduitPos: [number, number, number] = [originX, northConduitY, originZ - 32];
+  const southConduitPos: [number, number, number] = [originX, southConduitY, originZ + 32];
 
   const buildConduitGeom = () =>
     buildCenteredLandmarkGeometry((b) => {
@@ -311,6 +322,9 @@ function emitSuspendedSlabsAndConduits(ctx: SectorGenContext): void {
     if (ctx.isInsideMegastructure(cx, cz, 8.0)) continue;
 
     const radius = rng.range(11, 15);
+    const fp = sampleSiteFootprintGround(cx, cz, radius * 0.85, seed);
+    if (!fp || fp.minNormalY < 0.72 || fp.relief > 6.8) continue;
+
     const angle = rng.range(0, Math.PI * 2);
     const x0 = cx + Math.cos(angle) * radius;
     const z0 = cz - Math.sin(angle) * radius;
@@ -319,14 +333,14 @@ function emitSuspendedSlabsAndConduits(ctx: SectorGenContext): void {
     const x2 = cx + Math.cos(angle + 4.25) * radius;
     const z2 = cz - Math.sin(angle + 4.25) * radius;
 
-    const gC = sampleGroundedElevation(cx, cz, seed);
     const g0 = sampleGroundedElevation(x0, z0, seed);
     const g1 = sampleGroundedElevation(x1, z1, seed);
     const g2 = sampleGroundedElevation(x2, z2, seed);
-    const grounds = [gC, g0, g1, g2].filter((v): v is number => v !== null);
-    if (grounds.length === 0) continue;
+    const grounds = [fp.centerY, g0, g1, g2].filter((v): v is number => v !== null);
+    if (grounds.length < 4) continue;
 
     const cy = Math.max(...grounds) + 0.72 + rng.range(0, 0.55);
+    const slabThickness = Math.max(2.1, cy - (Math.min(...grounds) - 1.5));
     const p0: Vec3 = [x0, cy + rng.range(-0.2, 0.25), z0];
     const p1: Vec3 = [x1, cy + rng.range(-0.2, 0.25), z1];
     const p2: Vec3 = [x2, cy + rng.range(-0.2, 0.25), z2];
@@ -344,7 +358,7 @@ function emitSuspendedSlabsAndConduits(ctx: SectorGenContext): void {
       p0,
       p1,
       p2,
-      thickness: 1.9,
+      thickness: slabThickness,
       topStyle: SLAB_TOP_STYLE,
       underStyle: FORGE_MOLTEN_STYLE,
       biomeId: 'overclockForge',
@@ -367,12 +381,14 @@ function emitFloatingDiamondPylons(ctx: SectorGenContext): void {
   ];
 
   for (let i = 0; i < pylonCoords.length; i++) {
-    const [ox, py, oz] = pylonCoords[i]!;
+    const [ox, basePy, oz] = pylonCoords[i]!;
     const px = originX + ox + rng.range(-5, 5);
     const pz = originZ + oz + rng.range(-5, 5);
+    const radius = i === 2 ? 9.5 : rng.range(6.2, 8.5);
+    const terrainY = evalBaseTerrainHeight(px, pz, seed);
+    const py = Math.max(basePy, terrainY + radius * 1.6 + 26);
     if (py < 30 && getHighwayClearance(px, pz, seed) < 10) continue;
 
-    const radius = i === 2 ? 9.5 : rng.range(6.2, 8.5);
     const geom = buildCenteredLandmarkGeometry((b) => {
       b.addPolyhedron({
         center: [0, 0, 0],

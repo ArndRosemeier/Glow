@@ -28,6 +28,8 @@ describe('Continuous Faceted Vector Terrain & Solid Structure Collisions', () =>
     let solidCount = 0;
     let chasmCount = 0;
 
+    let minH = Infinity;
+    let maxH = -Infinity;
     for (let x = -1200; x <= 1200; x += 48) {
       for (let z = -1200; z <= 1200; z += 48) {
         const sample = sampleTerrainSurface(x, z, seed);
@@ -37,11 +39,24 @@ describe('Continuous Faceted Vector Terrain & Solid Structure Collisions', () =>
         } else {
           solidCount++;
           expect(sample.height).toBeGreaterThan(ABYSS_Y + 20);
-          expect(sample.normal.y).toBeGreaterThan(0.5);
+          // Steep alpine mountain flanks stay strictly >= 0.24 (> 0.12 vertical chasm wall threshold)
+          expect(sample.normal.y).toBeGreaterThanOrEqual(0.24);
           expect(Math.abs(sample.normal.length() - 1)).toBeLessThan(1e-3);
+          if (sample.height < minH) minH = sample.height;
+          if (sample.height > maxH) maxH = sample.height;
         }
       }
     }
+
+    // Monumental 3D mountain topography spans > 95m vertical relief (-24m valleys .. +128m peaks)
+    expect(maxH - minH).toBeGreaterThan(95);
+    expect(maxH).toBeGreaterThan(85);
+    expect(minH).toBeLessThan(-14);
+
+    // Curated spawn vista framing peaks tower high left/right and (0, -160) carves a deep hero valley
+    expect(sampleTerrainSurface(-155, -145, seed).height).toBeGreaterThan(70);
+    expect(sampleTerrainSurface(160, -155, seed).height).toBeGreaterThan(75);
+    expect(sampleTerrainSurface(0, -160, seed).height).toBeLessThan(-12);
 
     const total = solidCount + chasmCount;
     const chasmRatio = chasmCount / total;

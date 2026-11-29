@@ -9,29 +9,35 @@ import {
   QUAD_EDGE_30,
   EDGE_12,
   createSurfaceStyle,
-  hash2D,
   type RgbTuple,
   type SurfaceStyle,
   type Vec3,
   type VectorMeshBuilder,
 } from '../geometry/index.ts';
+import {
+  HIGHWAY_APRON_WIDTH,
+  HIGHWAY_HALF_WIDTH,
+  HIGHWAY_SPACING,
+  HIGHWAY_WIDTH,
+  HUB_APOTHEM,
+  HUB_RADIUS,
+  evaluateHighwayLateral,
+  getCorridorLateralDistance,
+  hubSignedDistance,
+  isInsideHubOctagon,
+} from './highwayLayout.ts';
 import { ABYSS_Y, SECTOR_SIZE, smoothstep, type BiomeId } from './sectorTypes.ts';
 import { ORIGIN_GROUND_Y, evalBaseTerrainHeight, isChasmAt } from './terrainBase.ts';
 
-/** Distance between parallel arterial highways in meters (every 2 sectors). */
-export const HIGHWAY_SPACING = SECTOR_SIZE * 2; // 320 m
-
-/** Apothem (center-to-flat-edge distance) of octagonal interchange hubs. */
-export const HUB_APOTHEM = 16.2;
-
-/** Circumradius of octagonal interchange hubs. */
-export const HUB_RADIUS = HUB_APOTHEM / Math.cos(Math.PI / 8);
-
-/** Half-width of the drivable highway deck (matches octagonal hub cardinal faces flush). */
-export const HIGHWAY_HALF_WIDTH = HUB_APOTHEM * Math.tan(Math.PI / 8); // ~6.71 m
-
-/** Total width of the drivable highway deck (~13.42 m). */
-export const HIGHWAY_WIDTH = HIGHWAY_HALF_WIDTH * 2;
+export {
+  HIGHWAY_HALF_WIDTH,
+  HIGHWAY_SPACING,
+  HIGHWAY_WIDTH,
+  HUB_APOTHEM,
+  HUB_RADIUS,
+  evaluateHighwayLateral,
+  getCorridorLateralDistance,
+};
 
 /** Base deck crown elevation above grounded terrain (0.22m crisp visual lift). */
 const ROAD_CROWN_OFFSET = 0.22;
@@ -39,11 +45,11 @@ const ROAD_CROWN_OFFSET = 0.22;
 /** Base deck elevation at world origin (0, 0) — grounded flush on ORIGIN_GROUND_Y. */
 export const BASE_HIGHWAY_Y = ORIGIN_GROUND_Y + ROAD_CROWN_OFFSET; // 6.0 m
 
-const APRON_WIDTH = 1.65;
+const APRON_WIDTH = HIGHWAY_APRON_WIDTH;
 const VIADUCT_RAIL_WIDTH = 0.72;
 const VIADUCT_RAIL_HEIGHT = 0.42;
 const DECK_DEPTH = 1.55;
-const MAX_WARP_AMP = 18.0;
+const TALL_KEEL_DEPTH = 2.8;
 
 export interface HighwaySample {
   onHighway: boolean;
@@ -55,21 +61,20 @@ export interface HighwaySample {
   corridorKind: 'ns' | 'ew' | 'hub';
 }
 
-/**
- * Smooth 0..1 envelope that equals 0 inside and just outside every hub interchange,
- * ramping smoothly to 1 along open highway spans.
- */
-function corridorEnvelope(coord: number): number {
-  const nearest = Math.round(coord / HIGHWAY_SPACING) * HIGHWAY_SPACING;
-  const distFromHub = Math.abs(coord - nearest);
-  return smoothstep(HUB_APOTHEM + 6.0, HUB_APOTHEM + 68.0, distFromHub);
-}
-
 /** Deterministic grounded elevation of an arterial hub interchange (fixed to BASE_HIGHWAY_Y at 0,0). */
 export function getHubHeight(kx: number, kz: number, seed: number): number {
   if (kx === 0 && kz === 0) return BASE_HIGHWAY_Y;
-  const ground = evalBaseTerrainHeight(kx * HIGHWAY_SPACING, kz * HIGHWAY_SPACING, seed);
-  return Math.max(1.5, ground + ROAD_CROWN_OFFSET);
+  const cx = kx * HIGHWAY_SPACING;
+  const cz = kz * HIGHWAY_SPACING;
+  const r = HUB_APOTHEM;
+  const ground = Math.max(
+    evalBaseTerrainHeight(cx, cz, seed),
+    evalBaseTerrainHeight(cx + r, cz, seed),
+    evalBaseTerrainHeight(cx - r, cz, seed),
+    evalBaseTerrainHeight(cx, cz + r, seed),
+    evalBaseTerrainHeight(cx, cz - r, seed),
+  );
+  return Math.max(7.5, ground + ROAD_CROWN_OFFSET);
 }
 
 interface AxisCorridorEval {
@@ -79,39 +84,6 @@ interface AxisCorridorEval {
   dHeight: number;
 }
 
-function evalCorridorLateral(
-  along: number,
-  gridIndex: number,
-  isNS: boolean,
-  seed: number,
-): { offset: number; dOffset: number } {
-  const env = corridorEnvelope(along);
-  const salt = isNS ? 317 : 743;
-  const phaseA = hash2D(gridIndex, salt, seed) * Math.PI * 2;
-  const phaseB = hash2D(gridIndex, salt + 97, seed) * Math.PI * 2;
-
-  const freqA = 0.0095;
-  const freqB = 0.0195;
-
-  const rawWarp =
-    Math.sin(along * freqA + phaseA) * (MAX_WARP_AMP * 0.72) +
-    Math.sin(along * freqB + phaseB) * (MAX_WARP_AMP * 0.28);
-  const dRawWarp =
-    Math.cos(along * freqA + phaseA) * (MAX_WARP_AMP * 0.72 * freqA) +
-    Math.cos(along * freqB + phaseB) * (MAX_WARP_AMP * 0.28 * freqB);
-
-  const eps = 0.5;
-  const dEnv =
-    env > 0 && env < 1
-      ? (corridorEnvelope(along + eps) - corridorEnvelope(along - eps)) / (2 * eps)
-      : 0;
-
-  return {
-    offset: gridIndex * HIGHWAY_SPACING + rawWarp * env,
-    dOffset: dRawWarp * env + rawWarp * dEnv,
-  };
-}
-
 function evalGroundedCorridorHeight(
   along: number,
   gridIndex: number,
@@ -119,52 +91,59 @@ function evalGroundedCorridorHeight(
   seed: number,
 ): number {
   const sampleAt = (s: number): number => {
-    const lat = evalCorridorLateral(s, gridIndex, isNS, seed).offset;
+    const lat = evaluateHighwayLateral(s, gridIndex, isNS, seed).offset;
     return isNS
       ? evalBaseTerrainHeight(lat, s, seed)
       : evalBaseTerrainHeight(s, lat, seed);
   };
 
-  // Smooth 5-tap Gaussian longitudinal filter blended via C-infinity smooth-max with a gently
-  // filtered local crest so highways glide over deep valleys and ridges at <= 0.20 m/m grade
-  const gM16 = sampleAt(along - 16.0);
+  // Wide 7-tap ±96m longitudinal filter + ±112m far chord-bridging envelope so highways
+  // soar 26-44m over deep -18..-24m valleys while climbing passes smoothly (<= 0.20 m/m, ny > 0.95).
+  const gM112 = sampleAt(along - 112.0);
+  const gM96 = sampleAt(along - 96.0);
+  const gM64 = sampleAt(along - 64.0);
+  const gM32 = sampleAt(along - 32.0);
   const g0 = sampleAt(along);
-  const gP16 = sampleAt(along + 16.0);
+  const gP32 = sampleAt(along + 32.0);
+  const gP64 = sampleAt(along + 64.0);
+  const gP96 = sampleAt(along + 96.0);
+  const gP112 = sampleAt(along + 112.0);
+
   const smoothGround =
-    sampleAt(along - 32.0) * 0.14 +
-    gM16 * 0.22 +
-    g0 * 0.28 +
-    gP16 * 0.22 +
-    sampleAt(along + 32.0) * 0.14;
-  const localCrest = gM16 * 0.25 + g0 * 0.5 + gP16 * 0.25;
+    (gM96 + gP96) * 0.08 +
+    (gM64 + gP64) * 0.14 +
+    (gM32 + gP32) * 0.18 +
+    g0 * 0.2;
+  const localCrest = (gM32 + gP32) * 0.25 + g0 * 0.5;
+  const nearChord = (gM64 + gP64) * 0.5;
+  const farChord = (gM112 + gP112) * 0.5;
+  const chordBridge = 0.5 * (nearChord + farChord + Math.hypot(nearChord - farChord, 1.4));
+
+  const groundedMix =
+    0.5 * (smoothGround + localCrest + Math.hypot(smoothGround - localCrest, 1.4));
   const deckGround =
-    0.5 * (smoothGround + localCrest + Math.hypot(smoothGround - localCrest, 0.5));
+    0.5 * (groundedMix + chordBridge + Math.hypot(groundedMix - chordBridge, 2.2));
   const rawH = deckGround + ROAD_CROWN_OFFSET;
-  // C-infinity smooth floor above +1.5m so spans across deep basins & calderas become viaducts with zero kink
-  let h = 0.5 * (1.5 + rawH + Math.hypot(rawH - 1.5, 0.6));
+
+  // C-infinity viaduct floor (>= 7.5m outside (0,0) spawn hub approaches) so deep valley spans become soaring viaducts
+  const distFromOrigin = gridIndex === 0 ? Math.abs(along) : 999.0;
+  const viaductFloor = 1.5 + 6.0 * smoothstep(52.0, 112.0, distFromOrigin);
+  let h = 0.5 * (viaductFloor + rawH + Math.hypot(rawH - viaductFloor, 1.2));
 
   // Blend cleanly onto nearest octagonal hub elevation so interchanges are 100% flush
   const nearestHubIdx = Math.round(along / HIGHWAY_SPACING);
   const distFromHub = Math.abs(along - nearestHubIdx * HIGHWAY_SPACING);
-  if (distFromHub < HUB_APOTHEM + 32.0) {
+  const flatApron = gridIndex === 0 && nearestHubIdx === 0 ? 10.0 : 0.0;
+  if (distFromHub < HUB_APOTHEM + flatApron + 48.0) {
     const hubH = isNS
       ? getHubHeight(gridIndex, nearestHubIdx, seed)
       : getHubHeight(nearestHubIdx, gridIndex, seed);
-    const hubBlend = 1.0 - smoothstep(HUB_APOTHEM, HUB_APOTHEM + 32.0, distFromHub);
+    const hubBlend =
+      1.0 - smoothstep(HUB_APOTHEM + flatApron, HUB_APOTHEM + flatApron + 48.0, distFromHub);
     h = h * (1.0 - hubBlend) + hubH * hubBlend;
   }
 
   return h;
-}
-
-/** Fast pure-trig highway lateral centerline offset (zero terrain noise calls). */
-export function evaluateHighwayLateral(
-  along: number,
-  gridIndex: number,
-  isNS: boolean,
-  seed: number,
-): { offset: number; dOffset: number } {
-  return evalCorridorLateral(along, gridIndex, isNS, seed);
 }
 
 /** Fast grounded highway deck height without finite-difference slope evaluation. */
@@ -183,7 +162,7 @@ function evalCorridorAxis(
   isNS: boolean,
   seed: number,
 ): AxisCorridorEval {
-  const lat = evalCorridorLateral(along, gridIndex, isNS, seed);
+  const lat = evaluateHighwayLateral(along, gridIndex, isNS, seed);
   const height = evalGroundedCorridorHeight(along, gridIndex, isNS, seed);
   const eps = 2.0;
   const hNext = evalGroundedCorridorHeight(along + eps, gridIndex, isNS, seed);
@@ -205,21 +184,6 @@ export function evaluateNSHighway(z: number, kx: number, seed: number): AxisCorr
 /** Exact analytical E-W highway centerline Z & height at world X for grid index kz. */
 export function evaluateEWHighway(x: number, kz: number, seed: number): AxisCorridorEval {
   return evalCorridorAxis(x, kz, false, seed);
-}
-
-/** Checks if point (dx, dz) relative to hub center lies inside the regular octagon. */
-function isInsideHubOctagon(dx: number, dz: number, apothem: number): boolean {
-  const ax = Math.abs(dx);
-  const az = Math.abs(dz);
-  if (ax > apothem || az > apothem) return false;
-  return (ax + az) * Math.SQRT1_2 <= apothem;
-}
-
-/** Approximate signed distance outside the octagonal hub (negative inside). */
-function hubSignedDistance(dx: number, dz: number, apothem: number): number {
-  const ax = Math.abs(dx);
-  const az = Math.abs(dz);
-  return Math.max(ax, az, (ax + az) * Math.SQRT1_2) - apothem;
 }
 
 /**
@@ -248,9 +212,9 @@ export function sampleHighwayAt(x: number, z: number, seed: number): HighwaySamp
   }
 
   // 2. Fast lateral-only check (zero terrain noise calls when off-highway!)
-  const nsLat = evalCorridorLateral(z, kx, true, seed);
+  const nsLat = evaluateHighwayLateral(z, kx, true, seed);
   const dNS = Math.abs(x - nsLat.offset);
-  const ewLat = evalCorridorLateral(x, kz, false, seed);
+  const ewLat = evaluateHighwayLateral(x, kz, false, seed);
   const dEW = Math.abs(z - ewLat.offset);
 
   const onNS = dNS <= HIGHWAY_HALF_WIDTH;
@@ -305,8 +269,8 @@ export function getHighwayClearance(x: number, z: number, seed: number): number 
     z - kz * HIGHWAY_SPACING,
     HUB_APOTHEM + APRON_WIDTH,
   );
-  const nsLat = evalCorridorLateral(z, kx, true, seed);
-  const ewLat = evalCorridorLateral(x, kz, false, seed);
+  const nsLat = evaluateHighwayLateral(z, kx, true, seed);
+  const ewLat = evaluateHighwayLateral(x, kz, false, seed);
   const nsDist = Math.abs(x - nsLat.offset) - (HIGHWAY_HALF_WIDTH + APRON_WIDTH);
   const ewDist = Math.abs(z - ewLat.offset) - (HIGHWAY_HALF_WIDTH + APRON_WIDTH);
   return Math.min(hubDist, nsDist, ewDist);
@@ -367,9 +331,9 @@ function getHighwayPalette(biomeId: BiomeId): HighwayPalette {
       baseColor: isAlabaster ? [0.76, 0.78, 0.84] : PALETTE_BASE.obsidian,
       glowColor: accent.rail,
       circuitDensity: 0.42,
-      emissiveStrength: 0.72,
-      roughness: 0.18,
-      edgeWidth: 0.9,
+      emissiveStrength: 0.78,
+      roughness: 0.16,
+      edgeWidth: 0.95,
     }),
   };
 }
@@ -377,6 +341,69 @@ function getHighwayPalette(biomeId: BiomeId): HighwayPalette {
 interface RibbonFrame {
   center: Vec3;
   right: Vec3;
+}
+
+/**
+ * Emits a twin splayed Y-portal sky-viaduct pier pair (±4.8m valley feet angling to ±3.0m
+ * under the box-girder keel, anchored -5.0m into terrain) bridged by a glowing horizontal
+ * mid-height cross-tie beam that leaves a ~8m wide drive-through arch down the valley floor.
+ */
+function emitYPortalPier(
+  builder: VectorMeshBuilder,
+  midX: number,
+  midY: number,
+  midZ: number,
+  rx: number,
+  rz: number,
+  keelDepth: number,
+  groundY: number,
+  overChasm: boolean,
+  palette: HighwayPalette,
+  seed: number,
+): void {
+  const footSpread = 5.1;
+  const topSpread = 3.0;
+  const pierTopY = midY - keelDepth + 0.3;
+  let maxFootGround = groundY;
+
+  for (const side of [-1, 1] as const) {
+    const footX = midX + rx * side * footSpread;
+    const footZ = midZ + rz * side * footSpread;
+    const footGround = overChasm ? ABYSS_Y : evalBaseTerrainHeight(footX, footZ, seed);
+    if (footGround > maxFootGround) maxFootGround = footGround;
+    const pierBaseY = overChasm ? ABYSS_Y - 2.0 : footGround - 5.0;
+    const pylonHeight = Math.max(4.5, pierTopY - pierBaseY);
+    const leanIn = footSpread - topSpread;
+
+    builder.addTaperedPrism({
+      baseCenter: [footX, pierBaseY, footZ],
+      height: pylonHeight,
+      bottomRadius: [1.1, 1.35],
+      topRadius: [0.92, 1.1],
+      sides: 4,
+      phaseAngle: Math.PI * 0.25,
+      topOffset: [-rx * side * leanIn, 0, -rz * side * leanIn],
+      capTop: false,
+      capBottom: false,
+      style: palette.pylonStyle,
+    });
+  }
+
+  // Glowing horizontal mid-height cross-tie beam high enough to keep an open ~8m drive-through arch
+  const clearance = pierTopY - maxFootGround;
+  if (clearance > 7.5) {
+    const crossY = Math.max(maxFootGround + 7.2, pierTopY - Math.min(9.5, clearance * 0.36));
+    const tHeight = Math.max(0, Math.min(1, (crossY - (maxFootGround - 5.0)) / Math.max(1, pierTopY - (maxFootGround - 5.0))));
+    const beamHalfSpan = footSpread - (footSpread - topSpread) * tHeight;
+    const yaw = Math.atan2(-rz, rx);
+    builder.addBox({
+      center: [midX, crossY, midZ],
+      size: [beamHalfSpan * 2.0, 1.15, 1.2],
+      rotation: [0, yaw, 0],
+      style: palette.railStyle,
+      faceStyles: { '-y': palette.underStyle },
+    });
+  }
 }
 
 function emitHighwayRibbonSpan(
@@ -400,6 +427,12 @@ function emitHighwayRibbonSpan(
     f.center[2] + f.right[2] * lateral,
   ];
 
+  const evalKeelDepth = (f: RibbonFrame): number => {
+    const g = evalBaseTerrainHeight(f.center[0], f.center[2], seed);
+    const gap = f.center[1] - g;
+    return DECK_DEPTH + smoothstep(5.0, 18.0, gap) * (TALL_KEEL_DEPTH - DECK_DEPTH);
+  };
+
   for (let i = 0; i < frames.length - 1; i++) {
     const a = frames[i]!;
     const b = frames[i + 1]!;
@@ -412,7 +445,8 @@ function emitHighwayRibbonSpan(
       isChasmAt(a.center[0], a.center[2], seed) ||
       isChasmAt(b.center[0], b.center[2], seed);
     const groundY = evalBaseTerrainHeight(midX, midZ, seed);
-    const isViaduct = overChasm || midY - groundY > 1.85;
+    const clearance = midY - groundY;
+    const isViaduct = overChasm || clearance > 1.85;
 
     // Center glowing speed-guide strip & two main smooth dark reflective lanes
     const aL = offsetPt(a, -hw, 0);
@@ -452,7 +486,7 @@ function emitHighwayRibbonSpan(
       continue;
     }
 
-    // Viaduct span over rare rift or deep valley: low glowing parapet trim, keel & support piers
+    // Viaduct span over rare rift or deep mountain valley: glowing parapet trim, deepened keel & piers
     for (const side of [-1, 1] as const) {
       const inA = offsetPt(a, side * hw, 0);
       const inB = offsetPt(b, side * hw, 0);
@@ -474,14 +508,18 @@ function emitHighwayRibbonSpan(
       }
     }
 
+    const keelDepthA = overChasm ? TALL_KEEL_DEPTH : evalKeelDepth(a);
+    const keelDepthB = overChasm ? TALL_KEEL_DEPTH : evalKeelDepth(b);
+    const midKeelDepth = (keelDepthA + keelDepthB) * 0.5;
+
     const aOutL = offsetPt(a, -viaductOuter, -0.45);
     const aOutR = offsetPt(a, viaductOuter, -0.45);
     const bOutL = offsetPt(b, -viaductOuter, -0.45);
     const bOutR = offsetPt(b, viaductOuter, -0.45);
-    const aKeelL = offsetPt(a, -keelW, -DECK_DEPTH);
-    const aKeelR = offsetPt(a, keelW, -DECK_DEPTH);
-    const bKeelL = offsetPt(b, -keelW, -DECK_DEPTH);
-    const bKeelR = offsetPt(b, keelW, -DECK_DEPTH);
+    const aKeelL = offsetPt(a, -keelW, -keelDepthA);
+    const aKeelR = offsetPt(a, keelW, -keelDepthA);
+    const bKeelL = offsetPt(b, -keelW, -keelDepthB);
+    const bKeelR = offsetPt(b, keelW, -keelDepthB);
 
     builder.addQuad(aKeelL, aOutL, bOutL, bKeelL, palette.underStyle, longitudinalEdges);
     builder.addQuad(aOutR, aKeelR, bKeelR, bOutR, palette.underStyle, longitudinalEdges);
@@ -494,24 +532,45 @@ function emitHighwayRibbonSpan(
       QUAD_EDGE_01 | QUAD_EDGE_23 | longitudinalEdges,
     );
 
-    // Viaduct support piers anchored to chasm floor or valley ground
+    // Viaduct support piers: twin splayed Y-portal piers on tall valley spans (>8m) at 48m spacing
+    const isTallViaduct = overChasm || clearance > 8.0;
+    const effSpacing = isTallViaduct ? 48.0 : pylonSpacing;
     const segCoord = coordStart + (i + 0.5) * stepLen;
-    const mod = ((segCoord % pylonSpacing) + pylonSpacing) % pylonSpacing;
+    const mod = ((segCoord % effSpacing) + effSpacing) % effSpacing;
     if (mod < stepLen) {
-      const pierTopY = midY - DECK_DEPTH;
-      const pierBaseY = overChasm ? ABYSS_Y - 2 : groundY - 4.0;
-      const pylonHeight = Math.max(3, pierTopY - pierBaseY);
-      builder.addTaperedPrism({
-        baseCenter: [midX, pierBaseY, midZ],
-        height: pylonHeight,
-        bottomRadius: [3.0, 2.2],
-        topRadius: [1.5, 1.3],
-        sides: 4,
-        phaseAngle: Math.PI * 0.25,
-        capTop: false,
-        capBottom: false,
-        style: palette.pylonStyle,
-      });
+      if (isTallViaduct) {
+        const rxRaw = a.right[0] + b.right[0];
+        const rzRaw = a.right[2] + b.right[2];
+        const rLen = Math.hypot(rxRaw, rzRaw) || 1;
+        emitYPortalPier(
+          builder,
+          midX,
+          midY,
+          midZ,
+          rxRaw / rLen,
+          rzRaw / rLen,
+          midKeelDepth,
+          groundY,
+          overChasm,
+          palette,
+          seed,
+        );
+      } else {
+        const pierTopY = midY - midKeelDepth;
+        const pierBaseY = groundY - 4.5;
+        const pylonHeight = Math.max(3, pierTopY - pierBaseY);
+        builder.addTaperedPrism({
+          baseCenter: [midX, pierBaseY, midZ],
+          height: pylonHeight,
+          bottomRadius: [3.0, 2.2],
+          topRadius: [1.5, 1.3],
+          sides: 4,
+          phaseAngle: Math.PI * 0.25,
+          capTop: false,
+          capBottom: false,
+          style: palette.pylonStyle,
+        });
+      }
     }
   }
 }
@@ -527,9 +586,14 @@ function emitOctagonalHub(
   const outerRing: Vec3[] = [];
   const apronRing: Vec3[] = [];
   const innerRing: Vec3[] = [];
+  const soffitRing: Vec3[] = [];
   const innerR = HUB_RADIUS * 0.42;
   const apronR = HUB_RADIUS + APRON_WIDTH;
+  const soffitR = HUB_RADIUS * 0.78;
   const overChasm = isChasmAt(hubX, hubZ, seed);
+  const groundY = evalBaseTerrainHeight(hubX, hubZ, seed);
+  const isElevatedHub = overChasm || hubY - groundY > 2.2;
+  const hubKeel = isElevatedHub ? 2.2 : DECK_DEPTH;
 
   for (let i = 0; i < 8; i++) {
     const a = (i + 0.5) * (Math.PI / 4);
@@ -538,9 +602,11 @@ function emitOctagonalHub(
     outerRing.push([hubX + ca * HUB_RADIUS, hubY, hubZ - sa * HUB_RADIUS]);
     apronRing.push([hubX + ca * apronR, hubY - 0.65, hubZ - sa * apronR]);
     innerRing.push([hubX + ca * innerR, hubY + 0.04, hubZ - sa * innerR]);
+    soffitRing.push([hubX + ca * soffitR, hubY - hubKeel, hubZ - sa * soffitR]);
   }
 
   const centerTop: Vec3 = [hubX, hubY + 0.04, hubZ];
+  const centerBot: Vec3 = [hubX, hubY - hubKeel, hubZ];
 
   for (let i = 0; i < 8; i++) {
     const next = (i + 1) % 8;
@@ -566,22 +632,48 @@ function emitOctagonalHub(
         QUAD_EDGE_ALL,
       );
     }
+    // Underside octagonal soffit when interchange sits elevated above valley or rift
+    if (isElevatedHub) {
+      builder.addQuad(
+        outerRing[next]!,
+        soffitRing[next]!,
+        soffitRing[i]!,
+        outerRing[i]!,
+        palette.underStyle,
+        QUAD_EDGE_ALL,
+      );
+      builder.addTri(centerBot, soffitRing[next]!, soffitRing[i]!, palette.underStyle, EDGE_12);
+    }
   }
 
-  // Only emit a deep viaduct column if an interchange happens to bridge a rare rift
-  if (overChasm) {
-    const colHeight = Math.max(6, hubY - DECK_DEPTH - (ABYSS_Y - 2));
-    builder.addTaperedPrism({
-      baseCenter: [hubX, ABYSS_Y - 2, hubZ],
-      height: colHeight,
-      bottomRadius: 7.5,
-      topRadius: 4.2,
-      sides: 8,
-      phaseAngle: Math.PI / 8,
-      capTop: false,
-      capBottom: false,
-      style: palette.pylonStyle,
-    });
+  // Emit 4-leg splayed corner piers whenever an interchange bridges a valley or rare rift
+  if (isElevatedHub) {
+    const footR = HUB_RADIUS * 0.92;
+    const topR = HUB_RADIUS * 0.56;
+    const pierTopY = hubY - hubKeel + 0.25;
+    for (let c = 0; c < 4; c++) {
+      const ang = (c + 0.5) * (Math.PI * 0.5);
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const footX = hubX + ca * footR;
+      const footZ = hubZ - sa * footR;
+      const footG = overChasm ? ABYSS_Y : evalBaseTerrainHeight(footX, footZ, seed);
+      const pierBaseY = overChasm ? ABYSS_Y - 2.0 : footG - 5.0;
+      const colH = Math.max(4.5, pierTopY - pierBaseY);
+      const lean = footR - topR;
+      builder.addTaperedPrism({
+        baseCenter: [footX, pierBaseY, footZ],
+        height: colH,
+        bottomRadius: 1.85,
+        topRadius: 1.35,
+        sides: 4,
+        phaseAngle: Math.PI * 0.25,
+        topOffset: [-ca * lean, 0, sa * lean],
+        capTop: false,
+        capBottom: false,
+        style: palette.pylonStyle,
+      });
+    }
   }
 }
 

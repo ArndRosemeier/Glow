@@ -20,6 +20,7 @@ import { createVectorSurfaceMaterial } from '../src/render/index.ts';
 import {
   MeshWallCollider,
   SectorManager,
+  createWallCollisionAccumulator,
   generateSectorData,
   sampleTerrainSurface,
   type BiomeId,
@@ -636,21 +637,175 @@ describe('Phase 3A — True 3D Multi-Level Surface/Ceiling Physics, Multi-Suppor
       for (const lm of data.animatedLandmarks) lm.geometry.dispose();
     }
 
-    // Verify macro 3D terrain elevation relief & smooth drivability (<= 28 deg) across all 4 biomes
-    const minCos28 = Math.cos((28 * Math.PI) / 180) - 0.015;
+    // Verify monumental 3D mountain relief (> 95m) with steep cliffs strictly >= 0.24 (> 0.12 rift wall threshold)
     let minH = Infinity;
     let maxH = -Infinity;
+    let steepCount = 0;
+    let drivableCount = 0;
     for (let x = -1200; x <= 1200; x += 40) {
       for (let z = -1200; z <= 1200; z += 40) {
         const sample = sampleTerrainSurface(x, z, 42019);
         if (sample.isChasm) continue;
         if (sample.height < minH) minH = sample.height;
         if (sample.height > maxH) maxH = sample.height;
-        expect(sample.normal.y).toBeGreaterThanOrEqual(minCos28);
+        expect(sample.normal.y).toBeGreaterThanOrEqual(0.24);
+        if (sample.normal.y < 0.72) steepCount++;
+        else drivableCount++;
       }
     }
-    expect(maxH - minH).toBeGreaterThan(18);
-    expect(maxH).toBeGreaterThan(16);
-    expect(minH).toBeLessThan(2);
+    expect(maxH - minH).toBeGreaterThan(95);
+    expect(maxH).toBeGreaterThan(85);
+    expect(minH).toBeLessThan(-14);
+    expect(steepCount).toBeGreaterThan(10);
+    expect(drivableCount).toBeGreaterThan(steepCount);
+  });
+
+  it('8. collides cleanly against 60° mountain cliffs via MeshWallCollider while cresting 22° mountain passes smoothly', () => {
+    // Part A: 60° mountain cliff face (ny = cos(60°) = 0.50 < 0.58) blocks spider-climbing via MeshWallCollider
+    const cliffBuilder = new VectorMeshBuilder();
+    const cliffStyle = createSurfaceStyle({
+      baseColor: PALETTE_BASE.obsidian,
+      glowColor: PALETTE_GLOW.violet,
+    });
+    const cliffRun = 14;
+    const cliffRise = cliffRun * Math.tan((60 * Math.PI) / 180); // ~24.25m
+    const cliffStartZ = -10;
+    const cliffEndZ = cliffStartZ - cliffRun;
+    cliffBuilder.addQuad(
+      [-20, 0, cliffStartZ],
+      [20, 0, cliffStartZ],
+      [20, cliffRise, cliffEndZ],
+      [-20, cliffRise, cliffEndZ],
+      cliffStyle,
+    );
+    const cliffGeom = cliffBuilder.toBufferGeometry();
+    const cliffScene = new THREE.Scene();
+    const cliffMesh = new THREE.Mesh(cliffGeom, createVectorSurfaceMaterial());
+    cliffScene.add(cliffMesh);
+    cliffMesh.updateMatrixWorld(true);
+    const cliffCollider = MeshWallCollider.fromMesh(cliffMesh, 'test_60deg_cliff');
+    expect(cliffCollider.wallTriangleCount).toBeGreaterThan(0);
+
+    const cliffNormal = new THREE.Vector3(
+      0,
+      Math.cos((60 * Math.PI) / 180),
+      Math.sin((60 * Math.PI) / 180),
+    ).normalize();
+    const cliffWorld: WorldQuery = {
+      sampleSurface: (_x, z) => {
+        if (z >= cliffStartZ) {
+          return {
+            height: 0,
+            normal: new THREE.Vector3(0, 1, 0),
+            surfaceType: 'canyon',
+            slope: 0,
+            biomeId: 'origamiReach',
+          };
+        }
+        const t = Math.max(0, Math.min(1, (cliffStartZ - z) / cliffRun));
+        return {
+          height: t * cliffRise,
+          normal: cliffNormal.clone(),
+          surfaceType: 'canyon',
+          slope: 1 - cliffNormal.y,
+          biomeId: 'origamiReach',
+        };
+      },
+      raycast: () => null,
+      resolveHorizontalCollision: (x, y, z, r) => {
+        const accum = createWallCollisionAccumulator();
+        cliffCollider.resolveCircle(x, y, z, r, accum);
+        return accum.maxPen > 0
+          ? {
+              pushX: accum.pushX,
+              pushZ: accum.pushZ,
+              normalX: accum.normalX,
+              normalZ: accum.normalZ,
+            }
+          : null;
+      },
+    };
+
+    const cliffCycle = new CycleController({
+      spawnPosition: new THREE.Vector3(0, 0, 2),
+      spawnYaw: 0,
+    });
+    for (let i = 0; i < 60; i++) {
+      cliffCycle.update(0.025, emptyInput({ forward: true }), cliffWorld);
+    }
+    // Blocked cleanly at the base of the 60° cliff — NEVER spider-climbs up the cliff face!
+    expect(cliffCycle.position.y).toBeLessThan(2.5);
+    expect(cliffCycle.position.z).toBeGreaterThan(cliffStartZ - 2.5);
+
+    cliffGeom.dispose();
+    (cliffMesh.material as THREE.Material).dispose();
+
+    // Part B: 22° mountain pass climb & crest stays grounded while cruising (>= 36 m/s)
+    const passRise = 18;
+    const passRun = passRise / Math.tan((22 * Math.PI) / 180); // ~44.55m
+    const crestZ = -passRun;
+    const passUpNormal = new THREE.Vector3(
+      0,
+      Math.cos((22 * Math.PI) / 180),
+      Math.sin((22 * Math.PI) / 180),
+    ).normalize();
+    const passDownNormal = new THREE.Vector3(
+      0,
+      Math.cos((16 * Math.PI) / 180),
+      -Math.sin((16 * Math.PI) / 180),
+    ).normalize();
+
+    const passWorld: WorldQuery = {
+      sampleSurface: (_x, z) => {
+        if (z > 0) {
+          return {
+            height: 0,
+            normal: new THREE.Vector3(0, 1, 0),
+            surfaceType: 'canyon',
+            slope: 0,
+            biomeId: 'origamiReach',
+          };
+        }
+        if (z >= crestZ) {
+          const t = -z / passRun;
+          return {
+            height: t * passRise,
+            normal: passUpNormal.clone(),
+            surfaceType: 'canyon',
+            slope: 1 - passUpNormal.y,
+            biomeId: 'origamiReach',
+          };
+        }
+        const downDist = crestZ - z;
+        return {
+          height: Math.max(0, passRise - downDist * Math.tan((16 * Math.PI) / 180)),
+          normal: passDownNormal.clone(),
+          surfaceType: 'canyon',
+          slope: 1 - passDownNormal.y,
+          biomeId: 'origamiReach',
+        };
+      },
+      raycast: () => null,
+    };
+
+    const passCycle = new CycleController({
+      spawnPosition: new THREE.Vector3(0, 0, 20),
+      spawnYaw: 0,
+    });
+    passCycle.setForwardSpeed(44);
+    let minClimbSpeed = Infinity;
+    let groundedAtCrest = false;
+    for (let i = 0; i < 80; i++) {
+      passCycle.update(0.025, emptyInput({ forward: true }), passWorld);
+      if (passCycle.position.z < -5 && passCycle.position.z > crestZ + 5) {
+        minClimbSpeed = Math.min(minClimbSpeed, passCycle.speed);
+      }
+      if (passCycle.position.z <= crestZ - 4 && passCycle.position.z >= crestZ - 12) {
+        groundedAtCrest = groundedAtCrest || passCycle.grounded;
+      }
+    }
+    expect(minClimbSpeed).toBeGreaterThanOrEqual(36);
+    expect(groundedAtCrest).toBe(true);
+    expect(passCycle.position.z).toBeLessThan(crestZ - 10);
   });
 });

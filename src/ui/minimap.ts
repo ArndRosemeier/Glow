@@ -12,6 +12,7 @@ import {
   drawMegastructureSymbol,
   drawPlayerArrow,
   drawRelayGateSymbol,
+  drawSectorTopography,
   indexRelayGateStates,
   type WorldMapStore,
 } from './worldMapData.ts';
@@ -246,6 +247,11 @@ export class VectorMinimap {
       ctx.closePath();
       ctx.fillStyle = pal.fill;
       ctx.fill();
+      drawSectorTopography(ctx, sec, worldToScreen, {
+        shadeAlpha: 0.24,
+        contourLineWidth: 0.65,
+        indexLineWidth: 1.05,
+      });
       ctx.strokeStyle = pal.stroke;
       ctx.lineWidth = 0.75;
       ctx.stroke();

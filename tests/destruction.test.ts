@@ -291,7 +291,9 @@ describe('DestructionSystem support-graph collapse, rigid-body physics & world s
     });
 
     const spawnSector = manager.getSector(0, 0)!;
-    const plateCollider = spawnSector.plateColliders.find((p) => Boolean(p.plateId))!;
+    const plateCollider = spawnSector.plateColliders.find((p) =>
+      Boolean(p.plateId?.includes('cantilever_plate')),
+    )!;
     expect(plateCollider).toBeDefined();
     const plateId = plateCollider.plateId!;
 

@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.004';
+export const APP_VERSION = '0.005';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,17 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.005',
+    title: 'Monumental 3D Mountain Topography, Valley Sky-Viaducts, Topographic Contours & Consistent Reverse Steering',
+    date: '2026-11-29',
+    highlights: [
+      'Monumental 3D Mountain Topography (-24m..+128m): rebuilt all 4 biomes with sweeping domain-warped valleys, folded mesas, terraced ceramic amphitheaters, volcanic calderas, and razor-crested +120m alpine mountain massifs framed by curated spawn peaks and a jagged 64m far-horizon origami mountain skyline.',
+      'Valley-Spanning Y-Portal Sky-Viaducts: upgraded arterial highways with a wide ±96m/±112m chord-bridging elevation filter so roadways soar 26–44m across deep valleys on deepened box-girder keels and twin splayed Y-portal piers with glowing mid-height cross-tie beams and an open ~8m drive-through arch along the valley floor.',
+      'Mountain Slope Physics, Grounded Foundations & Non-Inverted Reverse Steering: removed car-style reverse steering inversion so A always turns left and D always turns right even while reversing; added cliff upward-snap guards, rocky talus slide-back, downhill surge / uphill climb weight, slope-reactive camera look-ahead, and deep retaining foundations across megastructures, Relay Gates, and biome landmarks.',
+      'Cached Topographic Contours on Minimap & Tactical World Map: added marching-squares 20m iso-contour lines (with brighter 40m/80m index lines), subtle valley/peak elevation shading, highlighted sky-viaduct bridge spans, and live cursor elevation (ELEV: +XXM) hover tooltips.',
+    ],
+  },
   {
     version: '0.004',
     title: 'Grand Plan Incremental Builders, Cross-Faction Architectural Grafting & Visible Data Streams',

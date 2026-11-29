@@ -10,12 +10,13 @@ import {
   type BiomeGenerator,
   type SectorGenContext,
 } from '../sectorTypes.ts';
+import { evalBaseTerrainHeight } from '../terrainBase.ts';
 import {
   addDestructibleTieredSpire,
   addFracturedPlaza,
   boxFromCenter,
   buildCenteredLandmarkGeometry,
-  sampleGroundedElevation,
+  sampleSiteFootprintGround,
 } from './biomeHelpers.ts';
 
 export const LATTICE_ATMOSPHERE: BiomeAtmosphereParams = {
@@ -152,11 +153,12 @@ function emitSkyscrapersAndTrusses(ctx: SectorGenContext): void {
         continue;
       }
 
-      const groundY = sampleGroundedElevation(tx, tz, seed);
-      if (groundY === null) continue;
+      const fp = sampleSiteFootprintGround(tx, tz, radius, seed);
+      if (!fp || fp.minNormalY < 0.72) continue;
 
-      const baseY = groundY - 6.0;
-      const height = rng.range(48, 108);
+      const groundY = fp.centerY;
+      const baseY = fp.minY - 5.0;
+      const height = rng.range(48, 108) + fp.relief;
       const topY = baseY + height;
       const isTitanium = rng.chance(0.42);
       const bodyStyle = isTitanium ? TOWER_TITANIUM_STYLE : TOWER_OBSIDIAN_STYLE;
@@ -384,10 +386,10 @@ function emitElevatedPlazas(ctx: SectorGenContext): void {
     if (getHighwayClearance(px, pz, seed) < radius + 3.5) continue;
     if (ctx.isInsideMegastructure(px, pz, radius + 2.0)) continue;
 
-    const groundY = sampleGroundedElevation(px, pz, seed);
-    if (groundY === null) continue;
+    const fp = sampleSiteFootprintGround(px, pz, radius, seed);
+    if (!fp || fp.minNormalY < 0.72 || fp.relief > 7.5) continue;
 
-    const py = groundY + 0.72 + rng.range(0, 0.55);
+    const py = fp.maxY + 0.72 + rng.range(0, 0.55);
     addFracturedPlaza(ctx, {
       center: [px, py, pz],
       radius,
@@ -402,12 +404,13 @@ function emitElevatedPlazas(ctx: SectorGenContext): void {
       parcelState: i === 0 ? 'anchor' : 'cleared',
     });
 
-    // Grounded architectural plinth anchoring the plaza seamlessly into solid terrain
+    // Grounded architectural retaining plinth anchoring the plaza deep into hillside terrain
+    const plinthBaseY = fp.minY - 5.5;
     ctx.builder.addTaperedPrism({
-      baseCenter: [px, groundY - 5.0, pz],
-      height: py - 1.5 - (groundY - 5.0),
-      bottomRadius: radius * 0.72,
-      topRadius: radius * 0.62,
+      baseCenter: [px, plinthBaseY, pz],
+      height: Math.max(3.0, py - 1.5 - plinthBaseY),
+      bottomRadius: radius * 0.78,
+      topRadius: radius * 0.64,
       sides: 6,
       capTop: false,
       capBottom: false,
@@ -417,16 +420,20 @@ function emitElevatedPlazas(ctx: SectorGenContext): void {
 }
 
 function emitGeodesicSkyPolyhedron(ctx: SectorGenContext): void {
-  const { sx, sz, originX, originZ, rng } = ctx;
+  const { sx, sz, originX, originZ, rng, seed } = ctx;
   // Always place the colossal hovering geodesic polyhedron in (0, -1) so it looms on the spawn horizon!
   const isHeroSector = (sx === 0 && sz === -1) || ((Math.abs(sx * 3 + sz * 5) % 4) === 0);
   if (!isHeroSector) return;
 
   const radius = sx === 0 && sz === -1 ? 30 : rng.range(22, 30);
+  const skyX = originX + (sx === 0 && sz === -1 ? 14 : rng.range(-24, 24));
+  const skyZ = originZ + (sx === 0 && sz === -1 ? -18 : rng.range(-24, 24));
+  const baseSkyY = sx === 0 && sz === -1 ? 104 : rng.range(92, 118);
+  const terrainY = evalBaseTerrainHeight(skyX, skyZ, seed);
   const skyPos: [number, number, number] = [
-    originX + (sx === 0 && sz === -1 ? 14 : rng.range(-24, 24)),
-    sx === 0 && sz === -1 ? 104 : rng.range(92, 118),
-    originZ + (sx === 0 && sz === -1 ? -18 : rng.range(-24, 24)),
+    skyX,
+    Math.max(baseSkyY, terrainY + radius + 36),
+    skyZ,
   ];
 
   const geom = buildCenteredLandmarkGeometry((b) => {

@@ -534,13 +534,64 @@ def main() -> int:
             wait_frames(page, 4)
             s16_path = OUT_DIR / "16_grand_plan_and_data_streams.png"
             page.screenshot(path=str(s16_path))
-            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            s16_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
                     "shot": "16_grand_plan_and_data_streams",
                     "png": inspect_png(s16_path),
-                    "stats": final_stats,
+                    "stats": s16_stats,
                     "grandPlanDemo": s16_gp,
+                }
+            )
+
+            # Shot 17: Driving directly along the (0, -160) Valley-Spanning Y-Portal Sky-Viaduct framed by
+            # soaring 88-122m Origami mountain peaks and jagged far-horizon alpine skyline
+            page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.setTelemetryVisible(false);
+                    d.teleportTo(-10.8, -106, -0.18, 8.0);
+                    d.setZoom(0.78);
+                    d.setForwardSpeed(40);
+                }"""
+            )
+            wait_frames(page, 6)
+            s17_path = OUT_DIR / "17_sky_viaduct_and_mountains.png"
+            page.screenshot(path=str(s17_path))
+            s17_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "17_sky_viaduct_and_mountains",
+                    "png": inspect_png(s17_path),
+                    "stats": s17_stats,
+                }
+            )
+
+            # Shot 18: Standing on the deep valley floor underneath the (0, -160) Sky-Viaduct
+            # looking along the splayed twin Y-portal piers and up toward the glowing viaduct keel & peaks
+            page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.teleportTo(-4.5, -142, 0.22, -16.0);
+                    d.setZoom(0.84);
+                    d.setForwardSpeed(0);
+                }"""
+            )
+            wait_frames(page, 6)
+            # Gentle right-drag orbit & upward pitch peek to frame the overhead Y-portal viaduct arch
+            page.mouse.move(640, 360)
+            page.mouse.down(button="right")
+            page.mouse.move(585, 255, steps=5)
+            page.mouse.up(button="right")
+            wait_frames(page, 3)
+            s18_path = OUT_DIR / "18_under_viaduct_valley_floor.png"
+            page.screenshot(path=str(s18_path))
+            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "18_under_viaduct_valley_floor",
+                    "png": inspect_png(s18_path),
+                    "stats": final_stats,
                 }
             )
 
@@ -558,8 +609,8 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.004", (
-            f"Expected version === '0.004', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.005", (
+            f"Expected version === '0.005', got {final_stats.get('version')}"
         )
         assert final_stats.get("registeredShaders") == 4, (
             f"Expected registeredShaders === 4, got {final_stats.get('registeredShaders')}"
@@ -631,16 +682,23 @@ def main() -> int:
             f"Expected indoor multi-support collapse cascade in Shot 15: {s15_collapse}"
         )
         assert (
-            final_stats.get("activeGrandPlans", 0) >= 1
-            and final_stats.get("graftedAdditions", 0) >= 1
-            and final_stats.get("activeDataStreams", 0) >= 3
-            and final_stats.get("ambientSkyBusPackets", 0) >= 20
-        ), f"Expected active Grand Plan, cross-faction graft, and data streams in Shot 16: {final_stats}"
-        assert len(shot_reports) == 16, f"Expected 16 screenshots, got {len(shot_reports)}"
+            s16_stats.get("activeGrandPlans", 0) >= 1
+            and s16_stats.get("graftedAdditions", 0) >= 1
+            and s16_stats.get("activeDataStreams", 0) >= 3
+            and s16_stats.get("ambientSkyBusPackets", 0) >= 20
+        ), f"Expected active Grand Plan, cross-faction graft, and data streams in Shot 16: {s16_stats}"
+        assert s17_stats.get("surfaceType") == "highway", (
+            f"Expected cycle driving onto sky-viaduct highway in Shot 17, got {s17_stats.get('surfaceType')}"
+        )
+        assert (
+            final_stats.get("surfaceType") == "canyon"
+            and final_stats.get("playerPos", {}).get("y", 0) < -5.0
+        ), f"Expected cycle standing on deep valley floor under viaduct in Shot 18: {final_stats}"
+        assert len(shot_reports) == 18, f"Expected 18 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 16/16 screenshots captured, 0 errors, v0.004, 4 shaders, "
-            "0 runtime compiles, Grand Plan Incremental Builders, Cross-Faction Grafting & Data Streams verified."
+            "\nVISUAL VERIFICATION PASSED: 18/18 screenshots captured, 0 errors, v0.005, 4 shaders, "
+            "0 runtime compiles, Monumental 3D Mountain Topography, Valley Sky-Viaducts & Topographic Contours verified."
         )
         return 0
     finally:

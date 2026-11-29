@@ -5,10 +5,13 @@ import {
   VectorMeshBuilder,
   createSurfaceStyle,
   hash2D,
+  ridged2D,
+  type RgbTuple,
   type SurfaceStyle,
   type Vec3,
 } from '../geometry/index.ts';
 import { getDominantBiome } from './biomeField.ts';
+import { getCorridorLateralDistance } from './highwayLayout.ts';
 import {
   BASE_HIGHWAY_Y,
   HIGHWAY_HALF_WIDTH,
@@ -26,6 +29,7 @@ import {
   isCellChasm,
   isChasmAt,
   terrainPaletteForBiome,
+  type BiomeTerrainPalette,
 } from './terrainBase.ts';
 
 export {
@@ -79,15 +83,33 @@ function sampleNearestHighwayApron(
   return { dist: Math.max(0, minDist), height: bestHeight };
 }
 
+const VERTEX_CACHE_LIMIT = 16384;
+let cachedVertexSeed = NaN;
+const terrainVertexCache = new Map<number, number>();
+
 /** Deterministic drivable faceted ground elevation at integer grid vertex (gx, gz). */
 export function evalTerrainVertexHeight(gx: number, gz: number, seed: number): number {
+  if (seed !== cachedVertexSeed) {
+    terrainVertexCache.clear();
+    cachedVertexSeed = seed;
+  }
+  const cacheKey = (gx + 32768) * 65536 + (gz + 32768);
+  const cached = terrainVertexCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
   const x = gx * TERRAIN_CELL_SIZE;
   const z = gz * TERRAIN_CELL_SIZE;
 
   let h = evalBaseTerrainHeight(x, z, seed);
 
-  // Subtle deterministic facet micro-tilt so every triangle catches crisp specular reflections
-  const facetJitter = (hash2D(gx, gz, seed + 997) - 0.5) * 0.62;
+  // Scale deterministic facet micro-tilt from 0.55m on passes up to 1.5m on high mountain peaks
+  const dCorridor = getCorridorLateralDistance(x, z, seed);
+  const passMask = smoothstep(22.0, 92.0, dCorridor);
+  const peakAmp =
+    h > 36.0 && passMask > 0.5
+      ? 0.55 + smoothstep(36.0, 74.0, h) * smoothstep(0.5, 0.85, passMask) * 0.95
+      : 0.55;
+  const facetJitter = (hash2D(gx, gz, seed + 997) - 0.5) * peakAmp;
   h += facetJitter;
 
   // Sculpted downward canyon rim lip right along rare localized fault rifts
@@ -113,7 +135,12 @@ export function evalTerrainVertexHeight(gx: number, gz: number, seed: number): n
     }
   }
 
-  return Number.isFinite(h) ? h : BASE_HIGHWAY_Y - 0.22;
+  const out = Number.isFinite(h) ? h : BASE_HIGHWAY_Y - 0.22;
+  if (terrainVertexCache.size >= VERTEX_CACHE_LIMIT) {
+    terrainVertexCache.clear();
+  }
+  terrainVertexCache.set(cacheKey, out);
+  return out;
 }
 
 /**
@@ -227,6 +254,82 @@ function addSteppedChasmWall(
   builder.addQuad(bLedge, aLedge, aBot, bBot, lowerStyle);
 }
 
+/** Computes upward triangle normal Y component for slope-aware facet styling. */
+function computeTriNormalY(a: Vec3, b: Vec3, c: Vec3): number {
+  const e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2];
+  const e2x = c[0] - a[0], e2y = c[1] - a[1], e2z = c[2] - a[2];
+  const nx = e1y * e2z - e1z * e2y;
+  const ny = e1z * e2x - e1x * e2z;
+  const nz = e1x * e2y - e1y * e2x;
+  const len = Math.hypot(nx, ny, nz) || 1;
+  return Math.abs(ny) / len;
+}
+
+/** Resolves slope- and altitude-aware SurfaceStyle for a single terrain facet triangle. */
+function styleTerrainFacet(
+  a: Vec3,
+  b: Vec3,
+  c: Vec3,
+  pal: BiomeTerrainPalette,
+  biomeId: BiomeId,
+  accentMix: boolean,
+): SurfaceStyle {
+  const ny = computeTriNormalY(a, b, c);
+  const avgY = (a[1] + b[1] + c[1]) / 3;
+
+  // Steep faceted cliff face (ny < 0.72): dark reflective obsidian/basalt (cool ceramic in Alabaster) + bright rimGlow ridge creases
+  if (ny < 0.72) {
+    const cliffBase: RgbTuple =
+      biomeId === 'alabasterArchive' ? [0.44, 0.49, 0.58] : [0.045, 0.055, 0.095];
+    return createSurfaceStyle({
+      baseColor: cliffBase,
+      glowColor: pal.rimGlow,
+      circuitDensity: pal.circuitDensity * 0.85,
+      emissiveStrength: pal.emissiveStrength * 1.45,
+      roughness: 0.14,
+      edgeWidth: 1.15,
+    });
+  }
+
+  // High alpine crest (avgY > 48m): luminous rimGlow ridge creases
+  if (avgY > 48.0) {
+    return createSurfaceStyle({
+      baseColor: pal.altBase,
+      glowColor: pal.rimGlow,
+      circuitDensity: pal.circuitDensity * 0.9,
+      emissiveStrength: pal.emissiveStrength * 1.38,
+      roughness: Math.max(0.12, pal.roughness - 0.04),
+      edgeWidth: 1.25,
+    });
+  }
+
+  // Deep valley basin (avgY < -8m): darkened base (0.72x) + vibrant circuit veins
+  if (avgY < -8.0) {
+    const valleyBase: RgbTuple = [
+      pal.base[0] * 0.72,
+      pal.base[1] * 0.72,
+      pal.base[2] * 0.72,
+    ];
+    return createSurfaceStyle({
+      baseColor: valleyBase,
+      glowColor: pal.glow,
+      circuitDensity: Math.min(0.84, pal.circuitDensity * 1.35),
+      emissiveStrength: pal.emissiveStrength * 1.22,
+      roughness: Math.max(0.12, pal.roughness - 0.03),
+      edgeWidth: 0.92,
+    });
+  }
+
+  return createSurfaceStyle({
+    baseColor: accentMix ? pal.altBase : pal.base,
+    glowColor: accentMix ? pal.rimGlow : pal.glow,
+    circuitDensity: pal.circuitDensity,
+    emissiveStrength: pal.emissiveStrength,
+    roughness: pal.roughness,
+    edgeWidth: 0.78,
+  });
+}
+
 /**
  * Emits the continuous, razor-faceted drivable vector terrain for sector (sx, sz)
  * into `builder`, omitting rare localized fault-rift cells and carving stepped outward-facing
@@ -277,22 +380,38 @@ export function buildSectorTerrainGeometry(
       const p11: Vec3 = [x1, h11, z1];
 
       const accentMix = hash2D(gx * 3 + 7, gz * 5 - 11, seed + 503) > 0.64;
-      const groundStyle = createSurfaceStyle({
-        baseColor: accentMix ? pal.altBase : pal.base,
-        glowColor: accentMix ? pal.rimGlow : pal.glow,
-        circuitDensity: pal.circuitDensity,
-        emissiveStrength: pal.emissiveStrength,
-        roughness: pal.roughness,
-        edgeWidth: 0.78,
-      });
 
       const flipDiag = ((gx + gz) & 1) === 1;
       if (!flipDiag) {
-        builder.addTri(p00, p11, p10, groundStyle, EDGE_ALL_TRI);
-        builder.addTri(p00, p01, p11, groundStyle, EDGE_ALL_TRI);
+        builder.addTri(
+          p00,
+          p11,
+          p10,
+          styleTerrainFacet(p00, p11, p10, pal, cellBiome, accentMix),
+          EDGE_ALL_TRI,
+        );
+        builder.addTri(
+          p00,
+          p01,
+          p11,
+          styleTerrainFacet(p00, p01, p11, pal, cellBiome, accentMix),
+          EDGE_ALL_TRI,
+        );
       } else {
-        builder.addTri(p00, p01, p10, groundStyle, EDGE_ALL_TRI);
-        builder.addTri(p10, p01, p11, groundStyle, EDGE_ALL_TRI);
+        builder.addTri(
+          p00,
+          p01,
+          p10,
+          styleTerrainFacet(p00, p01, p10, pal, cellBiome, accentMix),
+          EDGE_ALL_TRI,
+        );
+        builder.addTri(
+          p10,
+          p01,
+          p11,
+          styleTerrainFacet(p10, p01, p11, pal, cellBiome, accentMix),
+          EDGE_ALL_TRI,
+        );
       }
 
       // Stepped outward-facing canyon cliffs wherever an adjacent cell is a rare fault rift
@@ -386,10 +505,10 @@ export function buildSectorAbyssGeometry(
 }
 
 /**
- * Builds a seamless solid faceted vector far-horizon terrain skirt extending from the outer
- * boundary of the active sector ring (`streamRadius`) out to ~1680m in all 360 degrees.
- * Uses the shared canonical `tronVectorSurface` material (0 new shaders) so solid landforms
- * fade smoothly into atmospheric horizon mist with zero floating-island cutoff.
+ * Builds a seamless solid faceted vector far-horizon mountain skirt extending from the outer
+ * boundary of the active sector ring (`streamRadius`) out to ~1744m in all 360 degrees.
+ * Uses the shared canonical `tronVectorSurface` material (0 new shaders) with distant
+ * jagged alpine ridge amplification (+62m) so the horizon itself forms an origami mountain range.
  */
 export function buildFarHorizonTerrainGeometry(
   centerSX: number,
@@ -402,11 +521,12 @@ export function buildFarHorizonTerrainGeometry(
   const centerZ = centerSZ * SECTOR_SIZE;
 
   const innerHalf = (streamRadius + 0.5) * SECTOR_SIZE - 16.0;
-  const outerHalf = innerHalf + 1280.0;
-  const cellStep = 80.0; // divides 160m cleanly and produces crisp far landforms (~1400 tris)
+  const outerHalf = innerHalf + 1360.0;
+  const cellStep = 64.0; // crisp far alpine ridges (~5,600 tris, well below 12,000 audit cap)
   const cols = Math.round((outerHalf * 2) / cellStep);
-  const originX = centerX - outerHalf;
-  const originZ = centerZ - outerHalf;
+  const halfSpan = (cols * cellStep) * 0.5;
+  const originX = centerX - halfSpan;
+  const originZ = centerZ - halfSpan;
 
   const evalSkirtY = (wx: number, wz: number): number => {
     const dx = Math.abs(wx - centerX);
@@ -414,10 +534,19 @@ export function buildFarHorizonTerrainGeometry(
     const cheb = Math.max(dx, dz);
     const baseY = evalBaseTerrainHeight(wx, wz, seed);
     // Tuck slightly (-0.45m) along the overlap seam with active sectors to avoid Z-fighting,
-    // and gently add distant horizon ridge presence beyond 600m
+    // and amplify jagged alpine mountain peaks beyond innerHalf + 160m (+62m ridged range boost)
     const overlapTuck = cheb <= innerHalf + 64 ? -0.45 : 0;
-    const farDist = Math.max(0, cheb - innerHalf - 80);
-    const farRise = Math.min(26, farDist * 0.018) * (0.5 + 0.5 * Math.sin(wx * 0.0045 + wz * 0.0038));
+    const farDist = Math.max(0, cheb - innerHalf - 160.0);
+    const farEnv = smoothstep(0.0, 540.0, farDist);
+    const horizonRidge = ridged2D(wx * 0.0021 + 3.7, wz * 0.0021 - 5.1, {
+      seed: seed + 1217,
+      octaves: 3,
+    });
+    const horizonMassif = ridged2D(wx * 0.001 - 2.3, wz * 0.001 + 8.4, {
+      seed: seed + 1451,
+      octaves: 2,
+    });
+    const farRise = farEnv * (Math.pow(horizonRidge, 1.35) * 42.0 + horizonMassif * 20.0);
     return baseY + overlapTuck + farRise;
   };
 
@@ -440,19 +569,22 @@ export function buildFarHorizonTerrainGeometry(
 
       const biomeId = getDominantBiome(cx, cz, seed);
       const pal = terrainPaletteForBiome(biomeId);
-      const style = createSurfaceStyle({
-        baseColor: pal.base,
-        glowColor: pal.glow,
-        circuitDensity: pal.circuitDensity * 0.65,
-        emissiveStrength: pal.emissiveStrength * 0.72,
-        roughness: Math.min(0.45, pal.roughness + 0.08),
-        edgeWidth: 0.68,
-      });
 
       const p00: Vec3 = [x0, evalSkirtY(x0, z0), z0];
       const p10: Vec3 = [x1, evalSkirtY(x1, z0), z0];
       const p01: Vec3 = [x0, evalSkirtY(x0, z1), z1];
       const p11: Vec3 = [x1, evalSkirtY(x1, z1), z1];
+
+      const avgH = (p00[1] + p10[1] + p01[1] + p11[1]) * 0.25;
+      const isHighPeak = avgH > 52.0;
+      const style = createSurfaceStyle({
+        baseColor: isHighPeak ? pal.altBase : pal.base,
+        glowColor: isHighPeak ? pal.rimGlow : pal.glow,
+        circuitDensity: pal.circuitDensity * 0.55,
+        emissiveStrength: pal.emissiveStrength * (isHighPeak ? 1.15 : 0.72),
+        roughness: Math.min(0.45, pal.roughness + (isHighPeak ? 0.02 : 0.08)),
+        edgeWidth: isHighPeak ? 0.95 : 0.68,
+      });
 
       const flipDiag = ((ix + iz) & 1) === 1;
       if (!flipDiag) {

@@ -1,6 +1,7 @@
 import { SeededRandom, mixHash32 } from '../../geometry/index.ts';
 import { sampleGroundedElevation } from '../biomes/biomeHelpers.ts';
 import { getHighwayClearance } from '../highwayNetwork.ts';
+import { sampleTerrainSurface } from '../terrainField.ts';
 import type { BiomeId, DestructiblePartSpec, SectorGenContext } from '../sectorTypes.ts';
 import { synthesizeMegastructureDNA } from './dnaSynthesizer.ts';
 import type {
@@ -55,11 +56,14 @@ function evaluateSiteCandidate(
   halfL: number,
   seed: number,
   isSpawnSector: boolean,
+  maxRelief = 8.5,
+  minNormalY = 0.72,
 ): GroundedSiteCandidate | null {
   if (getHighwayClearance(x, z, seed) < 18) return null;
 
-  const centerG = sampleGroundedElevation(x, z, seed);
-  if (centerG === null) return null;
+  const centerS = sampleTerrainSurface(x, z, seed);
+  if (centerS.isChasm || centerS.normal.y < minNormalY) return null;
+  const centerG = centerS.height;
 
   const cosY = Math.cos(yaw);
   const sinY = Math.sin(yaw);
@@ -78,14 +82,14 @@ function evaluateSiteCandidate(
     const wx = x + lx * cosY + lz * sinY;
     const wz = z - lx * sinY + lz * cosY;
     if (getHighwayClearance(wx, wz, seed) < 4.5) return null;
-    const g = sampleGroundedElevation(wx, wz, seed);
-    if (g === null) return null;
-    if (g < minG) minG = g;
-    if (g > maxG) maxG = g;
+    const s = sampleTerrainSurface(wx, wz, seed);
+    if (s.isChasm || s.normal.y < minNormalY) return null;
+    if (s.height < minG) minG = s.height;
+    if (s.height > maxG) maxG = s.height;
   }
 
   const relief = maxG - minG;
-  if (relief > 5.8) return null;
+  if (relief > maxRelief) return null;
 
   if (isSpawnSector) {
     for (const [ax, az, minDist] of SPAWN_SECTOR_AVOID) {
@@ -127,32 +131,44 @@ function findMegastructureSite(
       [54, -44, 0.0],
       [52, 42, -0.1],
       [-54, -44, 0.12],
+      [52, -48, 0.0],
+      [54, 46, 0.0],
     ];
     for (const [hx, hz, hyaw] of heroCandidates) {
-      const hit = evaluateSiteCandidate(hx, hz, hyaw, halfW, halfL, ctx.seed, true);
+      const hit = evaluateSiteCandidate(hx, hz, hyaw, halfW, halfL, ctx.seed, true, 12.0, 0.72);
       if (hit) return hit;
     }
   }
 
-  const margin = Math.max(24, Math.min(34, Math.max(halfW, halfL) + 4));
+  const margin = Math.max(20, Math.min(30, Math.max(halfW, halfL) + 2));
   const loX = ctx.minX + margin;
   const hiX = ctx.maxX - margin;
   const loZ = ctx.minZ + margin;
   const hiZ = ctx.maxZ - margin;
 
-  let best: GroundedSiteCandidate | null = null;
-  for (let attempt = 0; attempt < 36; attempt++) {
+  let bestFlat: GroundedSiteCandidate | null = null;
+  let bestMountain: GroundedSiteCandidate | null = null;
+  for (let attempt = 0; attempt < 64; attempt++) {
     const cx = rng.range(loX, hiX);
     const cz = rng.range(loZ, hiZ);
     const tryYaw = attempt % 2 === 0 ? dna.yaw : dna.yaw + Math.PI * 0.5;
-    const cand = evaluateSiteCandidate(cx, cz, tryYaw, halfW, halfL, ctx.seed, isSpawn);
-    if (!cand) continue;
-    if (!best || cand.relief < best.relief) {
-      best = cand;
-      if (cand.relief <= 1.8) break;
+    const flatCand = evaluateSiteCandidate(cx, cz, tryYaw, halfW, halfL, ctx.seed, isSpawn, 8.5, 0.72);
+    if (flatCand) {
+      if (!bestFlat || flatCand.relief < bestFlat.relief) {
+        bestFlat = flatCand;
+        if (flatCand.relief <= 2.0) break;
+      }
+      continue;
+    }
+    if (!bestFlat) {
+      // Mountain-terrace fallback (anchored deep into slopes via static retaining foundation plinth)
+      const mtnCand = evaluateSiteCandidate(cx, cz, tryYaw, halfW, halfL, ctx.seed, isSpawn, 26.0, 0.56);
+      if (mtnCand && (!bestMountain || mtnCand.relief < bestMountain.relief)) {
+        bestMountain = mtnCand;
+      }
     }
   }
-  return best;
+  return bestFlat ?? bestMountain;
 }
 
 function resolveStructuralVariants(dna: MegastructureDNA): {
@@ -193,20 +209,44 @@ function emitPortalApron(
   palette: MegastructurePalette,
   parcelId: string | null,
 ): void {
-  const apronLen = 9.5;
+  const probeOuter = frameToWorld(frame, [edgeX + outDirX * 10.5, 0, edgeZ + outDirZ * 10.5]);
+  const probeGround = sampleGroundedElevation(probeOuter[0], probeOuter[2], ctx.seed);
+  const estDrop = probeGround !== null ? Math.max(0, frame.originY - probeGround) : 1.0;
+  let apronLen = Math.min(18.0, Math.max(9.5, estDrop * 2.25));
+
+  // Ensure the apron's outer lip and side corners stay strictly clear of arterial highway decks
+  const sideX = -outDirZ;
+  const sideZ = outDirX;
+  const halfW = apronWidth * 0.5;
+  const isClearOfHighways = (len: number): boolean => {
+    for (const frac of [0.5, 1.0]) {
+      const cx = edgeX + outDirX * len * frac;
+      const cz = edgeZ + outDirZ * len * frac;
+      for (const s of [-halfW, 0, halfW]) {
+        const w = frameToWorld(frame, [cx + sideX * s, 0, cz + sideZ * s]);
+        if (getHighwayClearance(w[0], w[2], ctx.seed) < 2.2) return false;
+      }
+    }
+    return true;
+  };
+  while (apronLen > 4.5 && !isClearOfHighways(apronLen)) {
+    apronLen -= 1.0;
+  }
+  if (!isClearOfHighways(apronLen)) return;
+
   const outerX = edgeX + outDirX * apronLen;
   const outerZ = edgeZ + outDirZ * apronLen;
   const worldOuter = frameToWorld(frame, [outerX, 0, outerZ]);
   const outerGround = sampleGroundedElevation(worldOuter[0], worldOuter[2], ctx.seed);
   const targetOuterY =
-    outerGround !== null ? Math.max(-3.6, Math.min(0.1, outerGround - frame.originY - 0.15)) : -0.8;
+    outerGround !== null ? Math.max(-7.5, Math.min(0.1, outerGround - frame.originY - 0.15)) : -0.8;
 
   emitDrivableRamp(ctx, frame, {
     localId,
     start: [outerX, targetOuterY, outerZ],
     end: [edgeX, 0, edgeZ],
     width: apronWidth,
-    thickness: 1.0,
+    thickness: 1.15,
     topStyle: palette.rampTop,
     underStyle: palette.deckUnder,
     sideStyle: palette.deckTrim,
@@ -214,6 +254,31 @@ function emitPortalApron(
     maxHp: 110,
     parcelId,
   });
+
+  // Grounded retaining abutment under hillside ramp lips so neither corner ever hovers over a drop
+  let minCornerG = outerGround ?? frame.originY + targetOuterY;
+  for (const s of [-halfW, halfW]) {
+    const wc = frameToWorld(frame, [outerX + sideX * s, 0, outerZ + sideZ * s]);
+    const cg = sampleGroundedElevation(wc[0], wc[2], ctx.seed);
+    if (cg !== null && cg < minCornerG) minCornerG = cg;
+  }
+  const lipWorldY = frame.originY + targetOuterY - 0.55;
+  if (lipWorldY - minCornerG > 0.35) {
+    const abutBottomY = minCornerG - 3.5;
+    const abutH = Math.max(1.2, lipWorldY - abutBottomY);
+    const abutCenter = frameToWorld(frame, [
+      outerX - outDirX * 1.1,
+      abutBottomY + abutH * 0.5 - frame.originY,
+      outerZ - outDirZ * 1.1,
+    ]);
+    const isAlongZ = Math.abs(outDirZ) >= Math.abs(outDirX);
+    ctx.builder.addBox({
+      center: abutCenter,
+      size: [isAlongZ ? apronWidth * 0.94 : 2.2, abutH, isAlongZ ? 2.2 : apronWidth * 0.94],
+      rotation: [0, frame.yaw, 0],
+      style: palette.deckUnder,
+    });
+  }
 }
 
 function emitInteriorCenterpiece(
@@ -743,6 +808,36 @@ export function compileMegastructure(
   }
   const floorIds = floorParts.map((p) => p.id);
 
+  // Static beveled retaining foundation plinth beneath ground floor slab (inset 0.35m from portals)
+  // extending deep into hillside slopes so megastructures never expose floating undersides.
+  const plinthDepth = Math.max(7.0, site.relief + 4.5);
+  const plinthTopY = site.y - 1.1;
+  const plinthBaseY = plinthTopY - plinthDepth;
+  if (isPolygonalFloor) {
+    const topR = Math.max(4.0, polyR - 0.55);
+    ctx.builder.addTaperedPrism({
+      baseCenter: [site.x, plinthBaseY, site.z],
+      height: plinthDepth,
+      bottomRadius: topR + 0.85,
+      topRadius: topR,
+      sides: polySides,
+      phaseAngle: Math.PI / polySides - site.yaw,
+      capTop: false,
+      capBottom: false,
+      style: palette.columnMain,
+    });
+  } else {
+    const plinthW = Math.max(6.0, hallW + 2.0 - 0.7);
+    const plinthL = Math.max(6.0, compiledLength + 2.0 - 0.7);
+    ctx.builder.addBox({
+      center: [site.x, plinthBaseY + plinthDepth * 0.5, site.z],
+      size: [plinthW, plinthDepth, plinthL],
+      rotation: [0, site.yaw, 0],
+      style: palette.columnMain,
+      skipFaces: ['+y', '-y'],
+    });
+  }
+
   // Smooth ground portal aprons flush-overlapped into the floor slab so zero gap exists at thresholds
   const portalApronW = Math.min(13.0, hallW * 0.48);
   const southEdgeZ = isPolygonalFloor ? polyApothem - 0.5 : halfL + 0.6;
@@ -791,6 +886,7 @@ export function compileMegastructure(
         x: -colX,
         z: zPos,
         topY: vaultSpringY,
+        groundDepth: plinthDepth,
         radius: 1.45,
         variant: colVariant,
         mainStyle: palette.columnMain,
@@ -812,6 +908,7 @@ export function compileMegastructure(
         x: colX,
         z: zPos,
         topY: vaultSpringY,
+        groundDepth: plinthDepth,
         radius: 1.45,
         variant: colVariant,
         mainStyle: palette.columnMain,

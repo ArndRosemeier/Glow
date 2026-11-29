@@ -397,9 +397,9 @@ void main() {
 
   // Crisp midground + smooth distant horizon atmospheric fog
   float heightFogScale = exp(-max(vWorldPos.y - uAbyssY * 0.25, 0.0) * uFogHeightFalloff);
-  float fogInput = max(camDist * uFogDensity * mix(0.55, 1.05, heightFogScale), 1e-6);
+  float fogInput = max(camDist * uFogDensity * mix(0.42, 1.08, heightFogScale), 1e-6);
   float fogFactor = clamp(1.0 - exp(-pow(fogInput, 1.52)), 0.0, 1.0);
-  fogFactor = max(fogFactor, smoothstep(1050.0, 1620.0, camDist));
+  fogFactor = max(fogFactor, smoothstep(1150.0, 1740.0, camDist));
   float horizonMix = smoothstep(-0.18, 0.22, -V.y);
   vec3 fogTarget = mix(uHorizonColor, uFogColor, horizonMix * 0.65);
 
@@ -777,7 +777,7 @@ export function createVectorSurfaceMaterial(
       uSkyColor: { value: new THREE.Color(0x163458) },
       uHemiIntensity: { value: 0.36 },
       uAbyssColor: { value: new THREE.Color(0xff2e97) },
-      uAbyssY: { value: -26.0 },
+      uAbyssY: { value: -58.0 },
       uAbyssGlowIntensity: { value: 0.88 },
       uFogColor: { value: new THREE.Color(0x050914) },
       uHorizonColor: { value: new THREE.Color(0x112a46) },

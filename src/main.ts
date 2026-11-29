@@ -139,7 +139,7 @@ export interface DebugMegastructureSummary {
 
 export interface GlowDebugHook {
   startMode(mode: GameMode): void;
-  teleportTo(x: number, z: number, yaw?: number): void;
+  teleportTo(x: number, z: number, yaw?: number, referenceY?: number): void;
   setZoom(level: number): void;
   setForwardSpeed(speed: number): void;
   fireBolt(): boolean;
@@ -205,8 +205,9 @@ function resolveSafeSurfacePose(
   x: number,
   z: number,
   seed: number,
+  referenceY?: number,
 ): { pos: THREE.Vector3; surface: SurfaceSample } {
-  const direct = sectorManager.sampleSurface(x, z);
+  const direct = sectorManager.sampleSurface(x, z, referenceY);
   if (direct.surfaceType !== 'abyss') {
     return { pos: new THREE.Vector3(x, direct.height, z), surface: direct };
   }
@@ -1039,11 +1040,11 @@ function bootstrap(): void {
     startMode: (mode: GameMode) => {
       startMode(mode);
     },
-    teleportTo: (x: number, z: number, yaw?: number) => {
+    teleportTo: (x: number, z: number, yaw?: number, referenceY?: number) => {
       debugForcedSpeed = null;
       resetInputs();
       sectorManager.warmupAround(x, z, 2);
-      const { pos, surface } = resolveSafeSurfacePose(sectorManager, x, z, WORLD_SEED);
+      const { pos, surface } = resolveSafeSurfacePose(sectorManager, x, z, WORLD_SEED, referenceY);
       controller.teleport(pos, yaw ?? controller.yaw, surface);
       cycleForm.resetTrail();
       boltSystem.reset();

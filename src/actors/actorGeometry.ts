@@ -427,11 +427,35 @@ export function buildWireframeScaffoldGeometry(
   return builder.toBufferGeometry();
 }
 
+/** Emits a downward-flared retaining foundation skirt below y = 0 so hillside placements never float. */
+function addRetainingSkirt(
+  builder: VectorMeshBuilder,
+  depth: number,
+  topRadius: number,
+  sides: number,
+  style: SurfaceStyle,
+  phaseAngle = 0,
+): void {
+  builder.addTaperedPrism({
+    baseCenter: [0, -depth, 0],
+    height: depth,
+    bottomRadius: topRadius * 1.12,
+    topRadius,
+    sides,
+    phaseAngle,
+    capTop: false,
+    capBottom: false,
+    style,
+  });
+}
+
 /** Builds the Architects' faceted geodesic relay dome on 4 sleek angled truss legs. */
 function buildCyanRelayDome(): THREE.BufferGeometry {
   const builder = new VectorMeshBuilder();
   const hull = makeHullStyle(PALETTE_BASE.obsidian, PALETTE_GLOW.cyan, 1.05, 0.12);
   const accent = makeGlowStyle(PALETTE_GLOW.cyan, PALETTE_BASE.deepVoid, 2.25);
+
+  addRetainingSkirt(builder, 3.5, 5.2, 8, hull);
 
   // Ground anchor plinth
   builder.addTaperedPrism({
@@ -509,6 +533,8 @@ function buildVioletFractalCluster(): THREE.BufferGeometry {
   const hull = makeHullStyle(PALETTE_BASE.slate, PALETTE_GLOW.violet, 1.05, 0.13);
   const inner = makeGlowStyle(PALETTE_GLOW.magenta, PALETTE_BASE.deepVoid, 2.35);
 
+  addRetainingSkirt(builder, 3.5, 4.8, 6, hull);
+
   // Hexagonal base dais
   builder.addTaperedPrism({
     baseCenter: [0, 0, 0],
@@ -558,6 +584,8 @@ function buildGoldRingObelisk(): THREE.BufferGeometry {
   const builder = new VectorMeshBuilder();
   const alabaster = makeHullStyle(PALETTE_BASE.alabaster, PALETTE_GLOW.gold, 1.0, 0.16);
   const gold = makeGlowStyle(PALETTE_GLOW.gold, PALETTE_BASE.obsidian, 2.25);
+
+  addRetainingSkirt(builder, 3.5, 4.9, 4, alabaster, Math.PI * 0.25);
 
   // Stepped white-gold pedestal
   builder.addTaperedPrism({
@@ -631,6 +659,8 @@ function buildAmberCollectorPylon(): THREE.BufferGeometry {
   const hull = makeHullStyle(PALETTE_BASE.charcoal, PALETTE_GLOW.amber, 1.1, 0.15);
   const hot = makeGlowStyle(PALETTE_GLOW.amber, PALETTE_BASE.deepVoid, 2.4);
 
+  addRetainingSkirt(builder, 3.5, 5.0, 6, hull);
+
   // Heavy industrial base anchor
   builder.addTaperedPrism({
     baseCenter: [0, 0, 0],
@@ -697,9 +727,9 @@ function buildAmberCollectorPylon(): THREE.BufferGeometry {
 
 /**
  * Physical Faction Relay Gate — the unmistakable local spawn origin for each sector:
- * octagonal obsidian anchor plinth (y=0..2.4, r=5.8->4.8), 3 splayed triangular truss
- * buttress pylons (y=2..16), elevated glowing ring-truss portal cradle (y=14.5, r=4.2),
- * and a floating central octahedron dispatch core (y=17.5) in faction HDR glow.
+ * retaining foundation skirt (y=-6.5..0), octagonal obsidian anchor plinth (y=0..2.4, r=5.8->4.8),
+ * 3 splayed triangular truss buttress pylons (y=2..16), elevated glowing ring-truss portal cradle
+ * (y=14.5, r=4.2), and a floating central octahedron dispatch core (y=17.5) in faction HDR glow.
  */
 export function buildRelayGateGeometry(faction: FactionId): THREE.BufferGeometry {
   const def = FACTION_DEFINITIONS[faction];
@@ -708,6 +738,9 @@ export function buildRelayGateGeometry(faction: FactionId): THREE.BufferGeometry
   const plinthStyle = makeHullStyle(PALETTE_BASE.obsidian, def.glowColor, 1.15, 0.13);
   const pylonStyle = makeHullStyle(PALETTE_BASE.charcoal, def.glowColor, 1.35, 0.12);
   const glowStyle = makeGlowStyle(def.glowColor, PALETTE_BASE.deepVoid, 2.65);
+
+  // 0. Deep octagonal retaining foundation skirt (-6.5m..0) anchoring cleanly into mountain slopes
+  addRetainingSkirt(builder, 6.5, 5.8, 8, plinthStyle);
 
   // 1. Octagonal obsidian anchor plinth (y = 0..2.4, radius 5.8 -> 4.8)
   builder.addTaperedPrism({

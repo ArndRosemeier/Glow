@@ -806,9 +806,10 @@ export interface StructuralColumnOptions extends StructuralSupportLinks {
   readonly localId: string;
   readonly x: number;
   readonly z: number;
-  /** Local top Y of the column (base automatically grounds `-5.5m` below `baseY`). */
+  /** Local top Y of the column (base automatically grounds `-12.5m` below `baseY`, or deeper on slopes). */
   readonly baseY?: number;
   readonly topY: number;
+  readonly groundDepth?: number;
   readonly radius?: number;
   readonly variant: ColumnVariant;
   readonly mainStyle: SurfaceStyle;
@@ -818,15 +819,15 @@ export interface StructuralColumnOptions extends StructuralSupportLinks {
 }
 
 /**
- * Emits a closed-manifold load-bearing architectural column grounded `-5.5m` into terrain
- * so hills never expose floating pier bases.
+ * Emits a closed-manifold load-bearing architectural column grounded `-12.5m` into terrain
+ * so steep mountain slopes never expose floating pier bases.
  */
 export function emitStructuralColumn(
   ctx: SectorGenContext,
   frame: MegastructureFrame,
   opts: StructuralColumnOptions,
 ): DestructiblePartSpec {
-  const groundDepth = 5.5;
+  const groundDepth = Math.max(12.5, opts.groundDepth ?? 12.5);
   const bottomY = (opts.baseY ?? 0) - groundDepth;
   const totalH = Math.max(4.0, opts.topY - bottomY);
   const halfH = totalH * 0.5;

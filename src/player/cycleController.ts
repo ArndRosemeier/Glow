@@ -309,44 +309,63 @@ export class CycleController {
     }
 
     // 2. Steering with speed-weighted agility & responsive banking roll
+    // Consistent non-inverted steering: A ALWAYS turns left (CCW), D ALWAYS turns right (CW) even in reverse.
     const speedRatio = clampScalar(Math.abs(this._forwardSpeed) / BOOST_MAX_SPEED, 0, 1);
     const turnRate = (2.35 - speedRatio * 0.72) * (this._grounded ? 1.0 : 0.58);
-    const steerDirection = this._forwardSpeed < -1.5 ? -1 : 1;
-    this._yaw += steer * turnRate * steerDirection * safeDt;
+    this._yaw += steer * turnRate * safeDt;
     this.forward.set(-Math.sin(this._yaw), 0, -Math.cos(this._yaw));
 
     const bankAuthority = clampScalar(Math.abs(this._forwardSpeed) / 14, 0.2, 1.0);
     const targetBank = steer * MAX_BANK_ANGLE * bankAuthority;
     this._bankAngle += (targetBank - this._bankAngle) * expDampFactor(11, safeDt);
 
-    // 3. Longitudinal acceleration, braking, coasting, and boost thrust
+    // 3. Longitudinal acceleration, braking, coasting, boost thrust, and mountain grade weight/surge
     // Optional arterial light-highways grant a +14% express speed bonus & gentle energy trickle
     const onExpressway = this._grounded && this._surfaceType === 'highway';
     const expressMult = onExpressway ? 1.14 : 1.0;
-    const cruiseCap = CRUISE_MAX_SPEED * expressMult;
+    // grade > 0 when climbing uphill, grade < 0 when descending downhill
+    const grade = this._grounded
+      ? clampScalar(
+          -(this.forward.x * this.surfaceNormal.x + this.forward.z * this.surfaceNormal.z),
+          -0.65,
+          0.65,
+        )
+      : 0;
+    const baseCruiseCap = CRUISE_MAX_SPEED * expressMult;
+    const cruiseCap =
+      baseCruiseCap - Math.max(0, grade) * 14.0 + Math.max(0, -grade) * 11.0;
     const maxForward = (this._boosting ? BOOST_MAX_SPEED : CRUISE_MAX_SPEED) * expressMult;
     if (onExpressway && !this.energyPool.isLockedOut && !this._boosting) {
       this.energyPool.restore(6.0 * safeDt);
     }
     if (this._boosting) {
-      this._forwardSpeed = Math.min(maxForward, this._forwardSpeed + BOOST_ACCEL * safeDt);
+      const boostAccel = Math.max(48, BOOST_ACCEL - Math.max(0, grade) * 8.0 + Math.max(0, -grade) * 10.0);
+      this._forwardSpeed = Math.min(maxForward, this._forwardSpeed + boostAccel * safeDt);
     } else if (throttle > 0) {
       if (this._forwardSpeed > cruiseCap) {
-        // Gentle aerodynamic bleed back from boost down to cruise speed
+        // Gentle aerodynamic bleed back from boost/downhill surge down to cruise cap
         this._forwardSpeed = Math.max(cruiseCap, this._forwardSpeed - 18 * safeDt);
       } else {
-        this._forwardSpeed = Math.min(cruiseCap, this._forwardSpeed + CRUISE_ACCEL * safeDt);
+        const climbAccel = Math.max(12, CRUISE_ACCEL - grade * 18.0);
+        this._forwardSpeed = Math.min(cruiseCap, this._forwardSpeed + climbAccel * safeDt);
       }
     } else if (throttle < 0) {
       const decel = this._forwardSpeed > 0 ? BRAKE_DECEL : CRUISE_ACCEL * 0.7;
       this._forwardSpeed = Math.max(-REVERSE_MAX_SPEED, this._forwardSpeed - decel * safeDt);
     } else {
-      // Smooth coasting drag
+      // Smooth coasting drag + subtle gravity roll on slopes
       const drag = COAST_DRAG * safeDt;
       if (Math.abs(this._forwardSpeed) <= drag) {
         this._forwardSpeed = 0;
       } else {
         this._forwardSpeed -= Math.sign(this._forwardSpeed) * drag;
+      }
+      if (Math.abs(grade) > 0.12) {
+        this._forwardSpeed = clampScalar(
+          this._forwardSpeed - grade * 9.5 * safeDt,
+          -REVERSE_MAX_SPEED,
+          baseCruiseCap + 8.0,
+        );
       }
     }
 
@@ -382,13 +401,15 @@ export class CycleController {
     const subSteps = horizDist > 0.75 ? Math.min(8, Math.ceil(horizDist / 0.75)) : 1;
     const invSub = 1 / subSteps;
     const subDy = (this.velocity.y * safeDt) * invSub;
+    const downSnap = this._boosting ? 0.55 : 1.35;
 
     for (let s = 0; s < subSteps; s++) {
       this.position.x += this.velocity.x * safeDt * invSub;
       this.position.y += subDy;
       this.position.z += this.velocity.z * safeDt * invSub;
 
-      // Grounded ramp/deck tracking per substep enables silky 82 m/s climbs up 28-32 deg ramps
+      // Grounded ramp/deck tracking per substep enables silky 82 m/s climbs up 28-32 deg ramps,
+      // while guarding upward snaps with normal.y >= 0.68 so 60° mountain cliffs collide cleanly.
       if (this._grounded) {
         const subSurface = world.sampleSurface(
           this.position.x,
@@ -398,7 +419,7 @@ export class CycleController {
         );
         if (subSurface.surfaceType !== 'abyss') {
           const dy = subSurface.height - this.position.y;
-          if (dy >= -1.2 && dy <= 1.15) {
+          if (dy >= -downSnap && dy <= 1.15 && (subSurface.normal.y >= 0.68 || dy < 0)) {
             this.position.y = subSurface.height;
           }
         }
@@ -442,17 +463,19 @@ export class CycleController {
       }
     }
 
-    // 6. Height-aware surface sampling, grounding, slope alignment & air pitch
+    // 6. Height-aware surface sampling, grounding, slope alignment, talus slide-back & air pitch
     const maxStepUp = this._grounded ? 1.15 : 0.45;
     const surface = world.sampleSurface(this.position.x, this.position.z, this.position.y, maxStepUp);
     this._surfaceType = surface.surfaceType;
     this.trackBiome(surface.biomeId);
 
     const isDrivable = surface.surfaceType !== 'abyss';
-    const snapMargin = this._grounded ? 1.25 : 0.34;
+    const snapMargin = this._grounded ? downSnap : 0.34;
     const underSnapMargin = this._grounded ? 1.2 : 0.45;
+    const climbAllowed = surface.normal.y >= 0.68 || surface.height <= this.position.y + 0.05;
     const hittingSurface =
       isDrivable &&
+      climbAllowed &&
       this.position.y <= surface.height + snapMargin &&
       this.position.y >= surface.height - underSnapMargin &&
       this.velocity.y <= 2.5;
@@ -473,12 +496,33 @@ export class CycleController {
       this.surfaceNormal.lerp(this.tmpTargetNormal, expDampFactor(12, safeDt)).normalize();
       this._pitchAngle += (0 - this._pitchAngle) * expDampFactor(12, safeDt);
 
+      // Talus slide-back on steep rocky mountain flanks (0.58 <= ny < 0.76):
+      // strips uphill velocity and pushes the cycle smoothly back down-slope.
+      if (this.tmpTargetNormal.y >= 0.58 && this.tmpTargetNormal.y < 0.76) {
+        const nhLen = Math.hypot(this.tmpTargetNormal.x, this.tmpTargetNormal.z);
+        if (nhLen > 1e-4) {
+          const downX = this.tmpTargetNormal.x / nhLen;
+          const downZ = this.tmpTargetNormal.z / nhLen;
+          const uphill = -(this.velocity.x * downX + this.velocity.z * downZ);
+          if (uphill > 0) {
+            this.velocity.x += downX * uphill * 0.85;
+            this.velocity.z += downZ * uphill * 0.85;
+          }
+          const steepness = clampScalar((0.76 - this.tmpTargetNormal.y) / (0.76 - 0.58), 0, 1);
+          const slideAccel = (14.0 + steepness * 26.0) * safeDt;
+          this.velocity.x += downX * slideAccel;
+          this.velocity.z += downZ * slideAccel;
+          this._forwardSpeed =
+            this.velocity.x * this.forward.x + this.velocity.z * this.forward.z;
+        }
+      }
+
       // Update safe respawn anchor while cleanly grounded on stable drivable terrain
       this._safeRecordTimer += safeDt;
       if (
         this._safeRecordTimer >= SAFE_RECORD_INTERVAL_SEC &&
         surface.height > DEREZZ_Y + 4 &&
-        surface.slope < 0.72
+        surface.slope < 0.65
       ) {
         this.lastSafePosition.set(this.position.x, surface.height + 0.15, this.position.z);
         this._lastSafeYaw = this._yaw;

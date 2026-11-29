@@ -387,6 +387,18 @@ describe('Visual == Collider By-Design Alignment Invariants', () => {
     }
     expect(testedHighwaySpan).toBeGreaterThan(20);
 
+    // 1b. Explicitly verify the (0, -160) valley-spanning Sky-Viaduct supports dual-level top & valley-floor sampling
+    const viaductEv = evaluateNSHighway(-160, 0, 42019);
+    const valleyFloor = sampleTerrainSurface(viaductEv.offset, -160, 42019);
+    expect(valleyFloor.isChasm).toBe(false);
+    expect(viaductEv.height - valleyFloor.height).toBeGreaterThan(20);
+    const onDeck = manager.sampleSurface(viaductEv.offset, -160, viaductEv.height);
+    expect(onDeck.surfaceType).toBe('highway');
+    expect(onDeck.height).toBeCloseTo(viaductEv.height, 2);
+    const onValley = manager.sampleSurface(viaductEv.offset, -160, valleyFloor.height);
+    expect(onValley.surfaceType).toBe('canyon');
+    expect(onValley.height).toBeCloseTo(valleyFloor.height, 2);
+
     // 2. Check elevated plaza/terrace plates stay drivable on top and never swallow visible terrain underneath
     let testedPlate = 0;
     for (const sec of manager.getActiveSectors()) {

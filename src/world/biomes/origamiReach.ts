@@ -6,7 +6,13 @@ import {
 } from '../../geometry/index.ts';
 import type { BiomeAtmosphereParams } from '../../render/index.ts';
 import { getHighwayClearance } from '../highwayNetwork.ts';
-import { SECTOR_SIZE, type BiomeGenerator, type SectorGenContext } from '../sectorTypes.ts';
+import {
+  ABYSS_Y,
+  SECTOR_SIZE,
+  type BiomeGenerator,
+  type SectorGenContext,
+} from '../sectorTypes.ts';
+import { evalBaseTerrainHeight } from '../terrainBase.ts';
 import {
   addDestructibleArch,
   addDestructibleTieredSpire,
@@ -14,6 +20,7 @@ import {
   boxFromCenter,
   buildCenteredLandmarkGeometry,
   sampleGroundedElevation,
+  sampleSiteFootprintGround,
 } from './biomeHelpers.ts';
 
 export const ORIGAMI_REACH_ATMOSPHERE: BiomeAtmosphereParams = {
@@ -31,7 +38,7 @@ export const ORIGAMI_REACH_ATMOSPHERE: BiomeAtmosphereParams = {
   abyssColor: 0xff2894,
   abyssPrimaryColor: 0x9b30ff,
   abyssSecondaryColor: 0xff2894,
-  abyssY: -34,
+  abyssY: ABYSS_Y,
   abyssGlowIntensity: 0.85,
   auroraColor: 0xb64cff,
   auroraIntensity: 0.56,
@@ -146,12 +153,12 @@ function emitGroundedOrigamiOutcrops(ctx: SectorGenContext): void {
     if (getHighwayClearance(ox, oz, seed) < 12) continue;
     if (ctx.isInsideMegastructure(ox, oz, 6.5)) continue;
 
-    const groundY = sampleGroundedElevation(ox, oz, seed);
-    if (groundY === null) continue;
-
-    const baseY = groundY - 4.5;
-    const height = 22 + rng.range(8, 28);
     const rad = 3.2 + rng.range(0.8, 2.8);
+    const fp = sampleSiteFootprintGround(ox, oz, rad + 1.5, seed);
+    if (!fp || fp.minNormalY < 0.72) continue;
+
+    const baseY = fp.minY - 5.0;
+    const height = 22 + rng.range(8, 28) + fp.relief;
     const leanX = rng.range(-5.0, 5.0);
     const leanZ = rng.range(-5.0, 5.0);
     const sides = rng.chance(0.5) ? 4 : 5;
@@ -230,12 +237,13 @@ function emitHeroObsidianSpires(ctx: SectorGenContext): void {
     if (getHighwayClearance(px, pz, seed) < 10.5) continue;
     if (ctx.isInsideMegastructure(px, pz, 6.5)) continue;
 
-    const groundY = sampleGroundedElevation(px, pz, seed);
-    if (groundY === null) continue;
-
-    const baseY = groundY - 5.0;
     const baseR = 4.6 + rng.range(0, 1.4);
-    const baseH = 20 + rng.range(0, 4);
+    const fp = sampleSiteFootprintGround(px, pz, baseR + 1.0, seed);
+    if (!fp || (!isSpawn && fp.minNormalY < 0.72)) continue;
+
+    const groundY = fp.centerY;
+    const baseY = fp.minY - 5.0;
+    const baseH = 20 + rng.range(0, 4) + fp.relief;
     const midH = 18 + rng.range(0, 5);
     const crownH = 15 + rng.range(0, 6);
     const sideSign = ox >= 0 ? 1 : -1;
@@ -316,21 +324,23 @@ function emitGroundedTerracePlates(ctx: SectorGenContext): void {
     const x2 = tipX;
     const z2 = pz + rng.range(-halfSpanZ * 0.45, halfSpanZ * 0.45);
 
+    const cx = (x0 + x1 + x2) / 3;
+    const cz = (z0 + z1 + z2) / 3;
+    const fp = sampleSiteFootprintGround(cx, cz, 8.0, seed);
+    if (!fp || fp.minNormalY < 0.72 || fp.relief > 6.5) continue;
+
     const g0 = sampleGroundedElevation(x0, z0, seed);
     const g1 = sampleGroundedElevation(x1, z1, seed);
     const g2 = sampleGroundedElevation(x2, z2, seed);
-    const cx = (x0 + x1 + x2) / 3;
-    const cz = (z0 + z1 + z2) / 3;
-    const gc = sampleGroundedElevation(cx, cz, seed);
-
-    const validGrounds = [g0, g1, g2, gc].filter((v): v is number => v !== null);
-    if (validGrounds.length === 0) continue;
+    const validGrounds = [g0, g1, g2, fp.centerY].filter((v): v is number => v !== null);
+    if (validGrounds.length < 4) continue;
 
     // Seat each sculpted obsidian terrace slab cleanly above the underlying ground contour
     const lift = 0.72 + rng.range(0, 0.55);
     const maxGround = Math.max(...validGrounds);
+    const minGround = Math.min(...validGrounds);
     const topY = maxGround + lift;
-    const thickness = 1.45 + rng.range(0.25, 0.6);
+    const thickness = Math.max(1.65, topY - (minGround - 1.2));
 
     const p0: Vec3 = [x0, topY + rng.range(-0.18, 0.22), z0];
     const p1: Vec3 = [x1, topY + rng.range(-0.18, 0.22), z1];
@@ -377,14 +387,15 @@ function emitCanyonArches(ctx: SectorGenContext): void {
     const gLeft = sampleGroundedElevation(originX - span * 0.5, az, seed);
     const gRight = sampleGroundedElevation(originX + span * 0.5, az, seed);
     const gMid = sampleGroundedElevation(originX, az, seed);
+    if (!isSpawn && (gLeft === null || gRight === null)) continue;
     const anchorY = Math.min(gLeft ?? 4, gRight ?? 4, gMid ?? 4);
-    const archBaseY = anchorY - 4.0;
+    const archBaseY = anchorY - 5.5;
 
     addDestructibleArch(ctx, {
       localId: `canyon_arch_${i}`,
       center: [originX, archBaseY, az],
       span,
-      height,
+      height: height + Math.max(0, (gMid ?? anchorY) - anchorY) * 0.4,
       depth: 4.8,
       ringWidth: 3.4,
       segments: 12,
@@ -398,7 +409,7 @@ function emitCanyonArches(ctx: SectorGenContext): void {
 }
 
 function emitFloatingMengerMonoliths(ctx: SectorGenContext): void {
-  const { originX, originZ, sx, sz, rng } = ctx;
+  const { originX, originZ, sx, sz, rng, seed } = ctx;
   const isSpawn = sx === 0 && sz === 0;
 
   const specs: Array<{ pos: [number, number, number]; size: [number, number, number]; depth: 1 | 2 }> =
@@ -423,6 +434,11 @@ function emitFloatingMengerMonoliths(ctx: SectorGenContext): void {
 
   for (let i = 0; i < specs.length; i++) {
     const spec = specs[i]!;
+    // Clamp floating monolith altitude cleanly above local mountain peaks
+    const terrainY = evalBaseTerrainHeight(spec.pos[0], spec.pos[2], seed);
+    const safeY = Math.max(spec.pos[1], terrainY + 28 + spec.size[1] * 0.5);
+    const pos: [number, number, number] = [spec.pos[0], safeY, spec.pos[2]];
+
     const geom = buildCenteredLandmarkGeometry((b) => {
       b.addMengerMonolith({
         center: [0, 0, 0],
@@ -436,7 +452,7 @@ function emitFloatingMengerMonoliths(ctx: SectorGenContext): void {
     const node = ctx.addStructuralNode(
       `menger_node_${i}`,
       'monolith',
-      boxFromCenter(spec.pos, [spec.size[0] * 0.55, spec.size[1] * 0.55, spec.size[2] * 0.55]),
+      boxFromCenter(pos, [spec.size[0] * 0.55, spec.size[1] * 0.55, spec.size[2] * 0.55]),
     );
 
     const tiltX = rng.range(-0.28, 0.28);
@@ -445,7 +461,7 @@ function emitFloatingMengerMonoliths(ctx: SectorGenContext): void {
     ctx.addAnimatedLandmark({
       id,
       geometry: geom,
-      basePosition: spec.pos,
+      basePosition: pos,
       baseRotation: [tiltX, rng.range(0, Math.PI * 2), tiltZ],
       spinSpeed: [0.025 * (i % 2 === 0 ? 1 : -1), 0.11 + i * 0.03, 0.02],
       bobAmplitude: 1.6 + i * 0.35,

@@ -33,6 +33,7 @@ export class CameraRig {
   private lookYawOffset = 0;
   private lookPitchOffset = 0;
   private orbitIdleTimer = 0;
+  private smoothSlopeLookY = 0;
   private trauma = 0;
   private shakeTime = 0;
 
@@ -140,6 +141,7 @@ export class CameraRig {
     this.lookYawOffset = 0;
     this.lookPitchOffset = 0;
     this.orbitIdleTimer = 0;
+    this.smoothSlopeLookY = 0;
     this.trauma = 0;
   }
 
@@ -205,11 +207,25 @@ export class CameraRig {
       );
     }
 
-    // 3. Compute 3rd-person elastic trailing orbit pose
+    // 3. Compute 3rd-person elastic trailing orbit pose with slope-reactive look-ahead
     const boostExtra = state.boosting ? 1.25 : clampScalar(state.speed / 60, 0, 1) * 0.55;
     const orbitYaw = state.yaw + this.lookYawOffset;
     const trailDist = 7.2 + boostExtra;
-    const trailHeight = 2.8 + clampScalar(this.lookPitchOffset * 3.0, -1.0, 2.2);
+    const slopeGrade = clampScalar(
+      -(state.forward.x * state.surfaceNormal.x + state.forward.z * state.surfaceNormal.z),
+      -0.55,
+      0.55,
+    );
+    const targetSlopeLookY = state.grounded
+      ? slopeGrade * 4.8
+      : clampScalar(state.velocity.y * 0.14, -2.4, 2.2);
+    this.smoothSlopeLookY +=
+      (targetSlopeLookY - this.smoothSlopeLookY) * expDampFactor(6.5, safeDt);
+    const slopeLookY = this.smoothSlopeLookY;
+    const trailHeight =
+      2.8 +
+      clampScalar(this.lookPitchOffset * 3.0, -1.0, 2.2) +
+      clampScalar(-slopeLookY * 0.22, -0.45, 0.85);
 
     this.tmpTpPos.set(
       state.position.x + Math.sin(orbitYaw) * trailDist,
@@ -218,7 +234,7 @@ export class CameraRig {
     );
     this.tmpTpLook.set(
       state.position.x - Math.sin(orbitYaw) * 9.5,
-      state.position.y + 1.18 + this.lookPitchOffset * 2.2,
+      state.position.y + 1.18 + this.lookPitchOffset * 2.2 + slopeLookY,
       state.position.z - Math.cos(orbitYaw) * 9.5,
     );
 

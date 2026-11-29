@@ -5,8 +5,11 @@ import { createVectorSurfaceMaterial } from '../src/render/index.ts';
 import {
   DEFAULT_GLOW_SETTINGS,
   SettingsStore,
+  TOPO_GRID_N,
   WorldMapStore,
+  computeSectorTopography,
   drawAnalyticalHighways,
+  drawSectorTopography,
 } from '../src/ui/index.ts';
 import { SectorManager } from '../src/world/index.ts';
 
@@ -31,6 +34,9 @@ describe('v0.002 — Tactical World Map Store, Analytical Highways & Minimap Set
 
     const sec0 = store.getSector(0, 0);
     expect(sec0).toBeDefined();
+    expect(sec0!.elevationGrid.length).toBe(TOPO_GRID_N * TOPO_GRID_N);
+    expect(sec0!.peakElevation).toBeGreaterThanOrEqual(sec0!.minElevation);
+
     const gateMarker = sec0!.markers.find((m) => m.kind === 'relay_gate');
     expect(gateMarker).toBeDefined();
     expect(gateMarker!.live).toBe(true);
@@ -117,6 +123,7 @@ describe('v0.002 — Tactical World Map Store, Analytical Highways & Minimap Set
       lineWidth: 1,
       lineCap: 'butt',
       lineJoin: 'miter',
+      globalAlpha: 1,
     } as unknown as CanvasRenderingContext2D;
 
     drawAnalyticalHighways(
@@ -133,6 +140,64 @@ describe('v0.002 — Tactical World Map Store, Analytical Highways & Minimap Set
     expect(lineCalls).toBeGreaterThan(40);
     expect(strokeCalls).toBeGreaterThan(6);
     expect(fillCalls).toBeGreaterThanOrEqual(9); // at least 3x3 hub octagons
+    expect(coords.every((c) => Number.isFinite(c))).toBe(true);
+  });
+
+  it('computes cached marching-squares 20m iso-contours and draws sector topography cleanly', () => {
+    // Sector (-1, -1) hosts the NW curated mountain massif (-155, -145) with rich 20m..80m contours
+    const topo = computeSectorTopography(-1, -1, 42019);
+    expect(topo.elevationGrid.length).toBe(TOPO_GRID_N * TOPO_GRID_N);
+    expect(topo.peakElevation).toBeGreaterThan(60);
+    expect(topo.contourSegments.length).toBeGreaterThan(20);
+    expect(topo.contourSegments.some((s) => s.level === 40)).toBe(true);
+
+    let strokeCalls = 0;
+    let fillCalls = 0;
+    const coords: number[] = [];
+    const mockCtx = {
+      save() {},
+      restore() {},
+      beginPath() {},
+      closePath() {},
+      moveTo(x: number, y: number) {
+        coords.push(x, y);
+      },
+      lineTo(x: number, y: number) {
+        coords.push(x, y);
+      },
+      stroke() {
+        strokeCalls++;
+      },
+      fill() {
+        fillCalls++;
+      },
+      strokeStyle: '',
+      fillStyle: '',
+      lineWidth: 1,
+      lineCap: 'butt',
+      globalAlpha: 1,
+    } as unknown as CanvasRenderingContext2D;
+
+    drawSectorTopography(
+      mockCtx,
+      {
+        key: '-1,-1',
+        sx: -1,
+        sz: -1,
+        biomeId: 'origamiReach',
+        ownerFaction: 'weavers',
+        riftCells: [],
+        elevationGrid: topo.elevationGrid,
+        contourSegments: topo.contourSegments,
+        minElevation: topo.minElevation,
+        peakElevation: topo.peakElevation,
+        markers: [],
+      },
+      (wx, wz) => [400 + wx * 0.5, 300 + wz * 0.5],
+    );
+
+    expect(strokeCalls).toBeGreaterThanOrEqual(2);
+    expect(fillCalls).toBeGreaterThan(0);
     expect(coords.every((c) => Number.isFinite(c))).toBe(true);
   });
 

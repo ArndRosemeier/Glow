@@ -14,7 +14,11 @@ import {
   type BiomeId,
   type SectorManager,
 } from '../world/index.ts';
-import { TERRAIN_CELL_SIZE, isChasmAt } from '../world/terrainBase.ts';
+import {
+  TERRAIN_CELL_SIZE,
+  evalBaseTerrainHeight,
+  isChasmAt,
+} from '../world/terrainBase.ts';
 
 /**
  * Forward-compatible POI taxonomy for the Tactical World Map & Minimap:
@@ -45,6 +49,29 @@ export interface WorldMapMarker {
   readonly live: boolean;
 }
 
+/** Iso-elevation contour intervals (meters) rendered on Minimap & Tactical World Map. */
+export const CONTOUR_LEVELS: readonly number[] = [-16, 0, 20, 40, 60, 80, 100];
+
+/** 9x9 elevation grid samples (20m step across a 160m sector). */
+export const TOPO_GRID_N = 9;
+
+export interface ContourSegment {
+  readonly level: number;
+  readonly x1: number;
+  readonly z1: number;
+  readonly x2: number;
+  readonly z2: number;
+}
+
+export interface SectorTopographyCache {
+  /** 9x9 world elevation grid (row-major iz * 9 + ix, 20m step across 160m sector). */
+  readonly elevationGrid: readonly number[];
+  /** Marching-squares iso-contour line segments computed once per sector at CONTOUR_LEVELS. */
+  readonly contourSegments: readonly ContourSegment[];
+  readonly minElevation: number;
+  readonly peakElevation: number;
+}
+
 export interface ExploredSectorSnapshot {
   readonly key: string;
   readonly sx: number;
@@ -53,6 +80,12 @@ export interface ExploredSectorSnapshot {
   readonly ownerFaction: FactionId;
   /** Compact world-space [x, z] centers of rare fault rift cells inside this sector. */
   readonly riftCells: readonly (readonly [number, number])[];
+  /** Cached 9x9 elevation samples (20m step) across this sector. */
+  readonly elevationGrid: readonly number[];
+  /** Cached marching-squares contour line segments at 20m elevation intervals. */
+  readonly contourSegments: readonly ContourSegment[];
+  readonly minElevation: number;
+  readonly peakElevation: number;
   readonly markers: readonly WorldMapMarker[];
 }
 
@@ -90,6 +123,121 @@ export const BIOME_MAP_PALETTE: Readonly<Record<BiomeId, BiomeMapPalette>> = {
   },
 };
 
+/** Marching-squares edge pair lookup indexed by 4-bit corner mask (v00|v10|v11|v01). */
+const MARCHING_SQUARES_EDGES: ReadonlyArray<readonly number[]> = [
+  [],
+  [3, 0],
+  [0, 1],
+  [3, 1],
+  [1, 2],
+  [3, 2, 0, 1],
+  [0, 2],
+  [3, 2],
+  [2, 3],
+  [0, 2],
+  [0, 3, 1, 2],
+  [1, 2],
+  [1, 3],
+  [0, 1],
+  [0, 3],
+  [],
+];
+
+/**
+ * Computes and caches a 9x9 (20m step) elevation grid and marching-squares iso-contour
+ * segments at 20m intervals (`[-16, 0, 20, 40, 60, 80, 100]`) for a single sector.
+ */
+export function computeSectorTopography(
+  sx: number,
+  sz: number,
+  seed: number,
+): SectorTopographyCache {
+  const half = SECTOR_SIZE * 0.5;
+  const minX = sx * SECTOR_SIZE - half;
+  const minZ = sz * SECTOR_SIZE - half;
+  const cells = TOPO_GRID_N - 1;
+  const step = SECTOR_SIZE / cells; // 20m
+
+  const elevationGrid: number[] = new Array(TOPO_GRID_N * TOPO_GRID_N);
+  let minElevation = Infinity;
+  let peakElevation = -Infinity;
+
+  for (let iz = 0; iz < TOPO_GRID_N; iz++) {
+    const wz = minZ + iz * step;
+    for (let ix = 0; ix < TOPO_GRID_N; ix++) {
+      const wx = minX + ix * step;
+      const h = evalBaseTerrainHeight(wx, wz, seed);
+      elevationGrid[iz * TOPO_GRID_N + ix] = h;
+      if (h < minElevation) minElevation = h;
+      if (h > peakElevation) peakElevation = h;
+    }
+  }
+
+  const contourSegments: ContourSegment[] = [];
+  const interpEdge = (
+    edge: number,
+    x0: number,
+    z0: number,
+    v00: number,
+    v10: number,
+    v11: number,
+    v01: number,
+    level: number,
+  ): readonly [number, number] => {
+    const frac = (a: number, b: number): number => {
+      const d = b - a;
+      if (Math.abs(d) < 1e-5) return 0.5;
+      return Math.max(0, Math.min(1, (level - a) / d));
+    };
+    switch (edge) {
+      case 0:
+        return [x0 + frac(v00, v10) * step, z0];
+      case 1:
+        return [x0 + step, z0 + frac(v10, v11) * step];
+      case 2:
+        return [x0 + frac(v01, v11) * step, z0 + step];
+      default:
+        return [x0, z0 + frac(v00, v01) * step];
+    }
+  };
+
+  for (const level of CONTOUR_LEVELS) {
+    if (level < minElevation || level > peakElevation) continue;
+    for (let iz = 0; iz < cells; iz++) {
+      const z0 = minZ + iz * step;
+      const row0 = iz * TOPO_GRID_N;
+      const row1 = (iz + 1) * TOPO_GRID_N;
+      for (let ix = 0; ix < cells; ix++) {
+        const v00 = elevationGrid[row0 + ix]!;
+        const v10 = elevationGrid[row0 + ix + 1]!;
+        const v01 = elevationGrid[row1 + ix]!;
+        const v11 = elevationGrid[row1 + ix + 1]!;
+        const mask =
+          (v00 >= level ? 1 : 0) |
+          (v10 >= level ? 2 : 0) |
+          (v11 >= level ? 4 : 0) |
+          (v01 >= level ? 8 : 0);
+        const edges = MARCHING_SQUARES_EDGES[mask]!;
+        if (edges.length === 0) continue;
+
+        const x0 = minX + ix * step;
+        for (let e = 0; e < edges.length; e += 2) {
+          const [x1, z1] = interpEdge(edges[e]!, x0, z0, v00, v10, v11, v01, level);
+          const [x2, z2] = interpEdge(edges[e + 1]!, x0, z0, v00, v10, v11, v01, level);
+          contourSegments.push({ level, x1, z1, x2, z2 });
+        }
+      }
+    }
+  }
+
+  return {
+    elevationGrid,
+    contourSegments,
+    minElevation,
+    peakElevation,
+  };
+}
+
 function scanSectorRiftCells(sx: number, sz: number, seed: number): Array<readonly [number, number]> {
   const half = SECTOR_SIZE * 0.5;
   const minX = sx * SECTOR_SIZE - half;
@@ -111,11 +259,13 @@ function scanSectorRiftCells(sx: number, sz: number, seed: number): Array<readon
 
 /**
  * In-memory exploration atlas persisting visited sector snapshots (biome, faction,
- * compact rift cells, Relay Gates, landmarks, and forward POI hooks).
+ * cached 9x9 topographic elevation grids & iso-contours, compact rift cells, Relay Gates,
+ * landmarks, and forward POI hooks).
  */
 export class WorldMapStore {
   private readonly sectors = new Map<string, ExploredSectorSnapshot>();
   private readonly riftCache = new Map<string, readonly (readonly [number, number])[]>();
+  private readonly topoCache = new Map<string, SectorTopographyCache>();
 
   get exploredCount(): number {
     return this.sectors.size;
@@ -157,6 +307,11 @@ export class WorldMapStore {
       if (!riftCells) {
         riftCells = scanSectorRiftCells(sector.sx, sector.sz, sectorManager.seed);
         this.riftCache.set(key, riftCells);
+      }
+      let topo = this.topoCache.get(key);
+      if (!topo) {
+        topo = computeSectorTopography(sector.sx, sector.sz, sectorManager.seed);
+        this.topoCache.set(key, topo);
       }
 
       const markers: WorldMapMarker[] = [...(gatesBySector.get(key) ?? [])];
@@ -222,6 +377,10 @@ export class WorldMapStore {
         biomeId: sector.biomeId,
         ownerFaction: biomeToOwnerFaction(sector.biomeId),
         riftCells,
+        elevationGrid: topo.elevationGrid,
+        contourSegments: topo.contourSegments,
+        minElevation: topo.minElevation,
+        peakElevation: topo.peakElevation,
         markers,
       });
     }
@@ -241,15 +400,124 @@ export class WorldMapStore {
   clear(): void {
     this.sectors.clear();
     this.riftCache.clear();
+    this.topoCache.clear();
   }
 }
 
 export type WorldToScreenFn = (wx: number, wz: number) => readonly [number, number];
 
 /**
- * Draws the analytical arterial spline highway network and octagonal interchange hubs
- * across `[minX..maxX] x [minZ..maxZ]` using exact `HIGHWAY_SPACING`, `evaluateNSHighway`,
- * and `evaluateEWHighway` curves (shared between Minimap and Tactical World Map).
+ * Shared topographic shading + crisp 20m iso-contour hairline renderer for both
+ * the Corner Minimap and Tactical World Map. Highlights index contours at 40m and 80m.
+ */
+export function drawSectorTopography(
+  ctx: CanvasRenderingContext2D,
+  sector: ExploredSectorSnapshot,
+  worldToScreen: WorldToScreenFn,
+  options: { shadeAlpha?: number; contourLineWidth?: number; indexLineWidth?: number } = {},
+): void {
+  const shadeAlpha = options.shadeAlpha ?? 0.26;
+  const contourLineWidth = options.contourLineWidth ?? 0.65;
+  const indexLineWidth = options.indexLineWidth ?? 1.15;
+  const cells = TOPO_GRID_N - 1;
+  const step = SECTOR_SIZE / cells;
+  const half = SECTOR_SIZE * 0.5;
+  const minX = sector.sx * SECTOR_SIZE - half;
+  const minZ = sector.sz * SECTOR_SIZE - half;
+
+  ctx.save();
+
+  // 1. Subtle valley / alpine elevation shading per 20m cell
+  if (sector.elevationGrid.length === TOPO_GRID_N * TOPO_GRID_N) {
+    for (let iz = 0; iz < cells; iz++) {
+      const z0 = minZ + iz * step;
+      const z1 = z0 + step;
+      const row0 = iz * TOPO_GRID_N;
+      const row1 = (iz + 1) * TOPO_GRID_N;
+      for (let ix = 0; ix < cells; ix++) {
+        const avg =
+          (sector.elevationGrid[row0 + ix]! +
+            sector.elevationGrid[row0 + ix + 1]! +
+            sector.elevationGrid[row1 + ix]! +
+            sector.elevationGrid[row1 + ix + 1]!) *
+          0.25;
+        let fill: string | null = null;
+        if (avg < -4.0) {
+          const t = Math.min(1, (-4.0 - avg) / 20.0);
+          fill = `rgba(4, 14, 34, ${(t * shadeAlpha * 1.35).toFixed(3)})`;
+        } else if (avg > 28.0) {
+          const t = Math.min(1, (avg - 28.0) / 88.0);
+          fill = `rgba(170, 240, 255, ${(t * shadeAlpha * 0.85).toFixed(3)})`;
+        }
+        if (!fill) continue;
+        const x0 = minX + ix * step;
+        const x1 = x0 + step;
+        const c0 = worldToScreen(x0, z0);
+        const c1 = worldToScreen(x1, z0);
+        const c2 = worldToScreen(x1, z1);
+        const c3 = worldToScreen(x0, z1);
+        ctx.beginPath();
+        ctx.moveTo(c0[0], c0[1]);
+        ctx.lineTo(c1[0], c1[1]);
+        ctx.lineTo(c2[0], c2[1]);
+        ctx.lineTo(c3[0], c3[1]);
+        ctx.closePath();
+        ctx.fillStyle = fill;
+        ctx.fill();
+      }
+    }
+  }
+
+  // 2. Crisp iso-contour hairlines (standard contours vs. brighter index lines at 40m & 80m)
+  if (sector.contourSegments.length > 0) {
+    const pal = BIOME_MAP_PALETTE[sector.biomeId];
+    ctx.lineCap = 'round';
+
+    // Minor contour pass
+    ctx.beginPath();
+    let hasMinor = false;
+    for (let i = 0; i < sector.contourSegments.length; i++) {
+      const seg = sector.contourSegments[i]!;
+      if (seg.level === 40 || seg.level === 80) continue;
+      const [sx1, sy1] = worldToScreen(seg.x1, seg.z1);
+      const [sx2, sy2] = worldToScreen(seg.x2, seg.z2);
+      ctx.moveTo(sx1, sy1);
+      ctx.lineTo(sx2, sy2);
+      hasMinor = true;
+    }
+    if (hasMinor) {
+      ctx.strokeStyle = 'rgba(182, 234, 255, 0.24)';
+      ctx.lineWidth = contourLineWidth;
+      ctx.stroke();
+    }
+
+    // Index contour pass (40m & 80m peaks)
+    ctx.beginPath();
+    let hasIndex = false;
+    for (let i = 0; i < sector.contourSegments.length; i++) {
+      const seg = sector.contourSegments[i]!;
+      if (seg.level !== 40 && seg.level !== 80) continue;
+      const [sx1, sy1] = worldToScreen(seg.x1, seg.z1);
+      const [sx2, sy2] = worldToScreen(seg.x2, seg.z2);
+      ctx.moveTo(sx1, sy1);
+      ctx.lineTo(sx2, sy2);
+      hasIndex = true;
+    }
+    if (hasIndex) {
+      ctx.strokeStyle = pal.accent;
+      ctx.globalAlpha = 0.62;
+      ctx.lineWidth = indexLineWidth;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Draws the analytical arterial spline highway network, glowing sky-viaduct bridge spans
+ * (where `hw.height - terrain > 6m`), and octagonal interchange hubs across `[minX..maxX] x [minZ..maxZ]`.
  */
 export function drawAnalyticalHighways(
   ctx: CanvasRenderingContext2D,
@@ -270,6 +538,8 @@ export function drawAnalyticalHighways(
   const kzMin = Math.floor(minZ / HIGHWAY_SPACING) - 1;
   const kzMax = Math.ceil(maxZ / HIGHWAY_SPACING) + 1;
 
+  const viaductSegments: Array<readonly [number, number, number, number]> = [];
+
   ctx.save();
   ctx.strokeStyle = 'rgba(44, 246, 255, 0.44)';
   ctx.lineWidth = lineWidth;
@@ -279,17 +549,29 @@ export function drawAnalyticalHighways(
   // N-S arterial splines
   for (let kx = kxMin; kx <= kxMax; kx++) {
     ctx.beginPath();
-    let started = false;
+    let prevScreen: readonly [number, number] | null = null;
+    let prevWx = 0;
+    let prevWz = 0;
+    let prevH = 0;
     for (let z = minZ; z <= maxZ + stepMeters; z += stepMeters) {
       const clampedZ = Math.min(z, maxZ);
       const ns = evaluateNSHighway(clampedZ, kx, seed);
-      const [sx, sy] = worldToScreen(ns.offset, clampedZ);
-      if (!started) {
-        ctx.moveTo(sx, sy);
-        started = true;
+      const scr = worldToScreen(ns.offset, clampedZ);
+      if (!prevScreen) {
+        ctx.moveTo(scr[0], scr[1]);
       } else {
-        ctx.lineTo(sx, sy);
+        ctx.lineTo(scr[0], scr[1]);
+        const midX = (prevWx + ns.offset) * 0.5;
+        const midZ = (prevWz + clampedZ) * 0.5;
+        const midH = (prevH + ns.height) * 0.5;
+        if (midH - evalBaseTerrainHeight(midX, midZ, seed) > 6.0) {
+          viaductSegments.push([prevScreen[0], prevScreen[1], scr[0], scr[1]]);
+        }
       }
+      prevScreen = scr;
+      prevWx = ns.offset;
+      prevWz = clampedZ;
+      prevH = ns.height;
       if (clampedZ >= maxZ) break;
     }
     ctx.stroke();
@@ -298,19 +580,44 @@ export function drawAnalyticalHighways(
   // E-W arterial splines
   for (let kz = kzMin; kz <= kzMax; kz++) {
     ctx.beginPath();
-    let started = false;
+    let prevScreen: readonly [number, number] | null = null;
+    let prevWx = 0;
+    let prevWz = 0;
+    let prevH = 0;
     for (let x = minX; x <= maxX + stepMeters; x += stepMeters) {
       const clampedX = Math.min(x, maxX);
       const ew = evaluateEWHighway(clampedX, kz, seed);
-      const [sx, sy] = worldToScreen(clampedX, ew.offset);
-      if (!started) {
-        ctx.moveTo(sx, sy);
-        started = true;
+      const scr = worldToScreen(clampedX, ew.offset);
+      if (!prevScreen) {
+        ctx.moveTo(scr[0], scr[1]);
       } else {
-        ctx.lineTo(sx, sy);
+        ctx.lineTo(scr[0], scr[1]);
+        const midX = (prevWx + clampedX) * 0.5;
+        const midZ = (prevWz + ew.offset) * 0.5;
+        const midH = (prevH + ew.height) * 0.5;
+        if (midH - evalBaseTerrainHeight(midX, midZ, seed) > 6.0) {
+          viaductSegments.push([prevScreen[0], prevScreen[1], scr[0], scr[1]]);
+        }
       }
+      prevScreen = scr;
+      prevWx = clampedX;
+      prevWz = ew.offset;
+      prevH = ew.height;
       if (clampedX >= maxX) break;
     }
+    ctx.stroke();
+  }
+
+  // Highlight elevated valley-spanning sky-viaduct bridge spans (>6m clearance)
+  if (viaductSegments.length > 0) {
+    ctx.beginPath();
+    for (let i = 0; i < viaductSegments.length; i++) {
+      const s = viaductSegments[i]!;
+      ctx.moveTo(s[0], s[1]);
+      ctx.lineTo(s[2], s[3]);
+    }
+    ctx.strokeStyle = 'rgba(220, 253, 255, 0.92)';
+    ctx.lineWidth = Math.max(lineWidth * 1.45, 2.2);
     ctx.stroke();
   }
 

@@ -1,7 +1,7 @@
 import type { MapActorSnapshot, RelayGateRuntimeState } from '../actors/actorSystem.ts';
 import { FACTION_DEFINITIONS } from '../factions/index.ts';
 import { SECTOR_SIZE, worldToSectorCoord } from '../world/index.ts';
-import { TERRAIN_CELL_SIZE } from '../world/terrainBase.ts';
+import { TERRAIN_CELL_SIZE, evalBaseTerrainHeight } from '../world/terrainBase.ts';
 import { injectStyleOnce } from './designTokens.ts';
 import {
   BIOME_MAP_PALETTE,
@@ -11,6 +11,7 @@ import {
   drawMegastructureSymbol,
   drawPlayerArrow,
   drawRelayGateSymbol,
+  drawSectorTopography,
   indexRelayGateStates,
   type ExploredSectorSnapshot,
   type WorldMapStore,
@@ -195,6 +196,7 @@ export class WorldMapModal {
           <div class="glow-worldmap-legend-items">
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#e8fdff;clip-path:polygon(50% 0,100% 100%,50% 72%,0 100%);"></span>Cycle</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="height:2px;background:#2cf6ff;"></span>Highway</span>
+            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="height:3px;background:#dcfdff;box-shadow:0 0 6px #2cf6ff;"></span>Viaduct</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #2cf6ff;transform:rotate(45deg);"></span>Active Gate</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #2cf6ff;clip-path:polygon(30% 0,70% 0,100% 30%,100% 70%,70% 100%,30% 100%,0 70%,0 30%);background:rgba(44,246,255,0.22);"></span>Megastructure</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#ffbe2e;clip-path:polygon(50% 0,65% 35%,100% 50%,65% 65%,50% 100%,35% 65%,0 50%,35% 35%);"></span>Grand Plan</span>
@@ -462,6 +464,11 @@ export class WorldMapModal {
       const pal = BIOME_MAP_PALETTE[sec.biomeId];
       ctx.fillStyle = pal.fill;
       ctx.fillRect(x0, y0, secPx, secPx);
+      drawSectorTopography(ctx, sec, worldToScreen, {
+        shadeAlpha: 0.28,
+        contourLineWidth: 0.75,
+        indexLineWidth: 1.25,
+      });
       ctx.strokeStyle = pal.stroke;
       ctx.lineWidth = 1.1;
       ctx.strokeRect(x0, y0, secPx, secPx);
@@ -603,6 +610,8 @@ export class WorldMapModal {
     const sx = worldToSectorCoord(wx);
     const sz = worldToSectorCoord(wz);
     const sec: ExploredSectorSnapshot | undefined = state.store.getSector(sx, sz);
+    const cursorElev = Math.round(evalBaseTerrainHeight(wx, wz, state.seed));
+    const elevLabel = cursorElev >= 0 ? `+${cursorElev}M` : `${cursorElev}M`;
 
     // Check proximity to Grand Plans, Relay Gates, and Enterable Megastructures first
     let html = '';
@@ -620,7 +629,7 @@ export class WorldMapModal {
             html =
               `<div style="color:${accent};font-weight:700;">${m.label}</div>` +
               `<div>${detail}</div>` +
-              `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)}</div>`;
+              `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)} &middot; ELEV: ${elevLabel}</div>`;
             break;
           }
         } else if (m.kind === 'relay_gate' && m.factionId) {
@@ -640,7 +649,7 @@ export class WorldMapModal {
             html =
               `<div style="color:${def.cssColor};font-weight:700;">${def.displayName.toUpperCase()} RELAY GATE</div>` +
               `<div>STATUS: <span style="color:${statusColor};font-weight:700;">${status}</span></div>` +
-              `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)}</div>`;
+              `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)} &middot; ELEV: ${elevLabel}</div>`;
             break;
           }
         } else if (m.kind === 'megastructure_interior') {
@@ -652,7 +661,7 @@ export class WorldMapModal {
             html =
               `<div style="color:${pal.accent};font-weight:700;">${m.label}</div>` +
               `<div>${vaultTxt}${circTxt}</div>` +
-              `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)}</div>`;
+              `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)} &middot; ELEV: ${elevLabel}</div>`;
             break;
           }
         }
@@ -665,8 +674,8 @@ export class WorldMapModal {
       const def = FACTION_DEFINITIONS[sec.ownerFaction];
       html =
         `<div style="color:${pal.accent};font-weight:700;">${pal.displayName} [${sec.sx}, ${sec.sz}]</div>` +
-        `<div>OWNER: <span style="color:${def.cssColor};">${def.displayName.toUpperCase()}</span></div>` +
-        `<div style="color:var(--gvec-text-dim);">X:${Math.round(wx)} Z:${Math.round(wz)} &middot; RIFTS:${sec.riftCells.length}</div>`;
+        `<div>OWNER: <span style="color:${def.cssColor};">${def.displayName.toUpperCase()}</span> &middot; PEAK:+${Math.round(sec.peakElevation)}M</div>` +
+        `<div style="color:var(--gvec-text-dim);">X:${Math.round(wx)} Z:${Math.round(wz)} &middot; ELEV: ${elevLabel} &middot; RIFTS:${sec.riftCells.length}</div>`;
     }
 
     if (!html) {
