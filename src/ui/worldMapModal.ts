@@ -7,10 +7,12 @@ import {
   BIOME_MAP_PALETTE,
   drawActorSymbol,
   drawAnalyticalHighways,
+  drawBlueprintVaultSymbol,
   drawGrandPlanSymbol,
   drawMegastructureSymbol,
   drawPlayerArrow,
   drawRelayGateSymbol,
+  drawRelicShrineSymbol,
   drawSectorTopography,
   indexRelayGateStates,
   type ExploredSectorSnapshot,
@@ -200,6 +202,8 @@ export class WorldMapModal {
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #2cf6ff;transform:rotate(45deg);"></span>Active Gate</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #2cf6ff;clip-path:polygon(30% 0,70% 0,100% 30%,100% 70%,70% 100%,30% 100%,0 70%,0 30%);background:rgba(44,246,255,0.22);"></span>Megastructure</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#ffbe2e;clip-path:polygon(50% 0,65% 35%,100% 50%,65% 65%,50% 100%,35% 65%,0 50%,35% 35%);"></span>Grand Plan</span>
+            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#ff3ea5;clip-path:polygon(50% 0,72% 28%,100% 50%,72% 72%,50% 100%,28% 72%,0 50%,28% 28%);box-shadow:0 0 6px #ff3ea5;"></span>Relic Shrine</span>
+            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #ffbe2e;background:rgba(255,190,46,0.28);clip-path:polygon(22% 0,78% 0,100% 22%,100% 78%,78% 100%,22% 100%,0 78%,0 22%);"></span>Blueprint Vault</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:rgba(255,58,92,0.5);border:1.5px solid #ff3a5c;border-radius:50%;"></span>Dispatching</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1px solid rgba(148,176,198,0.6);transform:rotate(45deg);"></span>Silenced Gate</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:rgba(255,42,118,0.55);"></span>Fault Rift</span>
@@ -384,6 +388,8 @@ export class WorldMapModal {
     let silencedGates = 0;
     let megaCount = 0;
     let grandPlanCount = 0;
+    let relicCount = 0;
+    let vaultCount = 0;
     const liveGateMap = indexRelayGateStates(state.gateStates);
     for (const sec of explored) {
       for (const m of sec.markers) {
@@ -395,6 +401,14 @@ export class WorldMapModal {
           grandPlanCount++;
           continue;
         }
+        if (m.kind === 'relic_shrine') {
+          relicCount++;
+          continue;
+        }
+        if (m.kind === 'blueprint_vault') {
+          vaultCount++;
+          continue;
+        }
         if (m.kind !== 'relay_gate') continue;
         const rt = liveGateMap.get(m.id);
         if (rt ? rt.live : m.live) liveGates++;
@@ -403,7 +417,7 @@ export class WorldMapModal {
     }
     if (this.statsEl) {
       this.statsEl.textContent =
-        `${explored.length} SECTORS · ${megaCount} HALLS · ${grandPlanCount} GRAND PLANS · ${liveGates} GATES · ${silencedGates} SILENCED · ${Math.round(this.zoomPxPerMeter * 100)}%`;
+        `${explored.length} SECTORS · ${megaCount} HALLS · ${relicCount} RELICS · ${vaultCount} VAULTS · ${grandPlanCount} GRAND PLANS · ${liveGates} GATES · ${silencedGates} SILENCED · ${Math.round(this.zoomPxPerMeter * 100)}%`;
     }
 
     const ctx = this.ctx;
@@ -507,7 +521,7 @@ export class WorldMapModal {
       },
     );
 
-    // 4. Relay Gates, landmarks & forward POI hooks
+    // 4. Relay Gates, Relic Shrines, Blueprint Vaults, Grand Plans & landmarks
     const symbolScale = Math.max(0.85, Math.min(1.35, scale * 1.85));
     for (const sec of explored) {
       for (const m of sec.markers) {
@@ -540,6 +554,28 @@ export class WorldMapModal {
             state.elapsedSec,
             symbolScale,
             m.grandPlanStatus !== 'grafted',
+          );
+        } else if (m.kind === 'relic_shrine') {
+          drawRelicShrineSymbol(
+            ctx,
+            mx,
+            my,
+            m.rewardAccentCss ?? '#ff3ea5',
+            state.elapsedSec,
+            m.live,
+            symbolScale,
+          );
+        } else if (m.kind === 'blueprint_vault') {
+          const facColor = m.factionId ? FACTION_DEFINITIONS[m.factionId].cssColor : '#ffbe2e';
+          drawBlueprintVaultSymbol(
+            ctx,
+            mx,
+            my,
+            facColor,
+            m.rewardAccentCss ?? '#ffbe2e',
+            m.live,
+            symbolScale,
+            state.lockedTargetId === m.id,
           );
         } else if (m.kind === 'landmark') {
           ctx.save();
@@ -587,7 +623,7 @@ export class WorldMapModal {
 
     ctx.restore();
 
-    // 8. Hover tooltip for Relay Gates, Grand Plans, Megastructure Interiors & explored sectors
+    // 8. Hover tooltip for Relic Shrines, Blueprint Vaults, Relay Gates, Grand Plans & Megastructures
     this.updateHoverTooltip(cssW, cssH, screenToWorld, worldToScreen, state, liveGateMap);
   }
 
@@ -613,11 +649,36 @@ export class WorldMapModal {
     const cursorElev = Math.round(evalBaseTerrainHeight(wx, wz, state.seed));
     const elevLabel = cursorElev >= 0 ? `+${cursorElev}M` : `${cursorElev}M`;
 
-    // Check proximity to Grand Plans, Relay Gates, and Enterable Megastructures first
+    // Check proximity to Relic Shrines, Blueprint Vaults, Grand Plans, Relay Gates, and Megastructures first
     let html = '';
     for (const s of state.store.getExploredSectors()) {
       for (const m of s.markers) {
-        if (m.kind === 'grand_plan_site') {
+        if (m.kind === 'relic_shrine') {
+          const [gx, gy] = worldToScreen(m.x, m.z);
+          if (Math.hypot(gx - hx, gy - hy) <= 15) {
+            const accent = m.rewardAccentCss ?? '#ff3ea5';
+            const status = m.live ? 'UNCLAIMED · APPROACH TO ABSORB' : 'ABSORBED';
+            const statusColor = m.live ? accent : '#9bb2c4';
+            html =
+              `<div style="color:${accent};font-weight:700;">RELIC SHRINE &middot; ${m.rewardFormLabel ?? 'FORM BLUEPRINT'}</div>` +
+              `<div>STATUS: <span style="color:${statusColor};font-weight:700;">${status}</span></div>` +
+              `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)} &middot; ELEV: ${elevLabel}</div>`;
+            break;
+          }
+        } else if (m.kind === 'blueprint_vault') {
+          const [gx, gy] = worldToScreen(m.x, m.z);
+          if (Math.hypot(gx - hx, gy - hy) <= 15) {
+            const def = m.factionId ? FACTION_DEFINITIONS[m.factionId] : undefined;
+            const accent = m.rewardAccentCss ?? '#ffbe2e';
+            const status = m.live ? 'ARMORED · GUARDED BY RELAY GATE' : 'BREACHED';
+            const statusColor = m.live ? '#ffbe2e' : '#9bb2c4';
+            html =
+              `<div style="color:${def?.cssColor ?? accent};font-weight:700;">${m.label} &middot; ${m.rewardFormLabel ?? 'FORM'}</div>` +
+              `<div>STATUS: <span style="color:${statusColor};font-weight:700;">${status}</span></div>` +
+              `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)} &middot; ELEV: ${elevLabel}</div>`;
+            break;
+          }
+        } else if (m.kind === 'grand_plan_site') {
           const [gx, gy] = worldToScreen(m.x, m.z);
           if (Math.hypot(gx - hx, gy - hy) <= 15) {
             const def = m.factionId ? FACTION_DEFINITIONS[m.factionId] : undefined;

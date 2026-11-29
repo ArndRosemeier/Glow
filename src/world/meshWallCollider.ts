@@ -1,10 +1,11 @@
 import * as THREE from 'three';
 
 /**
- * Maximum absolute normal.y for a triangle to be classified as a vertical/steep solid wall.
- * Drivable faceted terrain (normal.y >= 0.84) and flat/gently-sloped decks are excluded.
+ * Maximum normal.y for a non-ceiling triangle to be classified as a vertical/steep solid wall.
+ * Overlaps CycleController minClimbNormalY (0.68) by +0.02 so zero unclimbable slope dead-zone exists,
+ * while drivable faceted terrain (normal.y >= 0.70) and flat/gently-sloped decks remain clear.
  */
-export const WALL_NORMAL_Y_MAX = 0.58;
+export const WALL_NORMAL_Y_MAX = 0.70;
 
 /**
  * Maximum normal.y for a triangle to be classified as a downward-facing solid ceiling.
@@ -564,8 +565,8 @@ export class MeshWallCollider {
       if (!Number.isFinite(area2) || area2 < 1e-6) continue;
       scratchN.divideScalar(area2);
 
-      const isWall = Math.abs(scratchN.y) < WALL_NORMAL_Y_MAX;
-      const isCeiling = !isWall && scratchN.y <= CEILING_NORMAL_Y_MAX;
+      const isCeiling = scratchN.y <= CEILING_NORMAL_Y_MAX;
+      const isWall = !isCeiling && scratchN.y < WALL_NORMAL_Y_MAX;
       if (!isWall && !isCeiling) continue;
 
       const minX = Math.min(scratchV0.x, scratchV1.x, scratchV2.x);
@@ -615,9 +616,12 @@ export class MeshWallCollider {
     radius: number,
     radiusSq: number,
     accum: WallCollisionAccumulator,
+    maxWallNormalY: number,
   ): void {
     const off = ti * TRI_STRIDE;
     const t = this.tris;
+    const ny = t[off + 10]!;
+    if (ny >= maxWallNormalY) return;
     const minY = t[off + 14]!;
     const maxY = t[off + 15]!;
     if (maxY <= yLo || minY >= yHi) return;
@@ -655,7 +659,6 @@ export class MeshWallCollider {
     if (closest.distSq >= radiusSq) return;
 
     const nx = t[off + 9]!;
-    const ny = t[off + 10]!;
     const nz = t[off + 11]!;
     const signedDist =
       (qx - x0) * nx + (closest.nearY - y0) * ny + (qz - z0) * nz;
@@ -708,7 +711,7 @@ export class MeshWallCollider {
 
   /**
    * Resolves horizontal circle collision against this mesh's live wall triangles intersecting
-   * the vertical band `[playerY + stepUpClearance, playerY + playerHeight]`.
+   * the vertical band `[playerY + stepUpClearance, playerY + playerHeight]` with `normal.y < maxWallNormalY`.
    */
   resolveCircle(
     x: number,
@@ -718,6 +721,7 @@ export class MeshWallCollider {
     accum: WallCollisionAccumulator,
     stepUpClearance = DEFAULT_STEP_UP_CLEARANCE,
     playerHeight = DEFAULT_PLAYER_HEIGHT,
+    maxWallNormalY = WALL_NORMAL_Y_MAX,
   ): void {
     if (!this.isLive() || this.wallTriangleCount === 0) return;
 
@@ -754,13 +758,24 @@ export class MeshWallCollider {
         curX + radius,
         curZ - radius,
         curZ + radius,
-        (ti) => this.resolveTriangle(ti, baseX, baseZ, yLo, yHi, radius, radiusSq, accum),
+        (ti) =>
+          this.resolveTriangle(
+            ti,
+            baseX,
+            baseZ,
+            yLo,
+            yHi,
+            radius,
+            radiusSq,
+            accum,
+            maxWallNormalY,
+          ),
       );
       return;
     }
 
     for (let ti = 0; ti < this.wallTriangleCount; ti++) {
-      this.resolveTriangle(ti, baseX, baseZ, yLo, yHi, radius, radiusSq, accum);
+      this.resolveTriangle(ti, baseX, baseZ, yLo, yHi, radius, radiusSq, accum, maxWallNormalY);
     }
   }
 

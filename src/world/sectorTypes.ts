@@ -67,6 +67,7 @@ export type StructuralKind =
   | 'truss'
   | 'pylon'
   | 'relay_gate'
+  | 'blueprint_vault'
   | 'mirror_monolith'
   | 'pillar'
   | 'wall'
@@ -75,6 +76,8 @@ export type StructuralKind =
   | 'ramp'
   | 'deck';
 
+export type UnlockableFormRewardId = 'hover_prism' | 'delta_wing' | 'siege_monolith';
+
 /** Metadata linking a destructible Faction Relay Gate to its physical spawn origin. */
 export interface RelayGateMeta {
   readonly gateId: string;
@@ -82,6 +85,48 @@ export interface RelayGateMeta {
   readonly spawnPoint: readonly [number, number, number];
   readonly sx: number;
   readonly sz: number;
+}
+
+/** Metadata linking a destructible armored Blueprint Vault to its guarded form reward. */
+export interface BlueprintVaultMeta {
+  readonly vaultId: string;
+  readonly formId: UnlockableFormRewardId;
+  readonly factionId: 'architects' | 'reclaimers' | 'weavers' | 'archivists';
+  readonly sx: number;
+  readonly sz: number;
+}
+
+/** Snapshot of a Blueprint Vault in an active sector (live or breached/destroyed). */
+export interface BlueprintVaultSnapshot {
+  readonly vaultId: string;
+  readonly formId: UnlockableFormRewardId;
+  readonly factionId: 'architects' | 'reclaimers' | 'weavers' | 'archivists';
+  readonly position: readonly [number, number, number];
+  readonly sx: number;
+  readonly sz: number;
+  readonly live: boolean;
+  readonly maxHp: number;
+}
+
+/** Deterministic world Relic Shrine spec unlocking a morphing form on proximity absorption. */
+export interface RelicShrineSpec {
+  readonly shrineId: string;
+  readonly formId: UnlockableFormRewardId;
+  readonly position: readonly [number, number, number];
+  readonly sx: number;
+  readonly sz: number;
+  readonly accentHex: number;
+  readonly accentCss: string;
+  readonly label: string;
+}
+
+/** Mounted live Relic Shrine meshes inside an active sector. */
+export interface MountedRelicShrine {
+  readonly spec: RelicShrineSpec;
+  readonly crystalMesh: THREE.Mesh;
+  readonly haloMesh: THREE.Mesh;
+  readonly plinthMesh: THREE.Mesh;
+  claimed: boolean;
 }
 
 /** Snapshot of a Relay Gate in an active sector (live or silenced/destroyed). */
@@ -127,6 +172,7 @@ export interface DestructiblePartSpec {
   plateId?: string | null;
   factionId?: 'architects' | 'reclaimers' | 'weavers' | 'archivists';
   relayGate?: RelayGateMeta;
+  blueprintVault?: BlueprintVaultMeta;
   baseColor: RgbTuple;
   glowColor: RgbTuple;
 }
@@ -148,6 +194,7 @@ export interface DestructiblePartInput {
   plateId?: string | null;
   factionId?: 'architects' | 'reclaimers' | 'weavers' | 'archivists';
   relayGate?: RelayGateMeta;
+  blueprintVault?: BlueprintVaultMeta;
   baseColor: RgbTuple;
   glowColor: RgbTuple;
 }
@@ -210,6 +257,7 @@ export interface SectorGenContext {
   readonly plateColliders: PlateCollider[];
   readonly animatedLandmarks: AnimatedLandmark[];
   readonly megastructures: MegastructureMeta[];
+  readonly relicShrines: RelicShrineSpec[];
 
   addPlateCollider(
     vertices: readonly Vec3[],
@@ -240,6 +288,8 @@ export interface SectorGenContext {
 
   addMegastructure(meta: MegastructureMeta): void;
 
+  addRelicShrine(shrine: RelicShrineSpec): void;
+
   isInsideMegastructure(x: number, z: number, padding?: number): boolean;
 }
 
@@ -261,6 +311,8 @@ export interface SectorRecord {
   staticWallCollider: MeshWallCollider;
   abyssMesh: THREE.Mesh | null;
   landmarkMeshes: Array<{ landmark: AnimatedLandmark; mesh: THREE.Mesh }>;
+  relicShrines: MountedRelicShrine[];
+  blueprintVaults: Array<{ meta: BlueprintVaultMeta; position: [number, number, number]; maxHp: number }>;
   destructibleParts: Map<string, MountedDestructiblePart>;
   pendingGrandPlanParts: DestructiblePartSpec[];
   pendingGrandPlanPlates: PlateCollider[];

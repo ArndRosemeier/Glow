@@ -20,6 +20,16 @@ export const ALL_FACTION_IDS: readonly FactionId[] = [
 export const HOSTILE_THRESHOLD = -25;
 export const ALLIED_THRESHOLD = 35;
 
+/** Morphing form blueprint gifted by each faction upon reaching Allied standing (+35). */
+export const FACTION_FORM_GIFTS: Readonly<
+  Record<FactionId, 'hover_prism' | 'delta_wing' | 'siege_monolith'>
+> = Object.freeze({
+  weavers: 'hover_prism',
+  archivists: 'delta_wing',
+  architects: 'siege_monolith',
+  reclaimers: 'siege_monolith',
+});
+
 export interface FactionDefinition {
   readonly id: FactionId;
   readonly displayName: string;

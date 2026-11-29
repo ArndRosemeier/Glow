@@ -7,14 +7,16 @@ import {
   type SurfaceStyle,
   type Vec3,
 } from '../geometry/index.ts';
+import { createRibbonEffectMaterial } from '../render/index.ts';
 import {
-  createRibbonEffectMaterial,
-  createVectorSurfaceMaterial,
-} from '../render/index.ts';
-import type { FormVisualOptions, PlayerFormDefinition, PlayerFormVisual } from './formRegistry.ts';
-import { clampScalar, expDampFactor, type CycleMotionState } from './types.ts';
+  definePlayerForm,
+  type FormVisualOptions,
+  type PlayerFormDefinition,
+} from './formRegistry.ts';
+import { BasePlayerFormVisual, addMirroredBox, orientFormGroup } from './formShared.ts';
+import { clampScalar, expDampFactor, type CycleMotionState, type PlayerFormId } from './types.ts';
 
-export const VECTOR_CYCLE_FORM_ID = 'vector-cycle';
+export const VECTOR_CYCLE_FORM_ID: PlayerFormId = 'cycle';
 
 const FRONT_WHEEL_Z = -1.36;
 const REAR_WHEEL_Z = 1.32;
@@ -93,26 +95,7 @@ function addLoftedHull(
   builder.addQuad(last[4]!, last[1]!, last[2]!, last[3]!, capStyle, QUAD_EDGE_ALL);
 }
 
-function addMirroredFin(
-  builder: VectorMeshBuilder,
-  center: Vec3,
-  size: Vec3,
-  rotation: Vec3,
-  style: SurfaceStyle,
-): void {
-  builder.addBox({
-    center,
-    size,
-    rotation,
-    style,
-  });
-  builder.addBox({
-    center: [-center[0], center[1], center[2]],
-    size,
-    rotation: [rotation[0], -rotation[1], -rotation[2]],
-    style,
-  });
-}
+const addMirroredFin = addMirroredBox;
 
 function buildWheelGeometry(
   outerRadius: number,
@@ -372,6 +355,12 @@ export interface LightRibbonTrailOptions {
   segments?: number;
   /** Minimum world distance between recorded trail samples (default 0.42m). */
   minSpacing?: number;
+  /** Ribbon primary hex color (default 0x1eeeff). */
+  color?: number;
+  /** Ribbon core highlight hex color (default 0x9cfaff). */
+  coreColor?: number;
+  /** Vertical ribbon height multiplier (default 1.0). */
+  heightScale?: number;
   /** Optional callback to register the created ShaderMaterial with RendererPipeline. */
   onMaterialCreated?: (material: THREE.ShaderMaterial) => void;
 }
@@ -387,6 +376,7 @@ export class LightRibbonTrail {
 
   private readonly maxPoints: number;
   private readonly minSpacingSq: number;
+  private readonly heightScale: number;
   private readonly samples: TrailSample[];
   private readonly positions: Float32Array;
   private readonly uvs: Float32Array;
@@ -402,6 +392,8 @@ export class LightRibbonTrail {
     this.maxPoints = Math.max(8, Math.floor(options.segments ?? 64));
     const minSpacing = Math.max(0.1, options.minSpacing ?? 0.42);
     this.minSpacingSq = minSpacing * minSpacing;
+    this.heightScale = Math.max(0.15, options.heightScale ?? 1.0);
+    this.smoothHeight = 0.78 * this.heightScale;
 
     this.samples = Array.from({ length: this.maxPoints }, () => ({
       bottom: new THREE.Vector3(),
@@ -429,8 +421,8 @@ export class LightRibbonTrail {
 
     this.material = createRibbonEffectMaterial({
       mode: 'ribbon',
-      color: 0x1eeeff,
-      coreColor: 0x9cfaff,
+      color: options.color ?? 0x1eeeff,
+      coreColor: options.coreColor ?? 0x9cfaff,
       intensity: 1.25,
       opacity: 0.0,
       pulseSpeed: 1.8,
@@ -461,7 +453,8 @@ export class LightRibbonTrail {
     boosting: boolean,
     elapsedSec?: number,
   ): void {
-    const targetHeight = boosting ? 0.92 : 0.64 + clampScalar(speed / 50, 0, 1) * 0.14;
+    const targetHeight =
+      (boosting ? 0.92 : 0.64 + clampScalar(speed / 50, 0, 1) * 0.14) * this.heightScale;
     this.smoothHeight += (targetHeight - this.smoothHeight) * expDampFactor(8, dt);
 
     const movingFactor = clampScalar((speed - 1.2) / 10, 0, 1);
@@ -576,105 +569,55 @@ export class LightRibbonTrail {
  * Pure geometric autonomous Vector Cycle form (ZERO human rider) with spinning
  * hollow cyan light-ring wheels and a live translucent Light-Ribbon Wake.
  */
-export class VectorCycleForm implements PlayerFormVisual {
-  readonly id = VECTOR_CYCLE_FORM_ID;
-  readonly group = new THREE.Group();
-  readonly chassisPivot = new THREE.Group();
+export class VectorCycleForm extends BasePlayerFormVisual {
   readonly chassisMesh: THREE.Mesh;
   readonly frontWheelMesh: THREE.Mesh;
   readonly rearWheelMesh: THREE.Mesh;
   readonly trail: LightRibbonTrail;
 
-  private readonly geometries: VectorCycleGeometries;
-  private readonly ownsSurfaceMaterial: boolean;
-  private readonly surfaceMaterial: THREE.ShaderMaterial;
-
   private readonly tailLocal = new THREE.Vector3(0, 0.14, 2.24);
-  private readonly muzzleLocal = new THREE.Vector3(0, 0.42, -2.35);
-  private readonly fpPosLocal = new THREE.Vector3(0, 1.32, -0.58);
-  private readonly fpLookLocal = new THREE.Vector3(0, 0.88, -22.0);
-
-  private readonly tmpTailWorld = new THREE.Vector3();
-  private readonly tmpUpWorld = new THREE.Vector3();
-  private readonly tmpQuat = new THREE.Quaternion();
-  private readonly tmpUpAxis = new THREE.Vector3(0, 1, 0);
-  private readonly tmpForwardProj = new THREE.Vector3();
-  private readonly tmpRight = new THREE.Vector3();
-  private readonly tmpBasis = new THREE.Matrix4();
 
   constructor(options: FormVisualOptions = {}) {
-    this.geometries = buildVectorCycleGeometries();
-    this.ownsSurfaceMaterial = options.surfaceMaterial === undefined;
-    this.surfaceMaterial = options.surfaceMaterial ?? createVectorSurfaceMaterial();
-    if (this.ownsSurfaceMaterial) {
-      options.onMaterialCreated?.(this.surfaceMaterial);
-    }
+    super(
+      {
+        id: VECTOR_CYCLE_FORM_ID,
+        groupName: 'AutonomousVectorCycle',
+        pivotName: 'VectorCycleChassisPivot',
+        muzzleLocal: new THREE.Vector3(0, 0.42, -2.35),
+        fpPosLocal: new THREE.Vector3(0, 1.32, -0.58),
+        fpLookLocal: new THREE.Vector3(0, 0.88, -22.0),
+      },
+      options,
+    );
 
-    this.group.name = 'AutonomousVectorCycle';
-    this.chassisPivot.name = 'VectorCycleChassisPivot';
+    const geometries = buildVectorCycleGeometries();
+    this.managedGeometries.push(geometries.chassis, geometries.frontWheel, geometries.rearWheel);
 
-    this.chassisMesh = new THREE.Mesh(this.geometries.chassis, this.surfaceMaterial);
+    this.chassisMesh = new THREE.Mesh(geometries.chassis, this.surfaceMaterial);
     this.chassisMesh.name = 'VectorCycleChassis';
 
-    this.frontWheelMesh = new THREE.Mesh(this.geometries.frontWheel, this.surfaceMaterial);
+    this.frontWheelMesh = new THREE.Mesh(geometries.frontWheel, this.surfaceMaterial);
     this.frontWheelMesh.name = 'VectorCycleFrontWheel';
     this.frontWheelMesh.position.set(0, WHEEL_OUTER_RADIUS, FRONT_WHEEL_Z);
 
-    this.rearWheelMesh = new THREE.Mesh(this.geometries.rearWheel, this.surfaceMaterial);
+    this.rearWheelMesh = new THREE.Mesh(geometries.rearWheel, this.surfaceMaterial);
     this.rearWheelMesh.name = 'VectorCycleRearWheel';
     this.rearWheelMesh.position.set(0, WHEEL_OUTER_RADIUS, REAR_WHEEL_Z);
 
     this.chassisPivot.add(this.chassisMesh, this.frontWheelMesh, this.rearWheelMesh);
-    this.group.add(this.chassisPivot);
 
     this.trail = new LightRibbonTrail({
       onMaterialCreated: options.onMaterialCreated,
     });
-  }
-
-  get trailMesh(): THREE.Mesh {
-    return this.trail.mesh;
+    this.trails.push(this.trail);
   }
 
   get wheelRadius(): number {
     return WHEEL_OUTER_RADIUS;
   }
 
-  mount(scene: THREE.Scene): void {
-    scene.add(this.group);
-    scene.add(this.trail.mesh);
-  }
-
-  unmount(): void {
-    this.group.removeFromParent();
-    this.trail.mesh.removeFromParent();
-  }
-
   update(dt: number, state: CycleMotionState, elapsedSec?: number): void {
-    this.group.position.copy(state.position);
-
-    // Orient root group cleanly to surface normal + heading yaw
-    const up = this.tmpUpWorld.copy(state.surfaceNormal);
-    if (up.lengthSq() < 1e-6) {
-      up.copy(this.tmpUpAxis);
-    } else {
-      up.normalize();
-    }
-
-    const fwd = this.tmpForwardProj
-      .set(-Math.sin(state.yaw), 0, -Math.cos(state.yaw))
-      .addScaledVector(up, -(-Math.sin(state.yaw) * up.x - Math.cos(state.yaw) * up.z));
-    if (fwd.lengthSq() < 1e-6) {
-      fwd.set(0, 0, -1);
-    } else {
-      fwd.normalize();
-    }
-
-    // Right-handed basis: X = right, Y = up, Z = -forward
-    this.tmpRight.crossVectors(fwd, up).normalize();
-    const back = fwd.clone().negate();
-    this.tmpBasis.makeBasis(this.tmpRight, up, back);
-    this.group.quaternion.setFromRotationMatrix(this.tmpBasis);
+    orientFormGroup(this.group, state.position, state.yaw, state.surfaceNormal);
 
     // Local chassis banking (roll) + air pitch
     this.chassisPivot.rotation.set(state.pitchAngle, 0, state.bankAngle);
@@ -684,55 +627,37 @@ export class VectorCycleForm implements PlayerFormVisual {
     this.frontWheelMesh.rotation.x -= wheelDelta;
     this.rearWheelMesh.rotation.x -= wheelDelta;
 
-    // Update world matrices before sampling world-space tail wake anchor
     this.group.updateMatrixWorld(true);
-    this.tmpTailWorld.copy(this.tailLocal).applyMatrix4(this.chassisPivot.matrixWorld);
-    this.tmpQuat.setFromRotationMatrix(this.chassisPivot.matrixWorld);
-    this.tmpUpWorld.set(0, 1, 0).applyQuaternion(this.tmpQuat).normalize();
-
-    this.trail.update(dt, this.tmpTailWorld, this.tmpUpWorld, state.speed, state.boosting, elapsedSec);
-  }
-
-  getMuzzleWorldPosition(out: THREE.Vector3): THREE.Vector3 {
-    this.group.updateMatrixWorld(true);
-    return out.copy(this.muzzleLocal).applyMatrix4(this.chassisPivot.matrixWorld);
-  }
-
-  getFirstPersonAnchor(outPosition: THREE.Vector3, outLookTarget: THREE.Vector3): void {
-    this.group.updateMatrixWorld(true);
-    outPosition.copy(this.fpPosLocal).applyMatrix4(this.chassisPivot.matrixWorld);
-    outLookTarget.copy(this.fpLookLocal).applyMatrix4(this.chassisPivot.matrixWorld);
-  }
-
-  resetTrail(): void {
-    this.trail.reset();
-  }
-
-  dispose(): void {
-    this.unmount();
-    this.geometries.chassis.dispose();
-    this.geometries.frontWheel.dispose();
-    this.geometries.rearWheel.dispose();
-    this.trail.dispose();
-    if (this.ownsSurfaceMaterial) {
-      this.surfaceMaterial.dispose();
-    }
+    this.updateSingleTrail(this.trail, this.tailLocal, dt, state, elapsedSec);
   }
 }
 
+const VECTOR_CYCLE_FORM_SPEC: Omit<PlayerFormDefinition, 'createVisual'> = {
+  id: VECTOR_CYCLE_FORM_ID,
+  slot: 1,
+  shortLabel: 'CYCLE',
+  displayName: 'Vector Cycle',
+  description:
+    'Autonomous obsidian-and-cyan light-ring interceptor with faceted nose winglets and dynamic light-ribbon wake.',
+  controlHint: 'WASD Drive · SHIFT Boost · SPACE Jump · LMB Bolt',
+  weaponLabel: 'ENERGY BOLT',
+  unlockSource: 'starter',
+  morphEnergyCost: 22,
+  morphLockoutSec: 1.4,
+  cruiseSpeed: 46,
+  boostSpeed: 82,
+  jumpImpulse: 17.5,
+  collisionRadius: 1.45,
+  headClearance: 2.15,
+  damageMultiplier: 1.0,
+  cameraTrailDist: 7.2,
+  cameraTrailHeight: 2.8,
+  cameraLookAhead: 9.5,
+  cameraBaseFov: 62,
+  cameraBoostFov: 78,
+};
+
 /** Factory creating the starter autonomous Vector Cycle PlayerFormDefinition. */
 export function createVectorCycleFormDefinition(): PlayerFormDefinition {
-  return {
-    id: VECTOR_CYCLE_FORM_ID,
-    displayName: 'Vector Cycle',
-    description:
-      'Autonomous obsidian-and-cyan light-ring interceptor with faceted nose winglets and dynamic light-ribbon wake.',
-    unlockSource: 'starter',
-    morphEnergyCost: 0,
-    morphLockoutSec: 0,
-    cruiseSpeed: 46,
-    boostSpeed: 82,
-    jumpImpulse: 17.5,
-    createVisual: (options?: FormVisualOptions) => new VectorCycleForm(options),
-  };
+  return definePlayerForm(VECTOR_CYCLE_FORM_SPEC, VectorCycleForm);
 }

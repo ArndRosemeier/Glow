@@ -1548,6 +1548,25 @@ export class ActorSystem {
       });
     }
 
+    for (const vault of this.sectorManager.getBlueprintVaultsInActiveSectors()) {
+      if (!vault.live) continue;
+      const def = FACTION_DEFINITIONS[vault.factionId];
+      const hostile = this.factionSystem.getStance(vault.factionId) === 'hostile';
+      const remainingHp = this.destructionSystem.getRemainingHp(vault.vaultId, vault.maxHp);
+      out.push({
+        id: vault.vaultId,
+        label: `${def.shortCode} BLUEPRINT VAULT`,
+        kind: 'blueprint_vault',
+        accentColor: hostile ? '#ff3a5c' : '#ffbe2e',
+        position: new THREE.Vector3(vault.position[0], vault.position[1] + 3.8, vault.position[2]),
+        velocity: new THREE.Vector3(),
+        hp: remainingHp,
+        maxHp: vault.maxHp,
+        hostile,
+        hitRadius: 4.5,
+      });
+    }
+
     return out;
   }
 
@@ -1750,6 +1769,43 @@ export class ActorSystem {
       }
     }
     return bestHit;
+  }
+
+  /** Lists all active autonomous actors within `radius` meters of `center`, sorted by distance. */
+  getActorsInRadius(
+    center: THREE.Vector3,
+    radius: number,
+  ): Array<{
+    actorId: string;
+    role: ActorRole;
+    factionId: FactionId;
+    position: THREE.Vector3;
+    distance: number;
+  }> {
+    if (!Number.isFinite(radius) || radius <= 0) return [];
+    const out: Array<{
+      actorId: string;
+      role: ActorRole;
+      factionId: FactionId;
+      position: THREE.Vector3;
+      distance: number;
+    }> = [];
+
+    for (const actor of this.actors) {
+      const centerDist = actor.position.distanceTo(center);
+      const effectiveDist = Math.max(0, centerDist - actor.hitRadius);
+      if (effectiveDist <= radius) {
+        out.push({
+          actorId: actor.id,
+          role: actor.role,
+          factionId: actor.factionId,
+          position: actor.position.clone(),
+          distance: effectiveDist,
+        });
+      }
+    }
+    out.sort((a, b) => a.distance - b.distance);
+    return out;
   }
 
   /** Applies player Energy Bolt damage to an autonomous actor; shatters & drops 3 Quanta Shards on kill. */

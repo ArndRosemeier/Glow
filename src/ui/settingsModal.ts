@@ -1,3 +1,4 @@
+import type { GameMode } from '../player/types.ts';
 import type {
   AutoLockMode,
   BloomPreset,
@@ -27,8 +28,11 @@ export class SettingsModal {
   private readonly store: SettingsStore;
   private readonly callbacks: SettingsModalCallbacks;
   private _open = false;
+  private gameMode: GameMode = 'sandbox';
 
   private targetingDescEl: HTMLDivElement | null = null;
+  private sandboxUnlockDescEl: HTMLDivElement | null = null;
+  private sandboxUnlockBtnEl: HTMLButtonElement | null = null;
   private volFillEl: HTMLDivElement | null = null;
   private volValEl: HTMLSpanElement | null = null;
   private volInputEl: HTMLInputElement | null = null;
@@ -58,6 +62,11 @@ export class SettingsModal {
 
   get isOpen(): boolean {
     return this._open;
+  }
+
+  setGameMode(mode: GameMode): void {
+    this.gameMode = mode;
+    this.syncControls(this.store.get());
   }
 
   open(): void {
@@ -112,6 +121,17 @@ export class SettingsModal {
             <button type="button" class="gvec-seg-btn" data-val="autoCone">Auto + Tab</button>
             <button type="button" class="gvec-seg-btn" data-val="tabOnly">Tab Only</button>
           </div>
+        </div>
+
+        <div class="gvec-section-title">Morphing &amp; Sandbox Progression</div>
+        <div class="gvec-row" data-ref="sandboxUnlockRow">
+          <div class="gvec-row-meta">
+            <div class="gvec-row-label">Unlock All Morph Forms (Sandbox)</div>
+            <div class="gvec-row-desc" data-ref="sandboxUnlockDesc">Instantly unlock all 4 autonomous morph forms in Sandbox without hunting Relics or Vaults.</div>
+          </div>
+          <button type="button" class="gvec-toggle" data-toggle="sandboxUnlockAllForms" data-ref="sandboxUnlockBtn">
+            <span data-label>OFF</span><span class="gvec-toggle-pip"></span>
+          </button>
         </div>
 
         <div class="gvec-section-title">Audio &amp; Synth</div>
@@ -220,7 +240,6 @@ export class SettingsModal {
             <span data-label>OFF</span><span class="gvec-toggle-pip"></span>
           </button>
         </div>
-
         </div>
 
         <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;padding-top:10px;border-top:1px solid rgba(44,246,255,0.16);gap:12px;flex-shrink:0;">
@@ -236,6 +255,8 @@ export class SettingsModal {
     if (!root) return;
 
     this.targetingDescEl = root.querySelector('[data-ref="targetingDesc"]');
+    this.sandboxUnlockDescEl = root.querySelector('[data-ref="sandboxUnlockDesc"]');
+    this.sandboxUnlockBtnEl = root.querySelector('[data-ref="sandboxUnlockBtn"]');
     this.volFillEl = root.querySelector('[data-ref="volFill"]');
     this.volValEl = root.querySelector('[data-ref="volVal"]');
     this.volInputEl = root.querySelector('[data-ref="volInput"]');
@@ -292,8 +313,12 @@ export class SettingsModal {
         | 'invertLookY'
         | 'showMinimap'
         | 'showHints'
-        | 'showTelemetry';
+        | 'showTelemetry'
+        | 'sandboxUnlockAllForms';
       btn.addEventListener('click', () => {
+        if (key === 'sandboxUnlockAllForms' && this.gameMode !== 'sandbox') {
+          return;
+        }
         this.callbacks.onUiInteract?.();
         const cur = this.store.get()[key];
         this.store.update({ [key]: !cur });
@@ -344,6 +369,24 @@ export class SettingsModal {
     syncToggle('showMinimap', s.showMinimap);
     syncToggle('showHints', s.showHints);
     syncToggle('showTelemetry', s.showTelemetry);
+
+    const isSandbox = this.gameMode === 'sandbox';
+    if (this.sandboxUnlockBtnEl) {
+      this.sandboxUnlockBtnEl.disabled = !isSandbox;
+      this.sandboxUnlockBtnEl.classList.toggle('on', isSandbox && s.sandboxUnlockAllForms);
+      this.sandboxUnlockBtnEl.style.opacity = isSandbox ? '' : '0.45';
+      this.sandboxUnlockBtnEl.style.cursor = isSandbox ? '' : 'not-allowed';
+      const label = this.sandboxUnlockBtnEl.querySelector('[data-label]');
+      if (label) {
+        label.textContent = isSandbox ? (s.sandboxUnlockAllForms ? 'ON' : 'OFF') : 'ROGUE';
+      }
+    }
+    if (this.sandboxUnlockDescEl) {
+      this.sandboxUnlockDescEl.textContent = isSandbox
+        ? 'Instantly unlock all 4 autonomous morph forms in Sandbox without hunting Relics or Vaults.'
+        : 'ROGUE MODE REQUIRES EARNED UNLOCKS — absorb Relic Shrines, raid Vaults, or ally with factions.';
+      this.sandboxUnlockDescEl.style.color = isSandbox ? '' : '#ff6b9a';
+    }
 
     const volPct = Math.round(s.masterVolume * 100);
     if (this.volInputEl) this.volInputEl.value = String(volPct);

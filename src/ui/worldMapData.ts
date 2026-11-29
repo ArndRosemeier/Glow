@@ -2,6 +2,7 @@ import type { MapActorSnapshot, RelayGateRuntimeState } from '../actors/actorSys
 import { FACTION_DEFINITIONS, biomeToOwnerFaction, type FactionId } from '../factions/index.ts';
 import {
   CIRCULATION_LABELS,
+  FORM_REWARD_META,
   GRAFT_KIND_LABELS,
   HIGHWAY_SPACING,
   SECTOR_SIZE,
@@ -13,6 +14,7 @@ import {
   sectorKey,
   type BiomeId,
   type SectorManager,
+  type UnlockableFormRewardId,
 } from '../world/index.ts';
 import {
   TERRAIN_CELL_SIZE,
@@ -25,12 +27,15 @@ import {
  * - `relay_gate` & `landmark`: active in v0.002+
  * - `megastructure_interior`: active in v0.003 enterable indoor megastructures
  * - `grand_plan_site`: active in v0.004 staged megastructure expansions & cross-faction grafts
+ * - `relic_shrine` & `blueprint_vault`: active in v0.006 form unlock progression sites
  */
 export type WorldMapPoiKind =
   | 'relay_gate'
   | 'landmark'
   | 'megastructure_interior'
-  | 'grand_plan_site';
+  | 'grand_plan_site'
+  | 'relic_shrine'
+  | 'blueprint_vault';
 
 export interface WorldMapMarker {
   readonly id: string;
@@ -44,6 +49,10 @@ export interface WorldMapMarker {
   readonly stage?: number;
   readonly maxStage?: number;
   readonly graftKindLabel?: string;
+  readonly rewardFormId?: UnlockableFormRewardId;
+  readonly rewardFormLabel?: string;
+  readonly rewardAccentCss?: string;
+  readonly claimed?: boolean;
   readonly x: number;
   readonly z: number;
   readonly live: boolean;
@@ -280,7 +289,10 @@ export class WorldMapStore {
   }
 
   /** Syncs all currently active streamed sectors into the explored map store. */
-  syncFromSectorManager(sectorManager: SectorManager): void {
+  syncFromSectorManager(
+    sectorManager: SectorManager,
+    isSiteClaimed?: (siteId: string) => boolean,
+  ): void {
     const gatesBySector = new Map<string, WorldMapMarker[]>();
     for (const gate of sectorManager.getRelayGatesInActiveSectors()) {
       const key = sectorKey(gate.sx, gate.sz);
@@ -357,6 +369,42 @@ export class WorldMapStore {
           x: graft.position[0],
           z: graft.position[2],
           live: true,
+        });
+      }
+      for (const shrine of sector.relicShrines) {
+        const claimed = shrine.claimed || Boolean(isSiteClaimed?.(shrine.spec.shrineId));
+        const meta = FORM_REWARD_META[shrine.spec.formId];
+        markers.push({
+          id: shrine.spec.shrineId,
+          kind: 'relic_shrine',
+          label: shrine.spec.label,
+          rewardFormId: shrine.spec.formId,
+          rewardFormLabel: `[${meta.slot}] ${meta.displayName.toUpperCase()}`,
+          rewardAccentCss: meta.accentCss,
+          claimed,
+          x: shrine.spec.position[0],
+          z: shrine.spec.position[2],
+          live: !claimed,
+        });
+      }
+      for (const vault of sector.blueprintVaults) {
+        const part = sector.destructibleParts.get(vault.meta.vaultId);
+        const live = Boolean(part && !part.destroyed);
+        const claimed = !live || Boolean(isSiteClaimed?.(vault.meta.vaultId));
+        const def = FACTION_DEFINITIONS[vault.meta.factionId];
+        const meta = FORM_REWARD_META[vault.meta.formId];
+        markers.push({
+          id: vault.meta.vaultId,
+          kind: 'blueprint_vault',
+          label: `${def.shortCode} BLUEPRINT VAULT`,
+          factionId: vault.meta.factionId,
+          rewardFormId: vault.meta.formId,
+          rewardFormLabel: `[${meta.slot}] ${meta.displayName.toUpperCase()}`,
+          rewardAccentCss: meta.accentCss,
+          claimed,
+          x: vault.position[0],
+          z: vault.position[2],
+          live,
         });
       }
       for (const item of sector.landmarkMeshes) {
@@ -824,6 +872,140 @@ export function drawGrandPlanSymbol(
   ctx.fillStyle = '#ffffff';
   ctx.fill();
 
+  ctx.restore();
+}
+
+/**
+ * Shared vector renderer for `relic_shrine` POIs: pulsing crystalline diamond star
+ * in the reward form's signature glow color (dimmed hollow diamond once absorbed).
+ */
+export function drawRelicShrineSymbol(
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  accentColor: string,
+  elapsedSec: number,
+  live: boolean,
+  scale = 1,
+): void {
+  const r = 6.2 * scale;
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  if (live) {
+    const pulse = 0.5 + 0.5 * Math.sin(elapsedSec * 4.2);
+    ctx.beginPath();
+    ctx.arc(0, 0, r * (1.28 + pulse * 0.42), 0, Math.PI * 2);
+    ctx.strokeStyle = accentColor;
+    ctx.globalAlpha = 0.28 + (1 - pulse) * 0.52;
+    ctx.lineWidth = 1.2 * scale;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    // Radiant 4-point crystal diamond star
+    ctx.beginPath();
+    ctx.moveTo(0, -r * 1.15);
+    ctx.lineTo(r * 0.44, -r * 0.44);
+    ctx.lineTo(r * 1.15, 0);
+    ctx.lineTo(r * 0.44, r * 0.44);
+    ctx.lineTo(0, r * 1.15);
+    ctx.lineTo(-r * 0.44, r * 0.44);
+    ctx.lineTo(-r * 1.15, 0);
+    ctx.lineTo(-r * 0.44, -r * 0.44);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(8, 14, 28, 0.92)';
+    ctx.fill();
+    ctx.strokeStyle = accentColor;
+    ctx.lineWidth = 1.65 * scale;
+    ctx.stroke();
+
+    // Brilliant crystal core
+    ctx.beginPath();
+    ctx.moveTo(0, -r * 0.46);
+    ctx.lineTo(r * 0.46, 0);
+    ctx.lineTo(0, r * 0.46);
+    ctx.lineTo(-r * 0.46, 0);
+    ctx.closePath();
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+  } else {
+    ctx.beginPath();
+    ctx.moveTo(0, -r * 0.8);
+    ctx.lineTo(r * 0.8, 0);
+    ctx.lineTo(0, r * 0.8);
+    ctx.lineTo(-r * 0.8, 0);
+    ctx.closePath();
+    ctx.strokeStyle = 'rgba(154, 184, 206, 0.42)';
+    ctx.lineWidth = 1.1 * scale;
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Shared vector renderer for `blueprint_vault` POIs: beveled armored cube cage
+ * in owning faction color enclosing a bright reward-colored blueprint core.
+ */
+export function drawBlueprintVaultSymbol(
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  factionColor: string,
+  rewardColor: string,
+  live: boolean,
+  scale = 1,
+  locked = false,
+): void {
+  const s = 5.4 * scale;
+  const cut = 2.0 * scale;
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  // Beveled armored cube cage perimeter
+  ctx.beginPath();
+  ctx.moveTo(-s + cut, -s);
+  ctx.lineTo(s - cut, -s);
+  ctx.lineTo(s, -s + cut);
+  ctx.lineTo(s, s - cut);
+  ctx.lineTo(s - cut, s);
+  ctx.lineTo(-s + cut, s);
+  ctx.lineTo(-s, s - cut);
+  ctx.lineTo(-s, -s + cut);
+  ctx.closePath();
+
+  if (live) {
+    ctx.fillStyle = 'rgba(6, 12, 24, 0.92)';
+    ctx.fill();
+    ctx.strokeStyle = factionColor;
+    ctx.lineWidth = 1.65 * scale;
+    ctx.stroke();
+
+    // Inner glowing blueprint crystal core
+    const c = 2.5 * scale;
+    ctx.beginPath();
+    ctx.moveTo(0, -c);
+    ctx.lineTo(c, 0);
+    ctx.lineTo(0, c);
+    ctx.lineTo(-c, 0);
+    ctx.closePath();
+    ctx.fillStyle = rewardColor;
+    ctx.fill();
+  } else {
+    ctx.strokeStyle = 'rgba(154, 184, 206, 0.42)';
+    ctx.lineWidth = 1.05 * scale;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.48, -s * 0.48);
+    ctx.lineTo(s * 0.48, s * 0.48);
+    ctx.moveTo(s * 0.48, -s * 0.48);
+    ctx.lineTo(-s * 0.48, s * 0.48);
+    ctx.stroke();
+  }
+
+  if (locked) {
+    drawTargetLockRing(ctx, 0, 0, s * 1.8, scale);
+  }
   ctx.restore();
 }
 

@@ -1,0 +1,330 @@
+import * as THREE from 'three';
+import { createUnitBeamGeometry, orientUnitBeamMesh } from '../actors/actorGeometry.ts';
+import { createRibbonEffectMaterial } from '../render/index.ts';
+import type { EnergyPool } from './energyPool.ts';
+import { resolveAimWorldPoint } from './formShared.ts';
+import { clampScalar, type WorldHit, type WorldQuery } from './types.ts';
+
+export interface BeamCutterSystemOptions {
+  energyPool: EnergyPool;
+  /** Energy drained per second while firing (default 24). */
+  energyRatePerSec?: number;
+  /** Energy regen lockout refreshed while cutting (default 0.9). */
+  lockoutSec?: number;
+  /** Maximum cumulative beam reach across all segments in meters (default 160). */
+  maxRange?: number;
+  /** Base continuous DPS before bank-shot mirror bonus (default 72). */
+  baseDps?: number;
+  /** Discrete damage tick interval in seconds (default 0.12). */
+  tickIntervalSec?: number;
+  /** Bank-shot mirror reflection DPS multiplier (default 1.25 -> +25%). */
+  bankBonusMultiplier?: number;
+  /** Invoked on each damage tick against a terminal target/world hit. */
+  onBeamDamage?: (
+    hit: WorldHit,
+    direction: THREE.Vector3,
+    damage: number,
+    bounces: number,
+  ) => void;
+  /** Invoked when beam reflects off a mirror surface (throttled to >= 0.35s). */
+  onMirrorReflect?: (point: THREE.Vector3, bounceIndex: number) => void;
+  /** Callback to register canonical tronRibbonEffect materials before pipeline.prewarm(). */
+  onMaterialCreated?: (material: THREE.ShaderMaterial) => void;
+}
+
+export interface BeamCutterFrameResult {
+  readonly active: boolean;
+  readonly segmentCount: number;
+  readonly bounces: number;
+  readonly hit: WorldHit | null;
+  readonly damageApplied: number;
+}
+
+const MAX_SEGMENTS = 4;
+const REFLECT_CHIME_COOLDOWN_SEC = 0.35;
+const REFLECT_OFFSET = 0.14;
+
+/**
+ * Pooled 4-segment continuous mirror-reflecting Beam Cutter weapon for Form 2 (Hover Prism).
+ * Drains 24 E/s, reflects off 'mirror' surfaces (d' = d - 2(d·n)n), and applies crisp
+ * 72 DPS (+25% bank-shot bonus when bounces > 0) using strictly `tronRibbonEffect`.
+ */
+export class BeamCutterSystem {
+  readonly group = new THREE.Group();
+
+  private readonly energyPool: EnergyPool;
+  private readonly energyRatePerSec: number;
+  private readonly lockoutSec: number;
+  private readonly maxRange: number;
+  private readonly baseDps: number;
+  private readonly tickIntervalSec: number;
+  private readonly bankBonusMultiplier: number;
+  private readonly onBeamDamage?: (
+    hit: WorldHit,
+    direction: THREE.Vector3,
+    damage: number,
+    bounces: number,
+  ) => void;
+  private readonly onMirrorReflect?: (point: THREE.Vector3, bounceIndex: number) => void;
+
+  private readonly beamGeometry: THREE.BufferGeometry;
+  private readonly moteGeometry: THREE.BufferGeometry;
+  private readonly beamMeshes: THREE.Mesh[] = [];
+  private readonly beamMaterials: THREE.ShaderMaterial[] = [];
+  private readonly moteMeshes: THREE.Mesh[] = [];
+  private readonly moteMaterials: THREE.ShaderMaterial[] = [];
+
+  private damageTickAccum = 0;
+  private chimeCooldown = 0;
+  private _active = false;
+  private _lastSegmentCount = 0;
+  private _lastBounceCount = 0;
+
+  private readonly tmpOrigin = new THREE.Vector3();
+  private readonly tmpDir = new THREE.Vector3();
+  private readonly tmpEnd = new THREE.Vector3();
+  private readonly tmpNormal = new THREE.Vector3();
+  private readonly tmpTarget = new THREE.Vector3();
+  private readonly tmpTerminalDir = new THREE.Vector3();
+  private readonly tmpUp = new THREE.Vector3(0, 1, 0);
+
+  constructor(options: BeamCutterSystemOptions) {
+    this.group.name = 'BeamCutterSystem';
+    this.energyPool = options.energyPool;
+    this.energyRatePerSec = options.energyRatePerSec ?? 24;
+    this.lockoutSec = options.lockoutSec ?? 0.9;
+    this.maxRange = options.maxRange ?? 160;
+    this.baseDps = options.baseDps ?? 72;
+    this.tickIntervalSec = options.tickIntervalSec ?? 0.12;
+    this.bankBonusMultiplier = options.bankBonusMultiplier ?? 1.25;
+    this.onBeamDamage = options.onBeamDamage;
+    this.onMirrorReflect = options.onMirrorReflect;
+
+    this.beamGeometry = createUnitBeamGeometry(1.0);
+    this.moteGeometry = new THREE.PlaneGeometry(1.45, 1.45);
+
+    for (let i = 0; i < MAX_SEGMENTS; i++) {
+      const segColor = i === 0 ? 0x2cf6ff : 0xff3ea5;
+      const beamMat = createRibbonEffectMaterial({
+        mode: 'bolt',
+        color: segColor,
+        coreColor: 0xffffff,
+        intensity: 3.6 + i * 0.35,
+        opacity: 0.92,
+        pulseSpeed: 6.2,
+        additive: true,
+      });
+      options.onMaterialCreated?.(beamMat);
+      this.beamMaterials.push(beamMat);
+
+      const beamMesh = new THREE.Mesh(this.beamGeometry, beamMat);
+      beamMesh.name = `BeamCutterSegment_${i}`;
+      beamMesh.visible = false;
+      beamMesh.frustumCulled = false;
+      this.beamMeshes.push(beamMesh);
+      this.group.add(beamMesh);
+
+      const moteMat = createRibbonEffectMaterial({
+        mode: 'mote',
+        color: i === 0 ? 0xff4fa2 : 0x7efaff,
+        coreColor: 0xffffff,
+        intensity: 3.8,
+        opacity: 0.95,
+        pulseSpeed: 5.0,
+        additive: true,
+      });
+      options.onMaterialCreated?.(moteMat);
+      this.moteMaterials.push(moteMat);
+
+      const moteMesh = new THREE.Mesh(this.moteGeometry, moteMat);
+      moteMesh.name = `BeamCutterMote_${i}`;
+      moteMesh.visible = false;
+      moteMesh.frustumCulled = false;
+      this.moteMeshes.push(moteMesh);
+      this.group.add(moteMesh);
+    }
+  }
+
+  get isActive(): boolean {
+    return this._active;
+  }
+
+  get lastSegmentCount(): number {
+    return this._lastSegmentCount;
+  }
+
+  get lastBounceCount(): number {
+    return this._lastBounceCount;
+  }
+
+  private hideAllSegments(): void {
+    for (let i = 0; i < MAX_SEGMENTS; i++) {
+      this.beamMeshes[i]!.visible = false;
+      this.moteMeshes[i]!.visible = false;
+    }
+    this._active = false;
+    this._lastSegmentCount = 0;
+    this._lastBounceCount = 0;
+  }
+
+  /**
+   * Updates continuous Beam Cutter raycasting, mirror reflections, beam geometry,
+   * and 0.12s-ticked continuous DPS delivery.
+   */
+  update(
+    dt: number,
+    firing: boolean,
+    muzzlePosition: THREE.Vector3,
+    aimOrigin: THREE.Vector3,
+    aimDirection: THREE.Vector3,
+    world: WorldQuery,
+    cameraPosition?: THREE.Vector3,
+    elapsedSec?: number,
+  ): BeamCutterFrameResult {
+    const safeDt = clampScalar(dt, 0, 0.05);
+    if (this.chimeCooldown > 0) {
+      this.chimeCooldown = Math.max(0, this.chimeCooldown - safeDt);
+    }
+
+    if (!firing || safeDt <= 0) {
+      this.damageTickAccum = 0;
+      this.hideAllSegments();
+      return { active: false, segmentCount: 0, bounces: 0, hit: null, damageApplied: 0 };
+    }
+
+    if (!this.energyPool.drainContinuous(this.energyRatePerSec, safeDt, this.lockoutSec)) {
+      this.damageTickAccum = 0;
+      this.hideAllSegments();
+      return { active: false, segmentCount: 0, bounces: 0, hit: null, damageApplied: 0 };
+    }
+
+    // Resolve initial beam aim point so 3P crosshair aligns cleanly with muzzle beam
+    resolveAimWorldPoint(
+      aimOrigin,
+      aimDirection,
+      world,
+      this.maxRange,
+      this.maxRange,
+      2.5,
+      this.tmpTarget,
+    );
+
+    this.tmpDir.subVectors(this.tmpTarget, muzzlePosition);
+    if (this.tmpDir.lengthSq() < 1e-6) {
+      this.tmpDir.copy(aimDirection);
+    }
+    this.tmpDir.normalize();
+    this.tmpOrigin.copy(muzzlePosition);
+
+    let remainingRange = this.maxRange;
+    let segmentCount = 0;
+    let bounces = 0;
+    let terminalHit: WorldHit | null = null;
+
+    for (let i = 0; i < MAX_SEGMENTS; i++) {
+      this.beamMeshes[i]!.visible = false;
+      this.moteMeshes[i]!.visible = false;
+    }
+
+    for (let i = 0; i < MAX_SEGMENTS && remainingRange > 0.25; i++) {
+      const hit = world.raycast(this.tmpOrigin, this.tmpDir, remainingRange);
+      const beamMesh = this.beamMeshes[i]!;
+      const beamMat = this.beamMaterials[i]!;
+      const moteMesh = this.moteMeshes[i]!;
+      const moteMat = this.moteMaterials[i]!;
+
+      if (elapsedSec !== undefined) {
+        if (beamMat.uniforms['uTime']) beamMat.uniforms['uTime'].value = elapsedSec;
+        if (moteMat.uniforms['uTime']) moteMat.uniforms['uTime'].value = elapsedSec;
+      }
+
+      const width = 0.28 + (bounces > 0 ? 0.08 : 0);
+
+      if (!hit) {
+        this.tmpEnd.copy(this.tmpOrigin).addScaledVector(this.tmpDir, remainingRange);
+        orientUnitBeamMesh(beamMesh, this.tmpOrigin, this.tmpEnd, width, 0.05);
+        segmentCount++;
+        break;
+      }
+
+      orientUnitBeamMesh(beamMesh, this.tmpOrigin, hit.point, width, 0.05);
+      segmentCount++;
+
+      moteMesh.position.copy(hit.point);
+      if (cameraPosition) {
+        moteMesh.lookAt(cameraPosition);
+      }
+      const pulse = 0.85 + Math.sin((elapsedSec ?? 0) * 18 + i) * 0.25;
+      moteMesh.scale.setScalar(pulse * (hit.surfaceClass === 'mirror' ? 1.25 : 1.0));
+      moteMesh.visible = true;
+
+      if (hit.surfaceClass === 'mirror' && i < MAX_SEGMENTS - 1) {
+        this.tmpNormal.copy(hit.normal);
+        if (this.tmpNormal.lengthSq() < 1e-6) {
+          this.tmpNormal.copy(this.tmpUp);
+        } else {
+          this.tmpNormal.normalize();
+        }
+        if (this.tmpDir.dot(this.tmpNormal) > 0) {
+          this.tmpNormal.negate();
+        }
+        const dotVN = this.tmpDir.dot(this.tmpNormal);
+        this.tmpDir.addScaledVector(this.tmpNormal, -2 * dotVN).normalize();
+        this.tmpOrigin.copy(hit.point).addScaledVector(this.tmpNormal, REFLECT_OFFSET);
+        remainingRange = Math.max(0, remainingRange - Math.max(0.2, hit.distance));
+        bounces++;
+
+        if (this.chimeCooldown <= 0) {
+          this.chimeCooldown = REFLECT_CHIME_COOLDOWN_SEC;
+          this.onMirrorReflect?.(hit.point.clone(), bounces);
+        }
+        continue;
+      }
+
+      terminalHit = hit;
+      this.tmpTerminalDir.copy(this.tmpDir);
+      break;
+    }
+
+    this._active = segmentCount > 0;
+    this._lastSegmentCount = segmentCount;
+    this._lastBounceCount = bounces;
+
+    // Continuous 72 DPS delivered in crisp 0.12s ticks (+25% bank-shot bonus when reflected)
+    let damageApplied = 0;
+    if (terminalHit) {
+      this.damageTickAccum += safeDt;
+      const mult = bounces > 0 ? this.bankBonusMultiplier : 1.0;
+      const tickDamage = this.baseDps * this.tickIntervalSec * mult;
+      while (this.damageTickAccum >= this.tickIntervalSec) {
+        this.damageTickAccum -= this.tickIntervalSec;
+        damageApplied += tickDamage;
+        this.onBeamDamage?.(terminalHit, this.tmpTerminalDir.clone(), tickDamage, bounces);
+      }
+    } else {
+      this.damageTickAccum = 0;
+    }
+
+    return {
+      active: this._active,
+      segmentCount,
+      bounces,
+      hit: terminalHit,
+      damageApplied,
+    };
+  }
+
+  reset(): void {
+    this.damageTickAccum = 0;
+    this.chimeCooldown = 0;
+    this.hideAllSegments();
+  }
+
+  dispose(): void {
+    this.group.removeFromParent();
+    this.beamGeometry.dispose();
+    this.moteGeometry.dispose();
+    for (const mat of this.beamMaterials) mat.dispose();
+    for (const mat of this.moteMaterials) mat.dispose();
+  }
+}

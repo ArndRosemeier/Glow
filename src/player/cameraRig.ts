@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { PlayerFormVisual } from './formRegistry.ts';
+import type { PlayerFormDefinition, PlayerFormVisual } from './formRegistry.ts';
 import { clampScalar, expDampFactor, type CycleMotionState, type WorldQuery } from './types.ts';
 
 export interface CameraRigOptions {
@@ -17,8 +17,9 @@ const FIRST_PERSON_THRESHOLD = 0.12;
 const WHEEL_ZOOM_STEP = 0.12;
 
 /**
- * Seamless 1st ↔ 3rd person mouse-wheel camera rig with speed-reactive FOV,
- * subtle turn banking roll, mouse-look / cursor-aim support, and terrain floor clamping.
+ * Seamless 1st ↔ 3rd person mouse-wheel camera rig with form-adaptive framing,
+ * speed-reactive FOV, subtle turn banking roll, mouse-look / cursor-aim support,
+ * and terrain/wall/ceiling clearance.
  */
 export class CameraRig {
   readonly camera: THREE.PerspectiveCamera;
@@ -34,6 +35,9 @@ export class CameraRig {
   private lookPitchOffset = 0;
   private orbitIdleTimer = 0;
   private smoothSlopeLookY = 0;
+  private smoothTrailDist = 7.2;
+  private smoothTrailHeight = 2.8;
+  private smoothLookAhead = 9.5;
   private trauma = 0;
   private shakeTime = 0;
 
@@ -82,6 +86,10 @@ export class CameraRig {
     return this.trauma;
   }
 
+  get pitchOffset(): number {
+    return this.lookPitchOffset;
+  }
+
   setInvertY(invert: boolean): void {
     this.invertY = invert;
   }
@@ -112,13 +120,14 @@ export class CameraRig {
 
   /**
    * Applies relative mouse-look / orbit deltas (from pointer-lock or right/middle mouse drag).
+   * Vertical mouse motion adjusts true camera pitch angle (respecting invertY consistently in 1P & 3P).
    */
   onMouseMove(dx: number, dy: number, active = true): void {
     if (!active) return;
     const sensitivity = this.isFirstPerson ? 0.0022 : 0.0032;
     const ySign = this.invertY ? 1 : -1;
     this.lookYawOffset = clampScalar(this.lookYawOffset - dx * sensitivity, -1.25, 1.25);
-    this.lookPitchOffset = clampScalar(this.lookPitchOffset + dy * sensitivity * ySign, -0.45, 0.55);
+    this.lookPitchOffset = clampScalar(this.lookPitchOffset + dy * sensitivity * ySign, -0.58, 0.68);
     this.orbitIdleTimer = 0;
   }
 
@@ -153,22 +162,41 @@ export class CameraRig {
     outDir.copy(this.tmpRaycaster.ray.direction).normalize();
   }
 
-  /** Updates camera transform, FOV, roll banking, and terrain floor clearance. */
+  /** Updates camera transform, FOV, roll banking, form-adaptive framing, and floor/wall/ceiling clearance. */
   update(
     dt: number,
     state: CycleMotionState,
     world: WorldQuery,
     form?: PlayerFormVisual,
+    formDef?: PlayerFormDefinition,
   ): void {
     const safeDt = clampScalar(dt, 0, 0.05);
+    const formId = state.formId ?? formDef?.id ?? 'cycle';
+    const isDelta = formId === 'delta_wing';
+    const isSiege = formId === 'siege_monolith';
+    const isHover = formId === 'hover_prism';
 
-    // 1. Smoothly approach target zoom
+    // 1. Smoothly approach target zoom & form-specific trail envelope
     this._zoom += (this._targetZoom - this._zoom) * expDampFactor(11, safeDt);
     if (Math.abs(this._zoom - this._targetZoom) < 0.001) {
       this._zoom = this._targetZoom;
     }
 
-    // Gentle auto-recenter of orbit offset while driving forward
+    const targetTrailDist = formDef?.cameraTrailDist ?? 7.2;
+    const targetTrailHeight = formDef?.cameraTrailHeight ?? 2.8;
+    const targetLookAhead = formDef?.cameraLookAhead ?? 9.5;
+    if (!this.initialized) {
+      this.smoothTrailDist = targetTrailDist;
+      this.smoothTrailHeight = targetTrailHeight;
+      this.smoothLookAhead = targetLookAhead;
+    } else {
+      const formBlend = expDampFactor(7.5, safeDt);
+      this.smoothTrailDist += (targetTrailDist - this.smoothTrailDist) * formBlend;
+      this.smoothTrailHeight += (targetTrailHeight - this.smoothTrailHeight) * formBlend;
+      this.smoothLookAhead += (targetLookAhead - this.smoothLookAhead) * formBlend;
+    }
+
+    // Gentle auto-recenter of orbit offset while moving forward
     this.orbitIdleTimer += safeDt;
     if (this.orbitIdleTimer > 1.2 && state.speed > 4) {
       const recenter = expDampFactor(2.4, safeDt);
@@ -176,29 +204,31 @@ export class CameraRig {
       this.lookPitchOffset += (0 - this.lookPitchOffset) * recenter;
     }
 
-    // 2. Compute 1st-person anchor (behind faceted nose & front wheel-arc)
+    // 2. Compute 1st-person anchor
     if (form) {
       form.getFirstPersonAnchor(this.tmpFpPos, this.tmpFpLook);
     } else {
       const sinY = Math.sin(state.yaw);
       const cosY = Math.cos(state.yaw);
+      const fallbackEyeY = isSiege ? 2.74 : 1.32;
       this.tmpFpPos.set(
         state.position.x - sinY * 0.58,
-        state.position.y + 1.32,
+        state.position.y + fallbackEyeY,
         state.position.z - cosY * 0.58,
       );
       this.tmpFpLook.set(
         state.position.x - sinY * 22,
-        state.position.y + 0.88,
+        state.position.y + fallbackEyeY - 0.44,
         state.position.z - cosY * 22,
       );
     }
 
-    // Apply subtle look yaw/pitch offset to 1st-person look direction
+    // Apply subtle look yaw/pitch angle offset to 1st-person look direction
     if (Math.abs(this.lookYawOffset) > 1e-4 || Math.abs(this.lookPitchOffset) > 1e-4) {
       this.tmpDir.subVectors(this.tmpFpLook, this.tmpFpPos).normalize();
       const lookYaw = state.yaw + this.lookYawOffset * 0.65;
-      const pitch = clampScalar(this.lookPitchOffset * 0.7 - 0.02, -0.45, 0.45);
+      const basePitch = isDelta ? state.pitchAngle * 0.75 : -0.02;
+      const pitch = clampScalar(basePitch + this.lookPitchOffset, -0.72, 0.78);
       const cosP = Math.cos(pitch);
       this.tmpFpLook.set(
         this.tmpFpPos.x - Math.sin(lookYaw) * cosP * 22,
@@ -207,36 +237,50 @@ export class CameraRig {
       );
     }
 
-    // 3. Compute 3rd-person elastic trailing orbit pose with slope-reactive look-ahead
+    // 3. Compute 3rd-person elastic trailing pose with steady camera height & true pitch-angle mouselook
     const boostExtra = state.boosting ? 1.25 : clampScalar(state.speed / 60, 0, 1) * 0.55;
     const orbitYaw = state.yaw + this.lookYawOffset;
-    const trailDist = 7.2 + boostExtra;
+    const trailDist = this.smoothTrailDist + boostExtra;
     const slopeGrade = clampScalar(
       -(state.forward.x * state.surfaceNormal.x + state.forward.z * state.surfaceNormal.z),
       -0.55,
       0.55,
     );
-    const targetSlopeLookY = state.grounded
-      ? slopeGrade * 4.8
-      : clampScalar(state.velocity.y * 0.14, -2.4, 2.2);
+    const targetSlopeLookY = isDelta
+      ? Math.sin(state.pitchAngle) * this.smoothLookAhead * 0.85
+      : state.grounded
+        ? slopeGrade * 4.8
+        : clampScalar(state.velocity.y * 0.14, -2.4, 2.2);
     this.smoothSlopeLookY +=
       (targetSlopeLookY - this.smoothSlopeLookY) * expDampFactor(6.5, safeDt);
     const slopeLookY = this.smoothSlopeLookY;
+
+    // Keep 3rd-person camera anchored at a steady comfortable height behind the form
+    // (mouselook pitches the camera viewing angle instead of sliding camera Y into the floor)
+    const deltaPitchBoomY = isDelta ? -Math.sin(state.pitchAngle) * trailDist * 0.52 : 0;
     const trailHeight =
-      2.8 +
-      clampScalar(this.lookPitchOffset * 3.0, -1.0, 2.2) +
-      clampScalar(-slopeLookY * 0.22, -0.45, 0.85);
+      this.smoothTrailHeight +
+      deltaPitchBoomY +
+      (isDelta ? 0 : clampScalar(-slopeLookY * 0.22, -0.45, 0.85));
+
+    const lookCenterY = isSiege ? 2.25 : isHover ? 1.52 : 1.18;
 
     this.tmpTpPos.set(
       state.position.x + Math.sin(orbitYaw) * trailDist,
       state.position.y + trailHeight,
       state.position.z + Math.cos(orbitYaw) * trailDist,
     );
-    this.tmpTpLook.set(
-      state.position.x - Math.sin(orbitYaw) * 9.5,
-      state.position.y + 1.18 + this.lookPitchOffset * 2.2 + slopeLookY,
-      state.position.z - Math.cos(orbitYaw) * 9.5,
-    );
+
+    const tpLookX = state.position.x - Math.sin(orbitYaw) * this.smoothLookAhead;
+    const tpLookZ = state.position.z - Math.cos(orbitYaw) * this.smoothLookAhead;
+    const tpHorizDist = Math.max(1.0, trailDist + this.smoothLookAhead);
+    const baseTpLookY = state.position.y + lookCenterY + slopeLookY;
+    const baseTpPitch = Math.atan2(baseTpLookY - this.tmpTpPos.y, tpHorizDist);
+    const pitchAngle = clampScalar(baseTpPitch + this.lookPitchOffset, -0.78, 0.88);
+    const lookDist = tpHorizDist / Math.max(0.25, Math.cos(pitchAngle));
+    const tpLookY = this.tmpTpPos.y + Math.sin(pitchAngle) * lookDist;
+
+    this.tmpTpLook.set(tpLookX, tpLookY, tpLookZ);
 
     // 4. Blend 1st ↔ 3rd person smoothly using zoom^1.15 curve for snappy nose transition
     const blend = Math.pow(this._zoom, 1.15);
@@ -249,13 +293,13 @@ export class CameraRig {
       this.smoothLook.copy(this.tmpBlendedLook);
       this.initialized = true;
     } else {
-      const posLambda = 16 - blend * 7.5; // tighter near 1P, elastic at full 3P
+      const posLambda = 16 - blend * 7.5;
       const lookLambda = 18 - blend * 6.0;
       this.smoothPos.lerp(this.tmpBlendedPos, expDampFactor(posLambda, safeDt));
       this.smoothLook.lerp(this.tmpBlendedLook, expDampFactor(lookLambda, safeDt));
     }
 
-    // 6. Terrain clearance floor clamp so camera never clips underground (height-aware under bridges/plazas)
+    // 6. Terrain clearance floor clamp so camera never clips underground
     const clampFloor = (): void => {
       const groundSample = world.sampleSurface(this.smoothPos.x, this.smoothPos.z, state.position.y);
       if (groundSample.surfaceType !== 'abyss') {
@@ -267,9 +311,10 @@ export class CameraRig {
     };
     clampFloor();
 
-    // 6b. Indoor wall boom pull-in so 3rd-person camera never clips outside indoor vaults
+    // 6b. Indoor wall boom pull-in (elevated +2.4m eye origin for Siege Monolith)
+    const eyeOriginOffsetY = isSiege ? 2.4 : 1.35;
     if (blend > 0.15 && world.raycastWalls) {
-      this.tmpEyePos.set(state.position.x, state.position.y + 1.35, state.position.z);
+      this.tmpEyePos.set(state.position.x, state.position.y + eyeOriginOffsetY, state.position.z);
       this.tmpDir.subVectors(this.smoothPos, this.tmpEyePos);
       const boomDist = this.tmpDir.length();
       if (boomDist > 0.6) {
@@ -289,10 +334,10 @@ export class CameraRig {
       state.position.y,
       this.smoothPos.z,
       0.45,
-      8.5,
+      isSiege ? 10.5 : 8.5,
     );
     if (ceiling) {
-      const maxCamY = Math.max(state.position.y + 1.05, ceiling.height - 0.55);
+      const maxCamY = Math.max(state.position.y + (isSiege ? 2.0 : 1.05), ceiling.height - 0.55);
       if (this.smoothPos.y > maxCamY) {
         this.smoothPos.y = maxCamY;
       }
@@ -315,7 +360,7 @@ export class CameraRig {
     this.camera.up.copy(this.tmpUp);
     this.camera.lookAt(this.smoothLook);
 
-    const rollScale = this.isFirstPerson ? 0.24 : 0.13;
+    const rollScale = this.isFirstPerson ? 0.24 : isDelta ? 0.18 : 0.13;
     const rollAngle = state.bankAngle * rollScale + shakeRoll;
     if (Math.abs(rollAngle) > 1e-4) {
       this.tmpRollAxis.set(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
@@ -323,10 +368,12 @@ export class CameraRig {
       this.camera.quaternion.premultiply(this.tmpRollQuat);
     }
 
-    // 8. Speed-reactive FOV (62° cruise -> 78° Boost)
-    const speedT = clampScalar((state.speed - 24) / 58, 0, 1);
+    // 8. Speed-reactive & form-adaptive FOV
+    const formBaseFov = formDef?.cameraBaseFov ?? this.baseFov;
+    const formBoostFov = formDef?.cameraBoostFov ?? this.boostFov;
+    const speedT = clampScalar((state.speed - 24) / Math.max(20, state.maxSpeed), 0, 1);
     const boostT = state.boosting ? 1 : speedT * 0.45;
-    const targetFov = this.baseFov + (this.boostFov - this.baseFov) * boostT;
+    const targetFov = formBaseFov + (formBoostFov - formBaseFov) * boostT;
     const nextFov = this.camera.fov + (targetFov - this.camera.fov) * expDampFactor(8, safeDt);
     if (Math.abs(nextFov - this.camera.fov) > 0.02) {
       this.camera.fov = nextFov;

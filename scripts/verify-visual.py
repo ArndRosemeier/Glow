@@ -334,7 +334,7 @@ def main() -> int:
                     const dz = spire.position.z - st.playerPos.z;
                     const aimYaw = Math.atan2(-dx, -dz);
                     d.teleportTo(st.playerPos.x, st.playerPos.z, aimYaw);
-                    const baseRes = d.damageStructure(spire.id, 85, [0.58, 0.16, -0.8]);
+                    const baseRes = d.damageStructure(spire.id, 115, [0.58, 0.16, -0.8]);
                     const nextTarget = d.getNearbyDestructible(75, false);
                     let plateRes = null;
                     if (nextTarget && nextTarget.kind === 'plate') {
@@ -586,12 +586,80 @@ def main() -> int:
             wait_frames(page, 3)
             s18_path = OUT_DIR / "18_under_viaduct_valley_floor.png"
             page.screenshot(path=str(s18_path))
-            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            s18_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
                     "shot": "18_under_viaduct_valley_floor",
                     "png": inspect_png(s18_path),
+                    "stats": s18_stats,
+                }
+            )
+
+            # Shot 19: [2] Hover-Prism hovering & firing cyan Vector Beam Cutter reflecting off a Mirror Monolith
+            s19_beam = page.evaluate("() => window.__GLOW_DEBUG__.stageHoverPrismBeamDemo()")
+            if not s19_beam or not s19_beam.get("beamActive"):
+                raise AssertionError(f"Shot 19 Hover-Prism beam demo failed: {s19_beam}")
+            wait_frames(page, 2)
+            s19_path = OUT_DIR / "19_hover_prism_beam_ricochet.png"
+            page.screenshot(path=str(s19_path))
+            s19_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "19_hover_prism_beam_ricochet",
+                    "png": inspect_png(s19_path),
+                    "stats": s19_stats,
+                    "beamDemo": s19_beam,
+                }
+            )
+
+            # Shot 20: [3] Delta-Wing banking high over Origami mountains firing 3-target Shatter Salvo + twin wingtip trails
+            s20_delta = page.evaluate("() => window.__GLOW_DEBUG__.stageDeltaWingFlightDemo()")
+            if not s20_delta or not s20_delta.get("salvoFired"):
+                raise AssertionError(f"Shot 20 Delta-Wing flight salvo demo failed: {s20_delta}")
+            wait_frames(page, 2)
+            s20_path = OUT_DIR / "20_delta_wing_flight_salvo.png"
+            page.screenshot(path=str(s20_path))
+            s20_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "20_delta_wing_flight_salvo",
+                    "png": inspect_png(s20_path),
+                    "stats": s20_stats,
+                    "deltaDemo": s20_delta,
+                }
+            )
+
+            # Shot 21: [4] Siege Monolith firing 16m Seismic Shockwave Ring shattering support columns
+            s21_siege = page.evaluate("() => window.__GLOW_DEBUG__.stageSiegeShockwaveDemo()")
+            if not s21_siege or not s21_siege.get("fired"):
+                raise AssertionError(f"Shot 21 Siege Monolith shockwave demo failed: {s21_siege}")
+            wait_frames(page, 2)
+            s21_path = OUT_DIR / "21_siege_monolith_shockwave.png"
+            page.screenshot(path=str(s21_path))
+            s21_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "21_siege_monolith_shockwave",
+                    "png": inspect_png(s21_path),
+                    "stats": s21_stats,
+                    "siegeDemo": s21_siege,
+                }
+            )
+
+            # Shot 22: Close-up of a glowing floating World Relic Shrine with pulsing halo & crystal
+            s22_relic = page.evaluate("() => window.__GLOW_DEBUG__.stageRelicAndVaultDemo()")
+            if not s22_relic:
+                raise AssertionError("Shot 22 Relic Shrine & Vault demo failed.")
+            wait_frames(page, 4)
+            s22_path = OUT_DIR / "22_relic_shrine_and_vault.png"
+            page.screenshot(path=str(s22_path))
+            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "22_relic_shrine_and_vault",
+                    "png": inspect_png(s22_path),
                     "stats": final_stats,
+                    "relicDemo": s22_relic,
                 }
             )
 
@@ -609,8 +677,8 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.005", (
-            f"Expected version === '0.005', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.006", (
+            f"Expected version === '0.006', got {final_stats.get('version')}"
         )
         assert final_stats.get("registeredShaders") == 4, (
             f"Expected registeredShaders === 4, got {final_stats.get('registeredShaders')}"
@@ -691,14 +759,27 @@ def main() -> int:
             f"Expected cycle driving onto sky-viaduct highway in Shot 17, got {s17_stats.get('surfaceType')}"
         )
         assert (
-            final_stats.get("surfaceType") == "canyon"
-            and final_stats.get("playerPos", {}).get("y", 0) < -5.0
-        ), f"Expected cycle standing on deep valley floor under viaduct in Shot 18: {final_stats}"
-        assert len(shot_reports) == 18, f"Expected 18 screenshots, got {len(shot_reports)}"
+            s18_stats.get("surfaceType") == "canyon"
+            and s18_stats.get("playerPos", {}).get("y", 0) < -5.0
+        ), f"Expected cycle standing on deep valley floor under viaduct in Shot 18: {s18_stats}"
+        assert s19_stats.get("activeFormId") == "hover_prism" and s19_beam.get("bounces", 0) >= 1, (
+            f"Expected Hover-Prism beam ricochet in Shot 19: {s19_beam} / {s19_stats}"
+        )
+        assert s20_stats.get("activeFormId") == "delta_wing" and s20_delta.get("altitude", 0) >= 15, (
+            f"Expected Delta-Wing banking flight salvo in Shot 20: {s20_delta} / {s20_stats}"
+        )
+        assert s21_stats.get("activeFormId") == "siege_monolith" and s21_siege.get("activeShockwaves", 0) >= 1, (
+            f"Expected Siege Monolith 16m shockwave in Shot 21: {s21_siege} / {s21_stats}"
+        )
+        assert (
+            final_stats.get("activeRelicShrines", 0) >= 1
+            and final_stats.get("activeBlueprintVaults", 0) >= 1
+        ), f"Expected live Relic Shrines & Blueprint Vaults in Shot 22: {final_stats}"
+        assert len(shot_reports) == 22, f"Expected 22 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 18/18 screenshots captured, 0 errors, v0.005, 4 shaders, "
-            "0 runtime compiles, Monumental 3D Mountain Topography, Valley Sky-Viaducts & Topographic Contours verified."
+            "\nVISUAL VERIFICATION PASSED: 22/22 screenshots captured, 0 errors, v0.006, 4 shaders, "
+            "0 runtime compiles, Unlockable Morphing Forms, Relic Shrines, Blueprint Vaults, Pitch-Angle Mouselook & Impenetrable Bedrock Physics verified."
         )
         return 0
     finally:

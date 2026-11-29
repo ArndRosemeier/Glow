@@ -1,4 +1,4 @@
-import { clampScalar } from '../player/types.ts';
+import { clampScalar, type PlayerFormId } from '../player/types.ts';
 
 export type SfxId =
   | 'bolt_fire'
@@ -23,6 +23,7 @@ export interface VehicleHumState {
   boosting: boolean;
   grounded: boolean;
   active: boolean;
+  formId?: PlayerFormId;
 }
 
 export interface AudioEngineOptions {
@@ -69,9 +70,9 @@ function setParamSmooth(
   param.setTargetAtTime(value, now, timeConstant);
 }
 
-/** Resolved DSP targets for the procedural Tron Light Cycle electromagnetic turbine synth. */
+/** Resolved DSP targets for the procedural Tron multi-form electromagnetic turbine synth. */
 export interface LightCycleSynthParams {
-  /** Pure sine magnetic sub-hum fundamental frequency in Hz (~58 idle -> ~150 cruise -> ~205 boost). */
+  /** Pure sine magnetic sub-hum fundamental frequency in Hz. */
   subFreq: number;
   subGain: number;
   /** Harmonic turbine choir voices (octave 2.0x triangle, fifth 1.498x sine, upper 3.0x sine). */
@@ -84,7 +85,7 @@ export interface LightCycleSynthParams {
   choirUpperFreq: number;
   choirUpperDetune: number;
   choirUpperGain: number;
-  /** Resonant lowpass filter shaping the harmonic turbine choir (Q ~ 3.5-5.4). */
+  /** Resonant lowpass filter shaping the harmonic turbine choir. */
   choirFilterFreq: number;
   choirFilterQ: number;
   /** Sine-to-sine FM crystalline shimmer voice (modulator at 1.5x carrier = 3.0x fundamental). */
@@ -92,7 +93,7 @@ export interface LightCycleSynthParams {
   fmModFreq: number;
   fmModDepth: number;
   shimmerGain: number;
-  /** Resonant bandpass formant filter sweeping across the FM shimmer sidebands (Q ~ 3.8-5.5). */
+  /** Resonant bandpass formant filter sweeping across the FM shimmer sidebands. */
   formantFreq: number;
   formantQ: number;
   /** Soft lowpass ceiling (strictly <= 3400 Hz) preventing harshness or ear fatigue. */
@@ -101,11 +102,142 @@ export interface LightCycleSynthParams {
   masterHumGain: number;
 }
 
+interface FormSynthProfile {
+  subBase: number;
+  subSpeedSpan: number;
+  subBoostLift: number;
+  subAirLift: number;
+  subGainBase: number;
+  detuneBase: number;
+  detuneBoost: number;
+  choirFilterBase: number;
+  choirFilterSpan: number;
+  choirFilterBoost: number;
+  choirQBase: number;
+  fmIndexBase: number;
+  fmIndexBoost: number;
+  shimmerBase: number;
+  shimmerSpan: number;
+  formantBase: number;
+  formantSpan: number;
+  formantBoost: number;
+  ceilingBase: number;
+  ceilingSpan: number;
+  ceilingBoost: number;
+  masterGainBase: number;
+}
+
+const FORM_SYNTH_PROFILES: Record<PlayerFormId, FormSynthProfile> = {
+  // Exact canonical Vector Cycle light-turbine parameters (unchanged)
+  cycle: {
+    subBase: 58,
+    subSpeedSpan: 92,
+    subBoostLift: 55,
+    subAirLift: 14,
+    subGainBase: 0.5,
+    detuneBase: 4.0,
+    detuneBoost: 4.5,
+    choirFilterBase: 240,
+    choirFilterSpan: 740,
+    choirFilterBoost: 670,
+    choirQBase: 3.5,
+    fmIndexBase: 0.22,
+    fmIndexBoost: 0.9,
+    shimmerBase: 0.05,
+    shimmerSpan: 0.29,
+    formantBase: 320,
+    formantSpan: 860,
+    formantBoost: 740,
+    ceilingBase: 2200,
+    ceilingSpan: 750,
+    ceilingBoost: 400,
+    masterGainBase: 0.052,
+  },
+  // Crystalline levitation hum: luminous high fundamental + glassy resonant FM shimmer
+  hover_prism: {
+    subBase: 94,
+    subSpeedSpan: 72,
+    subBoostLift: 46,
+    subAirLift: 8,
+    subGainBase: 0.36,
+    detuneBase: 6.5,
+    detuneBoost: 6.0,
+    choirFilterBase: 520,
+    choirFilterSpan: 920,
+    choirFilterBoost: 580,
+    choirQBase: 4.2,
+    fmIndexBase: 0.55,
+    fmIndexBoost: 1.05,
+    shimmerBase: 0.18,
+    shimmerSpan: 0.34,
+    formantBase: 640,
+    formantSpan: 1120,
+    formantBoost: 680,
+    ceilingBase: 2550,
+    ceilingSpan: 550,
+    ceilingBoost: 280,
+    masterGainBase: 0.058,
+  },
+  // Wide jet-synth choir: soaring detune spread + open bright turbine sweep
+  delta_wing: {
+    subBase: 76,
+    subSpeedSpan: 104,
+    subBoostLift: 74,
+    subAirLift: 12,
+    subGainBase: 0.44,
+    detuneBase: 10.5,
+    detuneBoost: 9.5,
+    choirFilterBase: 440,
+    choirFilterSpan: 1080,
+    choirFilterBoost: 840,
+    choirQBase: 3.8,
+    fmIndexBase: 0.38,
+    fmIndexBoost: 1.15,
+    shimmerBase: 0.12,
+    shimmerSpan: 0.36,
+    formantBase: 520,
+    formantSpan: 1160,
+    formantBoost: 860,
+    ceilingBase: 2450,
+    ceilingSpan: 620,
+    ceilingBoost: 310,
+    masterGainBase: 0.064,
+  },
+  // Deep seismic sub-bass pulse: heavy low fundamental + warm restrained upper filter
+  siege_monolith: {
+    subBase: 38,
+    subSpeedSpan: 44,
+    subBoostLift: 24,
+    subAirLift: 4,
+    subGainBase: 0.68,
+    detuneBase: 2.4,
+    detuneBoost: 2.8,
+    choirFilterBase: 155,
+    choirFilterSpan: 340,
+    choirFilterBoost: 280,
+    choirQBase: 3.6,
+    fmIndexBase: 0.1,
+    fmIndexBoost: 0.36,
+    shimmerBase: 0.02,
+    shimmerSpan: 0.12,
+    formantBase: 210,
+    formantSpan: 380,
+    formantBoost: 300,
+    ceilingBase: 1450,
+    ceilingSpan: 420,
+    ceilingBoost: 220,
+    masterGainBase: 0.068,
+  },
+};
+
 /**
- * Pure mapping from live Vector Cycle motion state to smooth electromagnetic turbine
- * synth parameters. Always returns finite values within safe acoustic bounds.
+ * Pure mapping from live multi-form motion state to smooth electromagnetic turbine
+ * synth parameters. Always returns finite values within safe acoustic bounds (<= 3400 Hz).
  */
 export function computeLightCycleSynthParams(state: VehicleHumState): LightCycleSynthParams {
+  const formId: PlayerFormId = state.formId ?? 'cycle';
+  const prof = FORM_SYNTH_PROFILES[formId] ?? FORM_SYNTH_PROFILES.cycle;
+
   const safeSpeed = Number.isFinite(state.speed) ? Math.max(0, state.speed) : 0;
   const safeMaxSpeed = Number.isFinite(state.maxSpeed) && state.maxSpeed > 1 ? state.maxSpeed : 1;
   const speedRatio = clampFinite(safeSpeed / safeMaxSpeed, 0, 1.25);
@@ -114,22 +246,26 @@ export function computeLightCycleSynthParams(state: VehicleHumState): LightCycle
   const boost = state.boosting ? 1 : 0;
   const air = state.grounded ? 0 : 1;
 
-  // 1. Clean Magnetic Sub-Hum: ~58 Hz idle -> ~150 Hz top cruise -> ~205 Hz boost (+14 Hz airborne glide)
+  // 1. Clean Magnetic Sub-Hum fundamental
   const subFreq = clampFinite(
-    58 + speedNorm * 92 + overSpeed * 32 + boost * 55 + air * 14,
-    40,
+    prof.subBase +
+      speedNorm * prof.subSpeedSpan +
+      overSpeed * 32 +
+      boost * prof.subBoostLift +
+      air * prof.subAirLift,
+    30,
     320,
-    58,
+    prof.subBase,
   );
   const subGain = clampFinite(
-    (0.5 + speedNorm * 0.08 + boost * 0.06) * (1 - air * 0.16),
+    (prof.subGainBase + speedNorm * 0.08 + boost * 0.06) * (1 - air * 0.16),
     0,
-    0.8,
-    0.5,
+    0.82,
+    prof.subGainBase,
   );
 
   // 2. Harmonic Turbine Choir: clean octave (2.0x), fifth (1.498x), and twelfth (3.0x) intervals
-  const detuneSpread = 4 + speedNorm * 2.5 + boost * 4.5 + air * 2;
+  const detuneSpread = prof.detuneBase + speedNorm * 2.5 + boost * prof.detuneBoost + air * 2;
   const choirOctaveFreq = subFreq * 2.0;
   const choirOctaveDetune = -detuneSpread;
   const choirOctaveGain = clampFinite(0.2 + speedNorm * 0.2 + boost * 0.12 + air * 0.04, 0, 0.7);
@@ -143,43 +279,61 @@ export function computeLightCycleSynthParams(state: VehicleHumState): LightCycle
   const choirUpperGain = clampFinite(0.04 + speedNorm * 0.14 + boost * 0.12 + air * 0.05, 0, 0.5);
 
   const choirFilterFreq = clampFinite(
-    240 + speedNorm * 740 + overSpeed * 220 + boost * 670 + air * 180,
+    prof.choirFilterBase +
+      speedNorm * prof.choirFilterSpan +
+      overSpeed * 220 +
+      boost * prof.choirFilterBoost +
+      air * 180,
     120,
     2600,
-    240,
+    prof.choirFilterBase,
   );
-  const choirFilterQ = clampFinite(3.5 + speedNorm * 0.7 + boost * 0.8 + air * 0.25, 3.5, 5.4, 3.5);
+  const choirFilterQ = clampFinite(
+    prof.choirQBase + speedNorm * 0.7 + boost * 0.8 + air * 0.25,
+    3.5,
+    5.4,
+    prof.choirQBase,
+  );
 
   // 3. Glassy Sine-to-Sine FM Shimmer Voice (modulator at 1.5x carrier -> musical sidebands)
   const fmCarrierFreq = subFreq * 2.0;
   const fmModFreq = fmCarrierFreq * 1.5;
-  const fmModIndex = 0.22 + speedNorm * 1.03 + overSpeed * 0.25 + boost * 0.9 + air * 0.28;
+  const fmModIndex =
+    prof.fmIndexBase + speedNorm * 1.03 + overSpeed * 0.25 + boost * prof.fmIndexBoost + air * 0.28;
   const fmModDepth = clampFinite(fmModIndex * fmModFreq, 0, 2200, 0);
-  const shimmerGain = clampFinite(0.05 + speedNorm * 0.29 + boost * 0.2 + air * 0.08, 0, 0.75);
+  const shimmerGain = clampFinite(
+    prof.shimmerBase + speedNorm * prof.shimmerSpan + boost * 0.2 + air * 0.08,
+    0,
+    0.75,
+  );
 
   // 4. Resonant Bandpass Formant Sweep tracking the FM shimmer sidebands
   const formantFreq = clampFinite(
-    320 + speedNorm * 860 + overSpeed * 260 + boost * 740 + air * 240,
+    prof.formantBase +
+      speedNorm * prof.formantSpan +
+      overSpeed * 260 +
+      boost * prof.formantBoost +
+      air * 240,
     180,
     2900,
-    320,
+    prof.formantBase,
   );
   const formantQ = clampFinite(3.8 + speedNorm * 0.7 + boost * 0.75 + air * 0.2, 3.5, 5.5, 3.8);
 
   // 5. Soft Lowpass Ceiling (strictly <= 3400 Hz)
   const ceilingFreq = clampFinite(
-    2200 + speedNorm * 750 + boost * 400 + air * 50,
+    prof.ceilingBase + speedNorm * prof.ceilingSpan + boost * prof.ceilingBoost + air * 50,
     1200,
     MAX_CEILING_FREQ_HZ,
-    2200,
+    prof.ceilingBase,
   );
 
-  // 6. Overall hum bus gain: calm digital idle -> lively cruise -> exhilarating boost
+  // 6. Overall hum bus gain
   const masterHumGain = clampFinite(
-    0.052 + speedNorm * 0.082 + boost * 0.048 + air * 0.006,
+    prof.masterGainBase + speedNorm * 0.082 + boost * 0.048 + air * 0.006,
     0,
     0.22,
-    0.052,
+    prof.masterGainBase,
   );
 
   return {

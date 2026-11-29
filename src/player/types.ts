@@ -35,6 +35,15 @@ export interface HorizontalCollisionResult {
   normalZ: number;
 }
 
+export type PlayerFormId = 'cycle' | 'hover_prism' | 'delta_wing' | 'siege_monolith';
+
+export const ALL_PLAYER_FORM_IDS: readonly PlayerFormId[] = [
+  'cycle',
+  'hover_prism',
+  'delta_wing',
+  'siege_monolith',
+];
+
 export interface WorldQuery {
   sampleSurface(x: number, z: number, referenceY?: number, maxStepUp?: number): SurfaceSample;
   sampleCeiling?(
@@ -55,6 +64,9 @@ export interface WorldQuery {
     y: number,
     z: number,
     radius: number,
+    stepUpClearance?: number,
+    playerHeight?: number,
+    maxWallNormalY?: number,
   ): HorizontalCollisionResult | null;
 }
 
@@ -71,6 +83,7 @@ export interface PlayerInputState {
   right: boolean;
   boost: boolean;
   jump: boolean;
+  descend?: boolean;
   fire: boolean;
 }
 
@@ -110,6 +123,9 @@ export interface CycleMotionState {
   readonly boosting: boolean;
   readonly airtime: number;
   readonly respawnFlash: number;
+  readonly formId?: PlayerFormId;
+  readonly morphFlash?: number;
+  readonly altitude?: number;
   readonly integrity?: number;
   readonly maxIntegrity?: number;
   readonly damageFlash?: number;

@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.005';
+export const APP_VERSION = '0.006';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,17 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.006',
+    title: 'Unlockable Morphing Forms, Relic Shrines & Blueprint Vault Heists, Pitch-Angle Mouselook & Impenetrable Bedrock Physics',
+    date: '2026-11-29',
+    highlights: [
+      '4 Autonomous Morphing Forms & Signature Weapons ([1]–[4]): morph live with an expanding polygonal Morph Flash and dedicated synth voices between Vector Cycle (Energy Bolt + Mirror Ricochet), Hover-Prism (6-DOF hover + continuous mirror-bouncing Vector Beam Cutter), Delta-Wing (banked 3D alpine flight + twin wingtip trails + 3-target Shatter Salvo), and Siege Monolith (heavy armored quadruped walker with 50% damage reduction + 16m Seismic Shockwave Cannon).',
+      'Three Unlock Paths & Sandbox Toggle: earn morph forms in the open world by absorbing floating World Relic Shrines, raiding Relay-Gate-guarded armored Blueprint Vaults to collect magnetic Blueprint Quanta Cores, or reaching Allied standing with factions (Weavers -> Hover-Prism, Archivists -> Delta-Wing, Architects/Reclaimers -> Siege Monolith) — plus a Sandbox-only "Unlock All Morph Forms" toggle in Settings (strictly locked out in Rogue Mode).',
+      'Relic Shrine & Blueprint Vault Tactical Map POIs: pulsing crystalline Relic Shrine stars and beveled armored Blueprint Vault cages now appear on both the Corner Minimap and full-screen Tactical World Map (M Key) with legend swatches and rich hover tooltips showing reward forms and claim status.',
+      'True Pitch-Angle Mouselook & Impenetrable Bedrock Physics: fixed 3rd-person mouselook so vertical mouse motion pitches your camera viewing angle smoothly toward high peaks and aerial Enforcers without sliding camera height; eliminated the 0.58–0.68 slope dead-zone, upgraded 3D substepped swept landing & low-ceiling pinch-point guards, sealed stepped chasm walls, and added silent non-lethal under-terrain bedrock rescue so solid terrain never causes a Rogue permadeath.',
+    ],
+  },
   {
     version: '0.005',
     title: 'Monumental 3D Mountain Topography, Valley Sky-Viaducts, Topographic Contours & Consistent Reverse Steering',

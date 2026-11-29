@@ -264,6 +264,72 @@ describe('CameraRig', () => {
 
     form.dispose();
   });
+
+  it('pitches camera viewing angle up/down on vertical mouselook while keeping 3P camera height steady and respecting invertY', () => {
+    const camera = new THREE.PerspectiveCamera(62, 16 / 9, 0.2, 1200);
+    const rig = new CameraRig(camera, { initialZoom: 1.0 });
+    const world = createFlatWorld({ height: 0 });
+    const controller = new CycleController({ spawnPosition: new THREE.Vector3(0, 0, 0) });
+    const form = new VectorCycleForm();
+
+    const state = controller.getState();
+    form.update(0, state, 0);
+    rig.reset();
+    rig.update(0, state, world, form);
+
+    const neutralCamY = camera.position.y;
+    const neutralFwd = new THREE.Vector3();
+    camera.getWorldDirection(neutralFwd);
+
+    // Move mouse UP (dy < 0, invertY = false): pitch angle tilts cleanly UP while camera height stays steady
+    rig.onMouseMove(0, -140, true);
+    for (let i = 0; i < 40; i++) {
+      rig.update(0.02, state, world, form);
+    }
+    const upCamY = camera.position.y;
+    const upFwd = new THREE.Vector3();
+    camera.getWorldDirection(upFwd);
+    expect(upFwd.y).toBeGreaterThan(neutralFwd.y + 0.25);
+    expect(Math.abs(upCamY - neutralCamY)).toBeLessThan(0.05);
+
+    // Move mouse DOWN (dy > 0, invertY = false): pitch angle tilts cleanly DOWN while camera height stays steady
+    rig.reset();
+    rig.update(0, state, world, form);
+    rig.onMouseMove(0, 140, true);
+    for (let i = 0; i < 40; i++) {
+      rig.update(0.02, state, world, form);
+    }
+    const downCamY = camera.position.y;
+    const downFwd = new THREE.Vector3();
+    camera.getWorldDirection(downFwd);
+    expect(downFwd.y).toBeLessThan(neutralFwd.y - 0.25);
+    expect(Math.abs(downCamY - neutralCamY)).toBeLessThan(0.05);
+
+    // Invert Y flips vertical pitch direction consistently in both 3P and 1P
+    rig.setInvertY(true);
+    rig.reset();
+    rig.update(0, state, world, form);
+    rig.onMouseMove(0, -140, true);
+    for (let i = 0; i < 40; i++) {
+      rig.update(0.02, state, world, form);
+    }
+    const inv3pFwd = new THREE.Vector3();
+    camera.getWorldDirection(inv3pFwd);
+    expect(inv3pFwd.y).toBeLessThan(neutralFwd.y - 0.25);
+
+    rig.setZoomImmediate(0);
+    rig.reset();
+    rig.update(0, state, world, form);
+    const fpNeutralFwd = new THREE.Vector3();
+    camera.getWorldDirection(fpNeutralFwd);
+    rig.onMouseMove(0, -140, true);
+    rig.update(0.02, state, world, form);
+    const inv1pFwd = new THREE.Vector3();
+    camera.getWorldDirection(inv1pFwd);
+    expect(inv1pFwd.y).toBeLessThan(fpNeutralFwd.y - 0.15);
+
+    form.dispose();
+  });
 });
 
 describe('CycleController (Sandbox Recompile vs. Rogue Permadeath)', () => {

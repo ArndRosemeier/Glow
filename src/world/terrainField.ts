@@ -252,6 +252,10 @@ function addSteppedChasmWall(
   builder.addQuad(bMidTop, aMidTop, aLedge, bLedge, upperStyle);
   // Lower abyssal fault wall descending cleanly to ABYSS_Y
   builder.addQuad(bLedge, aLedge, aBot, bBot, lowerStyle);
+  // Internal vertical backing quad behind mid-ledge so flying forms inside a chasm cannot slip behind the lower cliff wall
+  const aBackBot: Vec3 = [a[0], floorY, a[2]];
+  const bBackBot: Vec3 = [b[0], floorY, b[2]];
+  builder.addQuad(bMidTop, aMidTop, aBackBot, bBackBot, lowerStyle);
 }
 
 /** Computes upward triangle normal Y component for slope-aware facet styling. */

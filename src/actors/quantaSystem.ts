@@ -1,7 +1,13 @@
 import * as THREE from 'three';
 import { SeededRandom } from '../geometry/index.ts';
-import type { WorldQuery } from '../player/types.ts';
+import type { PlayerFormId, WorldQuery } from '../player/types.ts';
 import { buildQuantaShardGeometry } from './actorGeometry.ts';
+
+export interface BlueprintCoreDropEvent {
+  readonly formId: PlayerFormId;
+  readonly vaultId: string;
+  readonly position: THREE.Vector3;
+}
 
 export interface QuantaSystemOptions {
   scene: THREE.Scene;
@@ -16,6 +22,7 @@ export interface QuantaSystemOptions {
   /** Energy restored per collected shard (default 12). */
   energyPerShard?: number;
   onCollect?: (energyGain: number, totalCollected: number, position: THREE.Vector3) => void;
+  onBlueprintCollect?: (event: BlueprintCoreDropEvent) => void;
 }
 
 interface PooledQuanta {
@@ -27,17 +34,22 @@ interface PooledQuanta {
   age: number;
   maxAge: number;
   active: boolean;
+  blueprintFormId: PlayerFormId | null;
+  blueprintVaultId: string | null;
+  baseScale: number;
 }
 
 const DEFAULT_MAX_QUANTA = 48;
 const DEFAULT_MAGNET_RADIUS = 16.0;
 const DEFAULT_COLLECT_RADIUS = 3.5;
+const BLUEPRINT_MAGNET_RADIUS = 18.0;
+const BLUEPRINT_COLLECT_RADIUS = 6.0;
 const DEFAULT_ENERGY_PER_SHARD = 12;
 
 /**
- * Pooled collectible magnetic Quanta Shard system.
- * Shards drop from demolished structures and destroyed actors, hover & spin with bright
- * cyan-gold HDR edges, magnetize toward the player within 16m, and restore +12 Energy on pickup.
+ * Pooled collectible magnetic Quanta Shard & Blueprint Quanta Core system.
+ * Standard shards magnetize within 16m (3.5m pickup, +12 Energy); glowing Blueprint Cores
+ * dropped by shattered Vaults magnetize within 18m (6m pickup) and unlock their morph form.
  */
 export class QuantaSystem {
   readonly group = new THREE.Group();
@@ -52,6 +64,7 @@ export class QuantaSystem {
     totalCollected: number,
     position: THREE.Vector3,
   ) => void;
+  private readonly onBlueprintCollect?: (event: BlueprintCoreDropEvent) => void;
 
   private readonly rng = new SeededRandom(0x517cc1b7);
   private readonly tmpTarget = new THREE.Vector3();
@@ -64,6 +77,7 @@ export class QuantaSystem {
     this.collectRadius = options.collectRadius ?? DEFAULT_COLLECT_RADIUS;
     this.energyPerShard = options.energyPerShard ?? DEFAULT_ENERGY_PER_SHARD;
     this.onCollect = options.onCollect;
+    this.onBlueprintCollect = options.onBlueprintCollect;
 
     this.group.name = 'GlowQuantaShards';
     options.scene.add(this.group);
@@ -84,6 +98,9 @@ export class QuantaSystem {
         age: 0,
         maxAge: 55,
         active: false,
+        blueprintFormId: null,
+        blueprintVaultId: null,
+        baseScale: 1.0,
       });
     }
   }
@@ -100,6 +117,14 @@ export class QuantaSystem {
     return n;
   }
 
+  get activeBlueprintCoreCount(): number {
+    let n = 0;
+    for (const q of this.pool) {
+      if (q.active && q.blueprintFormId !== null) n++;
+    }
+    return n;
+  }
+
   private allocateSlot(): PooledQuanta {
     const len = this.pool.length;
     for (let step = 0; step < len; step++) {
@@ -110,12 +135,44 @@ export class QuantaSystem {
         return q;
       }
     }
-    // Recycle oldest active shard when pool is full
-    let oldest = this.pool[0]!;
-    for (let i = 1; i < len; i++) {
-      if (this.pool[i]!.age > oldest.age) oldest = this.pool[i]!;
+    // Prefer recycling oldest non-blueprint shard so Blueprint Cores are never evicted
+    let oldest: PooledQuanta | null = null;
+    for (let i = 0; i < len; i++) {
+      const cand = this.pool[i]!;
+      if (cand.blueprintFormId !== null) continue;
+      if (!oldest || cand.age > oldest.age) oldest = cand;
     }
-    return oldest;
+    return oldest ?? this.pool[0]!;
+  }
+
+  /** Spawns a glowing magnetic Blueprint Quanta Core (18m magnet, 6m pickup) when a Vault shatters. */
+  spawnBlueprintCore(
+    origin: THREE.Vector3,
+    formId: PlayerFormId,
+    vaultId: string,
+    world?: WorldQuery,
+  ): void {
+    const slot = this.allocateSlot();
+    let hoverY = origin.y + 2.4;
+    if (world) {
+      const surf = world.sampleSurface(origin.x, origin.z);
+      if (surf.surfaceType !== 'abyss') {
+        hoverY = surf.height + 2.6;
+      }
+    }
+    slot.active = true;
+    slot.age = 0;
+    slot.maxAge = 180;
+    slot.hoverY = hoverY;
+    slot.phase = 0;
+    slot.blueprintFormId = formId;
+    slot.blueprintVaultId = vaultId;
+    slot.baseScale = 2.15;
+    slot.position.set(origin.x, Math.max(origin.y + 1.4, hoverY), origin.z);
+    slot.velocity.set(0, 5.2, 0);
+    slot.mesh.position.copy(slot.position);
+    slot.mesh.scale.setScalar(slot.baseScale);
+    slot.mesh.visible = true;
   }
 
   /** Spawns `count` spinning collectible Quanta Shards near `origin`. */
@@ -146,6 +203,9 @@ export class QuantaSystem {
       slot.maxAge = 55;
       slot.hoverY = hoverY;
       slot.phase = this.rng.range(0, Math.PI * 2);
+      slot.blueprintFormId = null;
+      slot.blueprintVaultId = null;
+      slot.baseScale = 1.0;
       slot.position.set(sx, Math.max(origin.y + 0.8, hoverY), sz);
       slot.velocity.set(
         Math.cos(angle) * this.rng.range(2.2, 5.2),
@@ -164,8 +224,6 @@ export class QuantaSystem {
     if (safeDt <= 0) return 0;
 
     this.tmpTarget.set(playerPos.x, playerPos.y + 1.25, playerPos.z);
-    const magnetSq = this.magnetRadius * this.magnetRadius;
-    const collectSq = this.collectRadius * this.collectRadius;
     let collectedThisFrame = 0;
 
     for (const q of this.pool) {
@@ -173,26 +231,44 @@ export class QuantaSystem {
       q.age += safeDt;
       if (q.age >= q.maxAge) {
         q.active = false;
+        q.blueprintFormId = null;
+        q.blueprintVaultId = null;
         q.mesh.visible = false;
         continue;
       }
+
+      const isBlueprint = q.blueprintFormId !== null;
+      const magRadius = isBlueprint ? BLUEPRINT_MAGNET_RADIUS : this.magnetRadius;
+      const colRadius = isBlueprint ? BLUEPRINT_COLLECT_RADIUS : this.collectRadius;
 
       this.tmpDelta.subVectors(this.tmpTarget, q.position);
       const distSq = this.tmpDelta.lengthSq();
 
-      if (distSq <= collectSq) {
+      if (distSq <= colRadius * colRadius) {
+        const bpForm = q.blueprintFormId;
+        const bpVault = q.blueprintVaultId;
         q.active = false;
+        q.blueprintFormId = null;
+        q.blueprintVaultId = null;
         q.mesh.visible = false;
         this.totalCollected++;
         collectedThisFrame++;
-        this.onCollect?.(this.energyPerShard, this.totalCollected, q.position.clone());
+        if (bpForm && bpVault) {
+          this.onBlueprintCollect?.({
+            formId: bpForm,
+            vaultId: bpVault,
+            position: q.position.clone(),
+          });
+        } else {
+          this.onCollect?.(this.energyPerShard, this.totalCollected, q.position.clone());
+        }
         continue;
       }
 
-      if (distSq <= magnetSq) {
+      if (distSq <= magRadius * magRadius) {
         const dist = Math.sqrt(distSq);
-        const pullT = 1 - dist / this.magnetRadius;
-        const pullSpeed = 14 + pullT * 42;
+        const pullT = 1 - dist / magRadius;
+        const pullSpeed = (isBlueprint ? 18 : 14) + pullT * 42;
         this.tmpDelta.divideScalar(Math.max(dist, 1e-4));
         q.velocity.lerp(this.tmpDelta.multiplyScalar(pullSpeed), Math.min(1, safeDt * 8.5));
         q.position.addScaledVector(q.velocity, safeDt);
@@ -200,19 +276,20 @@ export class QuantaSystem {
         // Gentle settle toward hover altitude + bobbing
         q.velocity.x *= Math.max(0, 1 - safeDt * 3.8);
         q.velocity.z *= Math.max(0, 1 - safeDt * 3.8);
-        const targetY = q.hoverY + Math.sin(elapsedSec * 2.8 + q.phase) * 0.42;
+        const targetY = q.hoverY + Math.sin(elapsedSec * 2.8 + q.phase) * (isBlueprint ? 0.6 : 0.42);
         q.velocity.y += (targetY - q.position.y) * 7.0 * safeDt;
         q.velocity.y *= Math.max(0, 1 - safeDt * 4.5);
         q.position.addScaledVector(q.velocity, safeDt);
       }
 
       q.mesh.position.copy(q.position);
-      q.mesh.rotation.y = elapsedSec * 2.4 + q.phase;
+      q.mesh.rotation.y = elapsedSec * (isBlueprint ? 3.2 : 2.4) + q.phase;
       q.mesh.rotation.x = Math.sin(elapsedSec * 1.6 + q.phase) * 0.25;
 
       // Subtle fade-scale out only during last 3s of lifespan
       const rem = q.maxAge - q.age;
-      const scale = rem < 3.0 ? Math.max(0.05, rem / 3.0) : 1.0;
+      const pulse = isBlueprint ? 1 + Math.sin(elapsedSec * 5.0) * 0.12 : 1;
+      const scale = (rem < 3.0 ? Math.max(0.05, rem / 3.0) : 1.0) * q.baseScale * pulse;
       q.mesh.scale.setScalar(scale);
     }
 
@@ -224,6 +301,8 @@ export class QuantaSystem {
     this.totalCollected = 0;
     for (const q of this.pool) {
       q.active = false;
+      q.blueprintFormId = null;
+      q.blueprintVaultId = null;
       q.mesh.visible = false;
     }
   }

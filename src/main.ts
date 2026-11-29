@@ -13,22 +13,40 @@ import {
 } from './destruction/index.ts';
 import {
   FACTION_DEFINITIONS,
+  FACTION_FORM_GIFTS,
   FactionSystem,
   biomeToOwnerFaction,
   type FactionStandingEntry,
 } from './factions/index.ts';
 import { DataStreamSystem } from './fx/index.ts';
 import {
+  ALL_PLAYER_FORM_IDS,
+  BeamCutterSystem,
   CameraRig,
   CycleController,
   EnergyBoltSystem,
   EnergyPool,
+  FORM_ACCENT_CSS,
+  FORM_ACCENT_HEX,
+  FORM_UNLOCK_HINTS,
   FormRegistry,
+  FormUnlockStore,
+  MorphFlashEffect,
+  SeismicCannonSystem,
+  SiegeMonolithForm,
   TargetingSystem,
   VECTOR_CYCLE_FORM_ID,
+  computeSeismicFalloffDamage,
+  createDeltaWingFormDefinition,
+  createHoverPrismFormDefinition,
+  createSiegeMonolithFormDefinition,
   createVectorCycleFormDefinition,
   type CycleMotionState,
   type GameMode,
+  type MorphResult,
+  type PlayerFormDefinition,
+  type PlayerFormId,
+  type PlayerFormVisual,
   type PlayerInputState,
   type SurfaceSample,
   type TargetingHudSnapshot,
@@ -45,12 +63,15 @@ import {
   VectorMinimap,
   WorldMapModal,
   WorldMapStore,
+  type FormStripSlotHud,
   type GlowSettings,
   type TargetingMode,
 } from './ui/index.ts';
 import { APP_VERSION } from './version.ts';
 import {
+  FORM_REWARD_META,
   HIGHWAY_SPACING,
+  RELIC_SHRINE_ABSORB_RADIUS,
   SectorManager,
   evaluateEWHighway,
   evaluateNSHighway,
@@ -64,6 +85,7 @@ export interface GlowDebugStats {
   version: string;
   bootReady: boolean;
   mode: GameMode;
+  activeFormId: PlayerFormId;
   playing: boolean;
   fps: number;
   frameTimeMs: number;
@@ -113,6 +135,11 @@ export interface GlowDebugStats {
   activeDataStreams: number;
   totalDataStreamsEmitted: number;
   ambientSkyBusPackets: number;
+  unlockedForms: PlayerFormId[];
+  activeRelicShrines: number;
+  activeBlueprintVaults: number;
+  activeBeamBounces: number;
+  activeShockwaves: number;
 }
 
 export interface DebugDestructibleTarget {
@@ -139,6 +166,8 @@ export interface DebugMegastructureSummary {
 
 export interface GlowDebugHook {
   startMode(mode: GameMode): void;
+  morphForm(formId: PlayerFormId, free?: boolean): MorphResult;
+  setSandboxUnlockAll(enabled: boolean): void;
   teleportTo(x: number, z: number, yaw?: number, referenceY?: number): void;
   setZoom(level: number): void;
   setForwardSpeed(speed: number): void;
@@ -168,6 +197,26 @@ export interface GlowDebugHook {
     mirrorId: string;
     mirrorPos: { x: number; y: number; z: number };
     fired: boolean;
+  } | null;
+  stageHoverPrismBeamDemo(): {
+    mirrorId: string;
+    beamActive: boolean;
+    bounces: number;
+  } | null;
+  stageDeltaWingFlightDemo(): {
+    altitude: number;
+    salvoFired: boolean;
+    activeBolts: number;
+  };
+  stageSiegeShockwaveDemo(): {
+    fired: boolean;
+    activeShockwaves: number;
+    destroyedStructures: number;
+  };
+  stageRelicAndVaultDemo(): {
+    shrineId: string | null;
+    vaultId: string | null;
+    position: { x: number; y: number; z: number };
   } | null;
   getMegastructures(): DebugMegastructureSummary[];
   teleportToMegastructureInterior(
@@ -285,22 +334,42 @@ function bootstrap(): void {
     maxBuildsPerFrame: 2,
   });
   pipeline.trackMaterial(sectorManager.moteMaterial);
+  for (const haloMat of sectorManager.getShrineHaloMaterials()) {
+    pipeline.trackMaterial(haloMat);
+  }
 
-  // 3. Modular autonomous player form registry + starter Vector Cycle
+  // 3. Modular autonomous player form registry: register & pre-mount all 4 forms BEFORE prewarm()
   const formRegistry = new FormRegistry();
   formRegistry.register(createVectorCycleFormDefinition());
-  const cycleForm = formRegistry.get(VECTOR_CYCLE_FORM_ID).createVisual({
-    surfaceMaterial: pipeline.vectorSurfaceMaterial,
+  formRegistry.register(createHoverPrismFormDefinition());
+  formRegistry.register(createDeltaWingFormDefinition());
+  formRegistry.register(createSiegeMonolithFormDefinition());
+
+  const formVisuals = new Map<PlayerFormId, PlayerFormVisual>();
+  for (const formId of ALL_PLAYER_FORM_IDS) {
+    const visual = formRegistry.get(formId).createVisual({
+      surfaceMaterial: pipeline.vectorSurfaceMaterial,
+      onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
+    });
+    visual.mount(scene);
+    visual.setVisible(formId === VECTOR_CYCLE_FORM_ID);
+    formVisuals.set(formId, visual);
+  }
+
+  const morphEffect = new MorphFlashEffect({
     onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
   });
-  cycleForm.mount(scene);
+  scene.add(morphEffect.group);
+
+  const formUnlockStore = new FormUnlockStore();
+  const vaultAlarmCount = new Map<string, number>();
 
   // 4. Spawn precisely on the grounded Origami Reach spline highway facing north (-Z)
   const spawnHw = evaluateNSHighway(SPAWN_Z, 0, WORLD_SEED);
   const spawnPos = new THREE.Vector3(spawnHw.offset, spawnHw.height, SPAWN_Z);
   const spawnYaw = Math.atan2(spawnHw.dOffset, 1);
 
-  // 5. Audio, HUD, EnergyPool, CycleController, CameraRig, DestructionSystem, and EnergyBoltSystem
+  // 5. Audio, HUD, EnergyPool, CycleController, CameraRig, DestructionSystem, and Multi-Form Weapons
   const audio = new AudioEngine();
   const energyPool = new EnergyPool();
   const cameraRig = new CameraRig(camera, { initialZoom: 0.76 });
@@ -308,6 +377,7 @@ function bootstrap(): void {
   let playing = false;
   let bootReady = false;
   let debugForcedSpeed: number | null = null;
+  let mouseFireHeld = false;
   let lastDominantBiomeId = '';
   let smoothFps = 60;
   let smoothFrameMs = 16.67;
@@ -320,6 +390,7 @@ function bootstrap(): void {
     right: false,
     boost: false,
     jump: false,
+    descend: false,
     fire: false,
   };
 
@@ -330,7 +401,9 @@ function bootstrap(): void {
     input.right = false;
     input.boost = false;
     input.jump = false;
+    input.descend = false;
     input.fire = false;
+    mouseFireHeld = false;
   };
 
   const appContainer = document.getElementById('app');
@@ -340,6 +413,7 @@ function bootstrap(): void {
     mode: settingsStore.get().targetingMode,
     autoLockMode: settingsStore.get().autoLockMode,
     locked: null,
+    secondaryLocks: [],
     offscreenThreats: [],
   };
 
@@ -380,7 +454,9 @@ function bootstrap(): void {
     settingsModal.close();
     changelogModal.close();
     const pos = controller.getState().position;
-    worldMapStore.syncFromSectorManager(sectorManager);
+    worldMapStore.syncFromSectorManager(sectorManager, (siteId) =>
+      formUnlockStore.isSiteClaimed(siteId, controller.mode),
+    );
     worldMapModal.toggle(pos.x, pos.z);
   };
 
@@ -388,8 +464,16 @@ function bootstrap(): void {
     onOpenWorldMap: () => openWorldMap(),
   });
 
+  let requestFormMorphRef: ((formId: PlayerFormId, options?: { free?: boolean }) => MorphResult) | null =
+    null;
+
   const hud = new GlowHud(appContainer, {
     onSelectMode: (mode) => startMode(mode),
+    onSelectForm: (formId) => {
+      if (!playing || isAnyModalOpen()) return;
+      audio.unlock();
+      requestFormMorphRef?.(formId);
+    },
     onRebootRogue: () => startMode('rogue'),
     onSwitchToSandbox: () => startMode('sandbox'),
     onOpenSettings: () => {
@@ -429,6 +513,18 @@ function bootstrap(): void {
   applySettings(settingsStore.get());
   settingsStore.subscribe(applySettings);
 
+  const getActiveFormVisual = (): PlayerFormVisual =>
+    formVisuals.get(controller.activeFormId) ?? formVisuals.get(VECTOR_CYCLE_FORM_ID)!;
+
+  const getActiveFormDef = (): PlayerFormDefinition =>
+    formRegistry.get(controller.activeFormId);
+
+  const syncVisibleFormVisual = (activeId: PlayerFormId): void => {
+    for (const [id, vis] of formVisuals.entries()) {
+      vis.setVisible(id === activeId);
+    }
+  };
+
   const controller = new CycleController({
     energyPool,
     mode: 'sandbox',
@@ -441,6 +537,19 @@ function bootstrap(): void {
       onJump: () => {
         audio.playSfx('jump_launch', { volume: 0.76 });
       },
+      onFormMorph: (_prevForm, nextForm, pos) => {
+        syncVisibleFormVisual(nextForm);
+        const vis = formVisuals.get(nextForm);
+        vis?.resetTrail();
+        vis?.update(0, controller.getState(), elapsedSec);
+        morphEffect.trigger(pos, FORM_ACCENT_HEX[nextForm]);
+        audio.playSfx('form_morph', { volume: 0.82 });
+        const def = formRegistry.get(nextForm);
+        hud.notifyWorldEvent(
+          `MORPHED · ${def.displayName.toUpperCase()} · ${def.weaponLabel}`,
+          FORM_ACCENT_CSS[nextForm],
+        );
+      },
       onDamage: (_amount, _remaining) => {
         hud.triggerDamageFlash();
         cameraRig.addTrauma(0.42);
@@ -448,7 +557,7 @@ function bootstrap(): void {
       },
       onDerezz: (event) => {
         if (event.mode === 'sandbox') {
-          cycleForm.resetTrail();
+          getActiveFormVisual().resetTrail();
           cameraRig.reset();
           hud.triggerRespawnFlash();
           audio.playSfx('ui_chime', { volume: 0.7 });
@@ -479,9 +588,52 @@ function bootstrap(): void {
     return proximity;
   };
 
+  const canMorphTo = (formId: PlayerFormId): boolean =>
+    formUnlockStore.isUnlocked(
+      formId,
+      controller.mode,
+      settingsStore.get().sandboxUnlockAllForms,
+    );
+
+  let dataStreamSystemRef: DataStreamSystem | null = null;
+
   const factionSystem = new FactionSystem({
     onStanceChange: (event) => {
       const def = FACTION_DEFINITIONS[event.factionId];
+      if (event.stance === 'allied') {
+        const giftForm = FACTION_FORM_GIFTS[event.factionId];
+        const giftDef = formRegistry.get(giftForm);
+        const unlockRes = formUnlockStore.unlock(
+          giftForm,
+          controller.mode,
+          'faction_gift',
+          `faction_gift_${event.factionId}`,
+        );
+        const playerPos = controller.getState().position;
+        const alliedGate = sectorManager
+          .getRelayGatesInActiveSectors()
+          .find((g) => g.live && g.factionId === event.factionId);
+        const streamOrigin = alliedGate
+          ? new THREE.Vector3(alliedGate.position[0], alliedGate.position[1] + 15, alliedGate.position[2])
+          : playerPos.clone().add(new THREE.Vector3(0, 26, -18));
+        dataStreamSystemRef?.emitStream(
+          streamOrigin,
+          playerPos.clone().add(new THREE.Vector3(0, 2.5, 0)),
+          def.glowHex,
+          'builder_blueprint',
+          1.8,
+        );
+        if (unlockRes.newlyUnlocked) {
+          morphEffect.trigger(playerPos, FORM_ACCENT_HEX[giftForm]);
+          audio.playSfx('form_morph', { volume: 0.88 });
+          hud.notifyWorldEvent(
+            `ALLIED GIFT · ${def.displayName.toUpperCase()} GRANTED [${giftDef.slot}] ${giftDef.displayName.toUpperCase()}`,
+            FORM_ACCENT_CSS[giftForm],
+          );
+          return;
+        }
+      }
+
       const suffix =
         event.stance === 'hostile'
           ? 'HOSTILE · RELAY GATES ARMED'
@@ -503,6 +655,21 @@ function bootstrap(): void {
       energyPool.restore(energyGain);
       audio.playSfx('ui_chime', { volume: 0.55, playbackRate: 1.32 });
     },
+    onBlueprintCollect: (event) => {
+      const unlockRes = formUnlockStore.unlock(
+        event.formId,
+        controller.mode,
+        'blueprint_vault',
+        event.vaultId,
+      );
+      const def = formRegistry.get(event.formId);
+      morphEffect.trigger(event.position, FORM_ACCENT_HEX[event.formId]);
+      audio.playSfx('form_morph', { volume: 0.92 });
+      hud.notifyWorldEvent(
+        `VAULT HEIST COMPLETE · [${def.slot}] ${def.displayName.toUpperCase()} ${unlockRes.newlyUnlocked ? 'UNLOCKED' : 'SECURED'}`,
+        FORM_ACCENT_CSS[event.formId],
+      );
+    },
   });
 
   let actorSystemRef: ActorSystem | null = null;
@@ -516,6 +683,18 @@ function bootstrap(): void {
       if (event.kind === 'relay_gate') {
         actorSystemRef?.notifyGateDestroyed(event.structureId);
         hud.notifyWorldEvent('RELAY GATE SILENCED · LOCAL SPAWNS HALTED', '#2cf6ff');
+      } else if (event.kind === 'blueprint_vault') {
+        const vault = sectorManager
+          .getBlueprintVaultsInActiveSectors()
+          .find((v) => v.vaultId === event.structureId);
+        if (vault) {
+          quantaSystem.spawnBlueprintCore(event.point, vault.formId, vault.vaultId, sectorManager);
+          const meta = FORM_REWARD_META[vault.formId];
+          hud.notifyWorldEvent(
+            `VAULT BREACHED · COLLECT [${meta.slot}] ${meta.shortLabel} BLUEPRINT CORE`,
+            meta.accentCss,
+          );
+        }
       }
     },
     onStructureCollapse: (event) => {
@@ -539,6 +718,7 @@ function bootstrap(): void {
     onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
     seed: WORLD_SEED,
   });
+  dataStreamSystemRef = dataStreamSystem;
 
   const actorSystem = new ActorSystem({
     scene,
@@ -611,8 +791,24 @@ function bootstrap(): void {
     sampleCeiling: (x, y, z, radius, maxSearchHeight) =>
       sectorManager.sampleCeiling(x, y, z, radius, maxSearchHeight),
     raycastWalls: (origin, dir, maxDist) => sectorManager.raycastWalls(origin, dir, maxDist),
-    resolveHorizontalCollision: (x, y, z, radius) =>
-      sectorManager.resolveHorizontalCollision(x, y, z, radius),
+    resolveHorizontalCollision: (
+      x,
+      y,
+      z,
+      radius,
+      stepUpClearance,
+      playerHeight,
+      maxWallNormalY,
+    ) =>
+      sectorManager.resolveHorizontalCollision(
+        x,
+        y,
+        z,
+        radius,
+        stepUpClearance,
+        playerHeight,
+        maxWallNormalY,
+      ),
     raycast: (origin, direction, maxDistance): WorldHit | null => {
       const worldHit = sectorManager.raycast(origin, direction, maxDistance);
       const maxActorDist = worldHit ? worldHit.distance : maxDistance;
@@ -631,13 +827,63 @@ function bootstrap(): void {
     },
   };
 
+  const triggerVaultHeistAlarm = (vaultId: string, ownerFaction: ReturnType<typeof biomeToOwnerFaction>): void => {
+    const hits = vaultAlarmCount.get(vaultId) ?? 0;
+    if (hits >= 2) return;
+    vaultAlarmCount.set(vaultId, hits + 1);
+    factionSystem.adjustStanding(ownerFaction, -18);
+  };
+
+  const applyWeaponHitDamage = (
+    hit: WorldHit,
+    direction: THREE.Vector3,
+    damage: number,
+    bounces: number,
+    announceBankShot: boolean,
+  ): void => {
+    if (!hit.structureId) return;
+
+    if (hit.structureId.startsWith(ACTOR_HIT_PREFIX)) {
+      const actorId = hit.structureId.slice(ACTOR_HIT_PREFIX.length);
+      const actorRes = actorSystem.damageActor(actorId, damage, hit.point, direction);
+      if (announceBankShot && bounces > 0 && actorRes.handled) {
+        hud.notifyWorldEvent(
+          `BANK SHOT +25% · ${Math.round(damage)} DMG (${bounces}X RICOCHET)`,
+          '#7efaff',
+        );
+      }
+      return;
+    }
+
+    const found = sectorManager.findDestructibleById(hit.structureId);
+    const ownerFaction =
+      found?.part.spec.factionId ??
+      biomeToOwnerFaction(sectorManager.getBiomeInfoAt(hit.point.x, hit.point.z).id);
+    if (found?.part.spec.kind === 'blueprint_vault') {
+      triggerVaultHeistAlarm(found.part.spec.id, ownerFaction);
+    }
+    const res = destruction.applyHit(hit.structureId, hit.point, direction, damage);
+    if (announceBankShot && bounces > 0 && res.handled) {
+      hud.notifyWorldEvent(
+        `BANK SHOT +25% · ${Math.round(damage)} DMG (${bounces}X RICOCHET)`,
+        '#7efaff',
+      );
+    }
+    if (res.destroyed) {
+      factionSystem.recordStructureDestroyed(ownerFaction);
+    }
+  };
+
   const boltSystem = new EnergyBoltSystem({
     energyPool,
     boltDamage: 38,
-    onBoltFire: () => {
-      controller.recordBoltFired();
+    onBoltFire: (_origin, _dir, count) => {
+      controller.recordBoltFired(count ?? 1);
       hud.notifyBoltFired();
-      audio.playSfx('bolt_fire', { volume: 0.72 });
+      audio.playSfx('bolt_fire', {
+        volume: count && count > 1 ? 0.84 : 0.72,
+        playbackRate: count && count > 1 ? 1.16 : undefined,
+      });
     },
     onBoltRicochet: (event) => {
       const dist = controller.getState().position.distanceTo(event.point);
@@ -650,40 +896,123 @@ function bootstrap(): void {
       if (dist < 48) {
         cameraRig.addTrauma((1 - dist / 48) * 0.22);
       }
-      if (!hit.structureId) return;
-
-      if (hit.structureId.startsWith(ACTOR_HIT_PREFIX)) {
-        const actorId = hit.structureId.slice(ACTOR_HIT_PREFIX.length);
-        const actorRes = actorSystem.damageActor(actorId, damage, hit.point, direction);
-        if (bounces > 0 && actorRes.handled) {
-          hud.notifyWorldEvent(`BANK SHOT +25% · ${damage} DMG (${bounces}X RICOCHET)`, '#7efaff');
-        }
-        return;
-      }
-
-      const found = sectorManager.findDestructibleById(hit.structureId);
-      const ownerFaction =
-        found?.part.spec.factionId ??
-        biomeToOwnerFaction(sectorManager.getBiomeInfoAt(hit.point.x, hit.point.z).id);
-      const res = destruction.applyHit(hit.structureId, hit.point, direction, damage);
-      if (bounces > 0 && res.handled) {
-        hud.notifyWorldEvent(`BANK SHOT +25% · ${damage} DMG (${bounces}X RICOCHET)`, '#7efaff');
-      }
-      if (res.destroyed) {
-        factionSystem.recordStructureDestroyed(ownerFaction);
-      }
+      applyWeaponHitDamage(hit, direction, damage, bounces, true);
     },
     onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
   });
   scene.add(boltSystem.group);
 
+  const beamCutterSystem = new BeamCutterSystem({
+    energyPool,
+    onMirrorReflect: (point, bounceIndex) => {
+      const dist = controller.getState().position.distanceTo(point);
+      const proximity = Math.max(0.25, 1 - dist / 160);
+      audio.playRicochetChime(bounceIndex, proximity);
+    },
+    onBeamDamage: (hit, direction, damage, bounces) => {
+      applyWeaponHitDamage(hit, direction, damage, bounces, false);
+    },
+    onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
+  });
+  scene.add(beamCutterSystem.group);
+
+  const seismicCannonSystem = new SeismicCannonSystem({
+    energyPool,
+    onFire: () => {
+      controller.recordBoltFired(1);
+      hud.notifyBoltFired();
+      const siegeVis = formVisuals.get('siege_monolith');
+      if (siegeVis instanceof SiegeMonolithForm) {
+        siegeVis.triggerRecoil();
+      }
+      cameraRig.addTrauma(0.26);
+      audio.playSfx('bolt_fire', { volume: 0.92, playbackRate: 0.56 });
+    },
+    onDetonate: (event) => {
+      const dist = controller.getState().position.distanceTo(event.point);
+      const proximity = Math.max(0.35, 1 - dist / 140);
+      cameraRig.addTrauma(0.72 * proximity);
+      playSpatialSfx('structure_collapse', event.point, 0.9, 150, 0.25, 1.0);
+      audio.playSfx('bolt_impact', { volume: 0.85 * proximity, playbackRate: 0.62 });
+
+      const blastDir = new THREE.Vector3();
+      const hitDestructibles = sectorManager.getDestructiblesInRadius(event.point, event.radius);
+      for (const item of hitDestructibles) {
+        const dmg = computeSeismicFalloffDamage(
+          item.distance,
+          event.radius,
+          event.maxDamage,
+          event.minDamage,
+        );
+        if (dmg <= 0) continue;
+        blastDir.subVectors(item.position, event.point);
+        if (blastDir.lengthSq() < 1e-4) blastDir.set(0, 1, 0);
+        else blastDir.normalize();
+
+        const ownerFaction =
+          item.factionId ??
+          biomeToOwnerFaction(sectorManager.getBiomeInfoAt(item.position.x, item.position.z).id);
+        if (item.kind === 'blueprint_vault') {
+          triggerVaultHeistAlarm(item.id, ownerFaction);
+        }
+        const res = destruction.applyHit(item.id, item.position, blastDir, dmg);
+        if (res.destroyed) {
+          factionSystem.recordStructureDestroyed(ownerFaction);
+        }
+      }
+
+      const hitActors = actorSystem.getActorsInRadius(event.point, event.radius);
+      for (const a of hitActors) {
+        const dmg = computeSeismicFalloffDamage(
+          a.distance,
+          event.radius,
+          event.maxDamage,
+          event.minDamage,
+        );
+        if (dmg <= 0) continue;
+        blastDir.subVectors(a.position, event.point);
+        if (blastDir.lengthSq() < 1e-4) blastDir.set(0, 1, 0);
+        else blastDir.normalize();
+        actorSystem.damageActor(a.actorId, dmg, a.position, blastDir);
+      }
+    },
+    onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
+  });
+  scene.add(seismicCannonSystem.group);
+
+  const requestFormMorph = (
+    targetFormId: PlayerFormId,
+    options?: { free?: boolean },
+  ): MorphResult => {
+    const prev = controller.activeFormId;
+    if (!options?.free && !canMorphTo(targetFormId)) {
+      const def = formRegistry.get(targetFormId);
+      audio.playSfx('ui_chime', { volume: 0.42, playbackRate: 0.72 });
+      hud.notifyWorldEvent(
+        `[${def.slot}] ${def.displayName.toUpperCase()} LOCKED · ${FORM_UNLOCK_HINTS[targetFormId]}`,
+        '#ff9f2e',
+      );
+      return { ok: false, previousForm: prev, currentForm: prev };
+    }
+    const result = controller.tryMorph(targetFormId, combatWorldQuery, options);
+    if (result.ok) {
+      beamCutterSystem.reset();
+    } else if (result.reason === 'insufficient_energy') {
+      hud.notifyWorldEvent('MORPH REQUIRES 22 ENERGY', '#ff7b14');
+    }
+    return result;
+  };
+  requestFormMorphRef = requestFormMorph;
+
   const tmpMuzzle = new THREE.Vector3();
   const tmpAimOrigin = new THREE.Vector3();
   const tmpAimDir = new THREE.Vector3();
   const tmpFallbackAim = new THREE.Vector3();
+  const tmpSalvoMuzzles: THREE.Vector3[] = [];
 
   const tryFireEnergyBolt = (): boolean => {
-    cycleForm.getMuzzleWorldPosition(tmpMuzzle);
+    const activeForm = getActiveFormVisual();
+    activeForm.getMuzzleWorldPosition(tmpMuzzle);
     cameraRig.getAimRay(tmpAimOrigin, tmpAimDir);
 
     const lockedEntity = targetingSystem.getLockedEntity();
@@ -702,6 +1031,68 @@ function bootstrap(): void {
 
     return boltSystem.tryFire(tmpMuzzle, tmpAimOrigin, tmpAimDir, combatWorldQuery);
   };
+
+  const tryFireShatterSalvo = (): boolean => {
+    const activeForm = getActiveFormVisual();
+    if (activeForm.getSecondaryMuzzles) {
+      activeForm.getSecondaryMuzzles(tmpSalvoMuzzles);
+    } else {
+      activeForm.getMuzzleWorldPosition(tmpMuzzle);
+      tmpSalvoMuzzles.length = 1;
+      tmpSalvoMuzzles[0] = tmpMuzzle;
+    }
+    cameraRig.getAimRay(tmpAimOrigin, tmpAimDir);
+
+    const multiTargets = targetingSystem.acquireMultiLockTargets(
+      camera,
+      controller.getState().position,
+      3,
+      24,
+    );
+    const salvoTargets = multiTargets.map((ent) => ({
+      id: ent.id,
+      aimPoint: ent.position.clone(),
+    }));
+    return (
+      boltSystem.tryFireSalvo(tmpSalvoMuzzles, tmpAimOrigin, tmpAimDir, combatWorldQuery, {
+        targets: salvoTargets,
+      }) > 0
+    );
+  };
+
+  const tryFireSeismicCannon = (): boolean => {
+    getActiveFormVisual().getMuzzleWorldPosition(tmpMuzzle);
+    cameraRig.getAimRay(tmpAimOrigin, tmpAimDir);
+    return seismicCannonSystem.tryFire(tmpMuzzle, tmpAimOrigin, tmpAimDir, combatWorldQuery);
+  };
+
+  const tryFireActiveWeapon = (): boolean => {
+    switch (controller.activeFormId) {
+      case 'hover_prism':
+        // Continuous Beam Cutter is driven per-frame while fire is held
+        return true;
+      case 'delta_wing':
+        return tryFireShatterSalvo();
+      case 'siege_monolith':
+        return tryFireSeismicCannon();
+      default:
+        return tryFireEnergyBolt();
+    }
+  };
+
+  const buildFormSlotsHud = (): FormStripSlotHud[] =>
+    ALL_PLAYER_FORM_IDS.map((id) => {
+      const def = formRegistry.get(id);
+      return {
+        id: def.id,
+        slot: def.slot,
+        shortLabel: def.shortLabel,
+        weaponLabel: def.weaponLabel,
+        controlHint: def.controlHint,
+        unlocked: canMorphTo(def.id),
+        accentColor: FORM_ACCENT_CSS[def.id],
+      };
+    });
 
   const syncBiomeAndBackdrop = (state: CycleMotionState): void => {
     const pos = state.position;
@@ -733,7 +1124,9 @@ function bootstrap(): void {
   };
 
   const renderTacticalMaps = (state: CycleMotionState): void => {
-    worldMapStore.syncFromSectorManager(sectorManager);
+    worldMapStore.syncFromSectorManager(sectorManager, (siteId) =>
+      formUnlockStore.isSiteClaimed(siteId, controller.mode),
+    );
     const mapPayload = {
       playerX: state.position.x,
       playerZ: state.position.z,
@@ -761,6 +1154,8 @@ function bootstrap(): void {
       maxEnergy: energyPool.maxEnergy,
       energyLockedOut: energyPool.isLockedOut,
       lockoutRemaining: energyPool.lockoutRemaining,
+      activeFormId: controller.activeFormId,
+      formSlots: buildFormSlotsHud(),
       integrity: state.integrity,
       maxIntegrity: state.maxIntegrity,
       quantaCollected: quantaSystem.collectedCount,
@@ -789,6 +1184,7 @@ function bootstrap(): void {
         lockoutRemaining: energyPool.lockoutRemaining,
         surfaceType: state.surfaceType,
         biomeId: m.biomeInfo.id,
+        activeFormId: controller.activeFormId,
         destroyedStructures: m.dStats.destroyedStructures,
         activeShards: m.dStats.activeShards,
         activeFallingBodies: m.dStats.activeFallingBodies,
@@ -812,17 +1208,30 @@ function bootstrap(): void {
     audio.playSfx('ui_chime', { volume: 0.72 });
     debugForcedSpeed = null;
     resetInputs();
+    settingsModal.setGameMode(mode);
     settingsModal.close();
     changelogModal.close();
     worldMapModal.close();
 
+    if (mode === 'rogue') {
+      formUnlockStore.resetRogueRun();
+    }
+    vaultAlarmCount.clear();
+
     sectorManager.warmupAround(spawnPos.x, spawnPos.z, 2);
+    sectorManager.syncRelicShrineClaimStates((siteId) =>
+      formUnlockStore.isSiteClaimed(siteId, mode),
+    );
     const spawnSurface = sectorManager.sampleSurface(spawnPos.x, spawnPos.z);
     controller.setMode(mode);
     controller.resetRun(spawnPos, spawnYaw);
     controller.teleport(spawnPos, spawnYaw, spawnSurface);
-    cycleForm.resetTrail();
+    syncVisibleFormVisual(controller.activeFormId);
+    for (const vis of formVisuals.values()) vis.resetTrail();
     boltSystem.reset();
+    beamCutterSystem.reset();
+    seismicCannonSystem.reset();
+    morphEffect.reset();
     dataStreamSystem.reset(false);
     actorSystem.reset(true);
     quantaSystem.reset();
@@ -835,8 +1244,9 @@ function bootstrap(): void {
     playing = true;
 
     const state = controller.getState();
-    cycleForm.update(0, state, elapsedSec);
-    cameraRig.update(0, state, sectorManager, cycleForm);
+    const activeVis = getActiveFormVisual();
+    activeVis.update(0, state, elapsedSec);
+    cameraRig.update(0, state, sectorManager, activeVis, getActiveFormDef());
     syncBiomeAndBackdrop(state);
     updateHudState(state);
   };
@@ -847,8 +1257,9 @@ function bootstrap(): void {
   controller.teleport(spawnPos, spawnYaw, initialSurface);
 
   const bootState = controller.getState();
-  cycleForm.update(0, bootState, 0);
-  cameraRig.update(0, bootState, sectorManager, cycleForm);
+  const bootVis = getActiveFormVisual();
+  bootVis.update(0, bootState, 0);
+  cameraRig.update(0, bootState, sectorManager, bootVis, getActiveFormDef());
   syncBiomeAndBackdrop(bootState);
 
   pipeline.prewarm();
@@ -888,12 +1299,24 @@ function bootstrap(): void {
       case 'Space':
         input.jump = pressed;
         return true;
+      case 'KeyC':
+      case 'ControlLeft':
+      case 'ControlRight':
+        input.descend = pressed;
+        return true;
       case 'KeyF':
         input.fire = pressed;
         return true;
       default:
         return false;
     }
+  };
+
+  const DIGIT_TO_FORM: Record<string, PlayerFormId> = {
+    Digit1: 'cycle',
+    Digit2: 'hover_prism',
+    Digit3: 'delta_wing',
+    Digit4: 'siege_monolith',
   };
 
   window.addEventListener('keydown', (e) => {
@@ -939,6 +1362,13 @@ function bootstrap(): void {
     }
     if (isAnyModalOpen() || e.repeat) return;
 
+    const morphTarget = DIGIT_TO_FORM[e.code];
+    if (morphTarget && playing) {
+      audio.unlock();
+      requestFormMorph(morphTarget);
+      return;
+    }
+
     if (e.code === 'KeyQ' && playing) {
       targetingSystem.clearLock();
       return;
@@ -954,7 +1384,8 @@ function bootstrap(): void {
     if (e.code === 'KeyR' && playing && controller.mode === 'sandbox') {
       if (controller.recompileToSafeAnchor()) {
         debugForcedSpeed = null;
-        cycleForm.resetTrail();
+        getActiveFormVisual().resetTrail();
+        beamCutterSystem.reset();
         cameraRig.reset();
         hud.triggerRespawnFlash();
         audio.playSfx('ui_chime', { volume: 0.7 });
@@ -970,7 +1401,7 @@ function bootstrap(): void {
       if (playing) {
         audio.unlock();
         if (e.code === 'KeyF') {
-          tryFireEnergyBolt();
+          tryFireActiveWeapon();
         }
       }
     }
@@ -1004,14 +1435,17 @@ function bootstrap(): void {
     if (!playing || isAnyModalOpen()) return;
     audio.unlock();
     if (e.button === 0) {
-      tryFireEnergyBolt();
+      mouseFireHeld = true;
+      tryFireActiveWeapon();
     } else if (e.button === 2) {
       rightDragging = true;
     }
   });
 
   window.addEventListener('mouseup', (e) => {
-    if (e.button === 2) {
+    if (e.button === 0) {
+      mouseFireHeld = false;
+    } else if (e.button === 2) {
       rightDragging = false;
     }
   });
@@ -1040,26 +1474,42 @@ function bootstrap(): void {
     startMode: (mode: GameMode) => {
       startMode(mode);
     },
+    morphForm: (formId: PlayerFormId, free = true) => {
+      const res = requestFormMorph(formId, { free });
+      const state = controller.getState();
+      const vis = getActiveFormVisual();
+      vis.update(0, state, elapsedSec);
+      cameraRig.update(0, state, sectorManager, vis, getActiveFormDef());
+      updateHudState(state);
+      return res;
+    },
+    setSandboxUnlockAll: (enabled: boolean) => {
+      settingsStore.update({ sandboxUnlockAllForms: enabled });
+      updateHudState(controller.getState());
+    },
     teleportTo: (x: number, z: number, yaw?: number, referenceY?: number) => {
       debugForcedSpeed = null;
       resetInputs();
       sectorManager.warmupAround(x, z, 2);
       const { pos, surface } = resolveSafeSurfacePose(sectorManager, x, z, WORLD_SEED, referenceY);
       controller.teleport(pos, yaw ?? controller.yaw, surface);
-      cycleForm.resetTrail();
+      const activeVis = getActiveFormVisual();
+      activeVis.resetTrail();
       boltSystem.reset();
+      beamCutterSystem.reset();
+      seismicCannonSystem.reset();
       cameraRig.reset();
 
       const state = controller.getState();
-      cycleForm.update(0, state, elapsedSec);
-      cameraRig.update(0, state, sectorManager, cycleForm);
+      activeVis.update(0, state, elapsedSec);
+      cameraRig.update(0, state, sectorManager, activeVis, getActiveFormDef());
       syncBiomeAndBackdrop(state);
       updateHudState(state);
     },
     setZoom: (level: number) => {
       cameraRig.setZoomImmediate(level);
       const state = controller.getState();
-      cameraRig.update(0, state, sectorManager, cycleForm);
+      cameraRig.update(0, state, sectorManager, getActiveFormVisual(), getActiveFormDef());
       skyDomeMesh.position.copy(camera.position);
       updateHudState(state);
     },
@@ -1067,7 +1517,7 @@ function bootstrap(): void {
       debugForcedSpeed = speed > 0 ? speed : null;
       controller.setForwardSpeed(speed);
     },
-    fireBolt: () => tryFireEnergyBolt(),
+    fireBolt: () => tryFireActiveWeapon(),
     setTelemetryVisible: (visible: boolean) => {
       settingsStore.update({ showTelemetry: visible });
       updateHudState(controller.getState());
@@ -1175,7 +1625,7 @@ function bootstrap(): void {
 
       // Tab-lock onto the Relay Gate so its target bracket & HP bar appear crisply
       const state = controller.getState();
-      cameraRig.update(0, state, sectorManager, cycleForm);
+      cameraRig.update(0, state, sectorManager, getActiveFormVisual(), getActiveFormDef());
       const targets = actorSystem.getTargetableActors();
       targetingSystem.update(camera, state.position, boltSystem.speed, targets);
       for (let i = 0; i < targets.length; i++) {
@@ -1211,9 +1661,10 @@ function bootstrap(): void {
       settingsStore.update({ targetingMode: 'manual' });
 
       const state = controller.getState();
-      cycleForm.update(0, state, elapsedSec);
-      cameraRig.update(0, state, sectorManager, cycleForm);
-      cycleForm.getMuzzleWorldPosition(tmpMuzzle);
+      const activeVis = getActiveFormVisual();
+      activeVis.update(0, state, elapsedSec);
+      cameraRig.update(0, state, sectorManager, activeVis, getActiveFormDef());
+      activeVis.getMuzzleWorldPosition(tmpMuzzle);
 
       // Aim slightly off-center onto an angled 6-sided prism facet for a dramatic grazing ricochet
       const facetAim = new THREE.Vector3(
@@ -1236,6 +1687,242 @@ function bootstrap(): void {
         mirrorId: chosen.node.id,
         mirrorPos: { x: center.x, y: center.y, z: center.z },
         fired,
+      };
+    },
+    stageHoverPrismBeamDemo: () => {
+      resetInputs();
+      const mirrors = sectorManager.getMirrorMonolithsInActiveSectors();
+      if (mirrors.length === 0) return null;
+      const playerPos = controller.getState().position;
+      mirrors.sort((a, b) => {
+        const ca = a.node.bounds.getCenter(new THREE.Vector3());
+        const cb = b.node.bounds.getCenter(new THREE.Vector3());
+        return ca.distanceTo(playerPos) - cb.distanceTo(playerPos);
+      });
+
+      // Choose the best mirror + bearing with clear line-of-sight AND open air behind for 3P camera
+      let chosen = mirrors[0]!;
+      let chosenCenter = chosen.node.bounds.getCenter(new THREE.Vector3());
+      let bestX = chosenCenter.x + 17;
+      let bestZ = chosenCenter.z + 19;
+      let bestScore = -Infinity;
+      const probeOrigin = new THREE.Vector3();
+      const probeDir = new THREE.Vector3();
+
+      for (const candidate of mirrors.slice(0, 6)) {
+        const c = candidate.node.bounds.getCenter(new THREE.Vector3());
+        for (let b = 0; b < 8; b++) {
+          const ang = b * (Math.PI * 0.25) + 0.35;
+          const dist = 24;
+          const vx = c.x + Math.cos(ang) * dist;
+          const vz = c.z + Math.sin(ang) * dist;
+          const surf = sectorManager.sampleSurface(vx, vz);
+          if (surf.surfaceType === 'abyss') continue;
+          const hoverY = surf.height + 4.4;
+          probeOrigin.set(vx, hoverY, vz);
+          // Check unobstructed sightline to mirror facet
+          probeDir.set(c.x - vx, Math.max(hoverY + 0.4, candidate.node.bounds.min.y + 6.5) - hoverY, c.z - vz).normalize();
+          const frontHit = sectorManager.raycast(probeOrigin, probeDir, dist + 8);
+          if (!frontHit || frontHit.surfaceClass !== 'mirror' || frontHit.structureId !== candidate.node.id) continue;
+          // Check clear air 15m behind for the 3P camera
+          probeDir.set(Math.cos(ang), 0.16, Math.sin(ang)).normalize();
+          const rearHit = sectorManager.raycast(probeOrigin, probeDir, 15);
+          const rearClear = rearHit ? rearHit.distance : 15;
+          const score = rearClear * 2 - Math.abs(surf.height - candidate.node.bounds.min.y) * 0.25;
+          if (score > bestScore) {
+            bestScore = score;
+            chosen = candidate;
+            chosenCenter = c;
+            bestX = vx;
+            bestZ = vz;
+          }
+        }
+      }
+
+      const aimYaw = Math.atan2(-(chosenCenter.x - bestX), -(chosenCenter.z - bestZ));
+      window.__GLOW_DEBUG__?.teleportTo(bestX, bestZ, aimYaw);
+      settingsStore.update({ sandboxUnlockAllForms: true, targetingMode: 'manual', showTelemetry: false });
+      requestFormMorph('hover_prism', { free: true });
+      const surf = sectorManager.sampleSurface(bestX, bestZ);
+      controller.position.set(bestX, surf.height + 4.4, bestZ);
+      controller.velocity.set(0, 0, 0);
+      cameraRig.reset();
+      cameraRig.setZoomImmediate(0.88);
+
+      const state = controller.getState();
+      const activeVis = getActiveFormVisual();
+      activeVis.update(0.016, state, elapsedSec);
+      cameraRig.update(0, state, sectorManager, activeVis, getActiveFormDef());
+      activeVis.getMuzzleWorldPosition(tmpMuzzle);
+
+      const facetAim = new THREE.Vector3(
+        chosenCenter.x - 0.65,
+        Math.max(tmpMuzzle.y + 0.4, chosen.node.bounds.min.y + 6.5),
+        chosenCenter.z + 0.45,
+      );
+      const aimDir = facetAim.clone().sub(tmpMuzzle).normalize();
+      energyPool.reset();
+      beamCutterSystem.update(
+        0.016,
+        true,
+        tmpMuzzle,
+        tmpMuzzle,
+        aimDir,
+        combatWorldQuery,
+        camera.position,
+        elapsedSec,
+      );
+      // Keep beam locked on mirror for deterministic screenshot frames
+      input.fire = true;
+      cameraRig.centerReticle();
+      updateHudState(state);
+
+      return {
+        mirrorId: chosen.node.id,
+        beamActive: beamCutterSystem.isActive,
+        bounces: beamCutterSystem.lastBounceCount,
+      };
+    },
+    stageDeltaWingFlightDemo: () => {
+      resetInputs();
+      sectorManager.warmupAround(0, 12, 2);
+      settingsStore.update({
+        sandboxUnlockAllForms: true,
+        targetingMode: 'homing',
+        showTelemetry: false,
+      });
+      const surface = sectorManager.sampleSurface(0, 12);
+      const flightPos = new THREE.Vector3(0, surface.height + 34, 12);
+      requestFormMorph('delta_wing', { free: true });
+      controller.teleport(flightPos, -0.24, surface);
+      controller.position.copy(flightPos);
+      controller.setForwardSpeed(64);
+      cameraRig.reset();
+      cameraRig.setZoomImmediate(0.84);
+
+      // Step banked flight forward so twin wingtip light-ribbons sweep clearly across Origami peaks
+      const bankInput: PlayerInputState = {
+        forward: false,
+        backward: false,
+        left: true,
+        right: false,
+        boost: true,
+        jump: false,
+        descend: false,
+        fire: false,
+      };
+      const activeVis = getActiveFormVisual();
+      for (let i = 0; i < 16; i++) {
+        const st = controller.update(0.02, bankInput, combatWorldQuery);
+        activeVis.update(0.02, st, elapsedSec + i * 0.02);
+        cameraRig.update(0.02, st, sectorManager, activeVis, getActiveFormDef());
+      }
+
+      const st = controller.getState();
+      latestTargetingHud = targetingSystem.update(
+        camera,
+        st.position,
+        boltSystem.speed,
+        actorSystem.getTargetableActors(),
+        { multiLockCount: 3 },
+      );
+      energyPool.reset();
+      const salvoFired = tryFireShatterSalvo();
+      for (let i = 0; i < 4; i++) {
+        boltSystem.update(0.016, combatWorldQuery, camera.position);
+      }
+      updateHudState(st);
+
+      return {
+        altitude: controller.altitude,
+        salvoFired,
+        activeBolts: boltSystem.activeBoltCount,
+      };
+    },
+    stageSiegeShockwaveDemo: () => {
+      resetInputs();
+      sectorManager.warmupAround(0, 0, 2);
+      settingsStore.update({ sandboxUnlockAllForms: true, showTelemetry: false });
+      const mega = sectorManager
+        .getMegastructuresInActiveSectors()
+        .find((m) => m.sx === 0 && m.sz === 0);
+      const targetPos = mega
+        ? new THREE.Vector3(mega.center[0] + 10, mega.center[1], mega.center[2] + 10)
+        : new THREE.Vector3(14, 0, 14);
+      const vantageX = targetPos.x + 16;
+      const vantageZ = targetPos.z + 18;
+      const aimYaw = Math.atan2(-(targetPos.x - vantageX), -(targetPos.z - vantageZ));
+
+      requestFormMorph('siege_monolith', { free: true });
+      window.__GLOW_DEBUG__?.teleportTo(vantageX, vantageZ, aimYaw);
+      cameraRig.setZoomImmediate(0.84);
+
+      const st = controller.getState();
+      const activeVis = getActiveFormVisual();
+      activeVis.update(0.016, st, elapsedSec);
+      cameraRig.update(0, st, sectorManager, activeVis, getActiveFormDef());
+      activeVis.getMuzzleWorldPosition(tmpMuzzle);
+
+      const aimPoint = new THREE.Vector3(targetPos.x, st.position.y + 1.2, targetPos.z);
+      const aimDir = aimPoint.clone().sub(tmpMuzzle).normalize();
+      energyPool.reset();
+      const fired = seismicCannonSystem.tryFire(tmpMuzzle, tmpMuzzle, aimDir, combatWorldQuery);
+      // Step shell forward until detonation & expanding 16m Seismic Shockwave Ring
+      for (let i = 0; i < 24; i++) {
+        seismicCannonSystem.update(0.02, combatWorldQuery, elapsedSec + i * 0.02);
+        destruction.update(0.02, sectorManager);
+        if (seismicCannonSystem.activeShockwaveCount > 0 && i > 6) break;
+      }
+      updateHudState(st);
+
+      return {
+        fired,
+        activeShockwaves: seismicCannonSystem.activeShockwaveCount,
+        destroyedStructures: destruction.getStats().destroyedStructures,
+      };
+    },
+    stageRelicAndVaultDemo: () => {
+      resetInputs();
+      settingsStore.update({ showTelemetry: false });
+      // Ensure sector (0, 0) Relic Shrine is visible and unclaimed for close-up inspection
+      sectorManager.warmupAround(0, 0, 2);
+      const shrines = sectorManager.getRelicShrinesInActiveSectors();
+      const shrine = shrines.find((s) => s.spec.sx === 0 && s.spec.sz === 0) ?? shrines[0] ?? null;
+      const vaults = sectorManager.getBlueprintVaultsInActiveSectors();
+      const vault = vaults.find((v) => v.live) ?? vaults[0] ?? null;
+      if (!shrine && !vault) return null;
+
+      if (shrine) {
+        shrine.claimed = false;
+        shrine.crystalMesh.visible = true;
+        shrine.haloMesh.visible = true;
+        const sx = shrine.spec.position[0];
+        const sz = shrine.spec.position[2];
+        const vx = sx + 13;
+        const vz = sz + 15;
+        const aimYaw = Math.atan2(-(sx - vx), -(sz - vz));
+        requestFormMorph('cycle', { free: true });
+        window.__GLOW_DEBUG__?.teleportTo(vx, vz, aimYaw);
+        cameraRig.setZoomImmediate(0.74);
+        const st = controller.getState();
+        updateHudState(st);
+        return {
+          shrineId: shrine.spec.shrineId,
+          vaultId: vault ? vault.vaultId : null,
+          position: { x: sx, y: shrine.spec.position[1], z: sz },
+        };
+      }
+
+      const vx = vault!.position[0] + 15;
+      const vz = vault!.position[2] + 17;
+      const aimYaw = Math.atan2(-(vault!.position[0] - vx), -(vault!.position[2] - vz));
+      window.__GLOW_DEBUG__?.teleportTo(vx, vz, aimYaw);
+      cameraRig.setZoomImmediate(0.76);
+      updateHudState(controller.getState());
+      return {
+        shrineId: null,
+        vaultId: vault!.vaultId,
+        position: { x: vault!.position[0], y: vault!.position[1], z: vault!.position[2] },
       };
     },
     getMegastructures: (): DebugMegastructureSummary[] => {
@@ -1297,14 +1984,16 @@ function bootstrap(): void {
       const surface = sectorManager.sampleSurface(px, pz, refY, 2.5);
       const pos = new THREE.Vector3(px, surface.height, pz);
       controller.teleport(pos, aimYaw, surface);
-      cycleForm.resetTrail();
+      const activeVis = getActiveFormVisual();
+      activeVis.resetTrail();
       boltSystem.reset();
+      beamCutterSystem.reset();
       cameraRig.reset();
       cameraRig.setZoomImmediate(0.68);
 
       const state = controller.getState();
-      cycleForm.update(0, state, elapsedSec);
-      cameraRig.update(0, state, sectorManager, cycleForm);
+      activeVis.update(0, state, elapsedSec);
+      cameraRig.update(0, state, sectorManager, activeVis, getActiveFormDef());
       syncBiomeAndBackdrop(state);
       updateHudState(state);
 
@@ -1332,7 +2021,7 @@ function bootstrap(): void {
       const sec = sectorManager.getSector(mega.sx, mega.sz);
       if (!sec) return null;
 
-      // Pick 2 primary Stage-0 structural columns ahead of the player to blast for a dramatic vault cascade
+      // Pick primary Stage-0 structural columns ahead of the player to blast for a dramatic vault cascade
       const columns = Array.from(sec.destructibleParts.values())
         .filter(
           (p) =>
@@ -1388,7 +2077,7 @@ function bootstrap(): void {
       // Advance data streams briefly so bright light-packet dashes shine mid-flight along 90° corners
       const atmo = sectorManager.getBlendedAtmosphere(state.position.x, state.position.z);
       dataStreamSystem.update(0.32, elapsedSec + 0.32, state.position, atmo.auroraColor);
-      cameraRig.update(0, state, sectorManager, cycleForm);
+      cameraRig.update(0, state, sectorManager, getActiveFormVisual(), getActiveFormDef());
       updateHudState(state);
 
       return staged;
@@ -1406,6 +2095,7 @@ function bootstrap(): void {
         version: APP_VERSION,
         bootReady,
         mode: state.mode,
+        activeFormId: controller.activeFormId,
         playing,
         fps: smoothFps,
         frameTimeMs: smoothFrameMs,
@@ -1459,6 +2149,17 @@ function bootstrap(): void {
         activeDataStreams: dsStats.activeStreams,
         totalDataStreamsEmitted: dsStats.totalStreamsEmitted,
         ambientSkyBusPackets: dsStats.ambientPackets,
+        unlockedForms: formUnlockStore.getUnlockedList(
+          state.mode,
+          settingsStore.get().sandboxUnlockAllForms,
+        ),
+        activeRelicShrines: sectorManager.getRelicShrinesInActiveSectors().filter((s) => !s.claimed)
+          .length,
+        activeBlueprintVaults: sectorManager
+          .getBlueprintVaultsInActiveSectors()
+          .filter((v) => v.live).length,
+        activeBeamBounces: beamCutterSystem.lastBounceCount,
+        activeShockwaves: seismicCannonSystem.activeShockwaveCount,
       };
     },
   };
@@ -1483,18 +2184,60 @@ function bootstrap(): void {
         controller.setForwardSpeed(debugForcedSpeed);
       }
       state = controller.update(dt, input, combatWorldQuery);
-      if (input.fire) {
-        tryFireEnergyBolt();
+      if ((input.fire || mouseFireHeld) && controller.activeFormId !== 'hover_prism') {
+        tryFireActiveWeapon();
       }
     } else {
       state = controller.getState();
     }
 
+    const activeFormVis = getActiveFormVisual();
+    const activeFormDef = getActiveFormDef();
+
     sectorManager.update(dt, elapsedSec, state.position);
-    cycleForm.update(dt, state, elapsedSec);
+    activeFormVis.update(dt, state, elapsedSec);
+    morphEffect.update(dt, elapsedSec);
+
+    // Path 1 — Rare World Relic Shrine proximity absorption (within 8m)
+    if (activePlay) {
+      const p = state.position;
+      for (const shrine of sectorManager.getRelicShrinesInActiveSectors()) {
+        if (shrine.claimed) continue;
+        if (formUnlockStore.isSiteClaimed(shrine.spec.shrineId, controller.mode)) {
+          sectorManager.markRelicShrineClaimed(shrine.spec.shrineId);
+          continue;
+        }
+        const sp = shrine.spec.position;
+        const dist = Math.hypot(p.x - sp[0], p.y + 1.2 - (sp[1] + 3.4), p.z - sp[2]);
+        if (dist <= RELIC_SHRINE_ABSORB_RADIUS) {
+          sectorManager.markRelicShrineClaimed(shrine.spec.shrineId);
+          const unlockRes = formUnlockStore.unlock(
+            shrine.spec.formId,
+            controller.mode,
+            'relic_shrine',
+            shrine.spec.shrineId,
+          );
+          const formDef = formRegistry.get(shrine.spec.formId);
+          const shrineOrigin = new THREE.Vector3(sp[0], sp[1] + 4.0, sp[2]);
+          morphEffect.trigger(shrineOrigin, shrine.spec.accentHex);
+          dataStreamSystem.emitStream(
+            shrineOrigin,
+            new THREE.Vector3(sp[0], sp[1] + 46.0, sp[2]),
+            shrine.spec.accentHex,
+            'builder_blueprint',
+            1.65,
+          );
+          audio.playSfx('form_morph', { volume: 0.9 });
+          hud.notifyWorldEvent(
+            `RELIC ABSORBED · [${formDef.slot}] ${formDef.displayName.toUpperCase()} ${unlockRes.newlyUnlocked ? 'UNLOCKED' : 'RESONATED'}`,
+            shrine.spec.accentCss,
+          );
+        }
+      }
+    }
 
     if (playing) {
-      cameraRig.update(dt, state, sectorManager, cycleForm);
+      cameraRig.update(dt, state, sectorManager, activeFormVis, activeFormDef);
     } else {
       // Subtle cinematic orbit behind the glowing cycle while the Mode Select overlay is up
       const sway = Math.sin(elapsedSec * 0.24) * 0.16;
@@ -1512,6 +2255,35 @@ function bootstrap(): void {
       );
     }
 
+    // Form 2 (Hover Prism) continuous mirror-reflecting Beam Cutter
+    const firingBeam =
+      activePlay && controller.activeFormId === 'hover_prism' && (mouseFireHeld || input.fire);
+    if (firingBeam) {
+      activeFormVis.getMuzzleWorldPosition(tmpMuzzle);
+      cameraRig.getAimRay(tmpAimOrigin, tmpAimDir);
+      beamCutterSystem.update(
+        dt,
+        true,
+        tmpMuzzle,
+        tmpAimOrigin,
+        tmpAimDir,
+        combatWorldQuery,
+        camera.position,
+        elapsedSec,
+      );
+    } else if (beamCutterSystem.isActive) {
+      beamCutterSystem.update(
+        dt,
+        false,
+        tmpMuzzle,
+        tmpAimOrigin,
+        tmpAimDir,
+        combatWorldQuery,
+        camera.position,
+        elapsedSec,
+      );
+    }
+
     boltSystem.update(
       dt,
       combatWorldQuery,
@@ -1521,6 +2293,7 @@ function bootstrap(): void {
         ? (origin, reflectedDir) => targetingSystem.findRicochetTarget(origin, reflectedDir, 120, 32)
         : undefined,
     );
+    seismicCannonSystem.update(dt, combatWorldQuery, elapsedSec);
     destruction.update(dt, sectorManager);
     actorSystem.update(dt, elapsedSec, state.position, activePlay);
     const frameAtmo = sectorManager.getBlendedAtmosphere(state.position.x, state.position.z);
@@ -1531,6 +2304,7 @@ function bootstrap(): void {
       state.position,
       boltSystem.speed,
       actorSystem.getTargetableActors(),
+      { multiLockCount: controller.activeFormId === 'delta_wing' ? 3 : 1 },
     );
     syncBiomeAndBackdrop(state);
 
@@ -1541,6 +2315,7 @@ function bootstrap(): void {
         boosting: state.boosting,
         grounded: state.grounded,
         active: activePlay,
+        formId: state.formId,
       },
       dt,
     );

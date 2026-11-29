@@ -8,10 +8,12 @@ import {
   BIOME_MAP_PALETTE,
   drawActorSymbol,
   drawAnalyticalHighways,
+  drawBlueprintVaultSymbol,
   drawGrandPlanSymbol,
   drawMegastructureSymbol,
   drawPlayerArrow,
   drawRelayGateSymbol,
+  drawRelicShrineSymbol,
   drawSectorTopography,
   indexRelayGateStates,
   type WorldMapStore,
@@ -324,6 +326,30 @@ export class VectorMinimap {
             state.elapsedSec,
             0.95,
             marker.grandPlanStatus !== 'grafted',
+          );
+        } else if (marker.kind === 'relic_shrine') {
+          drawRelicShrineSymbol(
+            ctx,
+            mx,
+            my,
+            marker.rewardAccentCss ?? '#ff3ea5',
+            state.elapsedSec,
+            marker.live,
+            0.92,
+          );
+        } else if (marker.kind === 'blueprint_vault') {
+          const facColor = marker.factionId
+            ? FACTION_DEFINITIONS[marker.factionId].cssColor
+            : '#ffbe2e';
+          drawBlueprintVaultSymbol(
+            ctx,
+            mx,
+            my,
+            facColor,
+            marker.rewardAccentCss ?? '#ffbe2e',
+            marker.live,
+            0.94,
+            state.lockedTargetId === marker.id,
           );
         } else if (marker.kind === 'landmark') {
           ctx.save();

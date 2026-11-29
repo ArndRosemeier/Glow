@@ -8,7 +8,9 @@ import { createVectorSurfaceMaterial } from '../src/render/index.ts';
 import {
   DEFAULT_PLAYER_HEIGHT,
   DEFAULT_STEP_UP_CLEARANCE,
+  MeshWallCollider,
   SectorManager,
+  WALL_NORMAL_Y_MAX,
   buildSectorTerrainGeometry,
   computeMeshWorldBounds,
   createWallCollisionAccumulator,
@@ -468,5 +470,295 @@ describe('Visual == Collider By-Design Alignment Invariants', () => {
 
     manager.dispose();
     mat.dispose();
+  });
+
+  it('eliminates the 0.58-0.68 slope dead-zone across 48/51/54/60 degree faces while allowing Siege Monolith steeper climbing', () => {
+    expect(WALL_NORMAL_Y_MAX).toBeCloseTo(0.70, 5);
+    const scene = new THREE.Scene();
+
+    for (const deg of [48, 51, 54, 60] as const) {
+      const rad = (deg * Math.PI) / 180;
+      const ny = Math.cos(rad); // 48°->0.669, 51°->0.629, 54°->0.588, 60°->0.500
+      const geom = new THREE.BufferGeometry();
+      const rise = Math.tan(rad) * 10;
+      // Ramp rising along -Z with outward normal (0, cos(rad), sin(rad))
+      const verts = new Float32Array([
+        -10, 0, 0,
+        10, 0, 0,
+        10, rise, -10,
+        -10, 0, 0,
+        10, rise, -10,
+        -10, rise, -10,
+      ]);
+      geom.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+      const mesh = new THREE.Mesh(geom);
+      scene.add(mesh);
+      const col = MeshWallCollider.fromMesh(mesh, `slope_${deg}`);
+
+      // Every steep slope >= 48° (ny <= 0.669 < 0.70) MUST be solid to Cycle (default maxWallNormalY = 0.70)
+      expect(col.wallTriangleCount).toBe(2);
+      const probeZ = -1.6 / Math.tan(rad) + 0.9;
+      const cycleAccum = createWallCollisionAccumulator();
+      col.resolveCircle(0, 0, probeZ, 1.45, cycleAccum);
+      expect(cycleAccum.maxPen).toBeGreaterThan(0);
+
+      // Siege Monolith passes maxWallNormalY = 0.54: climbs 48°/51°/54° freely (ny >= 0.54), blocked at 60° (ny = 0.50 < 0.54)
+      const siegeAccum = createWallCollisionAccumulator();
+      col.resolveCircle(0, 0, probeZ, 1.9, siegeAccum, 1.15, 3.45, 0.54);
+      if (ny >= 0.54) {
+        expect(siegeAccum.maxPen).toBe(0);
+      } else {
+        expect(siegeAccum.maxPen).toBeGreaterThan(0);
+      }
+
+      scene.remove(mesh);
+      geom.dispose();
+    }
+  });
+
+  it('survives 24-direction 82 m/s Shift-boost audit across dt=1/60, 1/30, 0.05 with sampleCeiling and zero under-world fall-throughs', () => {
+    const scene = new THREE.Scene();
+    const mat = createVectorSurfaceMaterial();
+    const manager = new SectorManager({
+      scene,
+      surfaceMaterial: mat,
+      seed: 42019,
+      streamRadius: 2,
+      moteCount: 0,
+    });
+    manager.warmupAround(0, 36, 2);
+    const hw = evaluateNSHighway(36, 0, 42019);
+
+    let underWorldViolations = 0;
+    let nonChasmDerezzes = 0;
+
+    const worldQuery = {
+      sampleSurface: (x: number, z: number, ry?: number, maxStepUp?: number) =>
+        manager.sampleSurface(x, z, ry, maxStepUp),
+      sampleCeiling: (x: number, y: number, z: number, r?: number, h?: number) =>
+        manager.sampleCeiling(x, y, z, r, h),
+      raycast: (o: THREE.Vector3, d: THREE.Vector3, m: number) => manager.raycast(o, d, m),
+      resolveHorizontalCollision: (
+        x: number,
+        y: number,
+        z: number,
+        r: number,
+        stepUp?: number,
+        pH?: number,
+        maxNy?: number,
+      ) => manager.resolveHorizontalCollision(x, y, z, r, stepUp, pH, maxNy),
+    };
+
+    for (const dt of [1 / 60, 1 / 30, 0.05] as const) {
+      const steps = Math.round(3.0 / dt);
+      for (let i = 0; i < 24; i++) {
+        const yaw = (i / 24) * Math.PI * 2;
+        const controller = new CycleController({
+          spawnPosition: new THREE.Vector3(hw.offset, hw.height, 36),
+          spawnYaw: yaw,
+          callbacks: {
+            onDerezz: (event) => {
+              if (!isChasmAt(event.position.x, event.position.z, 42019)) {
+                nonChasmDerezzes++;
+              }
+            },
+          },
+        });
+        controller.setForwardSpeed(82);
+
+        for (let s = 0; s < steps; s++) {
+          controller.energyPool.restore(100);
+          const st = controller.update(
+            dt,
+            {
+              forward: true,
+              backward: false,
+              left: false,
+              right: false,
+              boost: true,
+              jump: s % 45 === 15,
+              fire: false,
+            },
+            worldQuery,
+          );
+          const bedrock = manager.sampleSurface(st.position.x, st.position.z, st.position.y, 0);
+          if (bedrock.surfaceType !== 'abyss' && st.position.y < bedrock.height - 0.1) {
+            underWorldViolations++;
+          }
+          if (st.derezzCount > 0) break;
+        }
+      }
+    }
+
+    expect(underWorldViolations).toBe(0);
+    expect(nonChasmDerezzes).toBe(0);
+
+    manager.dispose();
+    mat.dispose();
+  });
+
+  it('prevents high-velocity vertical drops from tunneling through solid ground', () => {
+    const flatWorld = {
+      sampleSurface: () => ({
+        height: 4.0,
+        normal: new THREE.Vector3(0, 1, 0),
+        surfaceType: 'canyon' as const,
+        slope: 0,
+        biomeId: 'origamiReach',
+      }),
+      raycast: () => null,
+    };
+
+    const controller = new CycleController({
+      spawnPosition: new THREE.Vector3(0, 6.0, 0),
+    });
+    controller.position.set(0, 5.2, 0);
+    controller.velocity.set(0, -65, 0);
+    // Force airborne high-speed drop across a worst-case 0.05s frame (-3.25m displacement)
+    const st = controller.update(
+      0.05,
+      {
+        forward: false,
+        backward: false,
+        left: false,
+        right: false,
+        boost: false,
+        jump: false,
+        fire: false,
+      },
+      flatWorld,
+    );
+    expect(st.position.y).toBeGreaterThanOrEqual(3.99);
+    expect(st.velocity.y).toBeGreaterThanOrEqual(0);
+  });
+
+  it('never shoves Cycle, Hover Prism, or Delta Wing underground at low-ceiling pinch points', () => {
+    // Low ramp/overhang where ceiling is only 1.1m above floor (< 2.15m head clearance)
+    const pinchWorld = {
+      sampleSurface: () => ({
+        height: 5.0,
+        normal: new THREE.Vector3(0, 1, 0),
+        surfaceType: 'plate' as const,
+        slope: 0,
+        biomeId: 'origamiReach',
+      }),
+      sampleCeiling: (_x: number, _y: number, z: number) =>
+        z < -2
+          ? { height: 6.1, normal: new THREE.Vector3(0, -1, 0), sourceId: 'low_ramp_heel' }
+          : null,
+      raycast: () => null,
+    };
+
+    for (const formId of ['cycle', 'hover_prism', 'delta_wing'] as const) {
+      const controller = new CycleController({
+        spawnPosition: new THREE.Vector3(0, 5.0, 4.0),
+      });
+      if (formId !== 'cycle') {
+        controller.tryMorph(formId, pinchWorld, { free: true });
+      }
+      controller.setForwardSpeed(46);
+
+      for (let i = 0; i < 40; i++) {
+        const st = controller.update(
+          0.025,
+          {
+            forward: true,
+            backward: false,
+            left: false,
+            right: false,
+            boost: true,
+            jump: false,
+            descend: false,
+            fire: false,
+          },
+          pinchWorld,
+        );
+        expect(st.position.y).toBeGreaterThanOrEqual(4.95);
+      }
+    }
+  });
+
+  it('silently rescues Rogue Mode players from beneath solid terrain with zero damage while preserving genuine abyss permadeath', () => {
+    let rogueKills = 0;
+    let derezzEvents = 0;
+    let isChasm = false;
+
+    const testWorld = {
+      sampleSurface: () =>
+        isChasm
+          ? {
+              height: -58,
+              normal: new THREE.Vector3(0, 1, 0),
+              surfaceType: 'abyss' as const,
+              slope: 0,
+              biomeId: 'origamiReach',
+            }
+          : {
+              height: 4.0,
+              normal: new THREE.Vector3(0, 1, 0),
+              surfaceType: 'canyon' as const,
+              slope: 0,
+              biomeId: 'origamiReach',
+            },
+      raycast: () => null,
+    };
+
+    const controller = new CycleController({
+      mode: 'rogue',
+      spawnPosition: new THREE.Vector3(0, 4.0, 0),
+      callbacks: {
+        onDerezz: () => {
+          derezzEvents++;
+        },
+        onRogueGameOver: () => {
+          rogueKills++;
+        },
+      },
+    });
+
+    // Force player deep beneath solid terrain (below DEREZZ_Y = -48): MUST silently rescue with 0 damage & 0 game-over!
+    controller.position.set(0, -60, 0);
+    controller.velocity.set(0, -20, 0);
+    const rescued = controller.update(
+      0.02,
+      {
+        forward: false,
+        backward: false,
+        left: false,
+        right: false,
+        boost: false,
+        jump: false,
+        fire: false,
+      },
+      testWorld,
+    );
+    expect(rescued.position.y).toBeGreaterThanOrEqual(4.0);
+    expect(rescued.isGameOver).toBe(false);
+    expect(rescued.derezzCount).toBe(0);
+    expect(controller.integrity).toBe(controller.maxIntegrity);
+    expect(rogueKills).toBe(0);
+    expect(derezzEvents).toBe(0);
+
+    // Now move over a genuine chasm abyss below DEREZZ_Y: MUST trigger Rogue permadeath!
+    isChasm = true;
+    controller.position.set(0, -52, 0);
+    controller.velocity.set(0, -15, 0);
+    const dead = controller.update(
+      0.02,
+      {
+        forward: false,
+        backward: false,
+        left: false,
+        right: false,
+        boost: false,
+        jump: false,
+        fire: false,
+      },
+      testWorld,
+    );
+    expect(dead.isGameOver).toBe(true);
+    expect(dead.derezzCount).toBe(1);
+    expect(rogueKills).toBe(1);
+    expect(derezzEvents).toBe(1);
   });
 });

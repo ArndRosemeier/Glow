@@ -1,14 +1,26 @@
 import type { FactionStandingEntry } from '../factions/index.ts';
+import type { FormShortLabel } from '../player/formRegistry.ts';
 import type { TargetingHudSnapshot } from '../player/targetingSystem.ts';
 import type { ShaderCompileStats } from '../render/index.ts';
 import {
   clampScalar,
   type GameMode,
+  type PlayerFormId,
   type RunTelemetrySummary,
   type SurfaceSample,
 } from '../player/types.ts';
 import { GLOW_DESIGN_SYSTEM_CSS, GLOW_DESIGN_SYSTEM_STYLE_ID } from './designTokens.ts';
 import { APP_VERSION } from '../version.ts';
+
+export interface FormStripSlotHud {
+  readonly id: PlayerFormId;
+  readonly slot: 1 | 2 | 3 | 4;
+  readonly shortLabel: FormShortLabel;
+  readonly weaponLabel: string;
+  readonly controlHint: string;
+  readonly unlocked: boolean;
+  readonly accentColor: string;
+}
 
 export interface HudTelemetrySnapshot {
   fps: number;
@@ -27,6 +39,7 @@ export interface HudTelemetrySnapshot {
   lockoutRemaining: number;
   surfaceType: SurfaceSample['surfaceType'];
   biomeId: string;
+  activeFormId?: PlayerFormId;
   destroyedStructures?: number;
   activeShards?: number;
   activeFallingBodies?: number;
@@ -50,6 +63,9 @@ export interface HudUpdateState {
   maxEnergy: number;
   energyLockedOut: boolean;
   lockoutRemaining: number;
+  activeFormId?: PlayerFormId;
+  formSlots?: readonly FormStripSlotHud[];
+  morphCooldownRatio?: number;
   integrity?: number;
   maxIntegrity?: number;
   quantaCollected?: number;
@@ -66,6 +82,7 @@ export interface HudUpdateState {
 
 export interface GlowHudCallbacks {
   onSelectMode?: (mode: GameMode) => void;
+  onSelectForm?: (formId: PlayerFormId) => void;
   onRebootRogue?: () => void;
   onSwitchToSandbox?: () => void;
   onOpenSettings?: () => void;
@@ -415,16 +432,134 @@ const HUD_CSS = /* css */ `
   position: absolute;
   left: 18px;
   bottom: 14px;
+  max-width: 368px;
   padding: 5px 10px;
   border-left: 2px solid rgba(44, 246, 255, 0.55);
-  background: rgba(3, 7, 16, 0.46);
+  background: rgba(3, 7, 16, 0.52);
   font-family: var(--font-mono);
-  font-size: 10.5px;
-  letter-spacing: 0.06em;
+  font-size: 9.5px;
+  line-height: 1.38;
+  letter-spacing: 0.04em;
   color: rgba(210, 234, 246, 0.78);
 }
 .glow-hud-hints.hidden {
   display: none;
+}
+
+.glow-hud-form-strip {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  width: 416px;
+  max-width: calc(100vw - 440px);
+  padding: 6px 8px 5px;
+  border: 1px solid var(--gvec-border, rgba(44, 246, 255, 0.34));
+  background: var(--gvec-bg-deep, rgba(3, 7, 15, 0.90));
+  clip-path: var(--gvec-chamfer-md);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow:
+    inset 0 0 0 1px rgba(44, 246, 255, 0.08),
+    0 10px 28px rgba(0, 0, 0, 0.56),
+    0 0 18px rgba(44, 246, 255, 0.14);
+  pointer-events: auto;
+  z-index: 22;
+}
+.glow-hud-form-slots {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+}
+.glow-form-slot {
+  appearance: none;
+  -webkit-appearance: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 5px 5px;
+  background: rgba(8, 16, 30, 0.78);
+  border: 1px solid rgba(148, 200, 232, 0.22);
+  clip-path: var(--gvec-chamfer-sm);
+  color: var(--gvec-text-dim, rgba(186, 222, 245, 0.68));
+  font-family: var(--font-mono);
+  font-size: 9.8px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  cursor: pointer;
+  outline: none;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+.glow-form-slot:hover {
+  border-color: rgba(44, 246, 255, 0.62);
+  color: #ffffff;
+}
+.glow-form-slot.active {
+  background: linear-gradient(180deg, rgba(44, 246, 255, 0.24), rgba(44, 246, 255, 0.08));
+  border-color: var(--slot-accent, var(--gvec-cyan, #2cf6ff));
+  color: #ffffff;
+  box-shadow: 0 0 12px rgba(44, 246, 255, 0.26);
+}
+.glow-form-slot.locked {
+  background: rgba(4, 10, 20, 0.36);
+  border: 1px dashed rgba(148, 194, 226, 0.34);
+  color: rgba(164, 198, 224, 0.54);
+  cursor: pointer;
+}
+.glow-form-slot.locked:hover {
+  border-color: rgba(255, 190, 46, 0.62);
+  color: rgba(255, 224, 152, 0.88);
+}
+.glow-form-lock-icon {
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
+  opacity: 0.78;
+}
+.glow-form-slot-key {
+  font-size: 9px;
+  color: var(--slot-accent, var(--gvec-cyan, #2cf6ff));
+  opacity: 0.9;
+}
+.glow-hud-form-meta {
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  color: rgba(196, 230, 248, 0.82);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.glow-hud-form-weapon {
+  color: var(--gvec-gold, #ffbe2e);
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.glow-hud-form-hint {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: rgba(186, 222, 245, 0.72);
+}
+
+.glow-secondary-locks {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+}
+.glow-secondary-lock {
+  position: absolute;
+  width: 34px;
+  height: 34px;
+  margin-left: -17px;
+  margin-top: -17px;
+  filter: drop-shadow(0 0 8px rgba(255, 190, 46, 0.85));
 }
 
 .glow-hud-telemetry {
@@ -778,6 +913,7 @@ export class GlowHud {
   private targetHpFillEl: HTMLDivElement | null = null;
   private targetDistEl: HTMLDivElement | null = null;
   private leadPipEl: HTMLDivElement | null = null;
+  private secondaryLocksEl: HTMLDivElement | null = null;
   private threatRingEl: HTMLDivElement | null = null;
 
   private biomeBannerEl: HTMLDivElement | null = null;
@@ -791,6 +927,9 @@ export class GlowHud {
   private crosshairEl: HTMLDivElement | null = null;
 
   private hintsEl: HTMLDivElement | null = null;
+  private formSlotsEl: HTMLDivElement | null = null;
+  private formWeaponEl: HTMLSpanElement | null = null;
+  private formHintEl: HTMLSpanElement | null = null;
   private telemetryEl: HTMLDivElement | null = null;
   private telemetryBodyEl: HTMLDivElement | null = null;
 
@@ -807,6 +946,8 @@ export class GlowHud {
   private lastBiomeId = '';
   private lastFactionSignature = '';
   private lastThreatSignature = '';
+  private lastSecondaryLockSignature = '';
+  private lastFormStripSignature = '';
 
   constructor(container?: HTMLElement | null, callbacks: GlowHudCallbacks = {}) {
     this.callbacks = callbacks;
@@ -906,6 +1047,7 @@ export class GlowHud {
           </svg>
         </div>
 
+        <div class="glow-secondary-locks" data-ref="secondaryLocks"></div>
         <div class="glow-threat-ring" data-ref="threatRing"></div>
       </div>
 
@@ -936,7 +1078,15 @@ export class GlowHud {
       </div>
 
       <div class="glow-hud-hints" data-ref="hints">
-        WASD Drive &middot; SHIFT Boost &middot; SPACE Jump &middot; LMB/F Bolt &middot; TAB Lock &middot; Q Clear &middot; M Map &middot; U Mute &middot; ESC Settings &middot; F3 Telemetry
+        1-4 Morph &middot; TAB Lock &middot; Q Clear &middot; M Map &middot; U Mute &middot; ESC Settings &middot; F3 Telemetry
+      </div>
+
+      <div class="glow-hud-form-strip" data-ref="formStrip">
+        <div class="glow-hud-form-slots" data-ref="formSlots"></div>
+        <div class="glow-hud-form-meta">
+          <span class="glow-hud-form-weapon" data-ref="formWeapon">ENERGY BOLT</span>
+          <span class="glow-hud-form-hint" data-ref="formHint">WASD Drive &middot; SHIFT Boost &middot; SPACE Jump &middot; LMB Bolt</span>
+        </div>
       </div>
 
       <div class="glow-hud-telemetry" data-ref="telemetry">
@@ -1016,6 +1166,7 @@ export class GlowHud {
     this.targetHpFillEl = q<HTMLDivElement>('targetHpFill');
     this.targetDistEl = q<HTMLDivElement>('targetDist');
     this.leadPipEl = q<HTMLDivElement>('leadPip');
+    this.secondaryLocksEl = q<HTMLDivElement>('secondaryLocks');
     this.threatRingEl = q<HTMLDivElement>('threatRing');
 
     this.biomeBannerEl = q<HTMLDivElement>('biomeBanner');
@@ -1029,6 +1180,9 @@ export class GlowHud {
     this.crosshairEl = q<HTMLDivElement>('crosshair');
 
     this.hintsEl = q<HTMLDivElement>('hints');
+    this.formSlotsEl = q<HTMLDivElement>('formSlots');
+    this.formWeaponEl = q<HTMLSpanElement>('formWeapon');
+    this.formHintEl = q<HTMLSpanElement>('formHint');
     this.telemetryEl = q<HTMLDivElement>('telemetry');
     this.telemetryBodyEl = q<HTMLDivElement>('telemetryBody');
 
@@ -1039,6 +1193,16 @@ export class GlowHud {
 
     this.gameOverModalEl = q<HTMLDivElement>('gameOverModal');
     this.gameOverStatsEl = q<HTMLDivElement>('gameOverStats');
+
+    this.formSlotsEl?.addEventListener('click', (e) => {
+      const target = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-form-id]');
+      if (!target || target.disabled) return;
+      e.stopPropagation();
+      const formId = target.dataset['formId'] as PlayerFormId | undefined;
+      if (formId) {
+        this.callbacks.onSelectForm?.(formId);
+      }
+    });
 
     this.sandboxBtnEl?.addEventListener('click', () => {
       this.hideModeSelect();
@@ -1264,6 +1428,29 @@ export class GlowHud {
       }
     }
 
+    if (this.secondaryLocksEl) {
+      const locks = t.secondaryLocks ?? [];
+      const sig = locks
+        .map((m) => `${m.id}:${Math.round(m.screenX * 200)}:${Math.round(m.screenY * 200)}`)
+        .join('|');
+      if (sig !== this.lastSecondaryLockSignature) {
+        this.lastSecondaryLockSignature = sig;
+        this.secondaryLocksEl.innerHTML = locks
+          .map((m) => {
+            const col = m.hostile ? '#ff3a5c' : '#ffbe2e';
+            return `
+              <div class="glow-secondary-lock" style="left:${(m.screenX * 100).toFixed(2)}%;top:${(m.screenY * 100).toFixed(2)}%">
+                <svg viewBox="0 0 34 34" aria-hidden="true">
+                  <polygon points="17,3 31,17 17,31 3,17" fill="none" stroke="${col}" stroke-width="1.7" />
+                  <circle cx="17" cy="17" r="2.2" fill="#ffffff" />
+                </svg>
+              </div>
+            `;
+          })
+          .join('');
+      }
+    }
+
     if (this.threatRingEl) {
       const sig = t.offscreenThreats
         .map((c) => `${c.id}:${(c.angleRad * 20).toFixed(0)}`)
@@ -1289,7 +1476,44 @@ export class GlowHud {
     }
   }
 
-  /** Refreshes arcs, status pill, faction strip, integrity bar, targeting overlay, reticle, biome banner, and F3 telemetry. */
+  private renderFormStrip(
+    activeFormId: PlayerFormId,
+    slots: readonly FormStripSlotHud[],
+  ): void {
+    if (!this.formSlotsEl) return;
+    const sig = `${activeFormId}|${slots.map((s) => `${s.id}:${s.unlocked ? 1 : 0}`).join(',')}`;
+    if (sig === this.lastFormStripSignature) return;
+    this.lastFormStripSignature = sig;
+
+    this.formSlotsEl.innerHTML = slots
+      .map((s) => {
+        const isActive = s.id === activeFormId;
+        const cls = `glow-form-slot${isActive ? ' active' : ''}${s.unlocked ? '' : ' locked'}`;
+        const lockSvg = s.unlocked
+          ? ''
+          : '<svg class="glow-form-lock-icon" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><rect x="2.2" y="5.4" width="7.6" height="5.2" rx="1"/><path d="M3.8 5.4V3.9a2.2 2.2 0 0 1 4.4 0v1.5"/></svg>';
+        return `
+          <button type="button" class="${cls}" data-form-id="${s.id}" style="--slot-accent:${s.accentColor}">
+            <span class="glow-form-slot-key">[${s.slot}]</span>
+            ${lockSvg}<span>${s.shortLabel}</span>
+          </button>
+        `;
+      })
+      .join('');
+
+    const activeSlot = slots.find((s) => s.id === activeFormId) ?? slots[0];
+    if (activeSlot) {
+      if (this.formWeaponEl) {
+        this.formWeaponEl.textContent = activeSlot.weaponLabel;
+        this.formWeaponEl.style.color = activeSlot.accentColor;
+      }
+      if (this.formHintEl) {
+        this.formHintEl.textContent = activeSlot.controlHint;
+      }
+    }
+  }
+
+  /** Refreshes arcs, status pill, faction strip, integrity bar, form strip, targeting overlay, reticle, biome banner, and F3 telemetry. */
   update(state: HudUpdateState): void {
     if (!this.root) return;
 
@@ -1352,6 +1576,9 @@ export class GlowHud {
     if (this.quantaValEl && state.quantaCollected !== undefined) {
       this.quantaValEl.textContent = String(state.quantaCollected);
     }
+    if (state.formSlots && state.formSlots.length > 0) {
+      this.renderFormStrip(state.activeFormId ?? 'cycle', state.formSlots);
+    }
     if (state.targeting) {
       this.renderTargeting(state.targeting);
     }
@@ -1382,8 +1609,9 @@ export class GlowHud {
       <div class="glow-hud-telemetry-row"><span class="k">Boot Prewarm</span><span>${cs.prewarmCount} (${cs.prewarmTotalMs.toFixed(1)} ms)</span></div>
       <div class="glow-hud-telemetry-row"><span class="k">Runtime Compiles</span><span class="${runtimeClass}">${cs.totalRuntimeCompiles} (target 0)</span></div>
       <div class="glow-hud-telemetry-row"><span class="k">Worst Compile</span><span class="${worstClass}">${cs.maxCompileMs.toFixed(2)} ms (&lt;5ms)</span></div>
+      <div class="glow-hud-telemetry-row"><span class="k">Form / Surface</span><span>${formatBiomeTitle(t.activeFormId ?? 'cycle')} (${t.surfaceType})</span></div>
       <div class="glow-hud-telemetry-row"><span class="k">Pos (X,Y,Z)</span><span>${t.playerX.toFixed(1)}, ${t.playerY.toFixed(1)}, ${t.playerZ.toFixed(1)}</span></div>
-      <div class="glow-hud-telemetry-row"><span class="k">Speed / Surface</span><span>${t.speed.toFixed(1)} m/s (${t.surfaceType})</span></div>
+      <div class="glow-hud-telemetry-row"><span class="k">Speed</span><span>${t.speed.toFixed(1)} m/s</span></div>
       <div class="glow-hud-telemetry-row"><span class="k">Energy / Integrity</span><span>${t.energy.toFixed(0)}/${t.maxEnergy} &middot; ${Math.round(t.integrity ?? 100)}/${t.maxIntegrity ?? 100}</span></div>
       <div class="glow-hud-telemetry-row"><span class="k">Destroyed / Shards</span><span>${t.destroyedStructures ?? 0} / ${t.activeShards ?? 0} (${t.activeFallingBodies ?? 0} fall)</span></div>
       <div class="glow-hud-telemetry-row"><span class="k">Actors (H/B/E)</span><span>${h} / ${b} / ${e} (${h + b + e} live)</span></div>

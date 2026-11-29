@@ -46,12 +46,21 @@ import {
 } from './architecture/index.ts';
 import { emitMirrorMonoliths, emitSectorRelayGate } from './biomes/biomeHelpers.ts';
 import { getBiomeGenerator } from './biomes/registry.ts';
+import {
+  FORM_REWARD_META,
+  buildRelicShrineCrystalGeometry,
+  buildRelicShrineHaloGeometry,
+  buildRelicShrinePlinthGeometry,
+  emitSectorBlueprintVault,
+  emitSectorRelicShrine,
+} from './formUnlockSites.ts';
 import { buildSectorHighwayGeometry, sampleHighwayAt } from './highwayNetwork.ts';
 import {
   DEFAULT_CEILING_SEARCH_HEIGHT,
   DEFAULT_PLAYER_HEIGHT,
   DEFAULT_STEP_UP_CLEARANCE,
   MeshWallCollider,
+  WALL_NORMAL_Y_MAX,
   computeMeshWorldBounds,
   computeTransformedGeometryBounds,
   createWallCollisionAccumulator,
@@ -70,20 +79,25 @@ import {
   type AnimatedLandmark,
   type BiomeId,
   type BiomeWeights,
+  type BlueprintVaultMeta,
+  type BlueprintVaultSnapshot,
   type CeilingSample,
   type DestructiblePartInput,
   type DestructiblePartSpec,
   type MountedDestructiblePart,
+  type MountedRelicShrine,
   type ParcelPurpose,
   type ParcelState,
   type PlateCollider,
   type RelayGateSnapshot,
+  type RelicShrineSpec,
   type SectorGenContext,
   type SectorRecord,
   type SpatialParcel,
   type StructuralKind,
   type StructuralNode,
   type SurfaceSample,
+  type UnlockableFormRewardId,
   type WorldHit,
 } from './sectorTypes.ts';
 
@@ -99,6 +113,7 @@ export interface GeneratedSectorData {
   structuralNodes: StructuralNode[];
   plateColliders: PlateCollider[];
   megastructures: MegastructureMeta[];
+  relicShrines: RelicShrineSpec[];
 }
 
 export interface SectorManagerOptions {
@@ -221,6 +236,7 @@ export function generateSectorData(
   const plateColliders: PlateCollider[] = [];
   const animatedLandmarks: AnimatedLandmark[] = [];
   const megastructures: MegastructureMeta[] = [];
+  const relicShrines: RelicShrineSpec[] = [];
   const prefix = `s_${sx}_${sz}`;
 
   const ctx: SectorGenContext = {
@@ -241,6 +257,7 @@ export function generateSectorData(
     plateColliders,
     animatedLandmarks,
     megastructures,
+    relicShrines,
 
     addPlateCollider(vertices, surfaceType, bId, plateId): PlateCollider | null {
       const col = createPlateCollider(vertices, surfaceType, bId, plateId);
@@ -318,6 +335,7 @@ export function generateSectorData(
         plateId: input.plateId ?? null,
         factionId: input.factionId,
         relayGate: input.relayGate,
+        blueprintVault: input.blueprintVault,
         baseColor: input.baseColor,
         glowColor: input.glowColor,
       };
@@ -341,6 +359,10 @@ export function generateSectorData(
 
     addMegastructure(meta: MegastructureMeta): void {
       megastructures.push(meta);
+    },
+
+    addRelicShrine(shrine: RelicShrineSpec): void {
+      relicShrines.push(shrine);
     },
 
     isInsideMegastructure(x: number, z: number, padding = 0): boolean {
@@ -373,6 +395,10 @@ export function generateSectorData(
   emitSectorRelayGate(ctx, biomeId);
   emitMirrorMonoliths(ctx);
 
+  // 6. Rare World Relic Shrines & Guarded Armored Blueprint Vaults (v0.006 form progression)
+  emitSectorRelicShrine(ctx, biomeId);
+  emitSectorBlueprintVault(ctx, biomeId);
+
   return {
     sx,
     sz,
@@ -385,6 +411,7 @@ export function generateSectorData(
     structuralNodes,
     plateColliders,
     megastructures,
+    relicShrines,
   };
 }
 
@@ -502,6 +529,11 @@ export class SectorManager {
   private readonly queuedKeys = new Set<string>();
   private horizonMesh: THREE.Mesh | null = null;
   private readonly abyssPrewarmMesh: THREE.Mesh;
+  private readonly shrineHaloGeometry: THREE.BufferGeometry;
+  private readonly shrineHaloMaterials: Record<UnlockableFormRewardId, THREE.ShaderMaterial>;
+  private readonly shrineCrystalGeoms: Record<UnlockableFormRewardId, THREE.BufferGeometry>;
+  private readonly shrinePlinthGeoms: Record<UnlockableFormRewardId, THREE.BufferGeometry>;
+  private readonly shrineHaloPrewarmMeshes: THREE.Mesh[] = [];
 
   private lastCenterSX: number | null = null;
   private lastCenterSZ: number | null = null;
@@ -542,6 +574,43 @@ export class SectorManager {
     this.worldRoot.name = 'GlowStreamingWorld';
     this.scene.add(this.worldRoot);
 
+    // Pre-allocate shared Relic Shrine geometries & 3 canonical tronRibbonEffect halo materials (0 new shaders)
+    this.shrineHaloGeometry = buildRelicShrineHaloGeometry(3.15, 0.58, 24);
+    this.shrineCrystalGeoms = {
+      hover_prism: buildRelicShrineCrystalGeometry('hover_prism'),
+      delta_wing: buildRelicShrineCrystalGeometry('delta_wing'),
+      siege_monolith: buildRelicShrineCrystalGeometry('siege_monolith'),
+    };
+    this.shrinePlinthGeoms = {
+      hover_prism: buildRelicShrinePlinthGeometry('hover_prism'),
+      delta_wing: buildRelicShrinePlinthGeometry('delta_wing'),
+      siege_monolith: buildRelicShrinePlinthGeometry('siege_monolith'),
+    };
+    const makeHaloMat = (formId: UnlockableFormRewardId): THREE.ShaderMaterial =>
+      createRibbonEffectMaterial({
+        mode: 'ribbon',
+        color: FORM_REWARD_META[formId].accentHex,
+        coreColor: 0xffffff,
+        intensity: 2.8,
+        opacity: 0.82,
+        pulseSpeed: 3.1,
+        tailFade: 0.0,
+        additive: true,
+      });
+    this.shrineHaloMaterials = {
+      hover_prism: makeHaloMat('hover_prism'),
+      delta_wing: makeHaloMat('delta_wing'),
+      siege_monolith: makeHaloMat('siege_monolith'),
+    };
+    for (const formId of ['hover_prism', 'delta_wing', 'siege_monolith'] as const) {
+      const anchor = new THREE.Mesh(this.shrineHaloGeometry, this.shrineHaloMaterials[formId]);
+      anchor.name = `ShrineHaloPrewarm_${formId}`;
+      anchor.scale.setScalar(0.05);
+      anchor.position.set(0, ABYSS_Y - 14, 0);
+      this.worldRoot.add(anchor);
+      this.shrineHaloPrewarmMeshes.push(anchor);
+    }
+
     // Tiny underground shader-prewarm anchor for tronCircuitAbyss so boot prewarm compiles it
     // upfront (0 runtime compiles) even when no spawn sector contains a rare chasm cell.
     const prewarmGeom = new THREE.PlaneGeometry(0.5, 0.5);
@@ -571,6 +640,15 @@ export class SectorManager {
       });
     }
     this.scene.add(this.moteMesh);
+  }
+
+  /** Returns pre-allocated canonical tronRibbonEffect halo materials for boot prewarm tracking. */
+  getShrineHaloMaterials(): THREE.ShaderMaterial[] {
+    return [
+      this.shrineHaloMaterials.hover_prism,
+      this.shrineHaloMaterials.delta_wing,
+      this.shrineHaloMaterials.siege_monolith,
+    ];
   }
 
   /** Rebuilds the seamless solid far-horizon faceted terrain skirt snapped to sector (cx, cz). */
@@ -648,7 +726,15 @@ export class SectorManager {
       builtThisFrame++;
     }
 
-    // Animate hovering megastructures & landmarks across all active sectors
+    // Update shared Relic Shrine halo shader time uniform
+    for (const mat of Object.values(this.shrineHaloMaterials)) {
+      const uTime = mat.uniforms['uTime'];
+      if (uTime && typeof uTime.value === 'number') {
+        uTime.value = elapsedTime;
+      }
+    }
+
+    // Animate hovering megastructures, landmarks & glowing Relic Shrines across all active sectors
     for (const sector of this.activeSectors.values()) {
       for (const item of sector.landmarkMeshes) {
         const lm = item.landmark;
@@ -663,6 +749,21 @@ export class SectorManager {
           lm.baseRotation[1] + lm.spinSpeed[1] * elapsedTime,
           lm.baseRotation[2] + lm.spinSpeed[2] * elapsedTime,
         );
+      }
+
+      for (const shrine of sector.relicShrines) {
+        if (shrine.claimed) continue;
+        const basePos = shrine.spec.position;
+        const bob = Math.sin(elapsedTime * 2.2 + shrine.spec.sx * 1.7 + shrine.spec.sz * 2.3) * 0.45;
+        shrine.crystalMesh.position.set(basePos[0], basePos[1] + 4.4 + bob, basePos[2]);
+        shrine.crystalMesh.rotation.y = elapsedTime * 1.15;
+        shrine.crystalMesh.rotation.x = Math.sin(elapsedTime * 1.4) * 0.14;
+
+        shrine.haloMesh.position.set(basePos[0], basePos[1] + 4.4 + bob * 0.65, basePos[2]);
+        shrine.haloMesh.rotation.y = -elapsedTime * 0.85;
+        shrine.haloMesh.rotation.z = Math.sin(elapsedTime * 1.1) * 0.18;
+        const haloPulse = 1.0 + Math.sin(elapsedTime * 3.0) * 0.08;
+        shrine.haloMesh.scale.set(haloPulse, 1.0, haloPulse);
       }
     }
 
@@ -826,6 +927,56 @@ export class SectorManager {
       landmarkMeshes.push({ landmark: lm, mesh });
     }
 
+    const blueprintVaults: Array<{
+      meta: BlueprintVaultMeta;
+      position: [number, number, number];
+      maxHp: number;
+    }> = [];
+    for (const part of data.destructibleParts) {
+      if (part.kind === 'blueprint_vault' && part.blueprintVault) {
+        blueprintVaults.push({
+          meta: part.blueprintVault,
+          position: [...part.position],
+          maxHp: part.maxHp,
+        });
+      }
+    }
+
+    const relicShrines: MountedRelicShrine[] = [];
+    for (const shrine of data.relicShrines) {
+      const plinthMesh = new THREE.Mesh(
+        this.shrinePlinthGeoms[shrine.formId],
+        this.surfaceMaterial,
+      );
+      plinthMesh.name = `${shrine.shrineId}_plinth`;
+      plinthMesh.position.set(shrine.position[0], shrine.position[1], shrine.position[2]);
+      group.add(plinthMesh);
+
+      const crystalMesh = new THREE.Mesh(
+        this.shrineCrystalGeoms[shrine.formId],
+        this.surfaceMaterial,
+      );
+      crystalMesh.name = `${shrine.shrineId}_crystal`;
+      crystalMesh.position.set(shrine.position[0], shrine.position[1] + 4.4, shrine.position[2]);
+      group.add(crystalMesh);
+
+      const haloMesh = new THREE.Mesh(
+        this.shrineHaloGeometry,
+        this.shrineHaloMaterials[shrine.formId],
+      );
+      haloMesh.name = `${shrine.shrineId}_halo`;
+      haloMesh.position.set(shrine.position[0], shrine.position[1] + 4.4, shrine.position[2]);
+      group.add(haloMesh);
+
+      relicShrines.push({
+        spec: shrine,
+        crystalMesh,
+        haloMesh,
+        plinthMesh,
+        claimed: false,
+      });
+    }
+
     const record: SectorRecord = {
       key,
       sx,
@@ -836,6 +987,8 @@ export class SectorManager {
       staticWallCollider,
       abyssMesh,
       landmarkMeshes,
+      relicShrines,
+      blueprintVaults,
       destructibleParts,
       pendingGrandPlanParts,
       pendingGrandPlanPlates,
@@ -1808,6 +1961,7 @@ export class SectorManager {
     radius: number,
     stepUpClearance = DEFAULT_STEP_UP_CLEARANCE,
     playerHeight = DEFAULT_PLAYER_HEIGHT,
+    maxWallNormalY = WALL_NORMAL_Y_MAX,
   ): { pushX: number; pushZ: number; normalX: number; normalZ: number } | null {
     const accum = createWallCollisionAccumulator();
 
@@ -1820,7 +1974,16 @@ export class SectorManager {
         x,
         z,
         (collider) => {
-          collider.resolveCircle(x, y, z, radius, accum, stepUpClearance, playerHeight);
+          collider.resolveCircle(
+            x,
+            y,
+            z,
+            radius,
+            accum,
+            stepUpClearance,
+            playerHeight,
+            maxWallNormalY,
+          );
         },
         48,
       );
@@ -2198,6 +2361,59 @@ export class SectorManager {
     return this.collectFromSectors((s) => s.megastructures);
   }
 
+  /** Lists all mounted Relic Shrines across active streamed sectors. */
+  getRelicShrinesInActiveSectors(): MountedRelicShrine[] {
+    return this.collectFromSectors((s) => s.relicShrines);
+  }
+
+  /** Lists live and breached Blueprint Vault snapshots across active streamed sectors. */
+  getBlueprintVaultsInActiveSectors(): BlueprintVaultSnapshot[] {
+    const out: BlueprintVaultSnapshot[] = [];
+    for (const sector of this.activeSectors.values()) {
+      for (const v of sector.blueprintVaults) {
+        const part = sector.destructibleParts.get(v.meta.vaultId);
+        const live = Boolean(part && !part.destroyed);
+        out.push({
+          vaultId: v.meta.vaultId,
+          formId: v.meta.formId,
+          factionId: v.meta.factionId,
+          position: [v.position[0], v.position[1], v.position[2]],
+          sx: v.meta.sx,
+          sz: v.meta.sz,
+          live,
+          maxHp: v.maxHp,
+        });
+      }
+    }
+    return out;
+  }
+
+  /** Marks a mounted Relic Shrine claimed, hiding its floating crystal and pulsing halo. */
+  markRelicShrineClaimed(shrineId: string): boolean {
+    for (const sector of this.activeSectors.values()) {
+      for (const shrine of sector.relicShrines) {
+        if (shrine.spec.shrineId !== shrineId) continue;
+        shrine.claimed = true;
+        shrine.crystalMesh.visible = false;
+        shrine.haloMesh.visible = false;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Synchronizes mounted Relic Shrine visibility against persistent/mode claimed state. */
+  syncRelicShrineClaimStates(isClaimed: (shrineId: string) => boolean): void {
+    for (const sector of this.activeSectors.values()) {
+      for (const shrine of sector.relicShrines) {
+        const claimed = isClaimed(shrine.spec.shrineId);
+        shrine.claimed = claimed;
+        shrine.crystalMesh.visible = !claimed;
+        shrine.haloMesh.visible = !claimed;
+      }
+    }
+  }
+
   /** Finds a live mounted destructible part by its full node ID across active sectors. */
   findDestructibleById(
     nodeId: string,
@@ -2390,6 +2606,47 @@ export class SectorManager {
     return best;
   }
 
+  /** Lists all live destructible parts within `radius` meters of `center`, sorted by distance. */
+  getDestructiblesInRadius(
+    center: THREE.Vector3,
+    radius: number,
+  ): Array<{
+    id: string;
+    kind: DestructiblePartSpec['kind'];
+    position: THREE.Vector3;
+    distance: number;
+    factionId?: FactionId;
+  }> {
+    if (!Number.isFinite(radius) || radius <= 0) return [];
+    const results: Array<{
+      id: string;
+      kind: DestructiblePartSpec['kind'];
+      position: THREE.Vector3;
+      distance: number;
+      factionId?: FactionId;
+    }> = [];
+
+    for (const sector of this.activeSectors.values()) {
+      for (const part of sector.destructibleParts.values()) {
+        if (part.destroyed) continue;
+        const distToBounds = part.spec.bounds.distanceToPoint(center);
+        const distToCenter = part.mesh.position.distanceTo(center);
+        const distance = Math.min(distToBounds, distToCenter);
+        if (distance <= radius) {
+          results.push({
+            id: part.spec.id,
+            kind: part.spec.kind,
+            position: part.mesh.position.clone(),
+            distance,
+            factionId: part.spec.factionId,
+          });
+        }
+      }
+    }
+    results.sort((a, b) => a.distance - b.distance);
+    return results;
+  }
+
   getBiomeInfoAt(x: number, z: number): BiomeInfo {
     const weights = sampleBiomeWeights(x, z, this.seed);
     const id = getDominantBiome(x, z, this.seed);
@@ -2421,6 +2678,14 @@ export class SectorManager {
     }
     this.worldRoot.remove(this.abyssPrewarmMesh);
     this.abyssPrewarmMesh.geometry.dispose();
+    for (const anchor of this.shrineHaloPrewarmMeshes) {
+      this.worldRoot.remove(anchor);
+    }
+    this.shrineHaloPrewarmMeshes.length = 0;
+    this.shrineHaloGeometry.dispose();
+    for (const g of Object.values(this.shrineCrystalGeoms)) g.dispose();
+    for (const g of Object.values(this.shrinePlinthGeoms)) g.dispose();
+    for (const m of Object.values(this.shrineHaloMaterials)) m.dispose();
 
     this.scene.remove(this.worldRoot);
     this.scene.remove(this.moteMesh);

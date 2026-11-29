@@ -680,7 +680,7 @@ export function addDestructibleTieredSpire(
   return parts;
 }
 
-interface ClearGroundedSite {
+export interface ClearGroundedSite {
   readonly x: number;
   readonly y: number;
   readonly minY: number;
@@ -694,7 +694,7 @@ interface ClearGroundedSite {
  * chasms, steep mountain cliff walls (normalY < 0.72), existing parcels, and destructibles.
  * Prefers gentle relief <= 5.5m with a fallback up to 9.0m so mountainous sectors always ground cleanly.
  */
-function findClearGroundedSite(
+export function findClearGroundedSite(
   ctx: SectorGenContext,
   rng: SeededRandom,
   minHighwayClearance: number,

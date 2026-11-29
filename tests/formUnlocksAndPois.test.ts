@@ -1,0 +1,242 @@
+import * as THREE from 'three';
+import { describe, expect, it, vi } from 'vitest';
+import { ActorSystem, QuantaSystem } from '../src/actors/index.ts';
+import { DestructionSystem } from '../src/destruction/index.ts';
+import { FACTION_FORM_GIFTS, FactionSystem } from '../src/factions/index.ts';
+import { auditGeometry } from '../src/geometry/index.ts';
+import {
+  FORM_UNLOCK_HINTS,
+  FormUnlockStore,
+  type PlayerFormId,
+} from '../src/player/index.ts';
+import { createVectorSurfaceMaterial } from '../src/render/index.ts';
+import { DEFAULT_GLOW_SETTINGS, SettingsStore, WorldMapStore } from '../src/ui/index.ts';
+import {
+  BLUEPRINT_VAULT_MAX_HP,
+  SectorManager,
+  buildBlueprintVaultGeometry,
+  buildRelicShrineCrystalGeometry,
+  buildRelicShrinePlinthGeometry,
+  resolveSectorBlueprintVaultForm,
+  resolveSectorRelicShrineForm,
+} from '../src/world/index.ts';
+
+describe('FormUnlockStore & Sandbox-Only Unlock-All Toggle', () => {
+  it('starts with Cycle unlocked only, respects Sandbox-only unlock-all override, and resets Rogue independently', () => {
+    const store = new FormUnlockStore('glow.test.formUnlocks.v1');
+    store.resetSandboxProgress();
+
+    // Starter state: only Cycle unlocked
+    expect(store.isUnlocked('cycle', 'sandbox', false)).toBe(true);
+    expect(store.isUnlocked('hover_prism', 'sandbox', false)).toBe(false);
+    expect(store.isUnlocked('delta_wing', 'sandbox', false)).toBe(false);
+    expect(store.isUnlocked('siege_monolith', 'sandbox', false)).toBe(false);
+
+    // Sandbox-only toggle unlocks all 4 forms in Sandbox, NEVER in Rogue Mode!
+    expect(store.getUnlockedList('sandbox', true)).toEqual([
+      'cycle',
+      'hover_prism',
+      'delta_wing',
+      'siege_monolith',
+    ]);
+    expect(store.isUnlocked('hover_prism', 'rogue', true)).toBe(false);
+    expect(store.isUnlocked('delta_wing', 'rogue', true)).toBe(false);
+    expect(store.isUnlocked('siege_monolith', 'rogue', true)).toBe(false);
+    expect(store.getUnlockedList('rogue', true)).toEqual(['cycle']);
+
+    // Unlocking via Relic Shrine in Sandbox persists in Sandbox only
+    const ev1 = store.unlock('hover_prism', 'sandbox', 'relic_shrine', 's_0_0_relic_hover_prism');
+    expect(ev1.newlyUnlocked).toBe(true);
+    expect(store.isUnlocked('hover_prism', 'sandbox', false)).toBe(true);
+    expect(store.isSiteClaimed('s_0_0_relic_hover_prism', 'sandbox')).toBe(true);
+    expect(store.isUnlocked('hover_prism', 'rogue', false)).toBe(false);
+
+    // Unlocking via Blueprint Vault in Rogue works for that run, then resets on resetRogueRun()
+    const ev2 = store.unlock('siege_monolith', 'rogue', 'blueprint_vault', 's_0_-1_n_blueprint_vault');
+    expect(ev2.newlyUnlocked).toBe(true);
+    expect(store.isUnlocked('siege_monolith', 'rogue', false)).toBe(true);
+    expect(store.isSiteClaimed('s_0_-1_n_blueprint_vault', 'rogue')).toBe(true);
+
+    store.resetRogueRun();
+    expect(store.getUnlockedList('rogue', false)).toEqual(['cycle']);
+    expect(store.isSiteClaimed('s_0_-1_n_blueprint_vault', 'rogue')).toBe(false);
+    // Sandbox unlocks stay completely intact!
+    expect(store.isUnlocked('hover_prism', 'sandbox', false)).toBe(true);
+
+    // All forms have non-empty unlock hints
+    for (const formId of ['cycle', 'hover_prism', 'delta_wing', 'siege_monolith'] as PlayerFormId[]) {
+      expect(FORM_UNLOCK_HINTS[formId].length).toBeGreaterThan(8);
+    }
+  });
+
+  it('defaults sandboxUnlockAllForms to false and sanitizes cleanly in SettingsStore', () => {
+    expect(DEFAULT_GLOW_SETTINGS.sandboxUnlockAllForms).toBe(false);
+    const settings = new SettingsStore({ sandboxUnlockAllForms: false });
+    expect(settings.get().sandboxUnlockAllForms).toBe(false);
+    settings.update({ sandboxUnlockAllForms: true });
+    expect(settings.get().sandboxUnlockAllForms).toBe(true);
+    settings.resetDefaults();
+    expect(settings.get().sandboxUnlockAllForms).toBe(false);
+  });
+});
+
+describe('World Relic Shrines, Guarded Blueprint Vaults, Faction Gifts & Map POIs', () => {
+  it('passes auditGeometry on Relic Shrine plinths/crystals and armored Blueprint Vaults', () => {
+    for (const formId of ['hover_prism', 'delta_wing', 'siege_monolith'] as const) {
+      const plinth = buildRelicShrinePlinthGeometry(formId);
+      const crystal = buildRelicShrineCrystalGeometry(formId);
+      expect(auditGeometry(plinth, { maxTriangles: 4_000 }).ok).toBe(true);
+      expect(auditGeometry(crystal, { maxTriangles: 4_000 }).ok).toBe(true);
+      plinth.dispose();
+      crystal.dispose();
+    }
+
+    const vaultGeom = buildBlueprintVaultGeometry('architects', 'siege_monolith');
+    const vaultAudit = auditGeometry(vaultGeom, { maxTriangles: 6_000 });
+    expect(vaultAudit.ok).toBe(true);
+    expect(vaultAudit.triangleCount).toBeGreaterThan(60);
+    vaultGeom.dispose();
+  });
+
+  it('spawns curated Relic Shrines & Blueprint Vaults near origin, makes vaults Tab-targetable, and syncs Map POIs', () => {
+    expect(resolveSectorRelicShrineForm(0, 0, 42019)).toBe('hover_prism');
+    expect(resolveSectorRelicShrineForm(1, 0, 42019)).toBe('delta_wing');
+    expect(resolveSectorRelicShrineForm(-1, 0, 42019)).toBe('siege_monolith');
+    expect(resolveSectorBlueprintVaultForm(0, -1, 42019)).toBe('siege_monolith');
+    expect(resolveSectorBlueprintVaultForm(-1, 0, 42019)).toBe('delta_wing');
+
+    const scene = new THREE.Scene();
+    const mat = createVectorSurfaceMaterial();
+    const manager = new SectorManager({
+      scene,
+      surfaceMaterial: mat,
+      seed: 42019,
+      streamRadius: 1,
+      moteCount: 0,
+    });
+    manager.warmupAround(0, 0, 1);
+
+    // 1. Curated Relic Shrines in (0, 0), (1, 0), (-1, 0)
+    const shrines = manager.getRelicShrinesInActiveSectors();
+    expect(shrines.some((s) => s.spec.sx === 0 && s.spec.sz === 0 && s.spec.formId === 'hover_prism')).toBe(true);
+    expect(shrines.some((s) => s.spec.sx === 1 && s.spec.sz === 0 && s.spec.formId === 'delta_wing')).toBe(true);
+    expect(shrines.some((s) => s.spec.sx === -1 && s.spec.sz === 0 && s.spec.formId === 'siege_monolith')).toBe(true);
+
+    // 2. Curated Blueprint Vaults in (0, -1) and (-1, 0), with 95 HP and live MeshWallCollider
+    const vaults = manager.getBlueprintVaultsInActiveSectors();
+    const latticeVault = vaults.find((v) => v.sx === 0 && v.sz === -1 && v.formId === 'siege_monolith');
+    const forgeVault = vaults.find((v) => v.sx === -1 && v.sz === 0 && v.formId === 'delta_wing');
+    expect(latticeVault).toBeDefined();
+    expect(forgeVault).toBeDefined();
+    expect(latticeVault!.live).toBe(true);
+    expect(latticeVault!.maxHp).toBe(BLUEPRINT_VAULT_MAX_HP);
+
+    const foundPart = manager.findDestructibleById(latticeVault!.vaultId);
+    expect(foundPart).not.toBeNull();
+    expect(foundPart!.part.spec.kind).toBe('blueprint_vault');
+    expect(foundPart!.part.wallCollider.isLive()).toBe(true);
+
+    // 3. Vaults are Tab-targetable via ActorSystem.getTargetableActors()
+    const destruction = new DestructionSystem({
+      scene,
+      sectorManager: manager,
+      surfaceMaterial: mat,
+    });
+    const factions = new FactionSystem();
+    const onBlueprintCollect = vi.fn();
+    const quanta = new QuantaSystem({
+      scene,
+      surfaceMaterial: mat,
+      onBlueprintCollect,
+    });
+    const actors = new ActorSystem({
+      scene,
+      sectorManager: manager,
+      destructionSystem: destruction,
+      factionSystem: factions,
+      quantaSystem: quanta,
+      surfaceMaterial: mat,
+    });
+    const targetables = actors.getTargetableActors();
+    const vaultTarget = targetables.find((t) => t.id === latticeVault!.vaultId);
+    expect(vaultTarget).toBeDefined();
+    expect(vaultTarget!.kind).toBe('blueprint_vault');
+    expect(vaultTarget!.maxHp).toBe(BLUEPRINT_VAULT_MAX_HP);
+
+    // 4. WorldMapStore syncs both relic_shrine & blueprint_vault markers and updates claimed/breached status
+    const mapStore = new WorldMapStore();
+    mapStore.syncFromSectorManager(manager);
+    const s0Markers = mapStore.getSector(0, 0)!.markers;
+    const s0ShrineMarker = s0Markers.find((m) => m.kind === 'relic_shrine');
+    expect(s0ShrineMarker).toBeDefined();
+    expect(s0ShrineMarker!.live).toBe(true);
+    expect(s0ShrineMarker!.rewardFormId).toBe('hover_prism');
+
+    const latticeMarkers = mapStore.getSector(0, -1)!.markers;
+    const latticeVaultMarker = latticeMarkers.find((m) => m.kind === 'blueprint_vault');
+    expect(latticeVaultMarker).toBeDefined();
+    expect(latticeVaultMarker!.live).toBe(true);
+    expect(latticeVaultMarker!.rewardFormId).toBe('siege_monolith');
+
+    // Claiming shrine hides crystal & updates map marker live=false
+    expect(manager.markRelicShrineClaimed(s0ShrineMarker!.id)).toBe(true);
+    mapStore.syncFromSectorManager(manager);
+    const updatedShrineMarker = mapStore
+      .getSector(0, 0)!
+      .markers.find((m) => m.id === s0ShrineMarker!.id);
+    expect(updatedShrineMarker!.live).toBe(false);
+
+    // Shattering vault spawns a Blueprint Quanta Core that magnetizes within 18m and picks up within 6m
+    const vaultPos = new THREE.Vector3(
+      latticeVault!.position[0],
+      latticeVault!.position[1] + 2,
+      latticeVault!.position[2],
+    );
+    const dmgRes = destruction.applyHit(
+      latticeVault!.vaultId,
+      vaultPos,
+      new THREE.Vector3(0, 0, -1),
+      200,
+    );
+    expect(dmgRes.destroyed).toBe(true);
+
+    quanta.spawnBlueprintCore(vaultPos, latticeVault!.formId, latticeVault!.vaultId, manager);
+    expect(quanta.activeBlueprintCoreCount).toBe(1);
+
+    // Player 14m away -> magnetic pull draws Blueprint Core in and collects within 6m
+    const collectorPos = vaultPos.clone().add(new THREE.Vector3(14, 0, 0));
+    for (let i = 0; i < 45; i++) {
+      quanta.update(0.03, i * 0.03, collectorPos);
+      if (onBlueprintCollect.mock.calls.length > 0) break;
+    }
+    expect(onBlueprintCollect).toHaveBeenCalledTimes(1);
+    expect(onBlueprintCollect.mock.calls[0]![0].formId).toBe('siege_monolith');
+    expect(onBlueprintCollect.mock.calls[0]![0].vaultId).toBe(latticeVault!.vaultId);
+
+    // 5. Allied Faction Gifts map every faction to an unlockable form
+    const gifted: Array<{ faction: string; form: string }> = [];
+    const giftFactions = new FactionSystem({
+      onStanceChange: (ev) => {
+        if (ev.stance === 'allied') {
+          gifted.push({ faction: ev.factionId, form: FACTION_FORM_GIFTS[ev.factionId] });
+        }
+      },
+    });
+    giftFactions.adjustStanding('weavers', 40);
+    giftFactions.adjustStanding('archivists', 40);
+    giftFactions.adjustStanding('architects', 40);
+    giftFactions.adjustStanding('reclaimers', 40);
+    expect(gifted).toEqual([
+      { faction: 'weavers', form: 'hover_prism' },
+      { faction: 'archivists', form: 'delta_wing' },
+      { faction: 'architects', form: 'siege_monolith' },
+      { faction: 'reclaimers', form: 'siege_monolith' },
+    ]);
+
+    actors.dispose();
+    quanta.dispose();
+    destruction.dispose();
+    manager.dispose();
+    mat.dispose();
+  });
+});

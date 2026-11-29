@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { createRibbonEffectMaterial } from '../render/index.ts';
 import type { EnergyPool } from './energyPool.ts';
+import { alignPlanarEffectToNormal, resolveAimWorldPoint } from './formShared.ts';
 import type { WorldHit, WorldQuery } from './types.ts';
 
 export interface RicochetEvent {
@@ -29,8 +30,8 @@ export interface EnergyBoltSystemOptions {
   maxBounces?: number;
   /** Bank-shot bonus damage multiplier after >= 1 ricochet (default 1.25 -> +25%). */
   ricochetBonusMultiplier?: number;
-  /** Optional callback invoked when a bolt fires. */
-  onBoltFire?: (origin: THREE.Vector3, direction: THREE.Vector3) => void;
+  /** Optional callback invoked when a bolt or salvo fires. */
+  onBoltFire?: (origin: THREE.Vector3, direction: THREE.Vector3, count?: number) => void;
   /** Optional callback invoked when a bolt ricochets off a mirror or indestructible surface. */
   onBoltRicochet?: (event: RicochetEvent) => void;
   /** Optional callback invoked when a bolt impacts world geometry or a destructible structure. */
@@ -69,7 +70,7 @@ interface ActiveScorch {
   active: boolean;
 }
 
-const MAX_ACTIVE_BOLTS = 24;
+const MAX_ACTIVE_BOLTS = 36;
 const MAX_ACTIVE_SPARKS = 96;
 const MAX_ACTIVE_SCORCHES = 16;
 const SPARKS_PER_IMPACT = 20;
@@ -125,7 +126,11 @@ export class EnergyBoltSystem {
   private readonly boltDamage: number;
   private readonly maxBounces: number;
   private readonly ricochetBonusMultiplier: number;
-  private readonly onBoltFire?: (origin: THREE.Vector3, direction: THREE.Vector3) => void;
+  private readonly onBoltFire?: (
+    origin: THREE.Vector3,
+    direction: THREE.Vector3,
+    count?: number,
+  ) => void;
   private readonly onBoltRicochet?: (event: RicochetEvent) => void;
   private readonly onBoltImpact?: (
     hit: WorldHit,
@@ -157,7 +162,6 @@ export class EnergyBoltSystem {
   private readonly tmpTangentA = new THREE.Vector3();
   private readonly tmpTangentB = new THREE.Vector3();
   private readonly tmpUp = new THREE.Vector3(0, 1, 0);
-  private readonly tmpQuat = new THREE.Quaternion();
   private readonly tmpLookTarget = new THREE.Vector3();
   private readonly tmpNormal = new THREE.Vector3();
   private readonly tmpIncoming = new THREE.Vector3();
@@ -317,6 +321,34 @@ export class EnergyBoltSystem {
     bolt.mesh.lookAt(this.tmpLookTarget);
   }
 
+  private spawnBolt(
+    origin: THREE.Vector3,
+    direction: THREE.Vector3,
+    homingTargetId: string | null,
+  ): void {
+    const slot = this.bolts.find((b) => !b.active) ?? this.bolts[0]!;
+    slot.active = true;
+    slot.age = 0;
+    slot.maxAge = 2.4;
+    slot.bounces = 0;
+    slot.position.copy(origin);
+    slot.prevPosition.copy(origin);
+    slot.direction.copy(direction).normalize();
+    slot.homingTargetId = homingTargetId;
+    this.orientBoltMesh(slot);
+    slot.mesh.visible = true;
+  }
+
+  private triggerMuzzleFlash(muzzlePosition: THREE.Vector3, aimOrigin: THREE.Vector3): void {
+    this.muzzleFlashTimer = 0.075;
+    this.muzzleMesh.position.copy(muzzlePosition);
+    this.muzzleMesh.lookAt(aimOrigin);
+    this.muzzleMesh.visible = true;
+    if (this.muzzleMaterial.uniforms['uOpacity']) {
+      this.muzzleMaterial.uniforms['uOpacity'].value = 0.95;
+    }
+  }
+
   /**
    * Attempts to fire an Energy Bolt from `muzzlePosition` toward the aimed 3D point
    * (or targeting-system override / homing lock). Enforces cooldown and EnergyPool cost/lockout.
@@ -338,16 +370,10 @@ export class EnergyBoltSystem {
       return false;
     }
 
-    const slot = this.bolts.find((b) => !b.active) ?? this.bolts[0]!;
     if (options?.overrideAimPoint) {
       this.tmpTarget.copy(options.overrideAimPoint);
     } else {
-      const aimHit = world.raycast(aimOrigin, aimDirection, 240);
-      if (aimHit && aimHit.distance > 3.5) {
-        this.tmpTarget.copy(aimHit.point);
-      } else {
-        this.tmpTarget.copy(aimOrigin).addScaledVector(aimDirection, 180);
-      }
+      resolveAimWorldPoint(aimOrigin, aimDirection, world, 240, 180, 3.5, this.tmpTarget);
     }
 
     this.tmpDir.subVectors(this.tmpTarget, muzzlePosition);
@@ -356,31 +382,92 @@ export class EnergyBoltSystem {
     }
     this.tmpDir.normalize();
 
-    slot.active = true;
-    slot.age = 0;
-    slot.maxAge = 2.4;
-    slot.bounces = 0;
-    slot.position.copy(muzzlePosition);
-    slot.prevPosition.copy(muzzlePosition);
-    slot.direction.copy(this.tmpDir);
-    slot.homingTargetId = options?.homingTargetId ?? null;
-
-    this.orientBoltMesh(slot);
-    slot.mesh.visible = true;
-
+    this.spawnBolt(muzzlePosition, this.tmpDir, options?.homingTargetId ?? null);
     this.cooldownRemaining = this.cooldownSec;
+    this.triggerMuzzleFlash(muzzlePosition, aimOrigin);
+    this.onBoltFire?.(muzzlePosition.clone(), this.tmpDir.clone(), 1);
+    return true;
+  }
 
-    // Brief blazing cyan muzzle flash at nose
-    this.muzzleFlashTimer = 0.075;
-    this.muzzleMesh.position.copy(muzzlePosition);
-    this.muzzleMesh.lookAt(aimOrigin);
-    this.muzzleMesh.visible = true;
-    if (this.muzzleMaterial.uniforms['uOpacity']) {
-      this.muzzleMaterial.uniforms['uOpacity'].value = 0.95;
+  /**
+   * Form 3 (Delta Wing) Shatter Salvo: spends 16 E (0.9s lockout, 0.42s cooldown) to launch
+   * 3 synchronized bolts from center + wingtips fanning outward onto up to 3 locked targets
+   * (or a crisp tight 3-bolt forward spread when unlocked).
+   */
+  tryFireSalvo(
+    muzzles: readonly THREE.Vector3[],
+    aimOrigin: THREE.Vector3,
+    aimDirection: THREE.Vector3,
+    world: WorldQuery,
+    options?: {
+      targets?: readonly { id: string; aimPoint: THREE.Vector3 }[];
+      energyCost?: number;
+      lockoutSec?: number;
+      cooldownSec?: number;
+    },
+  ): number {
+    if (this.cooldownRemaining > 0 || muzzles.length === 0) {
+      return 0;
+    }
+    const cost = options?.energyCost ?? 16;
+    const lockout = options?.lockoutSec ?? 0.9;
+    const cooldown = options?.cooldownSec ?? 0.42;
+    if (!this.energyPool.trySpend(cost, lockout)) {
+      return 0;
     }
 
-    this.onBoltFire?.(muzzlePosition.clone(), this.tmpDir.clone());
-    return true;
+    const defaultPoint = resolveAimWorldPoint(
+      aimOrigin,
+      aimDirection,
+      world,
+      240,
+      180,
+      3.5,
+      new THREE.Vector3(),
+    );
+
+    const targets = options?.targets ?? [];
+    const lateralRight = this.tmpTangentA.crossVectors(aimDirection, this.tmpUp);
+    if (lateralRight.lengthSq() < 1e-6) {
+      lateralRight.set(1, 0, 0);
+    } else {
+      lateralRight.normalize();
+    }
+
+    const fanOffsets = [0, -0.085, 0.085];
+    const spreadOffsets = [0, -0.042, 0.042];
+    const launchCount = 3;
+    const centerMuzzle = muzzles[0]!;
+    const launchDir = new THREE.Vector3();
+
+    for (let i = 0; i < launchCount; i++) {
+      const muzzle = muzzles[i] ?? centerMuzzle;
+      const locked = targets.length > 0 ? targets[i % targets.length]! : null;
+      const targetPt = locked ? locked.aimPoint : defaultPoint;
+
+      launchDir.subVectors(targetPt, muzzle);
+      if (launchDir.lengthSq() < 1e-6) {
+        launchDir.copy(aimDirection);
+      }
+      launchDir.normalize();
+
+      // Fan outward slightly when locked so bolts arc gracefully; tight forward spread if unlocked
+      const lat = locked ? fanOffsets[i]! : spreadOffsets[i]!;
+      if (Math.abs(lat) > 1e-5) {
+        launchDir.addScaledVector(lateralRight, lat).normalize();
+      }
+      if (locked && i > 0) {
+        launchDir.y += 0.035;
+        launchDir.normalize();
+      }
+
+      this.spawnBolt(muzzle, launchDir, locked ? locked.id : null);
+    }
+
+    this.cooldownRemaining = cooldown;
+    this.triggerMuzzleFlash(centerMuzzle, aimOrigin);
+    this.onBoltFire?.(centerMuzzle.clone(), aimDirection.clone().normalize(), launchCount);
+    return launchCount;
   }
 
   /**
@@ -634,15 +721,11 @@ export class EnergyBoltSystem {
     const scorch = this.scorches[this.scorchCursor]!;
     this.scorchCursor = (this.scorchCursor + 1) % this.scorches.length;
 
-    const n = normal.lengthSq() > 1e-6 ? normal.clone().normalize() : this.tmpUp.clone();
     scorch.active = true;
     scorch.age = 0;
     scorch.maxAge = 3.5;
 
-    // Offset slightly along surface normal to prevent z-fighting
-    scorch.mesh.position.copy(point).addScaledVector(n, 0.045);
-    this.tmpQuat.setFromUnitVectors(new THREE.Vector3(0, 0, 1), n);
-    scorch.mesh.quaternion.copy(this.tmpQuat);
+    alignPlanarEffectToNormal(scorch.mesh, point, normal, 0.045);
     scorch.mesh.scale.setScalar(0.85 + this.nextRand() * 0.45);
     scorch.mesh.visible = true;
     if (scorch.material.uniforms['uOpacity']) {

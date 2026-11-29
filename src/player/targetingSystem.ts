@@ -1,7 +1,13 @@
 import * as THREE from 'three';
 import type { AutoLockMode, TargetingMode } from '../ui/settingsStore.ts';
 
-export type TargetKind = 'enforcer' | 'harvester' | 'builder' | 'relay_gate' | 'structure';
+export type TargetKind =
+  | 'enforcer'
+  | 'harvester'
+  | 'builder'
+  | 'relay_gate'
+  | 'blueprint_vault'
+  | 'structure';
 
 export interface TargetableEntity {
   readonly id: string;
@@ -47,6 +53,7 @@ export interface TargetingHudSnapshot {
   readonly mode: TargetingMode;
   readonly autoLockMode: AutoLockMode;
   readonly locked: ScreenLockMarker | null;
+  readonly secondaryLocks?: readonly ScreenLockMarker[];
   readonly offscreenThreats: readonly ThreatEdgeChevron[];
 }
 
@@ -302,14 +309,93 @@ export class TargetingSystem {
   }
 
   /**
+   * Acquires up to `maxCount` distinct targets inside the forward `maxConeDeg` half-cone
+   * for Delta Wing's 3-bolt Shatter Salvo, prioritizing the active primary lock and hostiles.
+   */
+  acquireMultiLockTargets(
+    camera: THREE.Camera,
+    playerPos: THREE.Vector3,
+    maxCount = 3,
+    maxConeDeg = 24,
+    targets: readonly TargetableEntity[] = this.latestTargets,
+  ): TargetableEntity[] {
+    if (this.targetingMode === 'manual' || maxCount <= 0 || targets.length === 0) {
+      return [];
+    }
+
+    camera.getWorldDirection(this.tmpCamDir);
+    const minCos = Math.cos((maxConeDeg * Math.PI) / 180);
+    const primaryId = this.activeTargetId;
+
+    const scored: Array<{ entity: TargetableEntity; score: number }> = [];
+    for (const t of targets) {
+      const dist = playerPos.distanceTo(t.position);
+      if (dist > MAX_LOCK_RANGE) continue;
+      this.tmpToTarget.subVectors(t.position, camera.position);
+      const len = this.tmpToTarget.length();
+      if (len < 1e-4) continue;
+      this.tmpToTarget.divideScalar(len);
+      const cosAng = this.tmpCamDir.dot(this.tmpToTarget);
+      if (cosAng < minCos && t.id !== primaryId) continue;
+
+      const primaryBonus = t.id === primaryId ? -1000 : 0;
+      const anglePenalty = (1 - Math.max(-1, cosAng)) * 360;
+      const roleBonus = t.hostile ? -90 : t.kind === 'harvester' ? -20 : 0;
+      scored.push({ entity: t, score: primaryBonus + anglePenalty + dist * 0.45 + roleBonus });
+    }
+
+    scored.sort((a, b) => a.score - b.score);
+    return scored.slice(0, maxCount).map((entry) => entry.entity);
+  }
+
+  private buildScreenLockMarker(
+    camera: THREE.Camera,
+    playerPos: THREE.Vector3,
+    boltSpeed: number,
+    entity: TargetableEntity,
+  ): ScreenLockMarker {
+    const proj = this.projectToViewport(camera, entity.position);
+    const leadWorld = computeInterceptPoint(
+      playerPos,
+      boltSpeed,
+      entity.position,
+      entity.velocity,
+      this.tmpLead,
+    );
+    const leadProj = this.projectToViewport(camera, leadWorld);
+    const showLead =
+      this.targetingMode === 'predictive' &&
+      leadProj.onScreen &&
+      entity.velocity.lengthSq() > 1.5;
+
+    return {
+      id: entity.id,
+      label: entity.label,
+      kind: entity.kind,
+      accentColor: entity.accentColor,
+      hardLocked: this.hardLockedId === entity.id,
+      hostile: entity.hostile,
+      hpRatio: entity.maxHp > 0 ? Math.max(0, Math.min(1, entity.hp / entity.maxHp)) : 1,
+      distance: playerPos.distanceTo(entity.position),
+      onScreen: proj.onScreen,
+      screenX: proj.x,
+      screenY: proj.y,
+      leadVisible: showLead,
+      leadX: leadProj.x,
+      leadY: leadProj.y,
+    };
+  }
+
+  /**
    * Updates soft-lock acquisition, validates hard-lock persistence, and computes
-   * screen-space HUD markers & off-screen hostile chevrons.
+   * screen-space HUD markers, optional multi-lock diamonds, & off-screen hostile chevrons.
    */
   update(
     camera: THREE.Camera,
     playerPos: THREE.Vector3,
     boltSpeed: number,
     targets: readonly TargetableEntity[],
+    options?: { multiLockCount?: number },
   ): TargetingHudSnapshot {
     this.latestTargets = targets;
 
@@ -353,40 +439,24 @@ export class TargetingSystem {
       }
     }
 
-    // Project active lock marker + predictive lead pip
+    // Project active primary lock marker + optional secondary multi-lock diamonds
     let lockedMarker: ScreenLockMarker | null = null;
     const lockedEntity = this.getLockedEntity(targets);
     if (lockedEntity) {
-      const proj = this.projectToViewport(camera, lockedEntity.position);
-      const leadWorld = computeInterceptPoint(
-        playerPos,
-        boltSpeed,
-        lockedEntity.position,
-        lockedEntity.velocity,
-        this.tmpLead,
-      );
-      const leadProj = this.projectToViewport(camera, leadWorld);
-      const showLead =
-        this.targetingMode === 'predictive' &&
-        leadProj.onScreen &&
-        lockedEntity.velocity.lengthSq() > 1.5;
+      lockedMarker = this.buildScreenLockMarker(camera, playerPos, boltSpeed, lockedEntity);
+    }
 
-      lockedMarker = {
-        id: lockedEntity.id,
-        label: lockedEntity.label,
-        kind: lockedEntity.kind,
-        accentColor: lockedEntity.accentColor,
-        hardLocked: this.hardLockedId === lockedEntity.id,
-        hostile: lockedEntity.hostile,
-        hpRatio: lockedEntity.maxHp > 0 ? Math.max(0, Math.min(1, lockedEntity.hp / lockedEntity.maxHp)) : 1,
-        distance: playerPos.distanceTo(lockedEntity.position),
-        onScreen: proj.onScreen,
-        screenX: proj.x,
-        screenY: proj.y,
-        leadVisible: showLead,
-        leadX: leadProj.x,
-        leadY: leadProj.y,
-      };
+    const multiLockCount = options?.multiLockCount ?? 1;
+    const secondaryLocks: ScreenLockMarker[] = [];
+    if (multiLockCount > 1 && this.targetingMode !== 'manual') {
+      const multi = this.acquireMultiLockTargets(camera, playerPos, multiLockCount, 24, targets);
+      for (const ent of multi) {
+        if (lockedEntity && ent.id === lockedEntity.id) continue;
+        const marker = this.buildScreenLockMarker(camera, playerPos, boltSpeed, ent);
+        if (marker.onScreen) {
+          secondaryLocks.push(marker);
+        }
+      }
     }
 
     // Project off-screen directional threat chevrons for hostile Enforcers
@@ -413,6 +483,7 @@ export class TargetingSystem {
       mode: this.targetingMode,
       autoLockMode: this.autoLockMode,
       locked: lockedMarker,
+      secondaryLocks,
       offscreenThreats,
     };
   }

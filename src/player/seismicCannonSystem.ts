@@ -1,0 +1,354 @@
+import * as THREE from 'three';
+import { createRibbonEffectMaterial } from '../render/index.ts';
+import type { EnergyPool } from './energyPool.ts';
+import { alignPlanarEffectToNormal, resolveAimWorldPoint } from './formShared.ts';
+import { clampScalar, type WorldQuery } from './types.ts';
+
+export interface SeismicDetonationEvent {
+  readonly point: THREE.Vector3;
+  readonly normal: THREE.Vector3;
+  readonly radius: number;
+  readonly maxDamage: number;
+  readonly minDamage: number;
+}
+
+export interface SeismicCannonSystemOptions {
+  energyPool: EnergyPool;
+  /** Energy cost per seismic shell (default 24). */
+  energyCost?: number;
+  /** Energy regen lockout per shot in seconds (default 1.35). */
+  lockoutSec?: number;
+  /** Cooldown between shots in seconds (default 0.85). */
+  cooldownSec?: number;
+  /** Shell muzzle velocity in m/s (default 72). */
+  shellSpeed?: number;
+  /** Downward ballistic gravity in m/s^2 (default 9.8). */
+  gravity?: number;
+  /** Blast splash radius in meters (default 16). */
+  blastRadius?: number;
+  /** Core damage at ground zero (default 110). */
+  maxDamage?: number;
+  /** Edge damage at blastRadius (default 45). */
+  minDamage?: number;
+  /** Callback invoked when a shell launches (e.g. recoil kick + audio). */
+  onFire?: (origin: THREE.Vector3, direction: THREE.Vector3) => void;
+  /** Callback invoked on detonation so caller applies splash damage to destructibles & actors. */
+  onDetonate?: (event: SeismicDetonationEvent) => void;
+  /** Callback to register canonical tronRibbonEffect materials before pipeline.prewarm(). */
+  onMaterialCreated?: (material: THREE.ShaderMaterial) => void;
+}
+
+interface PooledShell {
+  mesh: THREE.Mesh;
+  position: THREE.Vector3;
+  prevPosition: THREE.Vector3;
+  velocity: THREE.Vector3;
+  age: number;
+  maxAge: number;
+  active: boolean;
+}
+
+interface PooledShockwave {
+  mesh: THREE.Mesh;
+  material: THREE.ShaderMaterial;
+  age: number;
+  maxAge: number;
+  radius: number;
+  active: boolean;
+}
+
+const MAX_SHELLS = 6;
+const SHOCKWAVE_DURATION_SEC = 0.55;
+export const SEISMIC_BLAST_RADIUS = 16;
+export const SEISMIC_MAX_DAMAGE = 110;
+export const SEISMIC_MIN_DAMAGE = 45;
+
+/**
+ * Computes linear distance-falloff seismic blast damage inside `radius` (`110 -> 45 DMG`),
+ * returning `0` cleanly when `distance > radius`.
+ */
+export function computeSeismicFalloffDamage(
+  distance: number,
+  radius = SEISMIC_BLAST_RADIUS,
+  maxDamage = SEISMIC_MAX_DAMAGE,
+  minDamage = SEISMIC_MIN_DAMAGE,
+): number {
+  if (!Number.isFinite(distance) || distance > radius) return 0;
+  const t = clampScalar(distance / Math.max(0.01, radius), 0, 1);
+  return Math.round(maxDamage + (minDamage - maxDamage) * t);
+}
+
+/**
+ * Pooled parabolic plasma-prism Seismic Cannon for Form 4 (Siege Monolith):
+ * 6 pooled shells (`72 m/s`, `-9.8 m/s²`, `24 E`, `1.35s` lockout, `0.85s` cooldown)
+ * detonating into blazing `16m` radial shockwave rings using strictly `tronRibbonEffect`.
+ */
+export class SeismicCannonSystem {
+  readonly group = new THREE.Group();
+
+  private readonly energyPool: EnergyPool;
+  private readonly energyCost: number;
+  private readonly lockoutSec: number;
+  private readonly cooldownSec: number;
+  private readonly shellSpeed: number;
+  private readonly gravity: number;
+  private readonly blastRadius: number;
+  private readonly maxDamage: number;
+  private readonly minDamage: number;
+  private readonly onFire?: (origin: THREE.Vector3, direction: THREE.Vector3) => void;
+  private readonly onDetonate?: (event: SeismicDetonationEvent) => void;
+
+  private readonly shellGeometry: THREE.BufferGeometry;
+  private readonly ringGeometry: THREE.BufferGeometry;
+  private readonly shellMaterial: THREE.ShaderMaterial;
+
+  private readonly shells: PooledShell[] = [];
+  private readonly shockwaves: PooledShockwave[] = [];
+  private cooldownRemaining = 0;
+  private ringCursor = 0;
+
+  private readonly tmpDir = new THREE.Vector3();
+  private readonly tmpTarget = new THREE.Vector3();
+
+  constructor(options: SeismicCannonSystemOptions) {
+    this.group.name = 'SeismicCannonSystem';
+    this.energyPool = options.energyPool;
+    this.energyCost = options.energyCost ?? 24;
+    this.lockoutSec = options.lockoutSec ?? 1.35;
+    this.cooldownSec = options.cooldownSec ?? 0.85;
+    this.shellSpeed = options.shellSpeed ?? 72;
+    this.gravity = options.gravity ?? 9.8;
+    this.blastRadius = options.blastRadius ?? SEISMIC_BLAST_RADIUS;
+    this.maxDamage = options.maxDamage ?? SEISMIC_MAX_DAMAGE;
+    this.minDamage = options.minDamage ?? SEISMIC_MIN_DAMAGE;
+    this.onFire = options.onFire;
+    this.onDetonate = options.onDetonate;
+
+    this.shellGeometry = new THREE.OctahedronGeometry(0.46, 0);
+    this.ringGeometry = new THREE.RingGeometry(0.76, 1.0, 28);
+
+    this.shellMaterial = createRibbonEffectMaterial({
+      mode: 'mote',
+      color: 0xff8224,
+      coreColor: 0x9efaff,
+      intensity: 3.9,
+      opacity: 0.96,
+      pulseSpeed: 4.6,
+      additive: true,
+    });
+    options.onMaterialCreated?.(this.shellMaterial);
+
+    for (let i = 0; i < MAX_SHELLS; i++) {
+      const mesh = new THREE.Mesh(this.shellGeometry, this.shellMaterial);
+      mesh.name = `SeismicShell_${i}`;
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      this.group.add(mesh);
+      this.shells.push({
+        mesh,
+        position: new THREE.Vector3(),
+        prevPosition: new THREE.Vector3(),
+        velocity: new THREE.Vector3(),
+        age: 0,
+        maxAge: 3.4,
+        active: false,
+      });
+
+      const ringMat = createRibbonEffectMaterial({
+        mode: 'mote',
+        color: 0xff7b1a,
+        coreColor: 0xbefaff,
+        intensity: 3.8,
+        opacity: 0.0,
+        pulseSpeed: 3.5,
+        additive: true,
+      });
+      options.onMaterialCreated?.(ringMat);
+      const ringMesh = new THREE.Mesh(this.ringGeometry, ringMat);
+      ringMesh.name = `SeismicShockwave_${i}`;
+      ringMesh.visible = false;
+      ringMesh.frustumCulled = false;
+      this.group.add(ringMesh);
+      this.shockwaves.push({
+        mesh: ringMesh,
+        material: ringMat,
+        age: 0,
+        maxAge: SHOCKWAVE_DURATION_SEC,
+        radius: this.blastRadius,
+        active: false,
+      });
+    }
+  }
+
+  get activeShellCount(): number {
+    let n = 0;
+    for (const s of this.shells) if (s.active) n++;
+    return n;
+  }
+
+  get activeShockwaveCount(): number {
+    let n = 0;
+    for (const w of this.shockwaves) if (w.active) n++;
+    return n;
+  }
+
+  /** Launches a parabolic plasma-prism seismic shell if cooldown & energy permit. */
+  tryFire(
+    muzzlePosition: THREE.Vector3,
+    aimOrigin: THREE.Vector3,
+    aimDirection: THREE.Vector3,
+    world: WorldQuery,
+  ): boolean {
+    if (this.cooldownRemaining > 0) return false;
+    if (!this.energyPool.trySpend(this.energyCost, this.lockoutSec)) return false;
+
+    const slot = this.shells.find((s) => !s.active) ?? this.shells[0]!;
+    resolveAimWorldPoint(aimOrigin, aimDirection, world, 180, 120, 4.0, this.tmpTarget);
+
+    this.tmpDir.subVectors(this.tmpTarget, muzzlePosition);
+    const dist = this.tmpDir.length();
+    if (dist < 1e-4) {
+      this.tmpDir.copy(aimDirection);
+    } else {
+      this.tmpDir.divideScalar(dist);
+      // Slight upward ballistic arc lead so mid-range shots land squarely on reticle
+      const flightSec = clampScalar(dist / this.shellSpeed, 0, 1.8);
+      this.tmpDir.y += (0.5 * this.gravity * flightSec * flightSec) / Math.max(8, dist);
+      this.tmpDir.normalize();
+    }
+
+    slot.active = true;
+    slot.age = 0;
+    slot.maxAge = 3.4;
+    slot.position.copy(muzzlePosition);
+    slot.prevPosition.copy(muzzlePosition);
+    slot.velocity.copy(this.tmpDir).multiplyScalar(this.shellSpeed);
+    slot.mesh.position.copy(muzzlePosition);
+    slot.mesh.visible = true;
+
+    this.cooldownRemaining = this.cooldownSec;
+    this.onFire?.(muzzlePosition.clone(), this.tmpDir.clone());
+    return true;
+  }
+
+  /** Advances parabolic shells, checks world/terrain impacts, and expands 16m shockwave rings. */
+  update(dt: number, world: WorldQuery, elapsedSec?: number): void {
+    const safeDt = clampScalar(dt, 0, 0.05);
+    if (this.cooldownRemaining > 0) {
+      this.cooldownRemaining = Math.max(0, this.cooldownRemaining - safeDt);
+    }
+
+    if (elapsedSec !== undefined && this.shellMaterial.uniforms['uTime']) {
+      this.shellMaterial.uniforms['uTime'].value = elapsedSec;
+    }
+
+    for (const shell of this.shells) {
+      if (!shell.active) continue;
+      shell.age += safeDt;
+      shell.prevPosition.copy(shell.position);
+      shell.velocity.y -= this.gravity * safeDt;
+
+      const stepLen = shell.velocity.length() * safeDt;
+      if (stepLen > 1e-5) {
+        this.tmpDir.copy(shell.velocity).divideScalar(shell.velocity.length());
+        const hit = world.raycast(shell.prevPosition, this.tmpDir, stepLen + 0.5);
+        if (hit) {
+          this.detonateShell(shell, hit.point, hit.normal);
+          continue;
+        }
+      }
+
+      shell.position.addScaledVector(shell.velocity, safeDt);
+      shell.mesh.position.copy(shell.position);
+      shell.mesh.rotation.x += safeDt * 7.5;
+      shell.mesh.rotation.y += safeDt * 5.2;
+
+      const surface = world.sampleSurface(shell.position.x, shell.position.z, shell.position.y);
+      if (surface.surfaceType !== 'abyss' && shell.position.y <= surface.height + 0.35) {
+        const impactPoint = new THREE.Vector3(shell.position.x, surface.height, shell.position.z);
+        this.detonateShell(shell, impactPoint, surface.normal);
+        continue;
+      }
+
+      if (shell.age >= shell.maxAge) {
+        shell.active = false;
+        shell.mesh.visible = false;
+      }
+    }
+
+    for (const wave of this.shockwaves) {
+      if (!wave.active) continue;
+      wave.age += safeDt;
+      if (wave.age >= wave.maxAge) {
+        wave.active = false;
+        wave.mesh.visible = false;
+        if (wave.material.uniforms['uOpacity']) {
+          wave.material.uniforms['uOpacity'].value = 0;
+        }
+        continue;
+      }
+      const t = clampScalar(wave.age / wave.maxAge, 0, 1);
+      const easeOut = 1 - Math.pow(1 - t, 2.4);
+      const radius = 0.8 + (wave.radius - 0.8) * easeOut;
+      wave.mesh.scale.setScalar(radius);
+      if (elapsedSec !== undefined && wave.material.uniforms['uTime']) {
+        wave.material.uniforms['uTime'].value = elapsedSec;
+      }
+      if (wave.material.uniforms['uOpacity']) {
+        wave.material.uniforms['uOpacity'].value = Math.pow(1 - t, 1.35) * 0.95;
+      }
+    }
+  }
+
+  private detonateShell(shell: PooledShell, point: THREE.Vector3, normal: THREE.Vector3): void {
+    shell.active = false;
+    shell.mesh.visible = false;
+
+    const wave = this.shockwaves[this.ringCursor]!;
+    this.ringCursor = (this.ringCursor + 1) % this.shockwaves.length;
+
+    wave.active = true;
+    wave.age = 0;
+    wave.maxAge = SHOCKWAVE_DURATION_SEC;
+    wave.radius = this.blastRadius;
+    const n = alignPlanarEffectToNormal(wave.mesh, point, normal, 0.12);
+    wave.mesh.scale.setScalar(0.8);
+    wave.mesh.visible = true;
+    if (wave.material.uniforms['uOpacity']) {
+      wave.material.uniforms['uOpacity'].value = 0.95;
+    }
+
+    this.onDetonate?.({
+      point: point.clone(),
+      normal: n,
+      radius: this.blastRadius,
+      maxDamage: this.maxDamage,
+      minDamage: this.minDamage,
+    });
+  }
+
+  reset(): void {
+    this.cooldownRemaining = 0;
+    for (const s of this.shells) {
+      s.active = false;
+      s.mesh.visible = false;
+    }
+    for (const w of this.shockwaves) {
+      w.active = false;
+      w.mesh.visible = false;
+      if (w.material.uniforms['uOpacity']) {
+        w.material.uniforms['uOpacity'].value = 0;
+      }
+    }
+  }
+
+  dispose(): void {
+    this.group.removeFromParent();
+    this.shellGeometry.dispose();
+    this.ringGeometry.dispose();
+    this.shellMaterial.dispose();
+    for (const w of this.shockwaves) {
+      w.material.dispose();
+    }
+  }
+}
