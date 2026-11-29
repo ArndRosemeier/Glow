@@ -151,6 +151,8 @@ function findMegastructureSite(
   for (let attempt = 0; attempt < 64; attempt++) {
     const cx = rng.range(loX, hiX);
     const cz = rng.range(loZ, hiZ);
+    if (ctx.isInsideTunnel(cx, cz, Math.max(halfW, halfL) + 6)) continue;
+    if (ctx.isInsideCenterpiece(cx, cz, Math.max(halfW, halfL) + 8)) continue;
     const tryYaw = attempt % 2 === 0 ? dna.yaw : dna.yaw + Math.PI * 0.5;
     const flatCand = evaluateSiteCandidate(cx, cz, tryYaw, halfW, halfL, ctx.seed, isSpawn, 8.5, 0.72);
     if (flatCand) {

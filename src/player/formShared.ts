@@ -169,6 +169,7 @@ export abstract class BasePlayerFormVisual implements PlayerFormVisual {
   protected readonly fpPosLocal: THREE.Vector3;
   protected readonly fpLookLocal: THREE.Vector3;
   protected muzzleParent: THREE.Object3D;
+  protected fpParent: THREE.Object3D;
 
   private readonly tmpTailPos = new THREE.Vector3();
   private readonly tmpTrailUp = new THREE.Vector3();
@@ -184,6 +185,7 @@ export abstract class BasePlayerFormVisual implements PlayerFormVisual {
     this.fpPosLocal = config.fpPosLocal.clone();
     this.fpLookLocal = config.fpLookLocal.clone();
     this.muzzleParent = this.chassisPivot;
+    this.fpParent = this.chassisPivot;
 
     const matInfo = resolveFormSurfaceMaterial(options);
     this.surfaceMaterial = matInfo.surfaceMaterial;
@@ -248,8 +250,8 @@ export abstract class BasePlayerFormVisual implements PlayerFormVisual {
 
   getFirstPersonAnchor(outPosition: THREE.Vector3, outLookTarget: THREE.Vector3): void {
     this.group.updateMatrixWorld(true);
-    outPosition.copy(this.fpPosLocal).applyMatrix4(this.chassisPivot.matrixWorld);
-    outLookTarget.copy(this.fpLookLocal).applyMatrix4(this.chassisPivot.matrixWorld);
+    outPosition.copy(this.fpPosLocal).applyMatrix4(this.fpParent.matrixWorld);
+    outLookTarget.copy(this.fpLookLocal).applyMatrix4(this.fpParent.matrixWorld);
   }
 
   resetTrail(): void {

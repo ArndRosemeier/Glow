@@ -4,6 +4,7 @@ import {
   createSurfaceStyle,
 } from '../../geometry/index.ts';
 import type { BiomeAtmosphereParams } from '../../render/index.ts';
+import { computeZoneSlotBudget } from '../districtZoning.ts';
 import { getHighwayClearance } from '../highwayNetwork.ts';
 import {
   ABYSS_Y,
@@ -99,7 +100,7 @@ const VIOLET_RING_ACCENT_STYLE = createSurfaceStyle({
 });
 
 function emitTieredAlabasterMonoliths(ctx: SectorGenContext): void {
-  const { originX, originZ, rng, seed } = ctx;
+  const { originX, originZ, rng, seed, districtZone } = ctx;
   const slots: ReadonlyArray<readonly [number, number]> = [
     [-54, -52],
     [54, -52],
@@ -110,8 +111,9 @@ function emitTieredAlabasterMonoliths(ctx: SectorGenContext): void {
     [0, -56],
     [0, 56],
   ];
+  const slotLimit = computeZoneSlotBudget(slots.length, districtZone, 1);
 
-  for (let i = 0; i < slots.length; i++) {
+  for (let i = 0; i < slotLimit; i++) {
     const [ox, oz] = slots[i]!;
     const mx = originX + ox + rng.range(-7, 7);
     const mz = originZ + oz + rng.range(-7, 7);
@@ -119,6 +121,8 @@ function emitTieredAlabasterMonoliths(ctx: SectorGenContext): void {
 
     if (getHighwayClearance(mx, mz, seed) < baseRad + 5.5) continue;
     if (ctx.isInsideMegastructure(mx, mz, baseRad + 3.0)) continue;
+    if (ctx.isInsideTunnel(mx, mz, baseRad + 4.0)) continue;
+    if (ctx.isInsideCenterpiece(mx, mz, baseRad + 4.0)) continue;
 
     const fp = sampleSiteFootprintGround(mx, mz, baseRad, seed);
     if (!fp || fp.minNormalY < 0.72) continue;
@@ -126,9 +130,10 @@ function emitTieredAlabasterMonoliths(ctx: SectorGenContext): void {
     const groundY = fp.centerY;
     const sides = rng.chance(0.5) ? 6 : 8;
     const baseY = fp.minY - 5.0;
-    const h0 = rng.range(18, 28) + fp.relief;
-    const h1 = rng.range(16, 26);
-    const h2 = rng.range(16, 26);
+    const heightScale = districtZone.kind === 'megacity' ? 1.15 : 1.0;
+    const h0 = rng.range(18, 28) * heightScale + fp.relief;
+    const h1 = rng.range(16, 26) * heightScale;
+    const h2 = rng.range(16, 26) * heightScale;
     const r0Top = baseRad * 0.76;
     const r1Bot = r0Top * 0.88;
     const r1Top = r1Bot * 0.76;
@@ -191,15 +196,16 @@ function emitTieredAlabasterMonoliths(ctx: SectorGenContext): void {
 }
 
 function emitReflectiveSanctuaryPlazas(ctx: SectorGenContext): void {
-  const { originX, originZ, rng, seed } = ctx;
+  const { originX, originZ, rng, seed, districtZone } = ctx;
   const plazaSpots: ReadonlyArray<readonly [number, number]> = [
     [-34, -34],
     [34, 34],
     [34, -34],
     [-34, 34],
   ];
+  const plazaLimit = computeZoneSlotBudget(plazaSpots.length, districtZone, 1);
 
-  for (let i = 0; i < plazaSpots.length; i++) {
+  for (let i = 0; i < plazaLimit; i++) {
     const [ox, oz] = plazaSpots[i]!;
     const px = originX + ox + rng.range(-3, 3);
     const pz = originZ + oz + rng.range(-3, 3);
@@ -207,6 +213,8 @@ function emitReflectiveSanctuaryPlazas(ctx: SectorGenContext): void {
 
     if (getHighwayClearance(px, pz, seed) < radius + 3.5) continue;
     if (ctx.isInsideMegastructure(px, pz, radius + 2.0)) continue;
+    if (ctx.isInsideTunnel(px, pz, radius + 3.0)) continue;
+    if (ctx.isInsideCenterpiece(px, pz, radius + 3.0)) continue;
 
     const fp = sampleSiteFootprintGround(px, pz, radius, seed);
     if (!fp || fp.minNormalY < 0.72 || fp.relief > 7.5) continue;

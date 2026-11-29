@@ -5,12 +5,15 @@ import { TERRAIN_CELL_SIZE, evalBaseTerrainHeight } from '../world/terrainBase.t
 import { injectStyleOnce } from './designTokens.ts';
 import {
   BIOME_MAP_PALETTE,
+  DISTRICT_ZONE_LABELS,
   drawActorSymbol,
   drawAnalyticalHighways,
   drawBlueprintVaultSymbol,
+  drawCenterpieceSymbol,
   drawElasticBumperSymbol,
   drawGrandPlanSymbol,
   drawMegastructureSymbol,
+  drawMountainTunnelSymbol,
   drawPlayerArrow,
   drawRelayGateSymbol,
   drawRelicShrineSymbol,
@@ -209,6 +212,8 @@ export class WorldMapModal {
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1px solid rgba(148,176,198,0.6);transform:rotate(45deg);"></span>Silenced Gate</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:rgba(255,42,118,0.55);"></span>Fault Rift</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#24ff9e;clip-path:polygon(50% 10%,100% 65%,82% 95%,50% 55%,18% 95%,0 65%);box-shadow:0 0 6px #24ff9e;"></span>Elastic Bumper</span>
+            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border-left:2px solid #6cf8ff;border-right:2px solid #6cf8ff;background:rgba(4,14,28,0.92);"></span>Bore Tunnel</span>
+            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #ff3ea5;border-radius:50%;background:radial-gradient(circle,#ffffff 26%,rgba(5,10,22,0.92) 48%);box-shadow:0 0 6px #ff3ea5;"></span>Centerpiece</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#ff3a5c;clip-path:polygon(50% 0,100% 100%,0 100%);"></span>Enforcer</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#ff942e;"></span>Harvester</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #ff3ea5;transform:rotate(45deg);"></span>Builder</span>
@@ -581,6 +586,17 @@ export class WorldMapModal {
           );
         } else if (m.kind === 'elastic_bumper') {
           drawElasticBumperSymbol(ctx, mx, my, -(m.yaw ?? 0), symbolScale);
+        } else if (m.kind === 'mountain_tunnel') {
+          drawMountainTunnelSymbol(ctx, mx, my, -(m.yaw ?? 0), symbolScale);
+        } else if (m.kind === 'regional_centerpiece') {
+          drawCenterpieceSymbol(
+            ctx,
+            mx,
+            my,
+            m.rewardAccentCss ?? '#ff3ea5',
+            state.elapsedSec,
+            symbolScale * 1.12,
+          );
         } else if (m.kind === 'landmark') {
           ctx.save();
           ctx.translate(mx, my);
@@ -726,6 +742,27 @@ export class WorldMapModal {
               `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)} &middot; ELEV: ${elevLabel}</div>`;
             break;
           }
+        } else if (m.kind === 'mountain_tunnel') {
+          const [gx, gy] = worldToScreen(m.x, m.z);
+          if (Math.hypot(gx - hx, gy - hy) <= 15) {
+            const lenTxt = m.tunnelLength ? `${m.tunnelLength}M BORE PASSAGE` : 'MOUNTAIN BORE PASSAGE';
+            html =
+              `<div style="color:#6cf8ff;font-weight:700;">${m.label}</div>` +
+              `<div>${lenTxt} &middot; 24M &times; 15M CLEAR VAULT</div>` +
+              `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)} &middot; ELEV: ${elevLabel}</div>`;
+            break;
+          }
+        } else if (m.kind === 'regional_centerpiece') {
+          const [gx, gy] = worldToScreen(m.x, m.z);
+          if (Math.hypot(gx - hx, gy - hy) <= 17) {
+            const accent = m.rewardAccentCss ?? '#ff3ea5';
+            const peakTxt = m.centerpiecePeakM ? `PEAK +${m.centerpiecePeakM}M` : 'COLOSSAL MONUMENT';
+            html =
+              `<div style="color:${accent};font-weight:700;">${m.label}</div>` +
+              `<div>${m.centerpieceKindLabel ?? 'REGIONAL CENTERPIECE'} &middot; ${peakTxt}</div>` +
+              `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)} &middot; ELEV: ${elevLabel}</div>`;
+            break;
+          }
         } else if (m.kind === 'megastructure_interior') {
           const [gx, gy] = worldToScreen(m.x, m.z);
           if (Math.hypot(gx - hx, gy - hy) <= 15) {
@@ -746,8 +783,9 @@ export class WorldMapModal {
     if (!html && sec) {
       const pal = BIOME_MAP_PALETTE[sec.biomeId];
       const def = FACTION_DEFINITIONS[sec.ownerFaction];
+      const zoneLabel = DISTRICT_ZONE_LABELS[sec.zoneKind];
       html =
-        `<div style="color:${pal.accent};font-weight:700;">${pal.displayName} [${sec.sx}, ${sec.sz}]</div>` +
+        `<div style="color:${pal.accent};font-weight:700;">${pal.displayName} [${sec.sx}, ${sec.sz}] &middot; ${zoneLabel}</div>` +
         `<div>OWNER: <span style="color:${def.cssColor};">${def.displayName.toUpperCase()}</span> &middot; PEAK:+${Math.round(sec.peakElevation)}M</div>` +
         `<div style="color:var(--gvec-text-dim);">X:${Math.round(wx)} Z:${Math.round(wz)} &middot; ELEV: ${elevLabel} &middot; RIFTS:${sec.riftCells.length}</div>`;
     }

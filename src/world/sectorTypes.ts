@@ -2,6 +2,9 @@ import * as THREE from 'three';
 import type { RgbTuple, SeededRandom, Vec3, VectorMeshBuilder } from '../geometry/index.ts';
 import type { BiomeAtmosphereParams } from '../render/index.ts';
 import type { MegastructureMeta } from './architecture/grammarTypes.ts';
+import type { MountainTunnelSpec } from './architecture/mountainTunnel.ts';
+import type { RegionalCenterpieceMeta } from './architecture/regionalCenterpieces.ts';
+import type { DistrictZoneKind, DistrictZoneSpec } from './districtZoning.ts';
 import type { MeshWallCollider } from './meshWallCollider.ts';
 
 export type BiomeId = 'origamiReach' | 'lattice' | 'alabasterArchive' | 'overclockForge';
@@ -289,6 +292,7 @@ export interface SectorGenContext {
   readonly maxX: number;
   readonly minZ: number;
   readonly maxZ: number;
+  readonly districtZone: DistrictZoneSpec;
   readonly rng: SeededRandom;
   readonly builder: VectorMeshBuilder;
   readonly parcels: SpatialParcel[];
@@ -297,6 +301,8 @@ export interface SectorGenContext {
   readonly plateColliders: PlateCollider[];
   readonly animatedLandmarks: AnimatedLandmark[];
   readonly megastructures: MegastructureMeta[];
+  readonly tunnels: MountainTunnelSpec[];
+  readonly centerpieces: RegionalCenterpieceMeta[];
   readonly relicShrines: RelicShrineSpec[];
   readonly elasticBumpers: ElasticBumperSpec[];
 
@@ -329,11 +335,19 @@ export interface SectorGenContext {
 
   addMegastructure(meta: MegastructureMeta): void;
 
+  addMountainTunnel(tunnel: MountainTunnelSpec): void;
+
+  addCenterpiece(centerpiece: RegionalCenterpieceMeta): void;
+
   addRelicShrine(shrine: RelicShrineSpec): void;
 
   addElasticBumper(spec: ElasticBumperSpec): void;
 
   isInsideMegastructure(x: number, z: number, padding?: number): boolean;
+
+  isInsideTunnel(x: number, z: number, padding?: number): boolean;
+
+  isInsideCenterpiece(x: number, z: number, padding?: number): boolean;
 }
 
 export interface BiomeGenerator {
@@ -349,6 +363,7 @@ export interface SectorRecord {
   sx: number;
   sz: number;
   biomeId: BiomeId;
+  zoneKind: DistrictZoneKind;
   group: THREE.Group;
   staticMesh: THREE.Mesh;
   staticWallCollider: MeshWallCollider;
@@ -366,6 +381,8 @@ export interface SectorRecord {
   structuralNodes: StructuralNode[];
   plateColliders: PlateCollider[];
   megastructures: MegastructureMeta[];
+  tunnels: MountainTunnelSpec[];
+  centerpieces: RegionalCenterpieceMeta[];
 }
 
 export type BiomeWeights = Record<BiomeId, number>;

@@ -37,13 +37,21 @@ import {
   MAX_GRAFTS_PER_HOST,
   buildCrossFactionGraftPart,
   computeGraftAttachment,
+  emitSectorMegacityLinks,
   emitSectorMegastructure,
+  emitSectorMountainTunnels,
+  emitSectorRegionalCenterpiece,
   formatMegastructureLabel,
+  isPointInCenterpiece,
+  isPointInMountainTunnel,
   recolorGeometryGlowForFaction,
   type GrandPlanTarget,
   type MegastructureMeta,
+  type MountainTunnelSpec,
+  type RegionalCenterpieceMeta,
   type StageAdvanceResult,
 } from './architecture/index.ts';
+import { evaluateDistrictZone, type DistrictZoneKind } from './districtZoning.ts';
 import {
   emitElasticBumpers,
   emitMirrorMonoliths,
@@ -115,6 +123,7 @@ export interface GeneratedSectorData {
   sx: number;
   sz: number;
   biomeId: BiomeId;
+  zoneKind: DistrictZoneKind;
   staticGeometry: THREE.BufferGeometry;
   abyssGeometry: THREE.BufferGeometry | null;
   riftRimAnchors: RiftRimAnchor[];
@@ -126,6 +135,8 @@ export interface GeneratedSectorData {
   structuralNodes: StructuralNode[];
   plateColliders: PlateCollider[];
   megastructures: MegastructureMeta[];
+  tunnels: MountainTunnelSpec[];
+  centerpieces: RegionalCenterpieceMeta[];
   relicShrines: RelicShrineSpec[];
 }
 
@@ -234,6 +245,7 @@ export function generateSectorData(
   const originZ = sz * SECTOR_SIZE;
   const half = SECTOR_SIZE * 0.5;
   const biomeId = getDominantBiome(originX, originZ, seed);
+  const districtZone = evaluateDistrictZone(sx, sz, seed);
 
   const sectorSeed = mixHash32(
     Math.imul(sx | 0, 73856093) ^
@@ -249,6 +261,8 @@ export function generateSectorData(
   const plateColliders: PlateCollider[] = [];
   const animatedLandmarks: AnimatedLandmark[] = [];
   const megastructures: MegastructureMeta[] = [];
+  const tunnels: MountainTunnelSpec[] = [];
+  const centerpieces: RegionalCenterpieceMeta[] = [];
   const relicShrines: RelicShrineSpec[] = [];
   const elasticBumpers: ElasticBumperSpec[] = [];
   const riftRimAnchors: RiftRimAnchor[] = [];
@@ -264,6 +278,7 @@ export function generateSectorData(
     maxX: originX + half,
     minZ: originZ - half,
     maxZ: originZ + half,
+    districtZone,
     rng,
     builder,
     parcels,
@@ -272,6 +287,8 @@ export function generateSectorData(
     plateColliders,
     animatedLandmarks,
     megastructures,
+    tunnels,
+    centerpieces,
     relicShrines,
     elasticBumpers,
 
@@ -377,6 +394,14 @@ export function generateSectorData(
       megastructures.push(meta);
     },
 
+    addMountainTunnel(tunnel: MountainTunnelSpec): void {
+      tunnels.push(tunnel);
+    },
+
+    addCenterpiece(centerpiece: RegionalCenterpieceMeta): void {
+      centerpieces.push(centerpiece);
+    },
+
     addRelicShrine(shrine: RelicShrineSpec): void {
       relicShrines.push(shrine);
     },
@@ -396,6 +421,14 @@ export function generateSectorData(
       }
       return false;
     },
+
+    isInsideTunnel(x: number, z: number, padding = 0): boolean {
+      return isPointInMountainTunnel(x, z, tunnels, seed, padding);
+    },
+
+    isInsideCenterpiece(x: number, z: number, padding = 0): boolean {
+      return isPointInCenterpiece(x, z, centerpieces, padding);
+    },
   };
 
   // 1. Continuous drivable faceted vector terrain (solid ~97.5% of world, rare localized rifts ~2.5%)
@@ -406,11 +439,22 @@ export function generateSectorData(
   // 2. Grounded arterial spline highways & viaduct bridges over rare rifts
   buildSectorHighwayGeometry(builder, sx, sz, seed, biomeId);
 
+  // 2b. True non-heightfield Mountain Bore Tunnels piercing mountain ridges along highways
+  emitSectorMountainTunnels(ctx, biomeId);
+
+  // 2c. Colossal 200m+ sightline Regional Centerpieces (1 per 4x4 region + curated hero ring)
+  emitSectorRegionalCenterpiece(ctx, biomeId);
+
   // 3. Combinatorial enterable indoor megastructure (emitted first so biome scatter respects its footprint)
-  emitSectorMegastructure(ctx, biomeId);
+  if (districtZone.allowMegastructure) {
+    emitSectorMegastructure(ctx, biomeId);
+  }
 
   // 4. Dominant biome grounded architecture, terraces & sky landmarks
   getBiomeGenerator(biomeId).generateSector(ctx);
+
+  // 4b. Interlocking Megacity Sky-Bridges & Cliff-Embedded Cantilevered Observation Galleries
+  emitSectorMegacityLinks(ctx, biomeId);
 
   // 5. Physical Faction Relay Gate, high-sheen Mirror Monoliths & Kinetic Elastic Repulse Bumpers
   emitSectorRelayGate(ctx, biomeId);
@@ -425,6 +469,7 @@ export function generateSectorData(
     sx,
     sz,
     biomeId,
+    zoneKind: districtZone.kind,
     staticGeometry: builder.toBufferGeometry(),
     abyssGeometry,
     riftRimAnchors,
@@ -436,6 +481,8 @@ export function generateSectorData(
     structuralNodes,
     plateColliders,
     megastructures,
+    tunnels,
+    centerpieces,
     relicShrines,
   };
 }
@@ -1101,6 +1148,7 @@ export class SectorManager {
       sx,
       sz,
       biomeId: data.biomeId,
+      zoneKind: data.zoneKind,
       group,
       staticMesh,
       staticWallCollider,
@@ -1118,6 +1166,8 @@ export class SectorManager {
       structuralNodes: liveNodes,
       plateColliders: livePlates,
       megastructures: data.megastructures,
+      tunnels: data.tunnels,
+      centerpieces: data.centerpieces,
     };
     this.activeSectors.set(key, record);
 
@@ -2517,6 +2567,16 @@ export class SectorManager {
 
   getAllParcels(): SpatialParcel[] {
     return this.collectFromSectors((s) => s.parcels);
+  }
+
+  /** Lists all Mountain Bore Tunnels across currently loaded sectors. */
+  getTunnelsInActiveSectors(): MountainTunnelSpec[] {
+    return this.collectFromSectors((s) => s.tunnels);
+  }
+
+  /** Lists all Colossal Regional Centerpieces across currently loaded sectors. */
+  getCenterpiecesInActiveSectors(): RegionalCenterpieceMeta[] {
+    return this.collectFromSectors((s) => s.centerpieces);
   }
 
   getTotalStructuralNodes(): number {

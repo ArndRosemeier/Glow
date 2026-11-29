@@ -138,9 +138,17 @@ describe('Phase 6A: All 4 Pure-Geometric Form Meshes & Registry', () => {
       ['hover_prism.outerGyro', prismGeoms.outerGyro],
       ['delta_wing.hull', deltaGeom],
       ['siege_monolith.hull', siegeGeoms.hull],
-      ['siege_monolith.recoilRails', siegeGeoms.recoilRails],
-      ['siege_monolith.leg', siegeGeoms.leg],
+      ['siege_monolith.turret', siegeGeoms.turret],
+      ['siege_monolith.cannonRails', siegeGeoms.cannonRails],
     ];
+
+    // Verify wide low-slung hover-hull silhouette (~4.4m wide x ~5.2m long)
+    siegeGeoms.hull.computeBoundingBox();
+    const hullSize = siegeGeoms.hull.boundingBox!.getSize(new THREE.Vector3());
+    expect(hullSize.x).toBeGreaterThan(4.1);
+    expect(hullSize.x).toBeLessThan(4.8);
+    expect(hullSize.z).toBeGreaterThan(4.9);
+    expect(hullSize.z).toBeLessThan(5.6);
 
     for (const [label, geom] of audited) {
       const report = auditGeometry(geom, { maxTriangles: 10_000 });
@@ -163,10 +171,14 @@ describe('Phase 6A: All 4 Pure-Geometric Form Meshes & Registry', () => {
     expect(registry.getBySlot(2)?.id).toBe('hover_prism');
     expect(registry.getBySlot(3)?.id).toBe('delta_wing');
     expect(registry.getBySlot(4)?.id).toBe('siege_monolith');
-    expect(registry.get('siege_monolith').damageMultiplier).toBe(0.5);
+    const siegeDef = registry.get('siege_monolith');
+    expect(siegeDef.damageMultiplier).toBe(0.5);
+    expect(siegeDef.headClearance).toBeCloseTo(2.65, 3);
+    expect(siegeDef.cameraTrailDist).toBeCloseTo(10.6, 3);
+    expect(siegeDef.cameraTrailHeight).toBeCloseTo(3.9, 3);
   });
 
-  it('animates Hover Prism gyros, Delta Wing 3 muzzles, Siege recoil/gait, and MorphFlashEffect cleanly', () => {
+  it('animates Hover Prism gyros, Delta Wing 3 muzzles, low-hover Tron Siege Tank turret/recoil/halos, and MorphFlashEffect cleanly', () => {
     const trackedMaterials: THREE.ShaderMaterial[] = [];
     const onMaterialCreated = (m: THREE.ShaderMaterial) => trackedMaterials.push(m);
     const sharedSurface = createVectorSurfaceMaterial();
@@ -177,11 +189,17 @@ describe('Phase 6A: All 4 Pure-Geometric Form Meshes & Registry', () => {
     const flash = new MorphFlashEffect({ onMaterialCreated });
     const cycle = new VectorCycleForm({ surfaceMaterial: sharedSurface, onMaterialCreated });
 
-    // Every tracked material uses the canonical tronRibbonEffect shader
-    expect(trackedMaterials.length).toBeGreaterThanOrEqual(6);
+    // Every tracked material uses the canonical tronRibbonEffect shader (includes Siege repulsor halos + dual wake trails)
+    expect(trackedMaterials.length).toBeGreaterThanOrEqual(8);
     for (const mat of trackedMaterials) {
       expect(mat.name).toBe('tronRibbonEffect');
     }
+
+    // Siege Monolith has zero walking legs, 3 magnetic repulsor halos, and dual rear hover-wake ribbons
+    expect('legMeshes' in siege).toBe(false);
+    expect(siege.repulsorHaloMeshes.length).toBe(3);
+    expect(siege.leftTrail).toBeDefined();
+    expect(siege.rightTrail).toBeDefined();
 
     const controller = new CycleController({ spawnPosition: new THREE.Vector3(0, 2, 0) });
     const state = controller.getState();
@@ -198,12 +216,27 @@ describe('Phase 6A: All 4 Pure-Geometric Form Meshes & Registry', () => {
     expect(muzzles.length).toBe(3);
     expect(Math.abs(muzzles[1]!.x - muzzles[2]!.x)).toBeGreaterThan(3.5);
 
-    // Siege Monolith recoil kick & recovery
+    // Low-hover Tron Siege Tank: smooth hover bob, independent turret slewing, live rotated muzzle, and twin-rail recoil
+    siege.update(0.05, { ...state, aimYaw: 0 }, 0.05);
+    expect(siege.chassisPivot.position.y).toBeGreaterThan(0.5);
+    expect(siege.chassisPivot.position.y).toBeLessThan(0.75);
+    const forwardMuzzle = siege.getMuzzleWorldPosition(new THREE.Vector3());
+
+    // Slew turret +PI/2 (left, -X) and verify muzzle swings cleanly to -X
+    for (let i = 0; i < 20; i++) {
+      siege.update(0.05, { ...state, aimYaw: Math.PI * 0.5 }, 0.1 + i * 0.05);
+    }
+    expect(siege.turretYaw).toBeGreaterThan(1.2);
+    expect(siege.turretGroup.rotation.y).toBeCloseTo(siege.turretYaw, 5);
+    const slewedMuzzle = siege.getMuzzleWorldPosition(new THREE.Vector3());
+    expect(slewedMuzzle.x).toBeLessThan(forwardMuzzle.x - 2.4);
+
+    // Trigger split twin-rail recoil kick & verify recovery
     siege.triggerRecoil();
-    expect(siege.currentRecoilOffset).toBeGreaterThan(0.5);
-    siege.update(0.05, state, 0.05);
-    expect(siege.currentRecoilOffset).toBeLessThan(0.58);
-    expect(siege.recoilGroup.position.z).toBeGreaterThan(0);
+    expect(siege.currentRecoilOffset).toBeGreaterThan(0.6);
+    siege.update(0.05, { ...state, aimYaw: Math.PI * 0.5 }, 1.2);
+    expect(siege.currentRecoilOffset).toBeLessThan(0.72);
+    expect(siege.cannonRecoilGroup.position.z).toBeGreaterThan(0);
 
     // MorphFlashEffect expands 0.6 -> 5.4 over 0.42s and fades cleanly to inactive
     flash.trigger(new THREE.Vector3(0, 2, 0), 0xff3ea5);
@@ -289,10 +322,10 @@ describe('Phase 6A: On-the-Fly Morphing, Lockout, Momentum & Indoor Ceiling Clam
     expect(toDelta.ok).toBe(true);
     expect(controller.position.y + 1.75).toBeLessThanOrEqual(5.0 + 1e-4);
 
-    // Morph to tall Siege Monolith (headClearance 3.45m) indoors: must clamp <= 5.0 - 3.45 = 1.55m
+    // Morph to low-hovering Siege Tank (headClearance 2.65m) indoors: must clamp <= 5.0 - 2.65 = 2.35m
     const toSiege = controller.tryMorph('siege_monolith', indoorWorld, { free: true });
     expect(toSiege.ok).toBe(true);
-    expect(controller.position.y + 3.45).toBeLessThanOrEqual(5.0 + 1e-4);
+    expect(controller.position.y + 2.65).toBeLessThanOrEqual(5.0 + 1e-4);
     expect(controller.position.y).toBeGreaterThanOrEqual(0);
   });
 });

@@ -113,7 +113,7 @@ export const FORM_HEAD_CLEARANCE: Record<PlayerFormId, number> = {
   cycle: CYCLE_HEAD_CLEARANCE,
   hover_prism: 2.35,
   delta_wing: 1.75,
-  siege_monolith: 3.45,
+  siege_monolith: 2.65,
 };
 
 interface GroundFormTuning {
@@ -183,7 +183,7 @@ const SIEGE_GROUND_TUNING: GroundFormTuning = {
   gradeAccelPenalty: 4.5,
   baseTurnRate: 1.78,
   speedTurnDamp: 0.36,
-  maxBank: 0.1,
+  maxBank: 0.14,
   canJump: false,
   collisionRadius: FORM_COLLISION_RADIUS.siege_monolith,
   headClearance: FORM_HEAD_CLEARANCE.siege_monolith,
@@ -214,7 +214,7 @@ const DELTA_BOOST_LOCKOUT_SEC = 1.1;
 /**
  * Multi-form physics controller supporting on-the-fly morphing across all 4 autonomous forms:
  * Vector Cycle (ground/ramp), Hover Prism (6-DOF hover), Delta Wing (3D flight),
- * and Siege Monolith (heavy armored quadruped walker with 50% damage reduction).
+ * and Siege Monolith (low-hovering armored Tron siege tank with 50% damage reduction).
  */
 export class CycleController {
   readonly energyPool: EnergyPool;

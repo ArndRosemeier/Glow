@@ -185,6 +185,7 @@ describe('v0.002 — Tactical World Map Store, Analytical Highways & Minimap Set
         sx: -1,
         sz: -1,
         biomeId: 'origamiReach',
+        zoneKind: 'corridor',
         ownerFaction: 'weavers',
         riftCells: [],
         elevationGrid: topo.elevationGrid,

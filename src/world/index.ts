@@ -1,6 +1,7 @@
 export * from './sectorTypes.ts';
 export * from './meshWallCollider.ts';
 export * from './biomeField.ts';
+export * from './districtZoning.ts';
 export * from './highwayNetwork.ts';
 export * from './terrainField.ts';
 export * from './biomes/registry.ts';

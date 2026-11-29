@@ -9,9 +9,11 @@ import {
   drawActorSymbol,
   drawAnalyticalHighways,
   drawBlueprintVaultSymbol,
+  drawCenterpieceSymbol,
   drawElasticBumperSymbol,
   drawGrandPlanSymbol,
   drawMegastructureSymbol,
+  drawMountainTunnelSymbol,
   drawPlayerArrow,
   drawRelayGateSymbol,
   drawRelicShrineSymbol,
@@ -355,6 +357,18 @@ export class VectorMinimap {
         } else if (marker.kind === 'elastic_bumper') {
           const rot = -(marker.yaw ?? 0) + (headingUp ? state.playerYaw : 0);
           drawElasticBumperSymbol(ctx, mx, my, rot, 0.95);
+        } else if (marker.kind === 'mountain_tunnel') {
+          const rot = -(marker.yaw ?? 0) + (headingUp ? state.playerYaw : 0);
+          drawMountainTunnelSymbol(ctx, mx, my, rot, 0.95);
+        } else if (marker.kind === 'regional_centerpiece') {
+          drawCenterpieceSymbol(
+            ctx,
+            mx,
+            my,
+            marker.rewardAccentCss ?? '#ff3ea5',
+            state.elapsedSec,
+            1.02,
+          );
         } else if (marker.kind === 'landmark') {
           ctx.save();
           ctx.translate(mx, my);

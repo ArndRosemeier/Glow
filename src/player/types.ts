@@ -126,6 +126,7 @@ export interface CycleMotionState {
   readonly forwardSpeed: number;
   readonly maxSpeed: number;
   readonly yaw: number;
+  readonly aimYaw?: number;
   readonly bankAngle: number;
   readonly pitchAngle: number;
   readonly grounded: boolean;

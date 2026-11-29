@@ -5,6 +5,7 @@ import {
   type Vec3,
 } from '../../geometry/index.ts';
 import type { BiomeAtmosphereParams } from '../../render/index.ts';
+import { computeZoneSlotBudget } from '../districtZoning.ts';
 import { getHighwayClearance } from '../highwayNetwork.ts';
 import {
   ABYSS_Y,
@@ -91,7 +92,7 @@ const DIAMOND_PYLON_STYLE = createSurfaceStyle({
 });
 
 function emitSplitSpiresAndMonoliths(ctx: SectorGenContext): void {
-  const { originX, originZ, rng, seed } = ctx;
+  const { originX, originZ, rng, seed, districtZone } = ctx;
   const clusterOffsets: ReadonlyArray<readonly [number, number]> = [
     [-56, -50],
     [56, -50],
@@ -102,20 +103,24 @@ function emitSplitSpiresAndMonoliths(ctx: SectorGenContext): void {
     [0, -56],
     [0, 56],
   ];
+  const clusterLimit = computeZoneSlotBudget(clusterOffsets.length, districtZone, 1);
 
-  for (let i = 0; i < clusterOffsets.length; i++) {
+  for (let i = 0; i < clusterLimit; i++) {
     const [ox, oz] = clusterOffsets[i]!;
     const cx = originX + ox + rng.range(-8, 8);
     const cz = originZ + oz + rng.range(-8, 8);
     if (getHighwayClearance(cx, cz, seed) < 15) continue;
     if (ctx.isInsideMegastructure(cx, cz, 10.5)) continue;
+    if (ctx.isInsideTunnel(cx, cz, 10.5)) continue;
+    if (ctx.isInsideCenterpiece(cx, cz, 10.5)) continue;
 
     const fp = sampleSiteFootprintGround(cx, cz, 9.5, seed);
     if (!fp || fp.minNormalY < 0.72) continue;
 
     const groundY = fp.centerY;
     const baseY = fp.minY - 5.0;
-    const mainH = rng.range(46, 86) + fp.relief;
+    const heightScale = districtZone.kind === 'megacity' ? 1.15 : 1.0;
+    const mainH = rng.range(46, 86) * heightScale + fp.relief;
     const rad = rng.range(5.5, 9.0);
     const splitAngle = rng.range(0, Math.PI * 2);
     const sx = Math.cos(splitAngle);
@@ -252,7 +257,8 @@ function emitSplitSpiresAndMonoliths(ctx: SectorGenContext): void {
 }
 
 function emitSuspendedSlabsAndConduits(ctx: SectorGenContext): void {
-  const { originX, originZ, rng, seed } = ctx;
+  const { originX, originZ, rng, seed, districtZone } = ctx;
+  if (districtZone.kind === 'expanse') return;
   const slabPositions: ReadonlyArray<readonly [number, number]> = [
     [-34, -30],
     [34, -28],
@@ -271,8 +277,9 @@ function emitSuspendedSlabsAndConduits(ctx: SectorGenContext): void {
     }
     return hi;
   };
-  const northConduitY = maxTerrainAlong(originZ - 32) + 28.0;
-  const southConduitY = maxTerrainAlong(originZ + 32) + 31.0;
+  const tunnelLift = ctx.tunnels.length > 0 ? 58.0 : 28.0;
+  const northConduitY = maxTerrainAlong(originZ - 32) + tunnelLift;
+  const southConduitY = maxTerrainAlong(originZ + 32) + tunnelLift + 3.0;
   const northConduitPos: [number, number, number] = [originX, northConduitY, originZ - 32];
   const southConduitPos: [number, number, number] = [originX, southConduitY, originZ + 32];
 
@@ -313,13 +320,16 @@ function emitSuspendedSlabsAndConduits(ctx: SectorGenContext): void {
     glowColor: CONDUIT_STYLE.glowColor,
   });
 
-  for (let i = 0; i < slabPositions.length; i++) {
+  const slabLimit = computeZoneSlotBudget(slabPositions.length, districtZone, 1);
+  for (let i = 0; i < slabLimit; i++) {
     const [ox, oz] = slabPositions[i]!;
     const cx = originX + ox + rng.range(-4, 4);
     const cz = originZ + oz + rng.range(-4, 4);
 
     if (getHighwayClearance(cx, cz, seed) < 14.5) continue;
     if (ctx.isInsideMegastructure(cx, cz, 8.0)) continue;
+    if (ctx.isInsideTunnel(cx, cz, 8.0)) continue;
+    if (ctx.isInsideCenterpiece(cx, cz, 8.0)) continue;
 
     const radius = rng.range(11, 15);
     const fp = sampleSiteFootprintGround(cx, cz, radius * 0.85, seed);
@@ -373,14 +383,15 @@ function emitSuspendedSlabsAndConduits(ctx: SectorGenContext): void {
 }
 
 function emitFloatingDiamondPylons(ctx: SectorGenContext): void {
-  const { sx, sz, originX, originZ, rng, seed } = ctx;
+  const { sx, sz, originX, originZ, rng, seed, districtZone } = ctx;
   const pylonCoords: ReadonlyArray<readonly [number, number, number]> = [
     [-34, 34, -30],
     [34, 42, 30],
     [0, 56, -42],
   ];
+  const pylonLimit = districtZone.kind === 'expanse' ? 1 : pylonCoords.length;
 
-  for (let i = 0; i < pylonCoords.length; i++) {
+  for (let i = 0; i < pylonLimit; i++) {
     const [ox, basePy, oz] = pylonCoords[i]!;
     const px = originX + ox + rng.range(-5, 5);
     const pz = originZ + oz + rng.range(-5, 5);

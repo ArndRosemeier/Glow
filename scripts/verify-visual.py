@@ -704,13 +704,47 @@ def main() -> int:
             wait_frames(page, 2)
             s25_path = OUT_DIR / "25_elastic_bumper_slingshot.png"
             page.screenshot(path=str(s25_path))
-            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            s25_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
                     "shot": "25_elastic_bumper_slingshot",
                     "png": inspect_png(s25_path),
-                    "stats": final_stats,
+                    "stats": s25_stats,
                     "bumperDemo": s25_bumper,
+                }
+            )
+
+            # Shot 26: Driving inside the curated 152m Origami Mountain Bore Tunnel (hexagonal ribs, racing strips, portal)
+            s26_tunnel = page.evaluate("() => window.__GLOW_DEBUG__.teleportToTunnel(-1, 0)")
+            if not s26_tunnel:
+                raise AssertionError("Shot 26 Mountain Bore Tunnel teleport failed.")
+            wait_frames(page, 4)
+            s26_path = OUT_DIR / "26_mountain_bore_tunnel.png"
+            page.screenshot(path=str(s26_path))
+            s26_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "26_mountain_bore_tunnel",
+                    "png": inspect_png(s26_path),
+                    "stats": s26_stats,
+                    "tunnelDemo": s26_tunnel,
+                }
+            )
+
+            # Shot 27: Wide dramatic vista framing the colossal 208m Tilted Broken Halo Ring towering across the skyline
+            s27_cp = page.evaluate("() => window.__GLOW_DEBUG__.teleportToCenterpiece(1, -2)")
+            if not s27_cp:
+                raise AssertionError("Shot 27 Colossal Regional Centerpiece vista teleport failed.")
+            wait_frames(page, 4)
+            s27_path = OUT_DIR / "27_colossal_centerpiece_vista.png"
+            page.screenshot(path=str(s27_path))
+            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "27_colossal_centerpiece_vista",
+                    "png": inspect_png(s27_path),
+                    "stats": final_stats,
+                    "centerpieceDemo": s27_cp,
                 }
             )
 
@@ -728,8 +762,8 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.007", (
-            f"Expected version === '0.007', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.008", (
+            f"Expected version === '0.008', got {final_stats.get('version')}"
         )
         assert len(s2_stats.get("unlockedForms", [])) == 4, (
             f"Expected Sandbox mode to unlock all 4 forms immediately in Shot 2, got {s2_stats.get('unlockedForms')}"
@@ -838,13 +872,23 @@ def main() -> int:
         assert (
             s25_bumper.get("elasticBounces", 0) >= 1
             and s25_bumper.get("launchSpeed", 0) >= 75
-            and final_stats.get("activeElasticBumpers", 0) >= 1
-        ), f"Expected active Elastic Bumper slingshot launch in Shot 25: {s25_bumper} / {final_stats}"
-        assert len(shot_reports) == 25, f"Expected 25 screenshots, got {len(shot_reports)}"
+            and s25_stats.get("activeElasticBumpers", 0) >= 1
+        ), f"Expected active Elastic Bumper slingshot launch in Shot 25: {s25_bumper} / {s25_stats}"
+        assert (
+            s26_tunnel.get("length", 0) >= 140
+            and s26_tunnel.get("headroomM", 0) >= 12.0
+            and s26_stats.get("activeTunnels", 0) >= 1
+        ), f"Expected active Mountain Bore Tunnel interior in Shot 26: {s26_tunnel} / {s26_stats}"
+        assert (
+            s27_cp.get("kind") == "tilted_halo_ring"
+            and s27_cp.get("peakHeight", 0) >= 160
+            and final_stats.get("activeCenterpieces", 0) >= 1
+        ), f"Expected colossal Tilted Halo Ring centerpiece vista in Shot 27: {s27_cp} / {final_stats}"
+        assert len(shot_reports) == 27, f"Expected 27 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 25/25 screenshots captured, 0 errors, v0.007, 4 shaders, "
-            "0 runtime compiles, 3 Game Modes (Normal/Sandbox/Rogue), Rift Updraft Plumes, Deforming Abyss Trampoline Jet & Elastic Repulse Bumpers verified."
+            "\nVISUAL VERIFICATION PASSED: 27/27 screenshots captured, 0 errors, v0.008, 4 shaders, "
+            "0 runtime compiles, Low-Hovering Tron Siege Tank, Mountain Bore Tunnels & Colossal Regional Centerpieces verified."
         )
         return 0
     finally:

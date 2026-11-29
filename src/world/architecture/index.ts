@@ -4,3 +4,6 @@ export * from './primitives3D.ts';
 export * from './skywayConnector.ts';
 export * from './megastructureCompiler.ts';
 export * from './grandPlanSystem.ts';
+export * from './mountainTunnel.ts';
+export * from './regionalCenterpieces.ts';
+export * from './megacityLinks.ts';

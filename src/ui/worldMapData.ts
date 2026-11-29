@@ -1,18 +1,23 @@
 import type { MapActorSnapshot, RelayGateRuntimeState } from '../actors/actorSystem.ts';
 import { FACTION_DEFINITIONS, biomeToOwnerFaction, type FactionId } from '../factions/index.ts';
 import {
+  CENTERPIECE_KIND_LABELS,
   CIRCULATION_LABELS,
+  DISTRICT_ZONE_LABELS,
   FORM_REWARD_META,
   GRAFT_KIND_LABELS,
   HIGHWAY_SPACING,
   SECTOR_SIZE,
   TOPOLOGY_LABELS,
   VAULT_STYLE_LABELS,
+  centerpieceAccentCss,
   evaluateEWHighway,
   evaluateNSHighway,
   formatMegastructureLabel,
   sectorKey,
   type BiomeId,
+  type DistrictZoneKind,
+  type RegionalCenterpieceKind,
   type SectorManager,
   type UnlockableFormRewardId,
 } from '../world/index.ts';
@@ -28,6 +33,7 @@ import {
  * - `megastructure_interior`: active in v0.003 enterable indoor megastructures
  * - `grand_plan_site`: active in v0.004 staged megastructure expansions & cross-faction grafts
  * - `relic_shrine` & `blueprint_vault`: active in v0.006 form unlock progression sites
+ * - `mountain_tunnel` & `regional_centerpiece`: active in v0.008 non-heightfield bore tunnels & colossal regional centerpieces
  */
 export type WorldMapPoiKind =
   | 'relay_gate'
@@ -36,7 +42,9 @@ export type WorldMapPoiKind =
   | 'grand_plan_site'
   | 'relic_shrine'
   | 'blueprint_vault'
-  | 'elastic_bumper';
+  | 'elastic_bumper'
+  | 'mountain_tunnel'
+  | 'regional_centerpiece';
 
 export interface WorldMapMarker {
   readonly id: string;
@@ -55,6 +63,10 @@ export interface WorldMapMarker {
   readonly rewardAccentCss?: string;
   readonly claimed?: boolean;
   readonly yaw?: number;
+  readonly tunnelLength?: number;
+  readonly centerpieceKind?: RegionalCenterpieceKind;
+  readonly centerpieceKindLabel?: string;
+  readonly centerpiecePeakM?: number;
   readonly x: number;
   readonly z: number;
   readonly live: boolean;
@@ -88,6 +100,7 @@ export interface ExploredSectorSnapshot {
   readonly sx: number;
   readonly sz: number;
   readonly biomeId: BiomeId;
+  readonly zoneKind: DistrictZoneKind;
   readonly ownerFaction: FactionId;
   /** Compact world-space [x, z] centers of rare fault rift cells inside this sector. */
   readonly riftCells: readonly (readonly [number, number])[];
@@ -99,6 +112,8 @@ export interface ExploredSectorSnapshot {
   readonly peakElevation: number;
   readonly markers: readonly WorldMapMarker[];
 }
+
+export { DISTRICT_ZONE_LABELS };
 
 export interface BiomeMapPalette {
   readonly fill: string;
@@ -420,6 +435,38 @@ export class WorldMapStore {
           live: true,
         });
       }
+      for (const tunnel of sector.tunnels) {
+        const portals = [
+          { suffix: 'start', p: tunnel.portalStart },
+          { suffix: 'end', p: tunnel.portalEnd },
+        ] as const;
+        for (const entry of portals) {
+          markers.push({
+            id: `${tunnel.id}_${entry.suffix}`,
+            kind: 'mountain_tunnel',
+            label: tunnel.label,
+            yaw: Math.atan2(entry.p.dirX, entry.p.dirZ),
+            tunnelLength: Math.round(tunnel.length),
+            x: entry.p.x,
+            z: entry.p.z,
+            live: true,
+          });
+        }
+      }
+      for (const cp of sector.centerpieces) {
+        markers.push({
+          id: cp.id,
+          kind: 'regional_centerpiece',
+          label: cp.label,
+          centerpieceKind: cp.kind,
+          centerpieceKindLabel: CENTERPIECE_KIND_LABELS[cp.kind],
+          centerpiecePeakM: Math.round(cp.peakHeight),
+          rewardAccentCss: centerpieceAccentCss(cp.kind),
+          x: cp.center[0],
+          z: cp.center[2],
+          live: true,
+        });
+      }
       for (const item of sector.landmarkMeshes) {
         markers.push({
           id: item.landmark.id,
@@ -436,6 +483,7 @@ export class WorldMapStore {
         sx: sector.sx,
         sz: sector.sz,
         biomeId: sector.biomeId,
+        zoneKind: sector.zoneKind,
         ownerFaction: biomeToOwnerFaction(sector.biomeId),
         riftCells,
         elevationGrid: topo.elevationGrid,
@@ -1060,6 +1108,109 @@ export function drawElasticBumperSymbol(
   ctx.strokeStyle = '#c8ffe6';
   ctx.lineWidth = 1.0 * scale;
   ctx.stroke();
+  ctx.restore();
+}
+
+/**
+ * Shared vector renderer for `mountain_tunnel` portal POIs: crisp glowing cyan/white
+ * double-bracket `][` tunnel portal mouth icon oriented along the bore axis.
+ */
+export function drawMountainTunnelSymbol(
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  rotationRad: number,
+  scale = 1,
+): void {
+  const hw = 5.2 * scale;
+  const hh = 4.2 * scale;
+  const lip = 2.1 * scale;
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.rotate(rotationRad);
+
+  // Dark recessed tunnel portal core
+  ctx.fillStyle = 'rgba(4, 14, 28, 0.92)';
+  ctx.fillRect(-hw * 0.72, -hh * 0.78, hw * 1.44, hh * 1.56);
+
+  // Crisp glowing double-bracket portal flanges `][`
+  ctx.beginPath();
+  // Left flared bracket `]`
+  ctx.moveTo(-hw - lip, -hh);
+  ctx.lineTo(-hw * 0.65, -hh * 0.52);
+  ctx.lineTo(-hw * 0.65, hh * 0.52);
+  ctx.lineTo(-hw - lip, hh);
+  // Right flared bracket `[`
+  ctx.moveTo(hw + lip, -hh);
+  ctx.lineTo(hw * 0.65, -hh * 0.52);
+  ctx.lineTo(hw * 0.65, hh * 0.52);
+  ctx.lineTo(hw + lip, hh);
+  ctx.strokeStyle = '#6cf8ff';
+  ctx.lineWidth = 1.7 * scale;
+  ctx.stroke();
+
+  // Inner bright cyan portal threshold bar
+  ctx.beginPath();
+  ctx.moveTo(-hw * 0.48, 0);
+  ctx.lineTo(hw * 0.48, 0);
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 1.15 * scale;
+  ctx.stroke();
+  ctx.restore();
+}
+
+/**
+ * Shared vector renderer for `regional_centerpiece` POIs: unmistakable radiant double-halo
+ * ring & 4-point crown monument emblem with subtle atmospheric pulse.
+ */
+export function drawCenterpieceSymbol(
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  accentColor: string,
+  elapsedSec: number,
+  scale = 1,
+): void {
+  const r = 7.4 * scale;
+  const pulse = 0.5 + 0.5 * Math.sin(elapsedSec * 2.6);
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  // Subtle outer pulsing halo ring
+  ctx.beginPath();
+  ctx.arc(0, 0, r * (1.22 + pulse * 0.28), 0, Math.PI * 2);
+  ctx.strokeStyle = accentColor;
+  ctx.globalAlpha = 0.28 + (1 - pulse) * 0.42;
+  ctx.lineWidth = 1.15 * scale;
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+
+  // Dark obsidian core disk + crisp broken-halo outer ring
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 0.92, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(5, 10, 22, 0.92)';
+  ctx.fill();
+  ctx.strokeStyle = accentColor;
+  ctx.lineWidth = 1.85 * scale;
+  ctx.stroke();
+
+  // Inner concentric bright crown star
+  ctx.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const rad = i % 2 === 0 ? r * 0.68 : r * 0.28;
+    const a = (i * Math.PI) / 4 - Math.PI * 0.5;
+    const px = Math.cos(a) * rad;
+    const py = Math.sin(a) * rad;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+  ctx.strokeStyle = accentColor;
+  ctx.lineWidth = 0.85 * scale;
+  ctx.stroke();
+
   ctx.restore();
 }
 

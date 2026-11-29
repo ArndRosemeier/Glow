@@ -146,6 +146,8 @@ export interface GlowDebugStats {
   activeElasticBumpers: number;
   abyssSlingshots: number;
   elasticBounces: number;
+  activeTunnels: number;
+  activeCenterpieces: number;
 }
 
 export interface DebugDestructibleTarget {
@@ -246,6 +248,25 @@ export interface GlowDebugHook {
     targetSz?: number,
     upperTier?: boolean,
   ): DebugMegastructureSummary | null;
+  teleportToTunnel(
+    targetSx?: number,
+    targetSz?: number,
+  ): {
+    tunnelId: string;
+    length: number;
+    headroomM: number;
+    surfaceType: string;
+  } | null;
+  teleportToCenterpiece(
+    targetSx?: number,
+    targetSz?: number,
+  ): {
+    centerpieceId: string;
+    kind: string;
+    label: string;
+    peakHeight: number;
+    vantageDist: number;
+  } | null;
   stageMegastructureCollapseDemo(
     targetSx?: number,
     targetSz?: number,
@@ -2332,6 +2353,113 @@ function bootstrap(): void {
 
       return staged;
     },
+    teleportToTunnel: (targetSx = -1, targetSz = 0) => {
+      requestFormMorph(VECTOR_CYCLE_FORM_ID, { free: true });
+      sectorManager.warmupAround(targetSx * 160, targetSz * 160, 1);
+      const tunnels = sectorManager.getTunnelsInActiveSectors();
+      const tunnel =
+        tunnels.find((t) => t.sx === targetSx && t.sz === targetSz) ?? tunnels[0];
+      if (!tunnel) return null;
+
+      const alongStart = tunnel.axis === 'ew' ? tunnel.startX : tunnel.startZ;
+      const alongEnd = tunnel.axis === 'ew' ? tunnel.endX : tunnel.endZ;
+      const curAlong = alongEnd - (alongEnd - alongStart) * 0.34;
+      const aheadAlong = curAlong - 26;
+      const curEv =
+        tunnel.axis === 'ew'
+          ? evaluateEWHighway(curAlong, tunnel.gridIndex, WORLD_SEED)
+          : evaluateNSHighway(curAlong, tunnel.gridIndex, WORLD_SEED);
+      const aheadEv =
+        tunnel.axis === 'ew'
+          ? evaluateEWHighway(aheadAlong, tunnel.gridIndex, WORLD_SEED)
+          : evaluateNSHighway(aheadAlong, tunnel.gridIndex, WORLD_SEED);
+      const px = tunnel.axis === 'ew' ? curAlong : curEv.offset;
+      const pz = tunnel.axis === 'ew' ? curEv.offset : curAlong;
+      const ax = tunnel.axis === 'ew' ? aheadAlong : aheadEv.offset;
+      const az = tunnel.axis === 'ew' ? aheadEv.offset : aheadAlong;
+      const aimYaw = Math.atan2(-(ax - px), -(az - pz));
+
+      window.__GLOW_DEBUG__?.teleportTo(px, pz, aimYaw, curEv.height);
+      cameraRig.reset();
+      cameraRig.setZoomImmediate(0.62);
+      debugForcedSpeed = 48;
+      controller.setForwardSpeed(48);
+      settingsStore.update({ showTelemetry: false });
+
+      const surf = sectorManager.sampleSurface(px, pz, curEv.height, 1.5);
+      const ceil = sectorManager.sampleCeiling(px, surf.height, pz, 0.85, 22.0);
+      const state = controller.getState();
+      cameraRig.update(0, state, sectorManager, getActiveFormVisual(), getActiveFormDef());
+      updateHudState(state);
+
+      return {
+        tunnelId: tunnel.id,
+        length: Math.round(tunnel.length),
+        headroomM: ceil ? Number((ceil.height - surf.height).toFixed(2)) : 0,
+        surfaceType: surf.surfaceType,
+      };
+    },
+    teleportToCenterpiece: (targetSx = 1, targetSz = -2) => {
+      requestFormMorph(VECTOR_CYCLE_FORM_ID, { free: true });
+      sectorManager.warmupAround(targetSx * 160, targetSz * 160, 2);
+      const centerpieces = sectorManager.getCenterpiecesInActiveSectors();
+      const cp =
+        centerpieces.find((c) => c.sx === targetSx && c.sz === targetSz) ?? centerpieces[0];
+      if (!cp) return null;
+
+      // Pick an unobstructed wide-open panoramic vista ~230m away facing the colossal 208m ring face-on!
+      // Ring normal lies along (+sin(yaw), 0, +cos(yaw)); viewing from NNW along the open highway valley
+      // frames the entire broken ring, glowing plasma inner arc, and twin anchor monoliths cleanly.
+      const normalX = Math.sin(cp.yaw);
+      const normalZ = Math.cos(cp.yaw);
+      const vantageCandidates: ReadonlyArray<readonly [number, number]> = [
+        [cp.center[0] - normalX * 225 - 35, cp.center[2] - normalZ * 225],
+        [cp.center[0] - normalX * 240, cp.center[2] - normalZ * 240],
+        [cp.center[0] + normalX * 230, cp.center[2] + normalZ * 230],
+        [cp.center[0] - 190, cp.center[2] - 70],
+      ];
+      let vx = vantageCandidates[0]![0];
+      let vz = vantageCandidates[0]![1];
+      let bestScore = -Infinity;
+      for (const [cx, cz] of vantageCandidates) {
+        const s = sectorManager.sampleSurface(cx, cz);
+        if (s.surfaceType === 'abyss') continue;
+        // Prefer vantages with open lower terrain along the midpoint sightline (no blocking ridge!)
+        const midX = (cx + cp.center[0]) * 0.5;
+        const midZ = (cz + cp.center[2]) * 0.5;
+        const midS = sectorManager.sampleSurface(midX, midZ);
+        const ridgeBlock = Math.max(0, midS.height - Math.max(s.height, cp.center[1]));
+        const score = s.height * 0.35 - ridgeBlock * 2.0;
+        if (score > bestScore) {
+          bestScore = score;
+          vx = cx;
+          vz = cz;
+        }
+      }
+      // Warm up around midpoint so both vantage and centerpiece sector (1, -2) stay loaded simultaneously
+      sectorManager.warmupAround((vx + cp.center[0]) * 0.5, (vz + cp.center[2]) * 0.5, 2);
+      const aimYaw = Math.atan2(-(cp.center[0] - vx), -(cp.center[2] - vz));
+      window.__GLOW_DEBUG__?.teleportTo(vx, vz, aimYaw);
+      cameraRig.reset();
+      cameraRig.setZoomImmediate(0.86);
+      // Tilt camera pitch upward (~17 deg) so the full 174m-tall broken halo ring commands the skyline!
+      cameraRig.onMouseMove(0, -96, true);
+      debugForcedSpeed = 32;
+      controller.setForwardSpeed(32);
+      settingsStore.update({ showTelemetry: false });
+
+      const state = controller.getState();
+      cameraRig.update(0, state, sectorManager, getActiveFormVisual(), getActiveFormDef());
+      updateHudState(state);
+
+      return {
+        centerpieceId: cp.id,
+        kind: cp.kind,
+        label: cp.label,
+        peakHeight: cp.peakHeight,
+        vantageDist: Math.round(Math.hypot(cp.center[0] - vx, cp.center[2] - vz)),
+      };
+    },
     getActorStats: () => actorSystem.getStats(),
     getFactionStandings: () => factionSystem.getAllStandings(),
     getStats: (): GlowDebugStats => {
@@ -2411,6 +2539,8 @@ function bootstrap(): void {
         activeElasticBumpers: sectorManager.getElasticBumpersInActiveSectors().length,
         abyssSlingshots: controller.abyssSlingshotCount,
         elasticBounces: controller.elasticBounceCount,
+        activeTunnels: sectorManager.getTunnelsInActiveSectors().length,
+        activeCenterpieces: sectorManager.getCenterpiecesInActiveSectors().length,
       };
     },
   };
@@ -2446,7 +2576,10 @@ function bootstrap(): void {
     const activeFormDef = getActiveFormDef();
 
     sectorManager.update(dt, elapsedSec, state.position);
-    activeFormVis.update(dt, state, elapsedSec);
+    const formState: CycleMotionState = playing
+      ? { ...state, aimYaw: cameraRig.getAimYaw() }
+      : state;
+    activeFormVis.update(dt, formState, elapsedSec);
     morphEffect.update(dt, elapsedSec);
     elasticSlingshotFx.update(dt, elapsedSec, pipeline.circuitAbyssMaterial);
 

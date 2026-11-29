@@ -162,6 +162,15 @@ export class CameraRig {
     outDir.copy(this.tmpRaycaster.ray.direction).normalize();
   }
 
+  /** Returns the current world horizontal aim yaw (0 = -Z, matching CycleController yaw). */
+  getAimYaw(): number {
+    this.getAimRay(this.tmpEyePos, this.tmpDir);
+    if (this.tmpDir.x * this.tmpDir.x + this.tmpDir.z * this.tmpDir.z < 1e-8) {
+      return 0;
+    }
+    return Math.atan2(-this.tmpDir.x, -this.tmpDir.z);
+  }
+
   /** Updates camera transform, FOV, roll banking, form-adaptive framing, and floor/wall/ceiling clearance. */
   update(
     dt: number,
@@ -210,7 +219,7 @@ export class CameraRig {
     } else {
       const sinY = Math.sin(state.yaw);
       const cosY = Math.cos(state.yaw);
-      const fallbackEyeY = isSiege ? 2.74 : 1.32;
+      const fallbackEyeY = isSiege ? 2.4 : 1.32;
       this.tmpFpPos.set(
         state.position.x - sinY * 0.58,
         state.position.y + fallbackEyeY,
@@ -263,7 +272,7 @@ export class CameraRig {
       deltaPitchBoomY +
       (isDelta ? 0 : clampScalar(-slopeLookY * 0.22, -0.45, 0.85));
 
-    const lookCenterY = isSiege ? 2.25 : isHover ? 1.52 : 1.18;
+    const lookCenterY = isSiege ? 1.92 : isHover ? 1.52 : 1.18;
 
     this.tmpTpPos.set(
       state.position.x + Math.sin(orbitYaw) * trailDist,
@@ -311,8 +320,8 @@ export class CameraRig {
     };
     clampFloor();
 
-    // 6b. Indoor wall boom pull-in (elevated +2.4m eye origin for Siege Monolith)
-    const eyeOriginOffsetY = isSiege ? 2.4 : 1.35;
+    // 6b. Indoor wall boom pull-in (elevated +2.05m eye origin for low-hover Siege Tank)
+    const eyeOriginOffsetY = isSiege ? 2.05 : 1.35;
     if (blend > 0.15 && world.raycastWalls) {
       this.tmpEyePos.set(state.position.x, state.position.y + eyeOriginOffsetY, state.position.z);
       this.tmpDir.subVectors(this.smoothPos, this.tmpEyePos);
@@ -334,10 +343,10 @@ export class CameraRig {
       state.position.y,
       this.smoothPos.z,
       0.45,
-      isSiege ? 10.5 : 8.5,
+      isSiege ? 9.5 : 8.5,
     );
     if (ceiling) {
-      const maxCamY = Math.max(state.position.y + (isSiege ? 2.0 : 1.05), ceiling.height - 0.55);
+      const maxCamY = Math.max(state.position.y + (isSiege ? 1.85 : 1.05), ceiling.height - 0.55);
       if (this.smoothPos.y > maxCamY) {
         this.smoothPos.y = maxCamY;
       }

@@ -459,6 +459,8 @@ export function emitSectorBlueprintVault(
       }
       if (getHighwayClearance(x, z, ctx.seed) < 13) continue;
       if (ctx.isInsideMegastructure(x, z, 20)) continue;
+      if (ctx.isInsideTunnel(x, z, 10)) continue;
+      if (ctx.isInsideCenterpiece(x, z, 10)) continue;
 
       const fp = sampleSiteFootprintGround(x, z, 4.2, ctx.seed);
       if (!fp || fp.minNormalY < 0.7 || fp.relief > 8.5) continue;

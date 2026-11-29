@@ -5,6 +5,7 @@ import {
   type Vec3,
 } from '../../geometry/index.ts';
 import type { BiomeAtmosphereParams } from '../../render/index.ts';
+import { computeZoneSlotBudget } from '../districtZoning.ts';
 import { getHighwayClearance } from '../highwayNetwork.ts';
 import {
   ABYSS_Y,
@@ -142,8 +143,8 @@ const MENGER_INNER_STYLE = createSurfaceStyle({
  * scattered organically across the sector (zero rigid ±46m tunnel walls).
  */
 function emitGroundedOrigamiOutcrops(ctx: SectorGenContext): void {
-  const { originX, originZ, rng, seed } = ctx;
-  const clusterCount = 7;
+  const { originX, originZ, rng, seed, districtZone } = ctx;
+  const clusterCount = computeZoneSlotBudget(7, districtZone, 1);
 
   for (let i = 0; i < clusterCount; i++) {
     const angle = (i / clusterCount) * Math.PI * 2 + rng.range(-0.3, 0.3);
@@ -152,6 +153,8 @@ function emitGroundedOrigamiOutcrops(ctx: SectorGenContext): void {
     const oz = originZ + Math.sin(angle) * dist;
     if (getHighwayClearance(ox, oz, seed) < 12) continue;
     if (ctx.isInsideMegastructure(ox, oz, 6.5)) continue;
+    if (ctx.isInsideTunnel(ox, oz, 6.5)) continue;
+    if (ctx.isInsideCenterpiece(ox, oz, 6.5)) continue;
 
     const rad = 3.2 + rng.range(0.8, 2.8);
     const fp = sampleSiteFootprintGround(ox, oz, rad + 1.5, seed);
@@ -217,9 +220,9 @@ function emitGroundedOrigamiOutcrops(ctx: SectorGenContext): void {
 }
 
 function emitHeroObsidianSpires(ctx: SectorGenContext): void {
-  const { originX, originZ, sx, sz, rng, seed } = ctx;
+  const { originX, originZ, sx, sz, rng, seed, districtZone } = ctx;
   const isSpawn = sx === 0 && sz === 0;
-  const spots: ReadonlyArray<readonly [number, number]> = isSpawn
+  const rawSpots: ReadonlyArray<readonly [number, number]> = isSpawn
     ? [
         [-28, -24],
         [29, -18],
@@ -229,6 +232,8 @@ function emitHeroObsidianSpires(ctx: SectorGenContext): void {
         [-32 + rng.range(-6, 6), -30 + rng.range(-10, 10)],
         [32 + rng.range(-6, 6), 26 + rng.range(-10, 10)],
       ];
+  const maxSpires = isSpawn ? rawSpots.length : computeZoneSlotBudget(rawSpots.length, districtZone, 0);
+  const spots = rawSpots.slice(0, maxSpires);
 
   for (let i = 0; i < spots.length; i++) {
     const [ox, oz] = spots[i]!;
@@ -236,6 +241,8 @@ function emitHeroObsidianSpires(ctx: SectorGenContext): void {
     const pz = originZ + oz;
     if (getHighwayClearance(px, pz, seed) < 10.5) continue;
     if (ctx.isInsideMegastructure(px, pz, 6.5)) continue;
+    if (ctx.isInsideTunnel(px, pz, 6.5)) continue;
+    if (ctx.isInsideCenterpiece(px, pz, 6.5)) continue;
 
     const baseR = 4.6 + rng.range(0, 1.4);
     const fp = sampleSiteFootprintGround(px, pz, baseR + 1.0, seed);
@@ -243,9 +250,10 @@ function emitHeroObsidianSpires(ctx: SectorGenContext): void {
 
     const groundY = fp.centerY;
     const baseY = fp.minY - 5.0;
-    const baseH = 20 + rng.range(0, 4) + fp.relief;
-    const midH = 18 + rng.range(0, 5);
-    const crownH = 15 + rng.range(0, 6);
+    const heightScale = districtZone.kind === 'megacity' ? 1.18 : 1.0;
+    const baseH = (20 + rng.range(0, 4)) * heightScale + fp.relief;
+    const midH = (18 + rng.range(0, 5)) * heightScale;
+    const crownH = (15 + rng.range(0, 6)) * heightScale;
     const sideSign = ox >= 0 ? 1 : -1;
     const parcel = ctx.addParcel(
       `hero_spire_lot_${i}`,
@@ -298,12 +306,15 @@ function emitHeroObsidianSpires(ctx: SectorGenContext): void {
 }
 
 function emitGroundedTerracePlates(ctx: SectorGenContext): void {
-  const { originX, originZ, rng, seed } = ctx;
-  const plateCount = 6;
+  const { originX, originZ, rng, seed, districtZone } = ctx;
+  const plateCount = computeZoneSlotBudget(6, districtZone, 1);
 
   for (let i = 0; i < plateCount; i++) {
     const side: 1 | -1 = i % 2 === 0 ? 1 : -1;
-    const zBand = -SECTOR_SIZE * 0.4 + (i / (plateCount - 1)) * SECTOR_SIZE * 0.8;
+    const zBand =
+      plateCount > 1
+        ? -SECTOR_SIZE * 0.4 + (i / (plateCount - 1)) * SECTOR_SIZE * 0.8
+        : rng.range(-30, 30);
     const pz = originZ + zBand + rng.range(-5, 5);
     const rootX = originX + side * (46 + rng.range(-4, 6));
     const tipX = originX + side * (20 + rng.range(2, 9));
@@ -311,7 +322,9 @@ function emitGroundedTerracePlates(ctx: SectorGenContext): void {
     if (
       getHighwayClearance(tipX, pz, seed) < 6.5 ||
       getHighwayClearance((rootX + tipX) * 0.5, pz, seed) < 7.0 ||
-      ctx.isInsideMegastructure((rootX + tipX) * 0.5, pz, 9.0)
+      ctx.isInsideMegastructure((rootX + tipX) * 0.5, pz, 9.0) ||
+      ctx.isInsideTunnel((rootX + tipX) * 0.5, pz, 9.0) ||
+      ctx.isInsideCenterpiece((rootX + tipX) * 0.5, pz, 9.0)
     ) {
       continue;
     }
@@ -374,8 +387,11 @@ function emitGroundedTerracePlates(ctx: SectorGenContext): void {
 }
 
 function emitCanyonArches(ctx: SectorGenContext): void {
-  const { originX, originZ, sx, sz, rng, seed } = ctx;
+  const { originX, originZ, sx, sz, rng, seed, districtZone } = ctx;
   const isSpawn = sx === 0 && sz === 0;
+  if (!isSpawn && (districtZone.kind === 'expanse' || ctx.tunnels.length > 0)) {
+    return;
+  }
   const archOffsetsZ = isSpawn ? [-46, 48] : [-38 + rng.range(-12, 12), 40 + rng.range(-12, 12)];
 
   for (let i = 0; i < archOffsetsZ.length; i++) {
@@ -409,10 +425,10 @@ function emitCanyonArches(ctx: SectorGenContext): void {
 }
 
 function emitFloatingMengerMonoliths(ctx: SectorGenContext): void {
-  const { originX, originZ, sx, sz, rng, seed } = ctx;
+  const { originX, originZ, sx, sz, rng, seed, districtZone } = ctx;
   const isSpawn = sx === 0 && sz === 0;
 
-  const specs: Array<{ pos: [number, number, number]; size: [number, number, number]; depth: 1 | 2 }> =
+  const rawSpecs: Array<{ pos: [number, number, number]; size: [number, number, number]; depth: 1 | 2 }> =
     isSpawn
       ? [
           { pos: [originX - 36, 36, originZ - 54], size: [15, 20, 15], depth: 2 },
@@ -431,6 +447,7 @@ function emitFloatingMengerMonoliths(ctx: SectorGenContext): void {
             depth: 1,
           },
         ];
+  const specs = !isSpawn && districtZone.kind === 'expanse' ? rawSpecs.slice(0, 1) : rawSpecs;
 
   for (let i = 0; i < specs.length; i++) {
     const spec = specs[i]!;

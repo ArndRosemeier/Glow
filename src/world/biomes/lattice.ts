@@ -4,6 +4,7 @@ import {
   createSurfaceStyle,
 } from '../../geometry/index.ts';
 import type { BiomeAtmosphereParams } from '../../render/index.ts';
+import { computeZoneSlotBudget } from '../districtZoning.ts';
 import { getHighwayClearance } from '../highwayNetwork.ts';
 import {
   ABYSS_Y,
@@ -134,14 +135,19 @@ interface PlacedTower {
 }
 
 function emitSkyscrapersAndTrusses(ctx: SectorGenContext): void {
-  const { originX, originZ, rng, seed } = ctx;
+  const { originX, originZ, rng, seed, districtZone } = ctx;
   const towers: PlacedTower[] = [];
 
   const gridCols = [-58, -24, 24, 58];
   const gridRows = [-54, 0, 54];
+  const maxTowers = computeZoneSlotBudget(gridCols.length * gridRows.length, districtZone, 1);
+  const heightMult = districtZone.kind === 'megacity' ? 1.16 : districtZone.kind === 'expanse' ? 0.85 : 1.0;
 
-  for (let gx = 0; gx < gridCols.length; gx++) {
-    for (let gz = 0; gz < gridRows.length; gz++) {
+  for (let gx = 0; gx < gridCols.length && towers.length < maxTowers; gx++) {
+    for (let gz = 0; gz < gridRows.length && towers.length < maxTowers; gz++) {
+      if (districtZone.kind === 'expanse' && (gx + gz) % 3 !== 0) {
+        continue;
+      }
       const tx = originX + gridCols[gx]! + rng.range(-7, 7);
       const tz = originZ + gridRows[gz]! + rng.range(-8, 8);
       const radius = rng.range(7.0, 12.0);
@@ -152,13 +158,19 @@ function emitSkyscrapersAndTrusses(ctx: SectorGenContext): void {
       if (ctx.isInsideMegastructure(tx, tz, radius + 3.0)) {
         continue;
       }
+      if (ctx.isInsideTunnel(tx, tz, radius + 4.0)) {
+        continue;
+      }
+      if (ctx.isInsideCenterpiece(tx, tz, radius + 4.0)) {
+        continue;
+      }
 
       const fp = sampleSiteFootprintGround(tx, tz, radius, seed);
       if (!fp || fp.minNormalY < 0.72) continue;
 
       const groundY = fp.centerY;
       const baseY = fp.minY - 5.0;
-      const height = rng.range(48, 108) + fp.relief;
+      const height = rng.range(48, 108) * heightMult + fp.relief;
       const topY = baseY + height;
       const isTitanium = rng.chance(0.42);
       const bodyStyle = isTitanium ? TOWER_TITANIUM_STYLE : TOWER_OBSIDIAN_STYLE;
@@ -304,9 +316,10 @@ function emitSkyscrapersAndTrusses(ctx: SectorGenContext): void {
 
   // Link neighboring towers with hollow triangular truss sky-bridges (all destructible with dual-tower DAG supports)
   const linked = new Set<string>();
+  const maxBridges = districtZone.kind === 'megacity' ? 8 : districtZone.kind === 'expanse' ? 1 : 6;
   let bridgeCount = 0;
 
-  for (let i = 0; i < towers.length && bridgeCount < 6; i++) {
+  for (let i = 0; i < towers.length && bridgeCount < maxBridges; i++) {
     const a = towers[i]!;
     let bestJ = -1;
     let bestDist = Infinity;
@@ -370,14 +383,15 @@ function emitSkyscrapersAndTrusses(ctx: SectorGenContext): void {
 }
 
 function emitElevatedPlazas(ctx: SectorGenContext): void {
-  const { originX, originZ, rng, seed } = ctx;
+  const { originX, originZ, rng, seed, districtZone } = ctx;
   const candidateOffsets: ReadonlyArray<readonly [number, number]> = [
     [-34, -28],
     [34, 28],
     [36, -32],
   ];
+  const plazaLimit = computeZoneSlotBudget(candidateOffsets.length, districtZone, 1);
 
-  for (let i = 0; i < candidateOffsets.length; i++) {
+  for (let i = 0; i < plazaLimit; i++) {
     const [ox, oz] = candidateOffsets[i]!;
     const px = originX + ox + rng.range(-4, 4);
     const pz = originZ + oz + rng.range(-4, 4);
@@ -385,6 +399,8 @@ function emitElevatedPlazas(ctx: SectorGenContext): void {
 
     if (getHighwayClearance(px, pz, seed) < radius + 3.5) continue;
     if (ctx.isInsideMegastructure(px, pz, radius + 2.0)) continue;
+    if (ctx.isInsideTunnel(px, pz, radius + 3.0)) continue;
+    if (ctx.isInsideCenterpiece(px, pz, radius + 3.0)) continue;
 
     const fp = sampleSiteFootprintGround(px, pz, radius, seed);
     if (!fp || fp.minNormalY < 0.72 || fp.relief > 7.5) continue;

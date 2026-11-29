@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.007';
+export const APP_VERSION = '0.008';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,18 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.008',
+    title: 'Low-Hovering Tron Siege Tank, Macro District Zoning, Mountain Bore Tunnels & Colossal 200m+ Regional Centerpieces',
+    date: '2026-11-29',
+    highlights: [
+      'Low-Hovering Tron Siege Tank ([4] Siege Monolith Redesign): replaced the quadruped walker with a wide twin-sponson heavy hover-tank hovering ~1.05m above the grid with pulsing underside repulsor halos, dual amber wake ribbons, and a live aim-tracking hexagonal slewing turret mounting a 3.2m split twin-rail Seismic Shockwave Cannon (zero legs, 50% damage reduction, 16m blast shockwave).',
+      'Macro District Zoning (Expanse · Megacity · Corridor): coarse ~480m domain-warped Voronoi district regions now shape the skyline into dramatic spatial rhythm — stark minimalist Expanse plains (<0.35x tower density), soaring dense Megacity clusters, and balanced architectural Corridors.',
+      'True Non-Heightfield Mountain Bore Tunnels: curated 152m/148m Origami West & South Bore Tunnels plus procedural arterial ridge tunnels pierce straight through towering mountain massifs with 24m × 15m chamfered hexagonal vaults, racing neon light-strips, destructible ceiling core crystals, solid 1:1 enclosing walls, and `][` portal icons on the Minimap & Tactical World Map.',
+      'Colossal 200m+ Sightline Regional Centerpieces: every 4×4-sector macro region (plus a curated 208m-wide Tilted Broken Halo Ring towering on the spawn vista) anchors an unmistakable monumental focal landmark — Tilted Broken Halo Ring, Sunken Mirror Crater Spire (with ricocheting chrome mirror fins), Hollow-Core Citadel (38m open vertical flight well), and Forge Crucible Gorge — tracked with radiant crown-ring POIs on both maps.',
+      'Interlocking Megacity Sky-Bridges & Cliff-Embedded Galleries: Megacity districts now weave elevated Tier-2 drivable sky-bridges (11m wide, >=13m drive-under clearance, destructible twin support piers) across urban canyons, while steep mountain flanks (`>=36m`) embed cantilevered observation balconies & hangar ledges rooted -14m deep into solid rock.',
+    ],
+  },
   {
     version: '0.007',
     title: 'Rift Updraft Advertising, Deforming Abyss Trampoline Jet, Elastic Repulse Bumpers & 3 Game Modes (Normal · Sandbox · Rogue)',

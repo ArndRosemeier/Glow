@@ -718,6 +718,8 @@ export function findClearGroundedSite(
     const z = rng.range(loZ, hiZ);
     if (getHighwayClearance(x, z, ctx.seed) < minHighwayClearance) continue;
     if (ctx.isInsideMegastructure(x, z, Math.max(24, footprintRadius + 6))) continue;
+    if (ctx.isInsideTunnel(x, z, footprintRadius + 6)) continue;
+    if (ctx.isInsideCenterpiece(x, z, footprintRadius + 6)) continue;
 
     const fp = sampleSiteFootprintGround(x, z, footprintRadius, ctx.seed);
     if (!fp || fp.minNormalY < 0.72 || fp.relief > 9.0) continue;
