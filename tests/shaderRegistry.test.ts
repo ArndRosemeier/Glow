@@ -130,4 +130,20 @@ describe('ShaderRegistry', () => {
     ribbon.dispose();
     sky.dispose();
   });
+
+  it('guards all 4 canonical fragment shaders against NaN/Inf/HalfFloat bloom black-square hazards', () => {
+    for (const id of CANONICAL_SHADER_IDS) {
+      const { fragmentShader } = defaultShaderRegistry.get(id);
+      expect(fragmentShader, `${id} missing isnan guard`).toContain('isnan(');
+      expect(fragmentShader, `${id} missing isinf guard`).toContain('isinf(');
+      expect(fragmentShader, `${id} missing HDR output clamp`).toContain('vec3(12.0)');
+      // Never allow bare pow(1.0 - x, ...) or pow(abs(...)) without positive lower bound
+      expect(fragmentShader, `${id} contains unsafe pow(1.0 -`).not.toMatch(/pow\(\s*1\.0\s*-/);
+      expect(fragmentShader, `${id} contains unsafe pow(abs(`).not.toMatch(/pow\(\s*abs\(/);
+    }
+
+    const ribbon = defaultShaderRegistry.get('tronRibbonEffect');
+    expect(ribbon.vertexShader).toContain('USE_INSTANCING');
+    expect(ribbon.vertexShader).toContain('instanceMatrix');
+  });
 });

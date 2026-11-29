@@ -112,7 +112,9 @@ out vec3 vGlowColor;
 void main() {
   vec4 worldPos = modelMatrix * vec4(position, 1.0);
   vWorldPos = worldPos.xyz;
-  vWorldNormal = normalize(mat3(modelMatrix) * normal);
+  vec3 wn = mat3(modelMatrix) * normal;
+  float wnLen = length(wn);
+  vWorldNormal = wnLen > 1e-5 ? (wn / wnLen) : vec3(0.0, 1.0, 0.0);
   vEdgeDist = aEdgeDist;
   vMatParams = aMatParams;
   vBaseColor = aBaseColor;
@@ -147,6 +149,32 @@ in vec3 vGlowColor;
 
 out vec4 fragColor;
 
+vec3 safeNormalize(vec3 v, vec3 fallback) {
+  float len = length(v);
+  return len > 1e-5 ? (v / len) : fallback;
+}
+
+float safeAtan2(float y, float x) {
+  return (abs(x) + abs(y) > 1e-5) ? atan(y, x) : 0.0;
+}
+
+float pow5(float x) {
+  float x2 = x * x;
+  return x2 * x2 * x;
+}
+
+float pow8(float x) {
+  float x2 = x * x;
+  float x4 = x2 * x2;
+  return x4 * x4;
+}
+
+vec3 pow8v3(vec3 v) {
+  vec3 v2 = v * v;
+  vec3 v4 = v2 * v2;
+  return v4 * v4;
+}
+
 float hash21(vec2 p) {
   p = fract(p * vec2(234.34, 435.345));
   p += dot(p, p + 34.23);
@@ -159,7 +187,7 @@ vec3 evalCircuitPlane(vec2 p, float time, float density) {
   // 1. Macro beveled architectural panel grid (~4.2m plate modules)
   vec2 gp = p * 0.24;
   vec2 gf = abs(fract(gp) - 0.5);
-  float gFw = max(length(fwidth(gp)), 0.0005);
+  float gFw = clamp(length(fwidth(gp)), 0.0005, 10.0);
   float gAa = 1.0 - smoothstep(0.08, 0.28, gFw);
   float dPanel = min(0.5 - gf.x, 0.5 - gf.y);
   float panelGroove = (1.0 - smoothstep(0.008, 0.008 + gFw * 1.15, dPanel)) * gAa;
@@ -173,7 +201,7 @@ vec3 evalCircuitPlane(vec2 p, float time, float density) {
   vec2 sp = p * pcbScale;
   vec2 cell = floor(sp);
   vec2 f = fract(sp) - 0.5;
-  float fw = max(length(fwidth(sp)), 0.0008);
+  float fw = clamp(length(fwidth(sp)), 0.0008, 10.0);
   // Strict Nyquist fade eliminates distant/grazing aliasing speckles on vertical towers
   float aaFade = 1.0 - smoothstep(0.055, 0.18, fw);
 
@@ -232,7 +260,7 @@ vec3 evalCircuitPlane(vec2 p, float time, float density) {
 // Crisp procedural Tron studio + neon horizon reflection lookup for wet-black obsidian & satin plates.
 vec3 sampleTronEnv(vec3 R, float roughness, vec3 accentGlow) {
   float ry = clamp(R.y, -1.0, 1.0);
-  float az = atan(R.z, R.x);
+  float az = safeAtan2(R.z, R.x);
   float bandSharpness = mix(36.0, 5.0, roughness);
 
   // Deep obsidian dome with subtle sky/abyss tint
@@ -243,32 +271,32 @@ vec3 sampleTronEnv(vec3 R, float roughness, vec3 accentGlow) {
   col += mix(uHorizonColor, accentGlow, 0.45) * horizonStrip * mix(1.18, 0.3, roughness);
 
   // Crisp overhead studio specular ribs for faceted planar catch-lights
-  float studioRib = pow(max(0.0, cos(az * 2.0 + 0.6)), 8.0) * smoothstep(0.16, 0.78, ry);
+  float studioRib = pow8(max(0.0, cos(az * 2.0 + 0.6))) * smoothstep(0.16, 0.78, ry);
   col += (uKeyColor * 0.75 + vec3(0.25)) * studioRib * mix(0.82, 0.16, roughness);
 
   return col;
 }
 
 void main() {
-  vec3 N = normalize(vWorldNormal);
+  vec3 N = safeNormalize(vWorldNormal, vec3(0.0, 1.0, 0.0));
   if (!gl_FrontFacing) {
     N = -N;
   }
 
   vec3 viewVec = cameraPosition - vWorldPos;
   float camDist = length(viewVec);
-  vec3 V = viewVec / max(camDist, 1e-4);
-  vec3 L = normalize(uKeyDir);
-  vec3 H = normalize(L + V);
+  vec3 V = camDist > 1e-4 ? (viewVec / camDist) : vec3(0.0, 0.0, 1.0);
+  vec3 L = safeNormalize(uKeyDir, vec3(0.45, 0.78, 0.42));
+  vec3 H = safeNormalize(L + V, N);
 
-  float circuitDensity = vMatParams.x;
-  float emissiveStrength = vMatParams.y;
+  float circuitDensity = clamp(vMatParams.x, 0.0, 1.5);
+  float emissiveStrength = max(vMatParams.y, 0.0);
   float roughness = clamp(vMatParams.z, 0.05, 0.95);
-  float edgeWidth = vMatParams.w;
+  float edgeWidth = clamp(vMatParams.w, 0.1, 4.0);
 
   // World-space triplanar beveled panels + PCB micro-circuitry with distance fade
   float circuitFade = 1.0 - smoothstep(38.0, 165.0, camDist);
-  vec3 triW = pow(abs(N), vec3(8.0));
+  vec3 triW = pow8v3(abs(N));
   triW /= max(triW.x + triW.y + triW.z, 1e-5);
 
   vec3 circuitData = vec3(0.0);
@@ -280,16 +308,16 @@ void main() {
   }
 
   // Recessed groove darkening + subtle roughness increase inside grooves
-  vec3 albedo = vBaseColor * (1.0 - circuitData.x * 0.48);
+  vec3 albedo = max(vBaseColor, vec3(0.0)) * (1.0 - circuitData.x * 0.48);
   float effRough = clamp(roughness + circuitData.x * 0.14, 0.05, 0.95);
   float lum = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
   float darkSurface = 1.0 - smoothstep(0.06, 0.35, lum);
 
   // Faceted PBR GGX direct key light + restrained hemisphere fill for dramatic planar contrast
-  float NdotL = max(dot(N, L), 0.0);
-  float NdotV = max(dot(N, V), 0.001);
-  float NdotH = max(dot(N, H), 0.0);
-  float VdotH = max(dot(V, H), 0.0);
+  float NdotL = clamp(dot(N, L), 0.0, 1.0);
+  float NdotV = clamp(dot(N, V), 0.001, 1.0);
+  float NdotH = clamp(dot(N, H), 0.0, 1.0);
+  float VdotH = clamp(dot(V, H), 0.0, 1.0);
 
   float a = effRough * effRough;
   float a2 = a * a;
@@ -300,14 +328,14 @@ void main() {
 
   // Physical dielectric Fresnel F0 (~0.045-0.065 on dark obsidian so normal-facing facets stay deep black)
   vec3 F0 = mix(vec3(0.045), mix(vec3(0.065), albedo * 0.42 + vec3(0.07), 1.0 - darkSurface), 1.0 - effRough);
-  vec3 F = F0 + (1.0 - F0) * pow(1.0 - VdotH, 5.0);
+  vec3 F = F0 + (1.0 - F0) * pow5(clamp(1.0 - VdotH, 0.0, 1.0));
   vec3 specDirect = (D * G * F) / max(4.0 * NdotV * NdotL, 0.001);
 
   // Subtle counter-key rim specular catch-light to separate shadow-side origami planes
-  vec3 L2 = normalize(vec3(-L.x, 0.32, -L.z));
-  vec3 H2 = normalize(L2 + V);
-  float NdotL2 = max(dot(N, L2), 0.0);
-  float NdotH2 = max(dot(N, H2), 0.0);
+  vec3 L2 = safeNormalize(vec3(-L.x, 0.32, -L.z), vec3(0.0, 1.0, 0.0));
+  vec3 H2 = safeNormalize(L2 + V, N);
+  float NdotL2 = clamp(dot(N, L2), 0.0, 1.0);
+  float NdotH2 = clamp(dot(N, H2), 0.0, 1.0);
   float denom2 = NdotH2 * NdotH2 * (a2 - 1.0) + 1.0;
   float D2 = a2 / max(3.14159265 * denom2 * denom2, 1e-4);
   vec3 specRim = (D2 * F0) * 0.18 * NdotL2 * mix(1.2, 0.25, effRough);
@@ -319,7 +347,7 @@ void main() {
   // Strong grazing Fresnel reflection (wet black glass on smooth obsidian highways & armor)
   vec3 R = reflect(-V, N);
   vec3 envSpec = sampleTronEnv(R, effRough, vGlowColor);
-  float fresnelGrazing = pow(1.0 - NdotV, 4.5);
+  float fresnelGrazing = pow(clamp(1.0 - NdotV, 1e-5, 1.0), 4.5);
   vec3 Fenv = F0 + (max(vec3(1.0 - effRough), F0) - F0) * fresnelGrazing;
   float bevelBoost = 1.0 + circuitData.z * 0.55;
   vec3 reflection = envSpec * Fenv * mix(1.18, 0.26, effRough) * bevelBoost;
@@ -332,9 +360,9 @@ void main() {
     uAbyssColor * uAbyssGlowIntensity * abyssAtten * downWeight * (0.14 + albedo * 0.68);
 
   // Razor-thin anti-aliased vector edge trim (~0.85-1.35px) with selective HDR boost on hero accents
-  vec3 edgeFw = max(fwidth(vEdgeDist), vec3(1e-5));
+  vec3 edgeFw = clamp(fwidth(vEdgeDist), vec3(1e-5), vec3(1e3));
   float pxWidth = clamp(edgeWidth * 0.72, 0.65, 1.38);
-  vec3 edgePx = vEdgeDist / (edgeFw * pxWidth);
+  vec3 edgePx = max(vEdgeDist, vec3(0.0)) / (edgeFw * pxWidth);
   float minEdgePx = min(edgePx.x, min(edgePx.y, edgePx.z));
   float edgeCore = 1.0 - smoothstep(0.2, 1.12, minEdgePx);
   float edgeHalo = (1.0 - smoothstep(0.35, 1.95, minEdgePx)) * 0.14;
@@ -342,23 +370,24 @@ void main() {
   float heroBoost = smoothstep(1.35, 2.2, emissiveStrength);
   float edgeFactor = (edgeCore * (0.92 + heroBoost * 0.48) + edgeHalo * (0.45 + heroBoost * 0.85)) * edgeDistAtten;
 
-  vec3 hotEdgeTint = mix(vGlowColor, vec3(1.0), clamp((emissiveStrength - 1.75) * 0.28, 0.0, 0.32) * edgeCore);
+  vec3 safeGlow = max(vGlowColor, vec3(0.0));
+  vec3 hotEdgeTint = mix(safeGlow, vec3(1.0), clamp((emissiveStrength - 1.75) * 0.28, 0.0, 0.32) * edgeCore);
   vec3 edgeEmission = hotEdgeTint * edgeFactor * emissiveStrength;
 
   // Subtle solid luminous core strictly for ultra-HDR hero accents (hollow wheel rings, thrusters, molten cores)
-  vec3 coreGlow = vGlowColor * smoothstep(1.95, 2.5, emissiveStrength) * 0.38;
+  vec3 coreGlow = safeGlow * smoothstep(1.95, 2.5, emissiveStrength) * 0.38;
 
   // Recessed PCB micro-circuit emission (crisp hairline traces & via nodes)
-  vec3 circuitEmission = vGlowColor * circuitData.y * clamp(emissiveStrength * 0.62, 0.22, 1.35);
+  vec3 circuitEmission = safeGlow * circuitData.y * clamp(emissiveStrength * 0.62, 0.22, 1.35);
 
   // Milestone-2 fracture thermal surge hook
-  float fractureGlow = uFractureHeat * (edgeFactor * 1.6 + circuitData.x * 0.9 + 0.15);
+  float fractureGlow = max(uFractureHeat, 0.0) * (edgeFactor * 1.6 + circuitData.x * 0.9 + 0.15);
   vec3 fractureEmission = uFractureColor * fractureGlow * 1.8;
 
   vec3 color =
     diffuse +
     specDirect * uKeyColor * uKeyIntensity * NdotL * mix(1.42, 0.85, effRough) * bevelBoost +
-    specRim * mix(uHorizonColor, vGlowColor, 0.35) +
+    specRim * mix(uHorizonColor, safeGlow, 0.35) +
     reflection +
     abyssBounce +
     edgeEmission +
@@ -368,11 +397,17 @@ void main() {
 
   // Crisp midground + smooth distant horizon atmospheric fog
   float heightFogScale = exp(-max(vWorldPos.y - uAbyssY * 0.25, 0.0) * uFogHeightFalloff);
-  float fogFactor = clamp(1.0 - exp(-pow(camDist * uFogDensity * mix(0.55, 1.05, heightFogScale), 1.52)), 0.0, 1.0);
+  float fogInput = max(camDist * uFogDensity * mix(0.55, 1.05, heightFogScale), 1e-6);
+  float fogFactor = clamp(1.0 - exp(-pow(fogInput, 1.52)), 0.0, 1.0);
   float horizonMix = smoothstep(-0.18, 0.22, -V.y);
   vec3 fogTarget = mix(uHorizonColor, uFogColor, horizonMix * 0.65);
 
   color = mix(color, fogTarget, fogFactor);
+  // Guarantee finite, HalfFloat-safe HDR output so UnrealBloomPass can never smear a NaN into black squares
+  if (any(isnan(color)) || any(isinf(color))) {
+    color = fogTarget;
+  }
+  color = clamp(color, vec3(0.0), vec3(12.0));
   fragColor = vec4(color, 1.0);
 }
 `;
@@ -431,7 +466,7 @@ vec2 circuitRiverLayer(vec2 coord, float scale, float speed, float seedShift) {
   float diag = abs((f.x - f.y * (h > 0.5 ? 1.0 : -1.0)) * 0.7071);
 
   float d = min(trunk, mix(branch, diag, step(0.45, h)));
-  float fw = max(length(fwidth(p)), 0.003);
+  float fw = clamp(length(fwidth(p)), 0.003, 10.0);
   float line = 1.0 - smoothstep(0.022, 0.022 + fw * 1.75, d);
 
   // Travelling energy surge packets flowing down the chasm
@@ -451,7 +486,7 @@ void main() {
   vec2 xz = vWorldPos.xz;
   // Subtle geometric grid foundation
   vec2 gridUv = xz * 0.08;
-  vec2 g = abs(fract(gridUv - 0.5) - 0.5) / max(fwidth(gridUv), vec2(1e-4));
+  vec2 g = abs(fract(gridUv - 0.5) - 0.5) / clamp(fwidth(gridUv), vec2(1e-4), vec2(1e3));
   float subGrid = 1.0 - min(min(g.x, g.y), 1.0);
 
   // Two parallax circuit artery layers
@@ -467,10 +502,15 @@ void main() {
   col += uSecondaryColor * tributaryLayer.y * (uPulseIntensity * 0.72);
 
   // Radial & distance fog fade seamlessly into chasm horizon
-  float fogFactor = clamp(1.0 - exp(-pow(camDist * uFogDensity * 0.85, 1.35)), 0.0, 1.0);
+  float fogInput = max(camDist * uFogDensity * 0.85, 1e-6);
+  float fogFactor = clamp(1.0 - exp(-pow(fogInput, 1.35)), 0.0, 1.0);
   vec3 fogTarget = mix(uFogColor, uHorizonColor, 0.45);
   col = mix(col, fogTarget, fogFactor);
 
+  if (any(isnan(col)) || any(isinf(col))) {
+    col = fogTarget;
+  }
+  col = clamp(col, vec3(0.0), vec3(12.0));
   fragColor = vec4(col, 1.0);
 }
 `;
@@ -487,7 +527,11 @@ out vec3 vWorldPos;
 
 void main() {
   vUv = uv;
-  vec4 worldPos = modelMatrix * vec4(position, 1.0);
+  vec4 localPos = vec4(position, 1.0);
+  #ifdef USE_INSTANCING
+    localPos = instanceMatrix * localPos;
+  #endif
+  vec4 worldPos = modelMatrix * localPos;
   vWorldPos = worldPos.xyz;
   gl_Position = projectionMatrix * viewMatrix * worldPos;
 }
@@ -519,7 +563,7 @@ void main() {
     float glassBody = (1.0 - smoothstep(0.68, 1.0, edgeDist)) * 0.44;
     float rimHighlight = smoothstep(0.84, 0.95, edgeDist) * (1.0 - smoothstep(0.95, 1.0, edgeDist));
     coreMask = rimHighlight * 0.82;
-    float headFade = pow(clamp(vUv.x, 0.0, 1.0), max(uTailFade, 0.05));
+    float headFade = pow(clamp(vUv.x, 1e-5, 1.0), max(uTailFade, 0.05));
     float scan = 0.85 + 0.15 * sin(vUv.x * 32.0 - uTime * uPulseSpeed * 6.0);
     streak = scan * 0.74 + rimHighlight * 1.45;
     alpha = (glassBody + rimHighlight * 0.92) * headFade;
@@ -528,7 +572,7 @@ void main() {
     float radial = abs(vUv.y - 0.5) * 2.0;
     float axial = sin(clamp(vUv.x, 0.0, 1.0) * 3.14159265);
     coreMask = (1.0 - smoothstep(0.0, 0.42, radial)) * smoothstep(0.05, 0.35, axial);
-    float halo = (1.0 - smoothstep(0.0, 1.0, radial)) * pow(max(axial, 0.0), 0.65);
+    float halo = (1.0 - smoothstep(0.0, 1.0, radial)) * pow(max(axial, 1e-5), 0.65);
     streak = 0.85 + 0.25 * sin(vUv.x * 18.0 - uTime * uPulseSpeed * 12.0);
     alpha = halo;
   } else {
@@ -545,9 +589,10 @@ void main() {
 
   vec3 neon = mix(uColor, uCoreColor, coreMask * 0.78) * (uIntensity * streak);
   float finalAlpha = clamp(alpha * uOpacity, 0.0, 1.0);
-  if (finalAlpha < 0.002) {
+  if (finalAlpha < 0.002 || any(isnan(neon)) || any(isinf(neon))) {
     discard;
   }
+  neon = clamp(neon, vec3(0.0), vec3(12.0));
   fragColor = vec4(neon, finalAlpha);
 }
 `;
@@ -562,7 +607,8 @@ const TRON_SKY_DOME_VERT = /* glsl */ `
 out vec3 vDir;
 
 void main() {
-  vDir = normalize(position);
+  float len = length(position);
+  vDir = len > 1e-5 ? (position / len) : vec3(0.0, 1.0, 0.0);
   vec4 worldPos = modelMatrix * vec4(position, 1.0);
   gl_Position = projectionMatrix * viewMatrix * worldPos;
 }
@@ -589,13 +635,14 @@ float skyHash(vec2 p) {
 }
 
 void main() {
-  vec3 d = normalize(vDir);
+  float dLen = length(vDir);
+  vec3 d = dLen > 1e-5 ? (vDir / dLen) : vec3(0.0, 1.0, 0.0);
   float elev = clamp(d.y, -1.0, 1.0);
-  float az = atan(d.z, d.x);
+  float az = (abs(d.x) + abs(d.z) > 1e-5) ? atan(d.z, d.x) : 0.0;
 
   // Biome-reactive 3-stop atmospheric sky gradient
   float upT = clamp(elev, 0.0, 1.0);
-  vec3 sky = mix(uHorizonColor, uMidColor, pow(upT, 0.42));
+  vec3 sky = mix(uHorizonColor, uMidColor, pow(max(upT, 1e-5), 0.42));
   sky = mix(sky, uZenithColor, smoothstep(0.22, 0.88, upT));
 
   // Below horizon melts smoothly into deep chasm darkness
@@ -607,22 +654,25 @@ void main() {
   sky += uHorizonColor * horizonBand * 0.55;
 
   // Directional sun/core halo aligned with key light
-  vec3 sunDir = normalize(uKeyDir);
-  float sunAlign = max(dot(d, sunDir), 0.0);
-  sky += uKeyColor * (pow(sunAlign, 22.0) * 0.32 + pow(sunAlign, 180.0) * 0.75);
+  float kLen = length(uKeyDir);
+  vec3 sunDir = kLen > 1e-5 ? (uKeyDir / kLen) : vec3(0.45, 0.78, 0.42);
+  float sunAlign = clamp(dot(d, sunDir), 0.0, 1.0);
+  float sunSafe = max(sunAlign, 1e-5);
+  sky += uKeyColor * (pow(sunSafe, 22.0) * 0.32 + pow(sunSafe, 180.0) * 0.75);
 
   // Vertical luminous aurora / data shafts rising above the horizon
   float shaftA = sin(az * 7.0 + uTime * 0.08) * 0.5 + 0.5;
   float shaftB = sin(az * 17.0 - uTime * 0.14 + 1.4) * 0.5 + 0.5;
   float shaftC = sin(az * 31.0 + uTime * 0.05 + 3.1) * 0.5 + 0.5;
-  float curtain = pow(shaftA * 0.5 + shaftB * 0.35 + shaftC * 0.15, 2.4);
+  float curtainBase = clamp(shaftA * 0.5 + shaftB * 0.35 + shaftC * 0.15, 1e-5, 1.0);
+  float curtain = pow(curtainBase, 2.4);
   float verticalMask = smoothstep(-0.02, 0.09, elev) * exp(-max(elev, 0.0) * 3.8);
   sky += uAuroraColor * curtain * verticalMask * uAuroraIntensity;
 
   // Crisp multi-scale procedural starfield in upper sky
   float starMask = smoothstep(0.08, 0.42, elev);
   if (starMask > 0.01) {
-    vec2 starUv = vec2(az * 42.0, asin(clamp(elev, -1.0, 1.0)) * 42.0);
+    vec2 starUv = vec2(az * 42.0, asin(clamp(elev, -0.99999, 0.99999)) * 42.0);
     vec2 cell = floor(starUv);
     vec2 local = fract(starUv) - 0.5;
     float h = skyHash(cell);
@@ -636,6 +686,10 @@ void main() {
     }
   }
 
+  if (any(isnan(sky)) || any(isinf(sky))) {
+    sky = uHorizonColor;
+  }
+  sky = clamp(sky, vec3(0.0), vec3(12.0));
   fragColor = vec4(sky, 1.0);
 }
 `;
