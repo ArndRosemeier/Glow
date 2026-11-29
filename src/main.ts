@@ -1,0 +1,640 @@
+import * as THREE from 'three';
+import { AudioEngine } from './audio/index.ts';
+import {
+  CameraRig,
+  CycleController,
+  EnergyBoltSystem,
+  EnergyPool,
+  FormRegistry,
+  VECTOR_CYCLE_FORM_ID,
+  createVectorCycleFormDefinition,
+  type CycleMotionState,
+  type GameMode,
+  type PlayerInputState,
+  type SurfaceSample,
+} from './player/index.ts';
+import { RendererPipeline } from './render/index.ts';
+import { GlowHud } from './ui/index.ts';
+import {
+  ABYSS_Y,
+  HIGHWAY_SPACING,
+  SectorManager,
+  evaluateEWHighway,
+  evaluateNSHighway,
+} from './world/index.ts';
+
+const WORLD_SEED = 42019;
+const SPAWN_Z = 36;
+const MAX_FRAME_DT = 0.05;
+
+export interface GlowDebugStats {
+  bootReady: boolean;
+  mode: GameMode;
+  playing: boolean;
+  fps: number;
+  frameTimeMs: number;
+  drawCalls: number;
+  triangles: number;
+  activeSectors: number;
+  registeredShaders: number;
+  runtimeCompiles: number;
+  prewarmCount: number;
+  prewarmTotalMs: number;
+  maxCompileMs: number;
+  budgetViolations: number;
+  playerPos: { x: number; y: number; z: number };
+  yaw: number;
+  speed: number;
+  energy: number;
+  surfaceType: SurfaceSample['surfaceType'];
+  biomeId: string;
+  biomeName: string;
+  activeBolts: number;
+  zoom: number;
+}
+
+export interface GlowDebugHook {
+  startMode(mode: GameMode): void;
+  teleportTo(x: number, z: number, yaw?: number): void;
+  setZoom(level: number): void;
+  setForwardSpeed(speed: number): void;
+  fireBolt(): boolean;
+  setTelemetryVisible(visible: boolean): void;
+  getStats(): GlowDebugStats;
+}
+
+declare global {
+  interface Window {
+    __GLOW_DEBUG__?: GlowDebugHook;
+  }
+}
+
+/** Resolves a safe drivable surface near (x, z), snapping onto the nearest highway deck if over the abyss. */
+function resolveSafeSurfacePose(
+  sectorManager: SectorManager,
+  x: number,
+  z: number,
+  seed: number,
+): { pos: THREE.Vector3; surface: SurfaceSample } {
+  const direct = sectorManager.sampleSurface(x, z);
+  if (direct.surfaceType !== 'abyss') {
+    return { pos: new THREE.Vector3(x, direct.height, z), surface: direct };
+  }
+
+  // Try snapping onto the nearest elevated arterial spline centerline
+  const kx = Math.round(x / HIGHWAY_SPACING);
+  const kz = Math.round(z / HIGHWAY_SPACING);
+  const ns = evaluateNSHighway(z, kx, seed);
+  const ew = evaluateEWHighway(x, kz, seed);
+  const dNS = Math.abs(x - ns.offset);
+  const dEW = Math.abs(z - ew.offset);
+
+  const candidates: Array<[number, number]> =
+    dNS <= dEW
+      ? [
+          [ns.offset, z],
+          [x, ew.offset],
+        ]
+      : [
+          [x, ew.offset],
+          [ns.offset, z],
+        ];
+
+  for (const [cx, cz] of candidates) {
+    if (Math.hypot(cx - x, cz - z) <= 40) {
+      const sample = sectorManager.sampleSurface(cx, cz);
+      if (sample.surfaceType !== 'abyss') {
+        return { pos: new THREE.Vector3(cx, sample.height, cz), surface: sample };
+      }
+    }
+  }
+
+  // Fallback: spiral search for nearest drivable plate or highway deck
+  for (let radius = 4; radius <= 48; radius += 4) {
+    for (let i = 0; i < 12; i++) {
+      const angle = (i / 12) * Math.PI * 2;
+      const sx = x + Math.cos(angle) * radius;
+      const sz = z + Math.sin(angle) * radius;
+      const sample = sectorManager.sampleSurface(sx, sz);
+      if (sample.surfaceType !== 'abyss') {
+        return { pos: new THREE.Vector3(sx, sample.height, sz), surface: sample };
+      }
+    }
+  }
+
+  return { pos: new THREE.Vector3(x, Math.max(direct.height, 6), z), surface: direct };
+}
+
+function bootstrap(): void {
+  const canvas = document.getElementById('glow-canvas');
+  if (!(canvas instanceof HTMLCanvasElement)) return;
+
+  // 1. Core Three.js scene, camera & WebGL2 HDR bloom pipeline (4 canonical shaders)
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(
+    62,
+    Math.max(1, window.innerWidth) / Math.max(1, window.innerHeight),
+    0.2,
+    1800,
+  );
+
+  const pipeline = new RendererPipeline({ canvas, scene, camera });
+  const skyDomeMesh = pipeline.createSkyDomeMesh(900);
+  const abyssMesh = pipeline.createAbyssPlaneMesh(1800, 2600, ABYSS_Y);
+  scene.add(skyDomeMesh);
+  scene.add(abyssMesh);
+
+  // 2. Streaming multi-biome world (reuses canonical tronVectorSurface + tronRibbonEffect)
+  const sectorManager = new SectorManager({
+    scene,
+    surfaceMaterial: pipeline.vectorSurfaceMaterial,
+    seed: WORLD_SEED,
+    streamRadius: 2,
+    maxBuildsPerFrame: 2,
+  });
+  pipeline.trackMaterial(sectorManager.moteMaterial);
+
+  // 3. Modular autonomous player form registry + starter Vector Cycle
+  const formRegistry = new FormRegistry();
+  formRegistry.register(createVectorCycleFormDefinition());
+  const cycleForm = formRegistry.get(VECTOR_CYCLE_FORM_ID).createVisual({
+    surfaceMaterial: pipeline.vectorSurfaceMaterial,
+    onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
+  });
+  cycleForm.mount(scene);
+
+  // 4. Spawn precisely on the elevated Origami Reach spline highway facing north (-Z)
+  const spawnHw = evaluateNSHighway(SPAWN_Z, 0, WORLD_SEED);
+  const spawnPos = new THREE.Vector3(spawnHw.offset, spawnHw.height, SPAWN_Z);
+  const spawnYaw = Math.atan2(spawnHw.dOffset, 1);
+
+  // 5. Audio, HUD, EnergyPool, CycleController, CameraRig, and EnergyBoltSystem
+  const audio = new AudioEngine();
+  const energyPool = new EnergyPool();
+  const cameraRig = new CameraRig(camera, { initialZoom: 0.76 });
+
+  let playing = false;
+  let bootReady = false;
+  let debugForcedSpeed: number | null = null;
+  let lastDominantBiomeId = '';
+  let smoothFps = 60;
+  let smoothFrameMs = 16.67;
+  let elapsedSec = 0;
+
+  const input: PlayerInputState = {
+    forward: false,
+    backward: false,
+    left: false,
+    right: false,
+    boost: false,
+    jump: false,
+    fire: false,
+  };
+
+  const resetInputs = (): void => {
+    input.forward = false;
+    input.backward = false;
+    input.left = false;
+    input.right = false;
+    input.boost = false;
+    input.jump = false;
+    input.fire = false;
+  };
+
+  const hud = new GlowHud(document.getElementById('app'), {
+    onSelectMode: (mode) => startMode(mode),
+    onRebootRogue: () => startMode('rogue'),
+    onSwitchToSandbox: () => startMode('sandbox'),
+  });
+  hud.setBootStatus(false, 'WARMING SECTORS & CANONICAL SHADERS...');
+
+  const controller = new CycleController({
+    energyPool,
+    mode: 'sandbox',
+    spawnPosition: spawnPos,
+    spawnYaw,
+    callbacks: {
+      onBoostStart: () => {
+        audio.playSfx('boost_surge', { volume: 0.78 });
+      },
+      onJump: () => {
+        audio.playSfx('jump_launch', { volume: 0.76 });
+      },
+      onDerezz: (event) => {
+        if (event.mode === 'sandbox') {
+          cycleForm.resetTrail();
+          cameraRig.reset();
+          hud.triggerRespawnFlash();
+          audio.playSfx('ui_chime', { volume: 0.7 });
+        } else {
+          playing = false;
+          resetInputs();
+          debugForcedSpeed = null;
+          audio.playSfx('bolt_impact', { volume: 0.85, playbackRate: 0.72 });
+        }
+      },
+      onRogueGameOver: (summary) => {
+        hud.showGameOver(summary);
+      },
+    },
+  });
+
+  const boltSystem = new EnergyBoltSystem({
+    energyPool,
+    onBoltFire: () => {
+      controller.recordBoltFired();
+      hud.notifyBoltFired();
+      audio.playSfx('bolt_fire', { volume: 0.72 });
+    },
+    onBoltImpact: () => {
+      audio.playSfx('bolt_impact', { volume: 0.65 });
+    },
+    onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
+  });
+  scene.add(boltSystem.group);
+
+  const tmpMuzzle = new THREE.Vector3();
+  const tmpAimOrigin = new THREE.Vector3();
+  const tmpAimDir = new THREE.Vector3();
+
+  const tryFireEnergyBolt = (): boolean => {
+    cycleForm.getMuzzleWorldPosition(tmpMuzzle);
+    cameraRig.getAimRay(tmpAimOrigin, tmpAimDir);
+    return boltSystem.tryFire(tmpMuzzle, tmpAimOrigin, tmpAimDir, sectorManager);
+  };
+
+  const syncBiomeAndBackdrop = (state: CycleMotionState): void => {
+    const pos = state.position;
+    pipeline.updateBiomeAtmosphere(sectorManager.getBlendedAtmosphere(pos.x, pos.z));
+    abyssMesh.position.set(pos.x, ABYSS_Y, pos.z);
+    skyDomeMesh.position.copy(camera.position);
+
+    const biomeInfo = sectorManager.getBiomeInfoAt(pos.x, pos.z);
+    if (biomeInfo.id !== lastDominantBiomeId) {
+      lastDominantBiomeId = biomeInfo.id;
+      hud.notifyBiome(biomeInfo.displayName);
+    }
+  };
+
+  const updateHudState = (state: CycleMotionState): void => {
+    const biomeInfo = sectorManager.getBiomeInfoAt(state.position.x, state.position.z);
+    const compileStats = pipeline.getCompileStats();
+    hud.update({
+      speed: state.speed,
+      maxSpeed: state.maxSpeed,
+      boosting: state.boosting,
+      energy: energyPool.energy,
+      maxEnergy: energyPool.maxEnergy,
+      energyLockedOut: energyPool.isLockedOut,
+      lockoutRemaining: energyPool.lockoutRemaining,
+      mode: state.mode,
+      isFirstPerson: cameraRig.isFirstPerson,
+      muted: audio.isMuted,
+      reticleNdcX: cameraRig.reticleNdc.x,
+      reticleNdcY: cameraRig.reticleNdc.y,
+      biomeLabel: biomeInfo.displayName,
+      telemetry: {
+        fps: smoothFps,
+        frameTimeMs: smoothFrameMs,
+        drawCalls: pipeline.renderer.info.render.calls,
+        triangles: pipeline.renderer.info.render.triangles,
+        activeSectors: sectorManager.getActiveSectorCount(),
+        registeredShaders: pipeline.registry.count,
+        compileStats,
+        playerX: state.position.x,
+        playerY: state.position.y,
+        playerZ: state.position.z,
+        speed: state.speed,
+        energy: energyPool.energy,
+        maxEnergy: energyPool.maxEnergy,
+        lockoutRemaining: energyPool.lockoutRemaining,
+        surfaceType: state.surfaceType,
+        biomeId: biomeInfo.id,
+      },
+    });
+  };
+
+  const startMode = (mode: GameMode): void => {
+    audio.unlock();
+    audio.playSfx('ui_chime', { volume: 0.72 });
+    debugForcedSpeed = null;
+    resetInputs();
+
+    sectorManager.warmupAround(spawnPos.x, spawnPos.z, 2);
+    const spawnSurface = sectorManager.sampleSurface(spawnPos.x, spawnPos.z);
+    controller.setMode(mode);
+    controller.resetRun(spawnPos, spawnYaw);
+    controller.teleport(spawnPos, spawnYaw, spawnSurface);
+    cycleForm.resetTrail();
+    boltSystem.reset();
+    cameraRig.reset();
+
+    hud.hideModeSelect();
+    hud.hideGameOver();
+    playing = true;
+
+    const state = controller.getState();
+    cycleForm.update(0, state, elapsedSec);
+    cameraRig.update(0, state, sectorManager, cycleForm);
+    syncBiomeAndBackdrop(state);
+    updateHudState(state);
+  };
+
+  // 6. Boot pre-warm sequence: load 5x5 spawn vista & compile all 4 canonical shaders upfront
+  sectorManager.warmupAround(spawnPos.x, spawnPos.z, 2);
+  const initialSurface = sectorManager.sampleSurface(spawnPos.x, spawnPos.z);
+  controller.teleport(spawnPos, spawnYaw, initialSurface);
+
+  const bootState = controller.getState();
+  cycleForm.update(0, bootState, 0);
+  cameraRig.update(0, bootState, sectorManager, cycleForm);
+  syncBiomeAndBackdrop(bootState);
+
+  pipeline.prewarm();
+  audio.preload();
+  bootReady = true;
+
+  const prewarmStats = pipeline.getCompileStats();
+  hud.setBootStatus(
+    true,
+    `GRID READY · ${pipeline.registry.count} SHADERS PRE-WARMED (${prewarmStats.prewarmTotalMs.toFixed(1)} MS) · ${sectorManager.getActiveSectorCount()} SECTORS`,
+  );
+  updateHudState(bootState);
+
+  // 7. Keyboard & Mouse input listeners
+  const setKeyInput = (code: string, pressed: boolean): boolean => {
+    switch (code) {
+      case 'KeyW':
+      case 'ArrowUp':
+        input.forward = pressed;
+        return true;
+      case 'KeyS':
+      case 'ArrowDown':
+        input.backward = pressed;
+        return true;
+      case 'KeyA':
+      case 'ArrowLeft':
+        input.left = pressed;
+        return true;
+      case 'KeyD':
+      case 'ArrowRight':
+        input.right = pressed;
+        return true;
+      case 'ShiftLeft':
+      case 'ShiftRight':
+        input.boost = pressed;
+        return true;
+      case 'Space':
+        input.jump = pressed;
+        return true;
+      case 'KeyF':
+        input.fire = pressed;
+        return true;
+      default:
+        return false;
+    }
+  };
+
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'F3') {
+      e.preventDefault();
+      hud.toggleTelemetry();
+      return;
+    }
+    if (e.repeat) return;
+
+    if (e.code === 'KeyM') {
+      audio.toggleMute();
+      return;
+    }
+    if (e.code === 'KeyH') {
+      hud.toggleHints();
+      return;
+    }
+    if (e.code === 'KeyR' && playing && controller.mode === 'sandbox') {
+      if (controller.recompileToSafeAnchor()) {
+        debugForcedSpeed = null;
+        cycleForm.resetTrail();
+        cameraRig.reset();
+        hud.triggerRespawnFlash();
+        audio.playSfx('ui_chime', { volume: 0.7 });
+      }
+      return;
+    }
+
+    if (setKeyInput(e.code, true)) {
+      if (e.code === 'Space' || e.code.startsWith('Arrow')) {
+        e.preventDefault();
+      }
+      debugForcedSpeed = null;
+      if (playing) {
+        audio.unlock();
+        if (e.code === 'KeyF') {
+          tryFireEnergyBolt();
+        }
+      }
+    }
+  });
+
+  window.addEventListener('keyup', (e) => {
+    setKeyInput(e.code, false);
+  });
+
+  window.addEventListener('blur', () => {
+    resetInputs();
+  });
+
+  let rightDragging = false;
+
+  canvas.addEventListener(
+    'wheel',
+    (e) => {
+      e.preventDefault();
+      cameraRig.onWheel(e.deltaY);
+    },
+    { passive: false },
+  );
+
+  canvas.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+  });
+
+  canvas.addEventListener('mousedown', (e) => {
+    if (!playing) return;
+    audio.unlock();
+    if (e.button === 0) {
+      tryFireEnergyBolt();
+    } else if (e.button === 2) {
+      rightDragging = true;
+    }
+  });
+
+  window.addEventListener('mouseup', (e) => {
+    if (e.button === 2) {
+      rightDragging = false;
+    }
+  });
+
+  window.addEventListener('mousemove', (e) => {
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      const ndcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      cameraRig.setPointerNdc(ndcX, ndcY);
+    }
+
+    const pointerLocked = document.pointerLockElement === canvas;
+    if (pointerLocked || rightDragging) {
+      cameraRig.onMouseMove(e.movementX, e.movementY, true);
+    }
+  });
+
+  window.addEventListener('resize', () => {
+    pipeline.resize(window.innerWidth, window.innerHeight);
+  });
+
+  // 8. Debug / Visual Verification Hook (window.__GLOW_DEBUG__)
+  window.__GLOW_DEBUG__ = {
+    startMode: (mode: GameMode) => {
+      startMode(mode);
+    },
+    teleportTo: (x: number, z: number, yaw?: number) => {
+      debugForcedSpeed = null;
+      resetInputs();
+      sectorManager.warmupAround(x, z, 2);
+      const { pos, surface } = resolveSafeSurfacePose(sectorManager, x, z, WORLD_SEED);
+      controller.teleport(pos, yaw ?? controller.yaw, surface);
+      cycleForm.resetTrail();
+      boltSystem.reset();
+      cameraRig.reset();
+
+      const state = controller.getState();
+      cycleForm.update(0, state, elapsedSec);
+      cameraRig.update(0, state, sectorManager, cycleForm);
+      syncBiomeAndBackdrop(state);
+      updateHudState(state);
+    },
+    setZoom: (level: number) => {
+      cameraRig.setZoomImmediate(level);
+      const state = controller.getState();
+      cameraRig.update(0, state, sectorManager, cycleForm);
+      skyDomeMesh.position.copy(camera.position);
+      updateHudState(state);
+    },
+    setForwardSpeed: (speed: number) => {
+      debugForcedSpeed = speed > 0 ? speed : null;
+      controller.setForwardSpeed(speed);
+    },
+    fireBolt: () => tryFireEnergyBolt(),
+    setTelemetryVisible: (visible: boolean) => {
+      hud.setTelemetryVisible(visible);
+      updateHudState(controller.getState());
+    },
+    getStats: (): GlowDebugStats => {
+      const state = controller.getState();
+      const biomeInfo = sectorManager.getBiomeInfoAt(state.position.x, state.position.z);
+      const cs = pipeline.getCompileStats();
+      return {
+        bootReady,
+        mode: state.mode,
+        playing,
+        fps: smoothFps,
+        frameTimeMs: smoothFrameMs,
+        drawCalls: pipeline.renderer.info.render.calls,
+        triangles: pipeline.renderer.info.render.triangles,
+        activeSectors: sectorManager.getActiveSectorCount(),
+        registeredShaders: pipeline.registry.count,
+        runtimeCompiles: cs.totalRuntimeCompiles,
+        prewarmCount: cs.prewarmCount,
+        prewarmTotalMs: cs.prewarmTotalMs,
+        maxCompileMs: cs.maxCompileMs,
+        budgetViolations: cs.budgetViolations,
+        playerPos: {
+          x: state.position.x,
+          y: state.position.y,
+          z: state.position.z,
+        },
+        yaw: state.yaw,
+        speed: state.speed,
+        energy: energyPool.energy,
+        surfaceType: state.surfaceType,
+        biomeId: biomeInfo.id,
+        biomeName: biomeInfo.displayName,
+        activeBolts: boltSystem.activeBoltCount,
+        zoom: cameraRig.zoom,
+      };
+    },
+  };
+
+  // 9. Main animation loop (live 3D vista runs behind Mode Select overlay and during active play)
+  let prevMs = performance.now();
+
+  const frame = (nowMs: number): void => {
+    const rawDtMs = Math.max(0.5, nowMs - prevMs);
+    prevMs = nowMs;
+
+    const dt = Math.min(MAX_FRAME_DT, rawDtMs * 0.001);
+    elapsedSec += dt;
+
+    smoothFrameMs += (rawDtMs - smoothFrameMs) * 0.12;
+    smoothFps = 1000 / Math.max(1, smoothFrameMs);
+
+    let state: CycleMotionState;
+    if (playing && !controller.isGameOver) {
+      if (debugForcedSpeed !== null) {
+        controller.setForwardSpeed(debugForcedSpeed);
+      }
+      state = controller.update(dt, input, sectorManager);
+      if (input.fire) {
+        tryFireEnergyBolt();
+      }
+    } else {
+      state = controller.getState();
+    }
+
+    sectorManager.update(dt, elapsedSec, state.position);
+    cycleForm.update(dt, state, elapsedSec);
+
+    if (playing) {
+      cameraRig.update(dt, state, sectorManager, cycleForm);
+    } else {
+      // Subtle cinematic orbit behind the glowing cycle while the Mode Select overlay is up
+      const sway = Math.sin(elapsedSec * 0.24) * 0.16;
+      const dist = 7.6;
+      const orbitYaw = state.yaw + sway;
+      camera.position.set(
+        state.position.x + Math.sin(orbitYaw) * dist,
+        state.position.y + 3.05 + Math.sin(elapsedSec * 0.35) * 0.18,
+        state.position.z + Math.cos(orbitYaw) * dist,
+      );
+      camera.lookAt(
+        state.position.x - Math.sin(state.yaw) * 16,
+        state.position.y + 2.2,
+        state.position.z - Math.cos(state.yaw) * 16,
+      );
+    }
+
+    boltSystem.update(dt, sectorManager, camera.position);
+    syncBiomeAndBackdrop(state);
+
+    audio.updateVehicleHum(
+      {
+        speed: state.speed,
+        maxSpeed: state.maxSpeed,
+        boosting: state.boosting,
+        grounded: state.grounded,
+        active: playing && !state.isGameOver,
+      },
+      dt,
+    );
+
+    pipeline.render(rawDtMs, elapsedSec);
+    updateHudState(state);
+
+    requestAnimationFrame(frame);
+  };
+
+  requestAnimationFrame(frame);
+}
+
+bootstrap();

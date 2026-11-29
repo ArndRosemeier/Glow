@@ -1,0 +1,94 @@
+import * as THREE from 'three';
+
+/** Shared world surface query result consumed by player physics, camera floor clamping, and bolts. */
+export interface SurfaceSample {
+  height: number;
+  normal: THREE.Vector3;
+  surfaceType: 'highway' | 'plate' | 'canyon' | 'abyss';
+  slope: number;
+  biomeId: string;
+}
+
+/** Shared world raycast hit result against solid world geometry and structures. */
+export interface WorldHit {
+  point: THREE.Vector3;
+  normal: THREE.Vector3;
+  distance: number;
+  structureId?: string;
+}
+
+/** Shared contract implemented by SectorManager so player systems stay decoupled from world generation. */
+export interface WorldQuery {
+  sampleSurface(x: number, z: number): SurfaceSample;
+  raycast(origin: THREE.Vector3, direction: THREE.Vector3, maxDistance: number): WorldHit | null;
+}
+
+export type GameMode = 'sandbox' | 'rogue';
+
+/** Vertical altitude threshold below which the player derezzes into the sub-grid abyss. */
+export const DEREZZ_Y = -26;
+
+/** Continuous + edge-triggered player control input state. */
+export interface PlayerInputState {
+  forward: boolean;
+  backward: boolean;
+  left: boolean;
+  right: boolean;
+  boost: boolean;
+  jump: boolean;
+  fire: boolean;
+}
+
+/** Persistent telemetry metrics tracked during an active run. */
+export interface RunTelemetry {
+  distanceTravelled: number;
+  boltsFired: number;
+  topSpeed: number;
+  elapsedSeconds: number;
+  biomesVisited: Set<string>;
+  currentBiomeId: string;
+}
+
+/** Immutable snapshot of a run's telemetry (safe for HUD display & game-over summaries). */
+export interface RunTelemetrySummary {
+  readonly distanceTravelled: number;
+  readonly boltsFired: number;
+  readonly topSpeed: number;
+  readonly elapsedSeconds: number;
+  readonly biomesVisited: readonly string[];
+  readonly currentBiomeId: string;
+}
+
+/** Read-only vehicle motion state passed to forms, camera rig, audio hum, and HUD. */
+export interface CycleMotionState {
+  readonly position: THREE.Vector3;
+  readonly velocity: THREE.Vector3;
+  readonly forward: THREE.Vector3;
+  readonly surfaceNormal: THREE.Vector3;
+  readonly speed: number;
+  readonly forwardSpeed: number;
+  readonly maxSpeed: number;
+  readonly yaw: number;
+  readonly bankAngle: number;
+  readonly pitchAngle: number;
+  readonly grounded: boolean;
+  readonly boosting: boolean;
+  readonly airtime: number;
+  readonly respawnFlash: number;
+  readonly surfaceType: SurfaceSample['surfaceType'];
+  readonly biomeId: string;
+  readonly mode: GameMode;
+  readonly isGameOver: boolean;
+  readonly derezzCount: number;
+}
+
+/** Clamps a numeric scalar to [min, max]. */
+export function clampScalar(value: number, min: number, max: number): number {
+  return value < min ? min : value > max ? max : value;
+}
+
+/** Frame-rate independent exponential smoothing factor in [0, 1]. */
+export function expDampFactor(lambda: number, dt: number): number {
+  if (dt <= 0) return 0;
+  return 1 - Math.exp(-lambda * dt);
+}

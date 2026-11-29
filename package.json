@@ -1,0 +1,26 @@
+{
+  "name": "glow",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:tools": "node --test \"tools/**/*.test.mjs\"",
+    "dup:candidates": "node tools/duplicate-candidates/find-duplicate-candidates.mjs",
+    "repeated:code": "node tools/repeated-code/find-repeated-code.mjs",
+    "check": "npm run typecheck && npm test && npm run test:tools && npm run dup:candidates && npm run repeated:code && npm run build"
+  },
+  "dependencies": {
+    "three": "^0.175.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.175.0",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.2",
+    "vitest": "^3.1.1"
+  }
+}

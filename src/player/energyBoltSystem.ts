@@ -1,0 +1,513 @@
+import * as THREE from 'three';
+import { createRibbonEffectMaterial } from '../render/index.ts';
+import type { EnergyPool } from './energyPool.ts';
+import type { WorldHit, WorldQuery } from './types.ts';
+
+export interface EnergyBoltSystemOptions {
+  energyPool: EnergyPool;
+  /** Energy cost per shot (default 8). */
+  energyCost?: number;
+  /** Energy regen lockout per shot in seconds (default 0.55). */
+  lockoutSec?: number;
+  /** Minimum interval between shots in seconds (default 0.18). */
+  cooldownSec?: number;
+  /** Projectile velocity in m/s (default 165). */
+  boltSpeed?: number;
+  /** Optional callback invoked when a bolt fires. */
+  onBoltFire?: (origin: THREE.Vector3, direction: THREE.Vector3) => void;
+  /** Optional callback invoked when a bolt impacts world geometry. */
+  onBoltImpact?: (hit: WorldHit) => void;
+  /** Optional callback to register canonical ShaderMaterials with RendererPipeline. */
+  onMaterialCreated?: (material: THREE.ShaderMaterial) => void;
+}
+
+interface ActiveBolt {
+  mesh: THREE.Mesh;
+  position: THREE.Vector3;
+  prevPosition: THREE.Vector3;
+  direction: THREE.Vector3;
+  age: number;
+  maxAge: number;
+  active: boolean;
+}
+
+interface ActiveSpark {
+  mesh: THREE.Mesh;
+  material: THREE.ShaderMaterial;
+  velocity: THREE.Vector3;
+  age: number;
+  maxAge: number;
+  active: boolean;
+}
+
+interface ActiveScorch {
+  mesh: THREE.Mesh;
+  material: THREE.ShaderMaterial;
+  age: number;
+  maxAge: number;
+  active: boolean;
+}
+
+const MAX_ACTIVE_BOLTS = 24;
+const MAX_ACTIVE_SPARKS = 96;
+const MAX_ACTIVE_SCORCHES = 16;
+const SPARKS_PER_IMPACT = 20;
+
+/** Creates crossed dual-quad elongated plasma bolt geometry aligned along local -Z. */
+function createBoltGeometry(length = 4.6, width = 0.28): THREE.BufferGeometry {
+  const halfW = width * 0.5;
+  const positions = new Float32Array([
+    // Horizontal fin quad (u: 0 tail -> 1 nose)
+    -halfW, 0, length,
+     halfW, 0, length,
+     halfW, 0, 0,
+    -halfW, 0, 0,
+    // Vertical fin quad
+    0, -halfW, length,
+    0,  halfW, length,
+    0,  halfW, 0,
+    0, -halfW, 0,
+  ]);
+  const uvs = new Float32Array([
+    0, 0, 0, 1, 1, 1, 1, 0,
+    0, 0, 0, 1, 1, 1, 1, 0,
+  ]);
+  const indices = [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7];
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geom.setIndex(indices);
+  geom.computeBoundingSphere();
+  return geom;
+}
+
+/**
+ * Pooled Energy Bolt projectile, muzzle flash, crystalline impact spark burst,
+ * and glowing laser scorch decal system.
+ * Uses strictly the canonical `tronRibbonEffect` shader with zero runtime compiles.
+ */
+export class EnergyBoltSystem {
+  readonly group = new THREE.Group();
+
+  private readonly energyPool: EnergyPool;
+  private readonly energyCost: number;
+  private readonly lockoutSec: number;
+  private readonly cooldownSec: number;
+  private readonly boltSpeed: number;
+  private readonly onBoltFire?: (origin: THREE.Vector3, direction: THREE.Vector3) => void;
+  private readonly onBoltImpact?: (hit: WorldHit) => void;
+
+  private readonly boltGeometry: THREE.BufferGeometry;
+  private readonly sparkGeometry: THREE.BufferGeometry;
+  private readonly scorchGeometry: THREE.BufferGeometry;
+  private readonly boltMaterial: THREE.ShaderMaterial;
+  private readonly muzzleMaterial: THREE.ShaderMaterial;
+  private readonly muzzleMesh: THREE.Mesh;
+
+  private readonly bolts: ActiveBolt[] = [];
+  private readonly sparks: ActiveSpark[] = [];
+  private readonly scorches: ActiveScorch[] = [];
+
+  private cooldownRemaining = 0;
+  private muzzleFlashTimer = 0;
+  private sparkCursor = 0;
+  private scorchCursor = 0;
+  private sparkSeed = 1337;
+
+  private readonly tmpDir = new THREE.Vector3();
+  private readonly tmpTarget = new THREE.Vector3();
+  private readonly tmpTangentA = new THREE.Vector3();
+  private readonly tmpTangentB = new THREE.Vector3();
+  private readonly tmpUp = new THREE.Vector3(0, 1, 0);
+  private readonly tmpQuat = new THREE.Quaternion();
+  private readonly tmpLookTarget = new THREE.Vector3();
+
+  constructor(options: EnergyBoltSystemOptions) {
+    this.group.name = 'EnergyBoltSystem';
+    this.energyPool = options.energyPool;
+    this.energyCost = options.energyCost ?? 8;
+    this.lockoutSec = options.lockoutSec ?? 0.55;
+    this.cooldownSec = options.cooldownSec ?? 0.18;
+    this.boltSpeed = options.boltSpeed ?? 165;
+    this.onBoltFire = options.onBoltFire;
+    this.onBoltImpact = options.onBoltImpact;
+
+    this.boltGeometry = createBoltGeometry(4.6, 0.3);
+    this.sparkGeometry = new THREE.PlaneGeometry(0.18, 0.72);
+    this.scorchGeometry = new THREE.PlaneGeometry(1.55, 1.55);
+
+    this.boltMaterial = createRibbonEffectMaterial({
+      mode: 'bolt',
+      color: 0x2cf6ff,
+      coreColor: 0xffffff,
+      intensity: 3.6,
+      opacity: 0.98,
+      pulseSpeed: 3.2,
+      additive: true,
+    });
+    options.onMaterialCreated?.(this.boltMaterial);
+
+    this.muzzleMaterial = createRibbonEffectMaterial({
+      mode: 'mote',
+      color: 0x3ef8ff,
+      coreColor: 0xffffff,
+      intensity: 3.8,
+      opacity: 0.0,
+      pulseSpeed: 4.0,
+      additive: true,
+    });
+    options.onMaterialCreated?.(this.muzzleMaterial);
+
+    this.muzzleMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.15, 1.15), this.muzzleMaterial);
+    this.muzzleMesh.visible = false;
+    this.muzzleMesh.frustumCulled = false;
+    this.group.add(this.muzzleMesh);
+
+    // Pre-allocate bolt pool
+    for (let i = 0; i < MAX_ACTIVE_BOLTS; i++) {
+      const mesh = new THREE.Mesh(this.boltGeometry, this.boltMaterial);
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      this.group.add(mesh);
+      this.bolts.push({
+        mesh,
+        position: new THREE.Vector3(),
+        prevPosition: new THREE.Vector3(),
+        direction: new THREE.Vector3(0, 0, -1),
+        age: 0,
+        maxAge: 2.2,
+        active: false,
+      });
+    }
+
+    // Pre-allocate spark shard pool (reusing the same canonical shader program)
+    for (let i = 0; i < MAX_ACTIVE_SPARKS; i++) {
+      const mat = createRibbonEffectMaterial({
+        mode: 'mote',
+        color: i % 3 === 0 ? 0xff9b30 : 0x2cf6ff,
+        coreColor: 0xffffff,
+        intensity: 3.4,
+        opacity: 0.0,
+        pulseSpeed: 3.0,
+        additive: true,
+      });
+      options.onMaterialCreated?.(mat);
+      const mesh = new THREE.Mesh(this.sparkGeometry, mat);
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      this.group.add(mesh);
+      this.sparks.push({
+        mesh,
+        material: mat,
+        velocity: new THREE.Vector3(),
+        age: 0,
+        maxAge: 0.42,
+        active: false,
+      });
+    }
+
+    // Pre-allocate glowing scorch decal ring pool
+    for (let i = 0; i < MAX_ACTIVE_SCORCHES; i++) {
+      const mat = createRibbonEffectMaterial({
+        mode: 'mote',
+        color: 0xff6e24,
+        coreColor: 0x7efaff,
+        intensity: 2.5,
+        opacity: 0.0,
+        pulseSpeed: 1.4,
+        additive: true,
+      });
+      options.onMaterialCreated?.(mat);
+      const mesh = new THREE.Mesh(this.scorchGeometry, mat);
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      this.group.add(mesh);
+      this.scorches.push({
+        mesh,
+        material: mat,
+        age: 0,
+        maxAge: 3.6,
+        active: false,
+      });
+    }
+  }
+
+  private countActive(pool: readonly { active: boolean }[]): number {
+    let count = 0;
+    for (const item of pool) {
+      if (item.active) count++;
+    }
+    return count;
+  }
+
+  get activeBoltCount(): number {
+    return this.countActive(this.bolts);
+  }
+
+  get activeSparkCount(): number {
+    return this.countActive(this.sparks);
+  }
+
+  get activeScorchCount(): number {
+    return this.countActive(this.scorches);
+  }
+
+  /**
+   * Attempts to fire an Energy Bolt from `muzzlePosition` toward the aimed 3D point
+   * derived from the camera aim ray. Enforces cooldown and EnergyPool cost/lockout.
+   */
+  tryFire(
+    muzzlePosition: THREE.Vector3,
+    aimOrigin: THREE.Vector3,
+    aimDirection: THREE.Vector3,
+    world: WorldQuery,
+  ): boolean {
+    if (this.cooldownRemaining > 0) {
+      return false;
+    }
+    if (!this.energyPool.trySpend(this.energyCost, this.lockoutSec)) {
+      return false;
+    }
+
+    const slot = this.bolts.find((b) => !b.active) ?? this.bolts[0]!;
+    const aimHit = world.raycast(aimOrigin, aimDirection, 240);
+    if (aimHit && aimHit.distance > 3.5) {
+      this.tmpTarget.copy(aimHit.point);
+    } else {
+      this.tmpTarget.copy(aimOrigin).addScaledVector(aimDirection, 180);
+    }
+
+    this.tmpDir.subVectors(this.tmpTarget, muzzlePosition);
+    if (this.tmpDir.lengthSq() < 1e-6) {
+      this.tmpDir.copy(aimDirection);
+    }
+    this.tmpDir.normalize();
+
+    slot.active = true;
+    slot.age = 0;
+    slot.maxAge = 2.4;
+    slot.position.copy(muzzlePosition);
+    slot.prevPosition.copy(muzzlePosition);
+    slot.direction.copy(this.tmpDir);
+
+    slot.mesh.position.copy(muzzlePosition);
+    this.tmpLookTarget.copy(muzzlePosition).add(this.tmpDir);
+    slot.mesh.lookAt(this.tmpLookTarget);
+    slot.mesh.visible = true;
+
+    this.cooldownRemaining = this.cooldownSec;
+
+    // Brief blazing cyan muzzle flash at nose
+    this.muzzleFlashTimer = 0.075;
+    this.muzzleMesh.position.copy(muzzlePosition);
+    this.muzzleMesh.lookAt(aimOrigin);
+    this.muzzleMesh.visible = true;
+    if (this.muzzleMaterial.uniforms['uOpacity']) {
+      this.muzzleMaterial.uniforms['uOpacity'].value = 0.95;
+    }
+
+    this.onBoltFire?.(muzzlePosition.clone(), this.tmpDir.clone());
+    return true;
+  }
+
+  /** Advances active projectiles, performs swept segment raycasts, and animates impacts. */
+  update(dt: number, world: WorldQuery, cameraPosition?: THREE.Vector3): void {
+    const safeDt = Math.max(0, Math.min(dt, 0.05));
+    if (this.cooldownRemaining > 0) {
+      this.cooldownRemaining = Math.max(0, this.cooldownRemaining - safeDt);
+    }
+
+    // Muzzle flash decay
+    if (this.muzzleFlashTimer > 0) {
+      this.muzzleFlashTimer = Math.max(0, this.muzzleFlashTimer - safeDt);
+      const t = this.muzzleFlashTimer / 0.075;
+      if (this.muzzleMaterial.uniforms['uOpacity']) {
+        this.muzzleMaterial.uniforms['uOpacity'].value = t * 0.95;
+      }
+      this.muzzleMesh.scale.setScalar(0.65 + (1 - t) * 0.8);
+      if (cameraPosition) {
+        this.muzzleMesh.lookAt(cameraPosition);
+      }
+      if (this.muzzleFlashTimer <= 0) {
+        this.muzzleMesh.visible = false;
+      }
+    }
+
+    // Swept bolt motion + collision
+    const stepLen = this.boltSpeed * safeDt;
+    for (const bolt of this.bolts) {
+      if (!bolt.active) continue;
+      bolt.age += safeDt;
+      if (bolt.age >= bolt.maxAge) {
+        bolt.active = false;
+        bolt.mesh.visible = false;
+        continue;
+      }
+
+      bolt.prevPosition.copy(bolt.position);
+      const hit = world.raycast(bolt.prevPosition, bolt.direction, stepLen + 0.35);
+      if (hit) {
+        this.handleImpact(bolt, hit);
+        continue;
+      }
+
+      bolt.position.addScaledVector(bolt.direction, stepLen);
+
+      // Catch impacts against drivable terrain plates if structure raycast did not cover ground
+      const surface = world.sampleSurface(bolt.position.x, bolt.position.z);
+      if (surface.surfaceType !== 'abyss' && bolt.position.y <= surface.height) {
+        const groundHit: WorldHit = {
+          point: new THREE.Vector3(bolt.position.x, surface.height, bolt.position.z),
+          normal: surface.normal.clone().normalize(),
+          distance: bolt.prevPosition.distanceTo(bolt.position),
+        };
+        this.handleImpact(bolt, groundHit);
+        continue;
+      }
+
+      bolt.mesh.position.copy(bolt.position);
+    }
+
+    // Crystalline spark burst animation
+    for (const spark of this.sparks) {
+      if (!spark.active) continue;
+      spark.age += safeDt;
+      if (spark.age >= spark.maxAge) {
+        spark.active = false;
+        spark.mesh.visible = false;
+        continue;
+      }
+      spark.velocity.y -= 26 * safeDt;
+      spark.velocity.multiplyScalar(Math.max(0, 1 - 2.4 * safeDt));
+      spark.mesh.position.addScaledVector(spark.velocity, safeDt);
+
+      const lifeT = 1 - spark.age / spark.maxAge;
+      if (spark.material.uniforms['uOpacity']) {
+        spark.material.uniforms['uOpacity'].value = lifeT * 0.95;
+      }
+      spark.mesh.scale.set(0.6 + lifeT * 0.6, 0.5 + lifeT * 1.1, 1);
+      if (cameraPosition) {
+        spark.mesh.lookAt(cameraPosition);
+      }
+    }
+
+    // Glowing laser scorch decal fade
+    for (const scorch of this.scorches) {
+      if (!scorch.active) continue;
+      scorch.age += safeDt;
+      if (scorch.age >= scorch.maxAge) {
+        scorch.active = false;
+        scorch.mesh.visible = false;
+        continue;
+      }
+      const fade = Math.pow(1 - scorch.age / scorch.maxAge, 1.4);
+      if (scorch.material.uniforms['uOpacity']) {
+        scorch.material.uniforms['uOpacity'].value = fade * 0.85;
+      }
+    }
+  }
+
+  private handleImpact(bolt: ActiveBolt, hit: WorldHit): void {
+    bolt.active = false;
+    bolt.mesh.visible = false;
+
+    this.spawnSparkBurst(hit.point, hit.normal);
+    this.spawnScorchDecal(hit.point, hit.normal);
+    this.onBoltImpact?.(hit);
+  }
+
+  private nextRand(): number {
+    // Deterministic lightweight LCG for crisp varied spark shard arcs
+    this.sparkSeed = (Math.imul(this.sparkSeed, 1664525) + 1013904223) >>> 0;
+    return this.sparkSeed / 4294967296;
+  }
+
+  private spawnSparkBurst(point: THREE.Vector3, normal: THREE.Vector3): void {
+    const n = normal.lengthSq() > 1e-6 ? normal.clone().normalize() : this.tmpUp.clone();
+    const ref = Math.abs(n.y) > 0.9 ? new THREE.Vector3(1, 0, 0) : this.tmpUp;
+    this.tmpTangentA.crossVectors(ref, n).normalize();
+    this.tmpTangentB.crossVectors(n, this.tmpTangentA).normalize();
+
+    for (let i = 0; i < SPARKS_PER_IMPACT; i++) {
+      const spark = this.sparks[this.sparkCursor]!;
+      this.sparkCursor = (this.sparkCursor + 1) % this.sparks.length;
+
+      const angle = this.nextRand() * Math.PI * 2;
+      const spread = 0.28 + this.nextRand() * 0.82;
+      const speed = 10 + this.nextRand() * 20;
+      const lift = 0.35 + this.nextRand() * 0.95;
+
+      spark.active = true;
+      spark.age = 0;
+      spark.maxAge = 0.26 + this.nextRand() * 0.24;
+      spark.mesh.position.copy(point).addScaledVector(n, 0.08);
+      spark.velocity
+        .copy(n)
+        .multiplyScalar(lift)
+        .addScaledVector(this.tmpTangentA, Math.cos(angle) * spread)
+        .addScaledVector(this.tmpTangentB, Math.sin(angle) * spread)
+        .normalize()
+        .multiplyScalar(speed);
+      spark.mesh.visible = true;
+      if (spark.material.uniforms['uOpacity']) {
+        spark.material.uniforms['uOpacity'].value = 1.0;
+      }
+    }
+  }
+
+  private spawnScorchDecal(point: THREE.Vector3, normal: THREE.Vector3): void {
+    const scorch = this.scorches[this.scorchCursor]!;
+    this.scorchCursor = (this.scorchCursor + 1) % this.scorches.length;
+
+    const n = normal.lengthSq() > 1e-6 ? normal.clone().normalize() : this.tmpUp.clone();
+    scorch.active = true;
+    scorch.age = 0;
+    scorch.maxAge = 3.5;
+
+    // Offset slightly along surface normal to prevent z-fighting
+    scorch.mesh.position.copy(point).addScaledVector(n, 0.045);
+    this.tmpQuat.setFromUnitVectors(new THREE.Vector3(0, 0, 1), n);
+    scorch.mesh.quaternion.copy(this.tmpQuat);
+    scorch.mesh.scale.setScalar(0.85 + this.nextRand() * 0.45);
+    scorch.mesh.visible = true;
+    if (scorch.material.uniforms['uOpacity']) {
+      scorch.material.uniforms['uOpacity'].value = 0.9;
+    }
+  }
+
+  /** Clears all in-flight bolts, sparks, and decals (e.g. on run reset). */
+  reset(): void {
+    this.cooldownRemaining = 0;
+    this.muzzleFlashTimer = 0;
+    this.muzzleMesh.visible = false;
+    for (const b of this.bolts) {
+      b.active = false;
+      b.mesh.visible = false;
+    }
+    for (const s of this.sparks) {
+      s.active = false;
+      s.mesh.visible = false;
+    }
+    for (const d of this.scorches) {
+      d.active = false;
+      d.mesh.visible = false;
+    }
+  }
+
+  dispose(): void {
+    this.group.removeFromParent();
+    this.boltGeometry.dispose();
+    this.sparkGeometry.dispose();
+    this.scorchGeometry.dispose();
+    this.muzzleMesh.geometry.dispose();
+    this.boltMaterial.dispose();
+    this.muzzleMaterial.dispose();
+    for (const s of this.sparks) {
+      s.material.dispose();
+    }
+    for (const d of this.scorches) {
+      d.material.dispose();
+    }
+  }
+}

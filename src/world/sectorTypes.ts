@@ -1,0 +1,160 @@
+import * as THREE from 'three';
+import type { SeededRandom, Vec3, VectorMeshBuilder } from '../geometry/index.ts';
+import type { BiomeAtmosphereParams } from '../render/index.ts';
+
+export type BiomeId = 'origamiReach' | 'lattice' | 'alabasterArchive' | 'overclockForge';
+
+export const ALL_BIOME_IDS: readonly BiomeId[] = [
+  'origamiReach',
+  'lattice',
+  'alabasterArchive',
+  'overclockForge',
+];
+
+/** Side length of a single square world sector in meters. */
+export const SECTOR_SIZE = 160;
+
+/** Elevation of the glowing sub-grid circuit chasm floor in meters. */
+export const ABYSS_Y = -34;
+
+export type SurfaceType = 'highway' | 'plate' | 'canyon' | 'abyss';
+
+export interface SurfaceSample {
+  height: number;
+  normal: THREE.Vector3;
+  surfaceType: SurfaceType;
+  slope: number;
+  biomeId: BiomeId;
+}
+
+export interface WorldHit {
+  point: THREE.Vector3;
+  normal: THREE.Vector3;
+  distance: number;
+  structureId?: string;
+}
+
+export type ParcelState = 'occupied' | 'cleared' | 'anchor';
+
+/** Milestone 3 NPC Builder spatial claim hook. */
+export interface SpatialParcel {
+  id: string;
+  center: [number, number, number];
+  halfExtents: [number, number, number];
+  state: ParcelState;
+  biomeId: BiomeId;
+}
+
+export type StructuralKind = 'tower' | 'arch' | 'plate' | 'monolith' | 'truss' | 'pylon';
+
+/** Milestone 2 Vector Destruction structural dependency graph hook. */
+export interface StructuralNode {
+  id: string;
+  kind: StructuralKind;
+  bounds: THREE.Box3;
+  supportParentId: string | null;
+}
+
+/** Analytical convex 3- or 4-vertex drivable surface facet used by SectorManager.sampleSurface. */
+export interface PlateCollider {
+  vertices: readonly Vec3[];
+  normal: readonly [number, number, number];
+  planeD: number;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  surfaceType: 'plate' | 'canyon';
+  biomeId: BiomeId;
+}
+
+/** Animated sky or hovering megastructure rendered with the shared tronVectorSurface material. */
+export interface AnimatedLandmark {
+  id: string;
+  geometry: THREE.BufferGeometry;
+  basePosition: [number, number, number];
+  baseRotation: [number, number, number];
+  spinSpeed: [number, number, number];
+  bobAmplitude: number;
+  bobFrequency: number;
+  bobPhase: number;
+  hitRadius: number;
+}
+
+export interface SectorGenContext {
+  readonly sx: number;
+  readonly sz: number;
+  readonly seed: number;
+  readonly originX: number;
+  readonly originZ: number;
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minZ: number;
+  readonly maxZ: number;
+  readonly rng: SeededRandom;
+  readonly builder: VectorMeshBuilder;
+  readonly parcels: SpatialParcel[];
+  readonly structuralNodes: StructuralNode[];
+  readonly plateColliders: PlateCollider[];
+  readonly animatedLandmarks: AnimatedLandmark[];
+
+  addPlateCollider(
+    vertices: readonly Vec3[],
+    surfaceType: 'plate' | 'canyon',
+    biomeId: BiomeId,
+  ): PlateCollider | null;
+
+  addParcel(
+    localId: string,
+    center: [number, number, number],
+    halfExtents: [number, number, number],
+    state: ParcelState,
+    biomeId: BiomeId,
+  ): SpatialParcel;
+
+  addStructuralNode(
+    localId: string,
+    kind: StructuralKind,
+    bounds: THREE.Box3,
+    supportParentId?: string | null,
+  ): StructuralNode;
+
+  addAnimatedLandmark(landmark: AnimatedLandmark): void;
+}
+
+export interface BiomeGenerator {
+  readonly id: BiomeId;
+  readonly displayName: string;
+  readonly subtitle: string;
+  readonly atmosphere: BiomeAtmosphereParams;
+  generateSector(ctx: SectorGenContext): void;
+}
+
+export interface SectorRecord {
+  key: string;
+  sx: number;
+  sz: number;
+  biomeId: BiomeId;
+  group: THREE.Group;
+  staticMesh: THREE.Mesh;
+  landmarkMeshes: Array<{ landmark: AnimatedLandmark; mesh: THREE.Mesh }>;
+  parcels: SpatialParcel[];
+  structuralNodes: StructuralNode[];
+  plateColliders: PlateCollider[];
+}
+
+export type BiomeWeights = Record<BiomeId, number>;
+
+export function sectorKey(sx: number, sz: number): string {
+  return `${sx},${sz}`;
+}
+
+export function worldToSectorCoord(v: number): number {
+  const s = Math.floor((v + SECTOR_SIZE * 0.5) / SECTOR_SIZE);
+  return s === 0 ? 0 : s;
+}
+
+export function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}

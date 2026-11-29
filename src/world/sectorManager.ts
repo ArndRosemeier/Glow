@@ -1,0 +1,897 @@
+import * as THREE from 'three';
+import {
+  SeededRandom,
+  VectorMeshBuilder,
+  mixHash32,
+  type Vec3,
+} from '../geometry/index.ts';
+import {
+  createRibbonEffectMaterial,
+  createVectorSurfaceMaterial,
+  type BiomeAtmosphereParams,
+} from '../render/index.ts';
+import {
+  blendBiomeAtmosphere,
+  getDominantBiome,
+  sampleBiomeWeights,
+} from './biomeField.ts';
+import { getBiomeGenerator } from './biomes/registry.ts';
+import { buildSectorHighwayGeometry, sampleHighwayAt } from './highwayNetwork.ts';
+import {
+  ABYSS_Y,
+  SECTOR_SIZE,
+  sectorKey,
+  worldToSectorCoord,
+  type AnimatedLandmark,
+  type BiomeId,
+  type BiomeWeights,
+  type ParcelState,
+  type PlateCollider,
+  type SectorGenContext,
+  type SectorRecord,
+  type SpatialParcel,
+  type StructuralKind,
+  type StructuralNode,
+  type SurfaceSample,
+  type WorldHit,
+} from './sectorTypes.ts';
+
+export interface GeneratedSectorData {
+  sx: number;
+  sz: number;
+  biomeId: BiomeId;
+  staticGeometry: THREE.BufferGeometry;
+  animatedLandmarks: AnimatedLandmark[];
+  parcels: SpatialParcel[];
+  structuralNodes: StructuralNode[];
+  plateColliders: PlateCollider[];
+}
+
+export interface SectorManagerOptions {
+  scene: THREE.Scene;
+  /** Shared canonical tronVectorSurface ShaderMaterial (zero new shaders). */
+  surfaceMaterial?: THREE.ShaderMaterial;
+  /** Optional shared tronRibbonEffect ('mote') ShaderMaterial. */
+  moteMaterial?: THREE.ShaderMaterial;
+  /** Deterministic world seed (default: 4201). */
+  seed?: number;
+  /** Active streaming radius in sectors (default: 2 -> 5x5 ring). */
+  streamRadius?: number;
+  /** Max new sectors built per frame during streaming (default: 2). */
+  maxBuildsPerFrame?: number;
+  /** Atmospheric floating data-mote count around player (default: 220). */
+  moteCount?: number;
+}
+
+export interface BiomeInfo {
+  id: BiomeId;
+  displayName: string;
+  subtitle: string;
+  weights: BiomeWeights;
+}
+
+function createPlateCollider(
+  vertices: readonly Vec3[],
+  surfaceType: 'plate' | 'canyon',
+  biomeId: BiomeId,
+): PlateCollider | null {
+  if (vertices.length < 3) return null;
+  const p0 = vertices[0]!;
+  const p1 = vertices[1]!;
+  const p2 = vertices[2]!;
+
+  const e1x = p1[0] - p0[0];
+  const e1y = p1[1] - p0[1];
+  const e1z = p1[2] - p0[2];
+  const e2x = p2[0] - p0[0];
+  const e2y = p2[1] - p0[1];
+  const e2z = p2[2] - p0[2];
+
+  let nx = e1y * e2z - e1z * e2y;
+  let ny = e1z * e2x - e1x * e2z;
+  let nz = e1x * e2y - e1y * e2x;
+  const len = Math.hypot(nx, ny, nz);
+  if (len < 1e-6) return null;
+
+  nx /= len;
+  ny /= len;
+  nz /= len;
+  if (ny < 0) {
+    nx = -nx;
+    ny = -ny;
+    nz = -nz;
+  }
+  if (ny < 0.15) return null; // too steep to be a drivable plate
+
+  const planeD = nx * p0[0] + ny * p0[1] + nz * p0[2];
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (const v of vertices) {
+    if (v[0] < minX) minX = v[0];
+    if (v[0] > maxX) maxX = v[0];
+    if (v[2] < minZ) minZ = v[2];
+    if (v[2] > maxZ) maxZ = v[2];
+  }
+
+  return {
+    vertices,
+    normal: [nx, ny, nz],
+    planeD,
+    minX,
+    maxX,
+    minZ,
+    maxZ,
+    surfaceType,
+    biomeId,
+  };
+}
+
+/** Deterministic sector generator producing geometry, colliders, landmarks, and M2/M3 metadata. */
+export function generateSectorData(
+  sx: number,
+  sz: number,
+  seed: number = 4201,
+): GeneratedSectorData {
+  const originX = sx * SECTOR_SIZE;
+  const originZ = sz * SECTOR_SIZE;
+  const half = SECTOR_SIZE * 0.5;
+  const biomeId = getDominantBiome(originX, originZ, seed);
+
+  const sectorSeed = mixHash32(
+    Math.imul(sx | 0, 73856093) ^
+      Math.imul(sz | 0, 19349663) ^
+      Math.imul(seed | 0, 83492791),
+  );
+  const rng = new SeededRandom(sectorSeed);
+  const builder = new VectorMeshBuilder();
+
+  const parcels: SpatialParcel[] = [];
+  const structuralNodes: StructuralNode[] = [];
+  const plateColliders: PlateCollider[] = [];
+  const animatedLandmarks: AnimatedLandmark[] = [];
+  const prefix = `s_${sx}_${sz}`;
+
+  const ctx: SectorGenContext = {
+    sx,
+    sz,
+    seed,
+    originX,
+    originZ,
+    minX: originX - half,
+    maxX: originX + half,
+    minZ: originZ - half,
+    maxZ: originZ + half,
+    rng,
+    builder,
+    parcels,
+    structuralNodes,
+    plateColliders,
+    animatedLandmarks,
+
+    addPlateCollider(vertices, surfaceType, bId): PlateCollider | null {
+      const col = createPlateCollider(vertices, surfaceType, bId);
+      if (col) plateColliders.push(col);
+      return col;
+    },
+
+    addParcel(
+      localId: string,
+      center: [number, number, number],
+      halfExtents: [number, number, number],
+      state: ParcelState,
+      bId: BiomeId,
+    ): SpatialParcel {
+      const parcel: SpatialParcel = {
+        id: `${prefix}_p_${localId}`,
+        center,
+        halfExtents,
+        state,
+        biomeId: bId,
+      };
+      parcels.push(parcel);
+      return parcel;
+    },
+
+    addStructuralNode(
+      localId: string,
+      kind: StructuralKind,
+      bounds: THREE.Box3,
+      supportParentId: string | null = null,
+    ): StructuralNode {
+      const node: StructuralNode = {
+        id: `${prefix}_n_${localId}`,
+        kind,
+        bounds,
+        supportParentId,
+      };
+      structuralNodes.push(node);
+      return node;
+    },
+
+    addAnimatedLandmark(landmark: AnimatedLandmark): void {
+      animatedLandmarks.push(landmark);
+    },
+  };
+
+  // 1. Continuous elevated spline highway network & interchanges
+  buildSectorHighwayGeometry(builder, sx, sz, seed, biomeId);
+
+  // 2. Dominant biome monumental architecture, fractured plates & sky landmarks
+  getBiomeGenerator(biomeId).generateSector(ctx);
+
+  return {
+    sx,
+    sz,
+    biomeId,
+    staticGeometry: builder.toBufferGeometry(),
+    animatedLandmarks,
+    parcels,
+    structuralNodes,
+    plateColliders,
+  };
+}
+
+function pointInConvexXZ(x: number, z: number, verts: readonly Vec3[]): boolean {
+  let sign = 0;
+  const n = verts.length;
+  for (let i = 0; i < n; i++) {
+    const a = verts[i]!;
+    const b = verts[(i + 1) % n]!;
+    const cross = (b[0] - a[0]) * (z - a[2]) - (b[2] - a[2]) * (x - a[0]);
+    if (Math.abs(cross) < 1e-6) continue;
+    const s = cross > 0 ? 1 : -1;
+    if (sign === 0) {
+      sign = s;
+    } else if (sign !== s) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function computeBoxFaceNormal(point: THREE.Vector3, box: THREE.Box3): THREE.Vector3 {
+  const cx = (box.min.x + box.max.x) * 0.5;
+  const cy = (box.min.y + box.max.y) * 0.5;
+  const cz = (box.min.z + box.max.z) * 0.5;
+  const hx = Math.max((box.max.x - box.min.x) * 0.5, 1e-4);
+  const hy = Math.max((box.max.y - box.min.y) * 0.5, 1e-4);
+  const hz = Math.max((box.max.z - box.min.z) * 0.5, 1e-4);
+
+  const dx = (point.x - cx) / hx;
+  const dy = (point.y - cy) / hy;
+  const dz = (point.z - cz) / hz;
+  const ax = Math.abs(dx);
+  const ay = Math.abs(dy);
+  const az = Math.abs(dz);
+
+  if (ax >= ay && ax >= az) return new THREE.Vector3(dx >= 0 ? 1 : -1, 0, 0);
+  if (ay >= ax && ay >= az) return new THREE.Vector3(0, dy >= 0 ? 1 : -1, 0);
+  return new THREE.Vector3(0, 0, dz >= 0 ? 1 : -1);
+}
+
+/** Möller–Trumbore ray-triangle intersection returning distance t > 0 or null. */
+function intersectRayTriangle(
+  origin: THREE.Vector3,
+  dir: THREE.Vector3,
+  p0: Vec3,
+  p1: Vec3,
+  p2: Vec3,
+): number | null {
+  const e1x = p1[0] - p0[0];
+  const e1y = p1[1] - p0[1];
+  const e1z = p1[2] - p0[2];
+  const e2x = p2[0] - p0[0];
+  const e2y = p2[1] - p0[1];
+  const e2z = p2[2] - p0[2];
+
+  const px = dir.y * e2z - dir.z * e2y;
+  const py = dir.z * e2x - dir.x * e2z;
+  const pz = dir.x * e2y - dir.y * e2x;
+
+  const det = e1x * px + e1y * py + e1z * pz;
+  if (Math.abs(det) < 1e-7) return null;
+  const invDet = 1 / det;
+
+  const tx = origin.x - p0[0];
+  const ty = origin.y - p0[1];
+  const tz = origin.z - p0[2];
+  const u = (tx * px + ty * py + tz * pz) * invDet;
+  if (u < 0 || u > 1) return null;
+
+  const qx = ty * e1z - tz * e1y;
+  const qy = tz * e1x - tx * e1z;
+  const qz = tx * e1y - ty * e1x;
+  const v = (dir.x * qx + dir.y * qy + dir.z * qz) * invDet;
+  if (v < 0 || u + v > 1) return null;
+
+  const t = (e2x * qx + e2y * qy + e2z * qz) * invDet;
+  return t > 1e-4 ? t : null;
+}
+
+interface MoteParticle {
+  ox: number;
+  oy: number;
+  oz: number;
+  riseSpeed: number;
+  driftPhase: number;
+  scale: number;
+}
+
+const MOTE_VOLUME_XZ = 140;
+const MOTE_VOLUME_Y = 56;
+
+/**
+ * Streaming multi-biome world manager: maintains a time-sliced 5x5 sector ring
+ * around the player using ONE shared tronVectorSurface material, animates sky
+ * landmarks and drifting atmospheric data-motes, and serves O(1)/fast surface
+ * sampling and world raycasting.
+ */
+export class SectorManager {
+  readonly scene: THREE.Scene;
+  readonly surfaceMaterial: THREE.ShaderMaterial;
+  readonly moteMaterial: THREE.ShaderMaterial;
+  readonly seed: number;
+  readonly streamRadius: number;
+  readonly maxBuildsPerFrame: number;
+
+  private readonly ownsSurfaceMaterial: boolean;
+  private readonly ownsMoteMaterial: boolean;
+  private readonly worldRoot = new THREE.Group();
+  private readonly activeSectors = new Map<string, SectorRecord>();
+  private readonly buildQueue: Array<{ sx: number; sz: number; key: string }> = [];
+  private readonly queuedKeys = new Set<string>();
+
+  private lastCenterSX: number | null = null;
+  private lastCenterSZ: number | null = null;
+
+  // Atmospheric drifting data-mote field (1 draw call via InstancedMesh)
+  private readonly moteMesh: THREE.InstancedMesh;
+  private readonly motes: MoteParticle[] = [];
+  private readonly moteDummy = new THREE.Object3D();
+  private readonly scratchRay = new THREE.Ray();
+  private readonly scratchVec = new THREE.Vector3();
+  private readonly scratchSphere = new THREE.Sphere();
+
+  constructor(options: SectorManagerOptions) {
+    this.scene = options.scene;
+    this.seed = options.seed ?? 4201;
+    this.streamRadius = Math.max(0, Math.floor(options.streamRadius ?? 2));
+    this.maxBuildsPerFrame = Math.max(1, Math.floor(options.maxBuildsPerFrame ?? 2));
+
+    this.ownsSurfaceMaterial = !options.surfaceMaterial;
+    this.surfaceMaterial = options.surfaceMaterial ?? createVectorSurfaceMaterial();
+
+    this.ownsMoteMaterial = !options.moteMaterial;
+    this.moteMaterial =
+      options.moteMaterial ??
+      createRibbonEffectMaterial({
+        mode: 'mote',
+        color: 0x2cf6ff,
+        coreColor: 0xffffff,
+        intensity: 1.9,
+        opacity: 0.72,
+        pulseSpeed: 1.2,
+      });
+
+    this.worldRoot.name = 'GlowStreamingWorld';
+    this.scene.add(this.worldRoot);
+
+    // Build shared single-draw-call atmospheric data-mote field
+    const moteCount = Math.max(0, Math.floor(options.moteCount ?? 220));
+    const moteGeom = new THREE.PlaneGeometry(0.85, 0.85);
+    this.moteMesh = new THREE.InstancedMesh(moteGeom, this.moteMaterial, Math.max(1, moteCount));
+    this.moteMesh.name = 'AtmosphericDataMotes';
+    this.moteMesh.frustumCulled = false;
+    this.moteMesh.count = moteCount;
+
+    const moteRng = new SeededRandom(mixHash32(this.seed ^ 0x51a7c3));
+    for (let i = 0; i < moteCount; i++) {
+      this.motes.push({
+        ox: moteRng.range(-MOTE_VOLUME_XZ * 0.5, MOTE_VOLUME_XZ * 0.5),
+        oy: moteRng.range(-12, MOTE_VOLUME_Y - 12),
+        oz: moteRng.range(-MOTE_VOLUME_XZ * 0.5, MOTE_VOLUME_XZ * 0.5),
+        riseSpeed: moteRng.range(0.65, 2.3),
+        driftPhase: moteRng.range(0, Math.PI * 2),
+        scale: moteRng.range(0.45, 1.35),
+      });
+    }
+    this.scene.add(this.moteMesh);
+  }
+
+  /** Synchronously builds all sectors within `radius` around (x, z) — ideal at boot before fade-in. */
+  warmupAround(x: number, z: number, radius: number = this.streamRadius): void {
+    const cx = worldToSectorCoord(x);
+    const cz = worldToSectorCoord(z);
+    const r = Math.max(0, Math.floor(radius));
+
+    this.unloadOutside(cx, cz, Math.max(r, this.streamRadius));
+    this.buildQueue.length = 0;
+    this.queuedKeys.clear();
+
+    const coords: Array<{ sx: number; sz: number; d2: number }> = [];
+    for (let dx = -r; dx <= r; dx++) {
+      for (let dz = -r; dz <= r; dz++) {
+        coords.push({ sx: cx + dx, sz: cz + dz, d2: dx * dx + dz * dz });
+      }
+    }
+    coords.sort((a, b) => a.d2 - b.d2);
+
+    for (const c of coords) {
+      if (!this.activeSectors.has(sectorKey(c.sx, c.sz))) {
+        this.mountSector(c.sx, c.sz);
+      }
+    }
+
+    this.lastCenterSX = cx;
+    this.lastCenterSZ = cz;
+    this.updateMotes(0, new THREE.Vector3(x, 6, z));
+  }
+
+  /**
+   * Streams sectors around `playerPos` (time-sliced to maxBuildsPerFrame),
+   * animates hovering landmarks, and drifts atmospheric data-motes.
+   */
+  update(_dt: number, elapsedTime: number, playerPos: THREE.Vector3): void {
+    const cx = worldToSectorCoord(playerPos.x);
+    const cz = worldToSectorCoord(playerPos.z);
+
+    if (cx !== this.lastCenterSX || cz !== this.lastCenterSZ) {
+      this.refreshStreamingRing(cx, cz);
+      this.lastCenterSX = cx;
+      this.lastCenterSZ = cz;
+    }
+
+    // Time-sliced sector generation (<= maxBuildsPerFrame per frame)
+    let builtThisFrame = 0;
+    while (builtThisFrame < this.maxBuildsPerFrame && this.buildQueue.length > 0) {
+      const next = this.buildQueue.shift()!;
+      this.queuedKeys.delete(next.key);
+      if (this.activeSectors.has(next.key)) continue;
+      if (
+        Math.abs(next.sx - cx) > this.streamRadius ||
+        Math.abs(next.sz - cz) > this.streamRadius
+      ) {
+        continue;
+      }
+      this.mountSector(next.sx, next.sz);
+      builtThisFrame++;
+    }
+
+    // Animate hovering megastructures & landmarks across all active sectors
+    for (const sector of this.activeSectors.values()) {
+      for (const item of sector.landmarkMeshes) {
+        const lm = item.landmark;
+        const bob = Math.sin(elapsedTime * lm.bobFrequency + lm.bobPhase) * lm.bobAmplitude;
+        item.mesh.position.set(
+          lm.basePosition[0],
+          lm.basePosition[1] + bob,
+          lm.basePosition[2],
+        );
+        item.mesh.rotation.set(
+          lm.baseRotation[0] + lm.spinSpeed[0] * elapsedTime,
+          lm.baseRotation[1] + lm.spinSpeed[1] * elapsedTime,
+          lm.baseRotation[2] + lm.spinSpeed[2] * elapsedTime,
+        );
+      }
+    }
+
+    this.updateMotes(elapsedTime, playerPos);
+  }
+
+  private refreshStreamingRing(cx: number, cz: number): void {
+    this.unloadOutside(cx, cz, this.streamRadius);
+
+    const missing: Array<{ sx: number; sz: number; key: string; d2: number }> = [];
+    for (let dx = -this.streamRadius; dx <= this.streamRadius; dx++) {
+      for (let dz = -this.streamRadius; dz <= this.streamRadius; dz++) {
+        const sx = cx + dx;
+        const sz = cz + dz;
+        const key = sectorKey(sx, sz);
+        if (!this.activeSectors.has(key) && !this.queuedKeys.has(key)) {
+          missing.push({ sx, sz, key, d2: dx * dx + dz * dz });
+        }
+      }
+    }
+
+    missing.sort((a, b) => a.d2 - b.d2);
+    for (const m of missing) {
+      this.buildQueue.push({ sx: m.sx, sz: m.sz, key: m.key });
+      this.queuedKeys.add(m.key);
+    }
+  }
+
+  private unloadOutside(cx: number, cz: number, radius: number): void {
+    for (const [key, record] of this.activeSectors) {
+      if (Math.abs(record.sx - cx) > radius || Math.abs(record.sz - cz) > radius) {
+        this.disposeSectorRecord(record);
+        this.activeSectors.delete(key);
+      }
+    }
+  }
+
+  private mountSector(sx: number, sz: number): SectorRecord {
+    const key = sectorKey(sx, sz);
+    const data = generateSectorData(sx, sz, this.seed);
+
+    const group = new THREE.Group();
+    group.name = `Sector_${sx}_${sz}_${data.biomeId}`;
+
+    const staticMesh = new THREE.Mesh(data.staticGeometry, this.surfaceMaterial);
+    staticMesh.name = `SectorStatic_${sx}_${sz}`;
+    group.add(staticMesh);
+
+    const landmarkMeshes: Array<{ landmark: AnimatedLandmark; mesh: THREE.Mesh }> = [];
+    for (const lm of data.animatedLandmarks) {
+      const mesh = new THREE.Mesh(lm.geometry, this.surfaceMaterial);
+      mesh.name = lm.id;
+      mesh.position.set(lm.basePosition[0], lm.basePosition[1], lm.basePosition[2]);
+      mesh.rotation.set(lm.baseRotation[0], lm.baseRotation[1], lm.baseRotation[2]);
+      group.add(mesh);
+      landmarkMeshes.push({ landmark: lm, mesh });
+    }
+
+    this.worldRoot.add(group);
+
+    const record: SectorRecord = {
+      key,
+      sx,
+      sz,
+      biomeId: data.biomeId,
+      group,
+      staticMesh,
+      landmarkMeshes,
+      parcels: data.parcels,
+      structuralNodes: data.structuralNodes,
+      plateColliders: data.plateColliders,
+    };
+    this.activeSectors.set(key, record);
+    return record;
+  }
+
+  private disposeSectorRecord(record: SectorRecord): void {
+    this.worldRoot.remove(record.group);
+    record.staticMesh.geometry.dispose();
+    for (const item of record.landmarkMeshes) {
+      item.mesh.geometry.dispose();
+    }
+  }
+
+  private updateMotes(elapsedTime: number, playerPos: THREE.Vector3): void {
+    if (this.motes.length === 0) return;
+
+    const uTime = this.moteMaterial.uniforms['uTime'];
+    if (uTime && typeof uTime.value === 'number') {
+      uTime.value = elapsedTime;
+    }
+
+    // Smoothly tint drifting motes to match the blended biome aurora color
+    const uColor = this.moteMaterial.uniforms['uColor'];
+    if (uColor && uColor.value instanceof THREE.Color) {
+      const atmo = blendBiomeAtmosphere(playerPos.x, playerPos.z, this.seed);
+      uColor.value.set(atmo.auroraColor);
+    }
+
+    const halfXZ = MOTE_VOLUME_XZ * 0.5;
+    const wrap = (val: number, span: number): number => {
+      const m = ((val % span) + span) % span;
+      return m - span * 0.5;
+    };
+
+    for (let i = 0; i < this.motes.length; i++) {
+      const p = this.motes[i]!;
+      const wx =
+        playerPos.x +
+        wrap(p.ox + Math.sin(elapsedTime * 0.35 + p.driftPhase) * 3.5 - playerPos.x, MOTE_VOLUME_XZ);
+      const wz =
+        playerPos.z +
+        wrap(p.oz + Math.cos(elapsedTime * 0.28 + p.driftPhase) * 3.5 - playerPos.z, MOTE_VOLUME_XZ);
+      const wy =
+        Math.max(ABYSS_Y + 6, playerPos.y - 12) +
+        (((p.oy + elapsedTime * p.riseSpeed) % MOTE_VOLUME_Y) + MOTE_VOLUME_Y) % MOTE_VOLUME_Y;
+
+      // Keep motes slightly outside immediate camera bubble so they frame the vista cleanly
+      const dx = wx - playerPos.x;
+      const dz = wz - playerPos.z;
+      const pushX = Math.abs(dx) < halfXZ ? wx : playerPos.x + Math.sign(dx) * halfXZ;
+      const pushZ = Math.abs(dz) < halfXZ ? wz : playerPos.z + Math.sign(dz) * halfXZ;
+
+      this.moteDummy.position.set(pushX, wy, pushZ);
+      this.moteDummy.rotation.set(0, elapsedTime * 0.4 + p.driftPhase, elapsedTime * 0.25);
+      this.moteDummy.scale.setScalar(p.scale);
+      this.moteDummy.updateMatrix();
+      this.moteMesh.setMatrixAt(i, this.moteDummy.matrix);
+    }
+    this.moteMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  /**
+   * Samples the drivable surface height, facet normal, surface classification, slope,
+   * and dominant biome at world coordinates (x, z).
+   * Priority: elevated highway network -> drivable sector plates/plazas -> circuit abyss.
+   */
+  sampleSurface(x: number, z: number): SurfaceSample {
+    const biomeId = getDominantBiome(x, z, this.seed);
+
+    // 1. Elevated spline highway network & octagonal interchanges
+    const hw = sampleHighwayAt(x, z, this.seed);
+    if (hw) {
+      const slope = Math.acos(Math.max(-1, Math.min(1, hw.normal.y)));
+      return {
+        height: hw.height,
+        normal: hw.normal,
+        surfaceType: 'highway',
+        slope,
+        biomeId,
+      };
+    }
+
+    // 2. Drivable cantilevered plates, fractured plazas & canyon terraces
+    const sx = worldToSectorCoord(x);
+    const sz = worldToSectorCoord(z);
+    const localX = x - sx * SECTOR_SIZE;
+    const localZ = z - sz * SECTOR_SIZE;
+    const edgeMargin = 22;
+
+    const candidateSX: number[] = [sx];
+    if (localX > SECTOR_SIZE * 0.5 - edgeMargin) candidateSX.push(sx + 1);
+    else if (localX < -SECTOR_SIZE * 0.5 + edgeMargin) candidateSX.push(sx - 1);
+
+    const candidateSZ: number[] = [sz];
+    if (localZ > SECTOR_SIZE * 0.5 - edgeMargin) candidateSZ.push(sz + 1);
+    else if (localZ < -SECTOR_SIZE * 0.5 + edgeMargin) candidateSZ.push(sz - 1);
+
+    let bestPlate: PlateCollider | null = null;
+    let bestY = -Infinity;
+
+    for (const csx of candidateSX) {
+      for (const csz of candidateSZ) {
+        const record = this.activeSectors.get(sectorKey(csx, csz));
+        if (!record) continue;
+        for (const plate of record.plateColliders) {
+          if (x < plate.minX || x > plate.maxX || z < plate.minZ || z > plate.maxZ) continue;
+          if (!pointInConvexXZ(x, z, plate.vertices)) continue;
+          const y = (plate.planeD - plate.normal[0] * x - plate.normal[2] * z) / plate.normal[1];
+          if (y > bestY) {
+            bestY = y;
+            bestPlate = plate;
+          }
+        }
+      }
+    }
+
+    if (bestPlate) {
+      const normal = new THREE.Vector3(
+        bestPlate.normal[0],
+        bestPlate.normal[1],
+        bestPlate.normal[2],
+      );
+      const slope = Math.acos(Math.max(-1, Math.min(1, normal.y)));
+      return {
+        height: bestY,
+        normal,
+        surfaceType: bestPlate.surfaceType,
+        slope,
+        biomeId,
+      };
+    }
+
+    // 3. Fallback: deep glowing circuit abyss floor
+    return {
+      height: ABYSS_Y,
+      normal: new THREE.Vector3(0, 1, 0),
+      surfaceType: 'abyss',
+      slope: 0,
+      biomeId,
+    };
+  }
+
+  /**
+   * Raycasts against active sector StructuralNodes, animated sky landmarks,
+   * drivable fractured plates, elevated highway deck, and the abyss floor.
+   */
+  raycast(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number): WorldHit | null {
+    const dirLen = dir.length();
+    if (dirLen < 1e-6 || maxDist <= 0) return null;
+
+    const normDir = dir.clone().divideScalar(dirLen);
+    this.scratchRay.set(origin, normDir);
+
+    let bestDist = maxDist;
+    let bestHit: WorldHit | null = null;
+
+    // 1. StructuralNodes (towers, arches, monoliths, trusses, pylons, plates) + AnimatedLandmarks + Plates
+    for (const sector of this.activeSectors.values()) {
+      for (const node of sector.structuralNodes) {
+        const hit = this.scratchRay.intersectBox(node.bounds, this.scratchVec);
+        if (!hit) continue;
+        const dist = origin.distanceTo(hit);
+        if (dist > 1e-4 && dist < bestDist) {
+          bestDist = dist;
+          bestHit = {
+            point: hit.clone(),
+            normal: computeBoxFaceNormal(hit, node.bounds),
+            distance: dist,
+            structureId: node.id,
+          };
+        }
+      }
+
+      for (const item of sector.landmarkMeshes) {
+        this.scratchSphere.set(item.mesh.position, item.landmark.hitRadius);
+        const hit = this.scratchRay.intersectSphere(this.scratchSphere, this.scratchVec);
+        if (!hit) continue;
+        const dist = origin.distanceTo(hit);
+        if (dist > 1e-4 && dist < bestDist) {
+          bestDist = dist;
+          bestHit = {
+            point: hit.clone(),
+            normal: hit.clone().sub(item.mesh.position).normalize(),
+            distance: dist,
+            structureId: item.landmark.id,
+          };
+        }
+      }
+
+      for (const plate of sector.plateColliders) {
+        const v = plate.vertices;
+        for (let k = 1; k < v.length - 1; k++) {
+          const t = intersectRayTriangle(origin, normDir, v[0]!, v[k]!, v[k + 1]!);
+          if (t !== null && t < bestDist) {
+            bestDist = t;
+            bestHit = {
+              point: origin.clone().addScaledVector(normDir, t),
+              normal: new THREE.Vector3(plate.normal[0], plate.normal[1], plate.normal[2]),
+              distance: t,
+            };
+          }
+        }
+      }
+    }
+
+    // 2. Elevated highway deck intersection (coarse march + binary refinement)
+    const stepSize = 2.0;
+    const marchMax = Math.min(bestDist, maxDist);
+    let prevT = 0;
+    let prevDiff: number | null = null;
+
+    for (let t = 0; t <= marchMax; t += stepSize) {
+      const px = origin.x + normDir.x * t;
+      const py = origin.y + normDir.y * t;
+      const pz = origin.z + normDir.z * t;
+      const hw = sampleHighwayAt(px, pz, this.seed);
+      if (hw) {
+        const diff = py - hw.height;
+        if (prevDiff !== null && prevDiff >= 0 && diff <= 0) {
+          // Refine intersection between prevT and t
+          let lo = prevT;
+          let hi = t;
+          let refinedHw = hw;
+          for (let iter = 0; iter < 6; iter++) {
+            const mid = (lo + hi) * 0.5;
+            const mx = origin.x + normDir.x * mid;
+            const my = origin.y + normDir.y * mid;
+            const mz = origin.z + normDir.z * mid;
+            const mHw = sampleHighwayAt(mx, mz, this.seed);
+            if (mHw && my - mHw.height <= 0) {
+              hi = mid;
+              refinedHw = mHw;
+            } else {
+              lo = mid;
+            }
+          }
+          if (hi > 1e-4 && hi < bestDist) {
+            bestDist = hi;
+            bestHit = {
+              point: origin.clone().addScaledVector(normDir, hi),
+              normal: refinedHw.normal.clone(),
+              distance: hi,
+            };
+          }
+          break;
+        }
+        prevDiff = diff;
+        prevT = t;
+      } else {
+        prevDiff = null;
+        prevT = t;
+      }
+    }
+
+    // 3. Analytical abyss floor intersection
+    if (normDir.y < -1e-5 && origin.y > ABYSS_Y) {
+      const tAbyss = (ABYSS_Y - origin.y) / normDir.y;
+      if (tAbyss > 1e-4 && tAbyss < bestDist) {
+        bestDist = tAbyss;
+        bestHit = {
+          point: origin.clone().addScaledVector(normDir, tAbyss),
+          normal: new THREE.Vector3(0, 1, 0),
+          distance: tAbyss,
+        };
+      }
+    }
+
+    return bestHit;
+  }
+
+  getActiveSectorCount(): number {
+    return this.activeSectors.size;
+  }
+
+  getPendingBuildCount(): number {
+    return this.buildQueue.length;
+  }
+
+  getSector(sx: number, sz: number): SectorRecord | undefined {
+    return this.activeSectors.get(sectorKey(sx, sz));
+  }
+
+  private countInSectors(pick: (sector: SectorRecord) => readonly unknown[]): number {
+    let total = 0;
+    for (const sector of this.activeSectors.values()) {
+      total += pick(sector).length;
+    }
+    return total;
+  }
+
+  private collectFromSectors<T>(pick: (sector: SectorRecord) => readonly T[]): T[] {
+    const out: T[] = [];
+    for (const sector of this.activeSectors.values()) {
+      out.push(...pick(sector));
+    }
+    return out;
+  }
+
+  getTotalParcels(): number {
+    return this.countInSectors((s) => s.parcels);
+  }
+
+  getAllParcels(): SpatialParcel[] {
+    return this.collectFromSectors((s) => s.parcels);
+  }
+
+  getTotalStructuralNodes(): number {
+    return this.countInSectors((s) => s.structuralNodes);
+  }
+
+  getAllStructuralNodes(): StructuralNode[] {
+    return this.collectFromSectors((s) => s.structuralNodes);
+  }
+
+  getBiomeInfoAt(x: number, z: number): BiomeInfo {
+    const weights = sampleBiomeWeights(x, z, this.seed);
+    const id = getDominantBiome(x, z, this.seed);
+    const gen = getBiomeGenerator(id);
+    return {
+      id,
+      displayName: gen.displayName,
+      subtitle: gen.subtitle,
+      weights,
+    };
+  }
+
+  getBlendedAtmosphere(x: number, z: number): BiomeAtmosphereParams {
+    return blendBiomeAtmosphere(x, z, this.seed);
+  }
+
+  dispose(): void {
+    for (const record of this.activeSectors.values()) {
+      this.disposeSectorRecord(record);
+    }
+    this.activeSectors.clear();
+    this.buildQueue.length = 0;
+    this.queuedKeys.clear();
+
+    this.scene.remove(this.worldRoot);
+    this.scene.remove(this.moteMesh);
+    this.moteMesh.geometry.dispose();
+
+    if (this.ownsMoteMaterial) {
+      this.moteMaterial.dispose();
+    }
+    if (this.ownsSurfaceMaterial) {
+      this.surfaceMaterial.dispose();
+    }
+  }
+}

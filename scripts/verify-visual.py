@@ -1,0 +1,367 @@
+#!/usr/bin/env python3
+"""
+Headless Chromium WebGL2 visual verification harness for Glow.
+
+Serves the production build via `vite preview`, launches Chromium with WebGL2
+(ANGLE + SwiftShader), verifies zero console/page/WebGL errors and strict shader
+compile budgets (`registeredShaders == 4`, `runtimeCompiles == 0`), and captures
+6 1280x720 screenshots across all 4 procedural biomes into `reports/visual/`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import time
+import urllib.request
+import zlib
+from pathlib import Path
+from typing import Any
+
+from playwright.sync_api import ConsoleMessage, Page, sync_playwright
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+OUT_DIR = REPO_ROOT / "reports" / "visual"
+PREVIEW_PORT = 4173
+PREVIEW_URL = f"http://127.0.0.1:{PREVIEW_PORT}/"
+
+
+def wait_for_server(url: str, timeout_sec: float = 20.0) -> None:
+    deadline = time.monotonic() + timeout_sec
+    last_err: Exception | None = None
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(url, timeout=1.5) as resp:
+                if 200 <= resp.status < 400:
+                    return
+        except Exception as exc:  # noqa: BLE001
+            last_err = exc
+        time.sleep(0.25)
+    raise RuntimeError(f"vite preview did not become ready at {url}: {last_err}")
+
+
+def wait_frames(page: Page, count: int) -> None:
+    page.evaluate(
+        """(n) => new Promise((resolve) => {
+            let remaining = Math.max(1, n);
+            const step = () => {
+                remaining--;
+                if (remaining <= 0) resolve(true);
+                else requestAnimationFrame(step);
+            };
+            requestAnimationFrame(step);
+        })""",
+        count,
+    )
+
+
+def inspect_png(path: Path) -> dict[str, Any]:
+    """Validates PNG header, dimensions (1280x720), and non-blank pixel variance using stdlib only."""
+    if not path.exists():
+        raise AssertionError(f"Screenshot missing: {path}")
+    raw = path.read_bytes()
+    if len(raw) < 10_000:
+        raise AssertionError(f"Screenshot unexpectedly tiny ({len(raw)} bytes): {path}")
+    if raw[:8] != b"\x89PNG\r\n\x1a\n":
+        raise AssertionError(f"Invalid PNG signature: {path}")
+
+    pos = 8
+    width = height = bit_depth = color_type = 0
+    idat_chunks: list[bytes] = []
+    while pos < len(raw):
+        length = struct.unpack(">I", raw[pos : pos + 4])[0]
+        ctype = raw[pos + 4 : pos + 8]
+        cdata = raw[pos + 8 : pos + 8 + length]
+        pos += 12 + length
+        if ctype == b"IHDR":
+            width, height, bit_depth, color_type = struct.unpack(">IIBB", cdata[:10])
+        elif ctype == b"IDAT":
+            idat_chunks.append(cdata)
+        elif ctype == b"IEND":
+            break
+
+    if (width, height) != (1280, 720):
+        raise AssertionError(f"Expected 1280x720 PNG, got {width}x{height} for {path}")
+
+    # Sample decompressed scanlines to verify rich non-blank visual content
+    decompressed = zlib.decompress(b"".join(idat_chunks))
+    bpp = 4 if color_type == 6 else (3 if color_type == 2 else 1)
+    stride = width * bpp + 1
+    samples: list[int] = []
+    # Check luminance spread across sampled scanlines (fast, zero-dependency)
+    step_y = max(1, height // 48)
+    for y in range(0, height, step_y):
+        row_start = y * stride + 1
+        row = decompressed[row_start : row_start + width * bpp]
+        if not row:
+            continue
+        for x in range(0, len(row), bpp * 16):
+            samples.append(row[x])
+            if bpp >= 3:
+                samples.append(row[x + 1])
+                samples.append(row[x + 2])
+
+    min_v = min(samples) if samples else 0
+    max_v = max(samples) if samples else 0
+    mean_v = sum(samples) / max(1, len(samples))
+    distinct = len(set(samples))
+    if max_v - min_v < 20 or distinct < 12:
+        raise AssertionError(
+            f"Screenshot appears blank/uniform (min={min_v}, max={max_v}, distinct={distinct}): {path}"
+        )
+
+    return {
+        "file": str(path),
+        "bytes": len(raw),
+        "width": width,
+        "height": height,
+        "bitDepth": bit_depth,
+        "meanChannel": round(mean_v, 2),
+        "minChannel": min_v,
+        "maxChannel": max_v,
+        "distinctValues": distinct,
+    }
+
+
+def resolve_chromium_executable() -> str | None:
+    for candidate in ("google-chrome", "chromium", "chromium-browser"):
+        found = shutil.which(candidate)
+        if found:
+            return found
+    return None
+
+
+def main() -> int:
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+
+    server = subprocess.Popen(
+        [
+            "npx",
+            "vite",
+            "preview",
+            "--port",
+            str(PREVIEW_PORT),
+            "--strictPort",
+            "--host",
+            "127.0.0.1",
+        ],
+        cwd=str(REPO_ROOT),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+        text=True,
+    )
+
+    console_errors: list[str] = []
+    page_errors: list[str] = []
+    shot_reports: list[dict[str, Any]] = []
+    final_stats: dict[str, Any] = {}
+
+    try:
+        wait_for_server(PREVIEW_URL, timeout_sec=20.0)
+
+        launch_args = [
+            "--use-gl=angle",
+            "--use-angle=swiftshader",
+            "--enable-webgl",
+            "--enable-unsafe-swiftshader",
+            "--ignore-gpu-blocklist",
+            "--no-sandbox",
+            "--disable-dev-shm-usage",
+        ]
+        executable = resolve_chromium_executable()
+
+        with sync_playwright() as pw:
+            launch_kwargs: dict[str, Any] = {
+                "headless": True,
+                "args": launch_args,
+            }
+            if executable:
+                launch_kwargs["executable_path"] = executable
+
+            browser = pw.chromium.launch(**launch_kwargs)
+            context = browser.new_context(
+                viewport={"width": 1280, "height": 720},
+                device_scale_factor=1,
+            )
+            page = context.new_page()
+
+            def on_console(msg: ConsoleMessage) -> None:
+                if msg.type == "error":
+                    console_errors.append(msg.text)
+
+            page.on("console", on_console)
+            page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+            # Abort external Google Fonts stylesheet requests cleanly so offline/sandboxed
+            # runs never log spurious network errors while local fallback fonts render cleanly.
+            page.route(
+                "https://fonts.googleapis.com/**",
+                lambda route: route.fulfill(status=200, content_type="text/css", body=""),
+            )
+            page.route(
+                "https://fonts.gstatic.com/**",
+                lambda route: route.fulfill(status=200, content_type="font/woff2", body=b""),
+            )
+
+            page.goto(PREVIEW_URL, wait_until="domcontentloaded", timeout=30_000)
+            page.wait_for_function(
+                "() => Boolean(window.__GLOW_DEBUG__ && window.__GLOW_DEBUG__.getStats().bootReady)",
+                timeout=30_000,
+            )
+
+            # Shot 1: Live 3D spawn scene behind translucent Mode Select overlay
+            wait_frames(page, 3)
+            s1_path = OUT_DIR / "01_boot_overlay.png"
+            page.screenshot(path=str(s1_path))
+            s1_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append({"shot": "01_boot_overlay", "png": inspect_png(s1_path), "stats": s1_stats})
+
+            # Shot 2: Sandbox active, 3rd-person view (zoom=0.72), driving forward on Origami Reach
+            # highway with a subtle camera offset so the glowing cyan light-ribbon wake fans out clearly
+            page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.startMode('sandbox');
+                    d.setZoom(0.72);
+                    d.setForwardSpeed(42);
+                }"""
+            )
+            wait_frames(page, 10)
+            # Gentle right-drag orbit peek so the vertical cyan light-ribbon wake shows full 3D depth
+            page.mouse.move(640, 360)
+            page.mouse.down(button="right")
+            page.mouse.move(575, 355, steps=4)
+            page.mouse.up(button="right")
+            wait_frames(page, 2)
+            s2_path = OUT_DIR / "02_origami_3p_spawn.png"
+            page.screenshot(path=str(s2_path))
+            s2_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append({"shot": "02_origami_3p_spawn", "png": inspect_png(s2_path), "stats": s2_stats})
+
+            # Shot 3: 1st-person cockpit view (zoom=0.0) dead-center on the Origami Reach highway
+            page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.teleportTo(0, 28, 0.0);
+                    d.setZoom(0.0);
+                    d.setForwardSpeed(38);
+                }"""
+            )
+            wait_frames(page, 4)
+            s3_path = OUT_DIR / "03_origami_1p_cockpit.png"
+            page.screenshot(path=str(s3_path))
+            s3_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append({"shot": "03_origami_1p_cockpit", "png": inspect_png(s3_path), "stats": s3_stats})
+
+            # Shot 4: The Lattice megacity (0, -140), facing north/northeast toward towers,
+            # truss sky-bridges, and the colossal geodesic polyhedron
+            page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.teleportTo(0, -140, -0.22);
+                    d.setZoom(0.78);
+                    d.setForwardSpeed(36);
+                }"""
+            )
+            wait_frames(page, 8)
+            s4_path = OUT_DIR / "04_lattice_megacity.png"
+            page.screenshot(path=str(s4_path))
+            s4_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append({"shot": "04_lattice_megacity", "png": inspect_png(s4_path), "stats": s4_stats})
+
+            # Shot 5: Alabaster Archive (300, 10), facing east/southeast toward white-gold
+            # monoliths, reflective plaza plates, and interlocking golden sky rings
+            page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.teleportTo(300, 10, -1.78);
+                    d.setZoom(0.78);
+                    d.setForwardSpeed(34);
+                }"""
+            )
+            wait_frames(page, 8)
+            s5_path = OUT_DIR / "05_alabaster_archive.png"
+            page.screenshot(path=str(s5_path))
+            s5_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append({"shot": "05_alabaster_archive", "png": inspect_png(s5_path), "stats": s5_stats})
+
+            # Shot 6: Overclock Forge (-300, 10), facing west/southwest + Energy Bolt mid-flight
+            # + F3 Engineering Telemetry overlay active
+            page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.teleportTo(-300, 10, 1.78);
+                    d.setZoom(0.78);
+                    d.setForwardSpeed(36);
+                    d.setTelemetryVisible(true);
+                }"""
+            )
+            # Aim slightly above horizon so the Energy Bolt streaks cleanly mid-air across the Forge
+            page.mouse.move(640, 270)
+            wait_frames(page, 8)
+            fired = page.evaluate("() => window.__GLOW_DEBUG__.fireBolt()")
+            if not fired:
+                raise AssertionError("Expected Energy Bolt to fire cleanly in shot 6.")
+            wait_frames(page, 1)
+            s6_path = OUT_DIR / "06_overclock_forge_telemetry.png"
+            page.screenshot(path=str(s6_path))
+            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {"shot": "06_overclock_forge_telemetry", "png": inspect_png(s6_path), "stats": final_stats}
+            )
+
+            context.close()
+            browser.close()
+
+        summary = {
+            "consoleErrors": console_errors,
+            "pageErrors": page_errors,
+            "finalTelemetry": final_stats,
+            "screenshots": shot_reports,
+        }
+        print(json.dumps(summary, indent=2))
+
+        # Hard verification assertions
+        assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
+        assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
+        assert final_stats.get("registeredShaders") == 4, (
+            f"Expected registeredShaders === 4, got {final_stats.get('registeredShaders')}"
+        )
+        assert final_stats.get("runtimeCompiles") == 0, (
+            f"Expected runtimeCompiles === 0, got {final_stats.get('runtimeCompiles')}"
+        )
+        assert final_stats.get("activeSectors", 0) >= 15, (
+            f"Expected activeSectors >= 15, got {final_stats.get('activeSectors')}"
+        )
+        assert final_stats.get("drawCalls", 0) > 10, (
+            f"Expected real scene drawCalls > 10, got {final_stats.get('drawCalls')}"
+        )
+        assert final_stats.get("triangles", 0) > 1000, (
+            f"Expected real scene triangles > 1000, got {final_stats.get('triangles')}"
+        )
+        assert len(shot_reports) == 6, f"Expected 6 screenshots, got {len(shot_reports)}"
+
+        print("\nVISUAL VERIFICATION PASSED: 6/6 screenshots captured, 0 errors, 4 shaders, 0 runtime compiles.")
+        return 0
+    finally:
+        try:
+            os.killpg(os.getpgid(server.pid), signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            server.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(os.getpgid(server.pid), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,90 @@
+{
+  "milestone": "Milestone 1",
+  "format": "MP3 128 kbps 44.1 kHz (SFX: mono, loudnorm -16 LUFS, -1.5 dB ceiling; Music: stereo, loudnorm -18 LUFS, 0.6s fade in/out)",
+  "assets": [
+    {
+      "filename": "bolt_fire.mp3",
+      "kind": "sfx",
+      "model": "bytedance-seed/seed-audio-1-0",
+      "prompt": "The sound of a crisp futuristic plasma vector energy bolt firing, sharp resonant cyan laser snap with subtle sub-bass punch, short clean sci-fi weapon shot",
+      "codec": "mp3",
+      "sample_rate": 44100,
+      "channels": 1,
+      "duration_sec": 1.593,
+      "mean_volume_db": -17.9,
+      "max_volume_db": -2.4,
+      "bytes": 25957,
+      "decode_verified": true
+    },
+    {
+      "filename": "bolt_impact.mp3",
+      "kind": "sfx",
+      "model": "bytedance-seed/seed-audio-1-0",
+      "prompt": "The sound of a glowing glass and obsidian crystal shard shattering on energy impact, crisp high-tech crystalline crackle and resonant neon spark",
+      "codec": "mp3",
+      "sample_rate": 44100,
+      "channels": 1,
+      "duration_sec": 1.75,
+      "mean_volume_db": -19.7,
+      "max_volume_db": -2.4,
+      "bytes": 28465,
+      "decode_verified": true
+    },
+    {
+      "filename": "boost_surge.mp3",
+      "kind": "sfx",
+      "model": "bytedance-seed/seed-audio-1-0",
+      "prompt": "The sound of a sleek futuristic light-cycle thruster boost engaging, smooth rising electronic harmonic turbine whoosh with deep clean synth bass",
+      "codec": "mp3",
+      "sample_rate": 44100,
+      "channels": 1,
+      "duration_sec": 1.698,
+      "mean_volume_db": -17.4,
+      "max_volume_db": -1.6,
+      "bytes": 27629,
+      "decode_verified": true
+    },
+    {
+      "filename": "jump_launch.mp3",
+      "kind": "sfx",
+      "model": "bytedance-seed/seed-audio-1-0",
+      "prompt": "The sound of a futuristic magnetic hover pulse launching a light vehicle into the air, clean upward electronic whoosh and resonant magnetic snap",
+      "codec": "mp3",
+      "sample_rate": 44100,
+      "channels": 1,
+      "duration_sec": 1.28,
+      "mean_volume_db": -20.3,
+      "max_volume_db": -4.4,
+      "bytes": 20942,
+      "decode_verified": true
+    },
+    {
+      "filename": "ui_chime.mp3",
+      "kind": "sfx",
+      "model": "bytedance-seed/seed-audio-1-0",
+      "prompt": "The sound of a minimal futuristic crystalline holographic interface confirmation chime, pure shimmering harmonic synth tone",
+      "codec": "mp3",
+      "sample_rate": 44100,
+      "channels": 1,
+      "duration_sec": 1.384,
+      "mean_volume_db": -19.4,
+      "max_volume_db": -5.4,
+      "bytes": 22613,
+      "decode_verified": true
+    },
+    {
+      "filename": "ambient_grid.mp3",
+      "kind": "music",
+      "model": "google/lyria-3-clip-preview",
+      "prompt": "30-second dark atmospheric sci-fi Tron-inspired ambient electronic instrumental, deep obsidian analog synth pads, subtle pulsing sub-bass, delicate shimmering glass arpeggios, spacious nocturnal futuristic mood, no drums, no vocals, smooth seamless texture",
+      "codec": "mp3",
+      "sample_rate": 44100,
+      "channels": 2,
+      "duration_sec": 30.798,
+      "mean_volume_db": -19.5,
+      "max_volume_db": -4.1,
+      "bytes": 493235,
+      "decode_verified": true
+    }
+  ]
+}

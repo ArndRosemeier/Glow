@@ -1,0 +1,42 @@
+:root {
+  --glow-bg: #03050a;
+  --glow-surface: #070b14;
+  --glow-cyan: #2cf6ff;
+  --glow-magenta: #ff2e97;
+  --glow-gold: #ffbe3b;
+  --glow-text: #e6f3ff;
+  --glow-muted: #7c93b0;
+  --glow-hud-backdrop: rgba(2, 6, 14, 0.72);
+  --glow-hud-text-shadow: 0 1px 6px rgba(2, 5, 12, 0.96), 0 0 12px rgba(44, 246, 255, 0.58);
+  --font-sans: 'Space Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#app {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: var(--glow-bg);
+  color: var(--glow-text);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+#glow-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background-color: var(--glow-bg);
+  touch-action: none;
+}

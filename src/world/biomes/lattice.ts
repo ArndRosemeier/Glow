@@ -1,0 +1,370 @@
+import {
+  PALETTE_BASE,
+  PALETTE_GLOW,
+  createSurfaceStyle,
+} from '../../geometry/index.ts';
+import type { BiomeAtmosphereParams } from '../../render/index.ts';
+import { getHighwayClearance } from '../highwayNetwork.ts';
+import {
+  ABYSS_Y,
+  type BiomeGenerator,
+  type SectorGenContext,
+  type StructuralNode,
+} from '../sectorTypes.ts';
+import {
+  addFracturedPlaza,
+  boxFromCenter,
+  buildCenteredLandmarkGeometry,
+} from './biomeHelpers.ts';
+
+export const LATTICE_ATMOSPHERE: BiomeAtmosphereParams = {
+  keyDir: [0.35, 0.82, 0.44],
+  keyColor: 0xcaf4ff,
+  keyIntensity: 1.5,
+  skyColor: 0x103258,
+  hemiIntensity: 0.34,
+  zenithColor: 0x020611,
+  midSkyColor: 0x071a36,
+  horizonColor: 0x12426e,
+  fogColor: 0x040b18,
+  fogDensity: 0.0026,
+  fogHeightFalloff: 0.013,
+  abyssColor: 0x18eeff,
+  abyssPrimaryColor: 0x18eeff,
+  abyssSecondaryColor: 0x2a7fff,
+  abyssY: ABYSS_Y,
+  abyssGlowIntensity: 0.9,
+  auroraColor: 0x2cf6ff,
+  auroraIntensity: 0.52,
+  bloomStrength: 0.35,
+  bloomThreshold: 1.15,
+  bloomRadius: 0.31,
+};
+
+const TOWER_OBSIDIAN_STYLE = createSurfaceStyle({
+  baseColor: PALETTE_BASE.obsidian,
+  glowColor: PALETTE_GLOW.cyan,
+  circuitDensity: 0.62,
+  emissiveStrength: 0.68,
+  roughness: 0.13,
+  edgeWidth: 0.9,
+});
+
+const TOWER_TITANIUM_STYLE = createSurfaceStyle({
+  baseColor: [0.11, 0.14, 0.19],
+  glowColor: PALETTE_GLOW.iceWhite,
+  circuitDensity: 0.58,
+  emissiveStrength: 0.62,
+  roughness: 0.18,
+  edgeWidth: 0.88,
+});
+
+const TOWER_CROWN_STYLE = createSurfaceStyle({
+  baseColor: PALETTE_BASE.obsidian,
+  glowColor: PALETTE_GLOW.cyan,
+  circuitDensity: 0.65,
+  emissiveStrength: 1.45,
+  roughness: 0.12,
+  edgeWidth: 1.15,
+});
+
+const TRUSS_STYLE = createSurfaceStyle({
+  baseColor: PALETTE_BASE.obsidian,
+  glowColor: PALETTE_GLOW.cyan,
+  circuitDensity: 0.35,
+  emissiveStrength: 0.88,
+  roughness: 0.16,
+  edgeWidth: 0.95,
+});
+
+const TRUSS_DECK_STYLE = createSurfaceStyle({
+  baseColor: PALETTE_BASE.deepVoid,
+  glowColor: PALETTE_GLOW.iceWhite,
+  circuitDensity: 0.45,
+  emissiveStrength: 0.75,
+  roughness: 0.1,
+  edgeWidth: 0.9,
+});
+
+const PLAZA_TOP_STYLE = createSurfaceStyle({
+  baseColor: PALETTE_BASE.obsidian,
+  glowColor: PALETTE_GLOW.cyan,
+  circuitDensity: 0.52,
+  emissiveStrength: 0.72,
+  roughness: 0.1,
+  edgeWidth: 0.92,
+});
+
+const PLAZA_UNDER_STYLE = createSurfaceStyle({
+  baseColor: PALETTE_BASE.deepVoid,
+  glowColor: PALETTE_GLOW.iceWhite,
+  circuitDensity: 0.42,
+  emissiveStrength: 1.55,
+  roughness: 0.2,
+  edgeWidth: 1.15,
+});
+
+const GEODESIC_OUTER_STYLE = createSurfaceStyle({
+  baseColor: PALETTE_BASE.obsidian,
+  glowColor: PALETTE_GLOW.cyan,
+  circuitDensity: 0.5,
+  emissiveStrength: 1.55,
+  roughness: 0.1,
+  edgeWidth: 1.25,
+});
+
+const GEODESIC_RING_STYLE = createSurfaceStyle({
+  baseColor: PALETTE_BASE.slate,
+  glowColor: PALETTE_GLOW.iceWhite,
+  circuitDensity: 0.45,
+  emissiveStrength: 1.45,
+  roughness: 0.14,
+  edgeWidth: 1.15,
+});
+
+interface PlacedTower {
+  x: number;
+  z: number;
+  topY: number;
+  radius: number;
+  node: StructuralNode;
+}
+
+function emitSkyscrapersAndTrusses(ctx: SectorGenContext): void {
+  const { originX, originZ, rng, seed } = ctx;
+  const towers: PlacedTower[] = [];
+
+  // 4x3 macro skyscraper blocks distributed around highway corridors
+  const gridCols = [-58, -24, 24, 58];
+  const gridRows = [-54, 0, 54];
+
+  for (let gx = 0; gx < gridCols.length; gx++) {
+    for (let gz = 0; gz < gridRows.length; gz++) {
+      const tx = originX + gridCols[gx]! + rng.range(-7, 7);
+      const tz = originZ + gridRows[gz]! + rng.range(-8, 8);
+      const radius = rng.range(7.0, 12.5);
+
+      if (getHighwayClearance(tx, tz, seed) < radius + 5.5) {
+        continue;
+      }
+
+      const baseY = ABYSS_Y - 2;
+      const height = rng.range(78, 148);
+      const topY = baseY + height;
+      const isTitanium = rng.chance(0.42);
+      const bodyStyle = isTitanium ? TOWER_TITANIUM_STYLE : TOWER_OBSIDIAN_STYLE;
+      const sides = rng.pick([4, 6, 8] as const);
+      const topScale = rng.range(0.55, 0.85);
+      const leanX = rng.range(-4.5, 4.5);
+      const leanZ = rng.range(-4.5, 4.5);
+
+      ctx.builder.addTaperedPrism({
+        baseCenter: [tx, baseY, tz],
+        height,
+        bottomRadius: [radius, radius * rng.range(0.8, 1.15)],
+        topRadius: [radius * topScale, radius * topScale * rng.range(0.8, 1.1)],
+        sides,
+        twist: rng.chance(0.35) ? rng.range(-0.22, 0.22) : 0,
+        phaseAngle: Math.PI / sides,
+        topOffset: [leanX, 0, leanZ],
+        capBottom: false,
+        style: bodyStyle,
+        capStyle: TOWER_CROWN_STYLE,
+      });
+
+      // Stepped architectural crown fin / illuminated antenna block
+      const crownH = rng.range(6, 16);
+      const crownW = radius * topScale * 0.95;
+      ctx.builder.addBox({
+        center: [tx + leanX, topY + crownH * 0.5, tz + leanZ],
+        size: [crownW, crownH, crownW * 0.65],
+        rotation: [0, rng.range(0, Math.PI), 0],
+        style: TOWER_CROWN_STYLE,
+        skipFaces: ['-y'],
+      });
+
+      const node = ctx.addStructuralNode(
+        `tower_${gx}_${gz}`,
+        'tower',
+        boxFromCenter(
+          [tx + leanX * 0.5, baseY + (height + crownH) * 0.5, tz + leanZ * 0.5],
+          [radius + Math.abs(leanX) * 0.5, (height + crownH) * 0.5, radius + Math.abs(leanZ) * 0.5],
+        ),
+      );
+
+      ctx.addParcel(
+        `tower_lot_${gx}_${gz}`,
+        [tx, topY, tz],
+        [radius, 3.0, radius],
+        'occupied',
+        'lattice',
+      );
+
+      towers.push({ x: tx, z: tz, topY, radius, node });
+    }
+  }
+
+  // Link neighboring towers with hollow triangular truss sky-bridges above the cyan abyss
+  const linked = new Set<string>();
+  let bridgeCount = 0;
+
+  for (let i = 0; i < towers.length && bridgeCount < 6; i++) {
+    const a = towers[i]!;
+    let bestJ = -1;
+    let bestDist = Infinity;
+
+    for (let j = i + 1; j < towers.length; j++) {
+      const b = towers[j]!;
+      const d = Math.hypot(b.x - a.x, b.z - a.z);
+      if (d > 30 && d < 82 && d < bestDist) {
+        bestDist = d;
+        bestJ = j;
+      }
+    }
+
+    if (bestJ < 0) continue;
+    const key = `${i}_${bestJ}`;
+    if (linked.has(key)) continue;
+    linked.add(key);
+
+    const b = towers[bestJ]!;
+    const maxBridgeY = Math.min(a.topY, b.topY) - 10;
+    if (maxBridgeY < 22) continue;
+
+    const bridgeY = rng.range(22, Math.min(62, maxBridgeY));
+    const segments = Math.max(4, Math.min(10, Math.round(bestDist / 8)));
+    ctx.builder.addTrussSpan({
+      start: [a.x, bridgeY, a.z],
+      end: [b.x, bridgeY, b.z],
+      width: 5.4,
+      height: 5.2,
+      segments,
+      crossSection: 'triangle',
+      strutThickness: 0.42,
+      includeDeck: true,
+      style: TRUSS_STYLE,
+      deckStyle: TRUSS_DECK_STYLE,
+    });
+
+    const midX = (a.x + b.x) * 0.5;
+    const midZ = (a.z + b.z) * 0.5;
+    ctx.addStructuralNode(
+      `skybridge_${bridgeCount}`,
+      'truss',
+      boxFromCenter(
+        [midX, bridgeY, midZ],
+        [Math.abs(b.x - a.x) * 0.5 + 3, 3.2, Math.abs(b.z - a.z) * 0.5 + 3],
+      ),
+      a.node.id,
+    );
+    bridgeCount++;
+  }
+}
+
+function emitElevatedPlazas(ctx: SectorGenContext): void {
+  const { originX, originZ, rng, seed } = ctx;
+  const candidateOffsets: ReadonlyArray<readonly [number, number]> = [
+    [-34, -28],
+    [34, 28],
+    [36, -32],
+  ];
+
+  for (let i = 0; i < candidateOffsets.length; i++) {
+    const [ox, oz] = candidateOffsets[i]!;
+    const px = originX + ox + rng.range(-4, 4);
+    const pz = originZ + oz + rng.range(-4, 4);
+    const radius = 15 + rng.range(0, 5);
+
+    if (getHighwayClearance(px, pz, seed) < radius + 3.0) continue;
+
+    const py = 7.5 + rng.range(-1.0, 4.0);
+    addFracturedPlaza(ctx, {
+      center: [px, py, pz],
+      radius,
+      segments: 6,
+      thickness: 2.2,
+      fractureGap: 0.42,
+      tiltMax: 0.25,
+      topStyle: PLAZA_TOP_STYLE,
+      underStyle: PLAZA_UNDER_STYLE,
+      biomeId: 'lattice',
+      localId: `lattice_plaza_${i}`,
+      parcelState: i === 0 ? 'anchor' : 'cleared',
+    });
+
+    // Support column anchoring the plaza down into the cyan circuit abyss
+    ctx.builder.addTaperedPrism({
+      baseCenter: [px, ABYSS_Y - 2, pz],
+      height: py - 2.2 - (ABYSS_Y - 2),
+      bottomRadius: 5.5,
+      topRadius: 3.0,
+      sides: 6,
+      capTop: false,
+      capBottom: false,
+      style: TOWER_OBSIDIAN_STYLE,
+    });
+  }
+}
+
+function emitGeodesicSkyPolyhedron(ctx: SectorGenContext): void {
+  const { sx, sz, originX, originZ, rng } = ctx;
+  // Always place the colossal hovering geodesic polyhedron in (0, -1) so it looms on the spawn horizon!
+  const isHeroSector = (sx === 0 && sz === -1) || ((Math.abs(sx * 3 + sz * 5) % 4) === 0);
+  if (!isHeroSector) return;
+
+  const radius = sx === 0 && sz === -1 ? 30 : rng.range(22, 30);
+  const skyPos: [number, number, number] = [
+    originX + (sx === 0 && sz === -1 ? 14 : rng.range(-24, 24)),
+    sx === 0 && sz === -1 ? 104 : rng.range(92, 118),
+    originZ + (sx === 0 && sz === -1 ? -18 : rng.range(-24, 24)),
+  ];
+
+  const geom = buildCenteredLandmarkGeometry((b) => {
+    b.addPolyhedron({
+      center: [0, 0, 0],
+      radius,
+      kind: 'geodesic1',
+      style: GEODESIC_OUTER_STYLE,
+    });
+    b.addRingTruss({
+      center: [0, 0, 0],
+      radius: radius * 1.38,
+      tubeWidth: 2.2,
+      tubeDepth: 1.8,
+      segments: 24,
+      rotation: [Math.PI * 0.36, 0.25, 0],
+      style: GEODESIC_RING_STYLE,
+      accentStyle: GEODESIC_OUTER_STYLE,
+    });
+  });
+
+  ctx.addAnimatedLandmark({
+    id: `lattice_geodesic_${sx}_${sz}`,
+    geometry: geom,
+    basePosition: skyPos,
+    baseRotation: [0.22, rng.range(0, Math.PI * 2), 0.14],
+    spinSpeed: [0.03, 0.085, -0.02],
+    bobAmplitude: 2.4,
+    bobFrequency: 0.35,
+    bobPhase: rng.range(0, Math.PI * 2),
+    hitRadius: radius * 1.15,
+  });
+
+  ctx.addStructuralNode(
+    'geodesic_megastructure',
+    'monolith',
+    boxFromCenter(skyPos, [radius * 1.2, radius * 1.2, radius * 1.2]),
+  );
+}
+
+export const latticeBiome: BiomeGenerator = {
+  id: 'lattice',
+  displayName: 'The Lattice',
+  subtitle: 'Obsidian Megacity, Sky-Trusses & Geodesic Citadel',
+  atmosphere: LATTICE_ATMOSPHERE,
+  generateSector(ctx: SectorGenContext): void {
+    emitSkyscrapersAndTrusses(ctx);
+    emitElevatedPlazas(ctx);
+    emitGeodesicSkyPolyhedron(ctx);
+  },
+};

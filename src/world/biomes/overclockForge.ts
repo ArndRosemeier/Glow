@@ -1,0 +1,316 @@
+import {
+  PALETTE_BASE,
+  PALETTE_GLOW,
+  createSurfaceStyle,
+  type Vec3,
+} from '../../geometry/index.ts';
+import type { BiomeAtmosphereParams } from '../../render/index.ts';
+import { getHighwayClearance } from '../highwayNetwork.ts';
+import {
+  ABYSS_Y,
+  type BiomeGenerator,
+  type SectorGenContext,
+} from '../sectorTypes.ts';
+import {
+  addFracturedTriPlate,
+  boxFromCenter,
+  buildCenteredLandmarkGeometry,
+} from './biomeHelpers.ts';
+
+export const OVERCLOCK_FORGE_ATMOSPHERE: BiomeAtmosphereParams = {
+  keyDir: [-0.52, 0.7, 0.48],
+  keyColor: 0xffb368,
+  keyIntensity: 1.52,
+  skyColor: 0x421610,
+  hemiIntensity: 0.36,
+  zenithColor: 0x0c0406,
+  midSkyColor: 0x260b0a,
+  horizonColor: 0x621e0f,
+  fogColor: 0x1e0906,
+  fogDensity: 0.0031,
+  fogHeightFalloff: 0.015,
+  abyssColor: 0xff4508,
+  abyssPrimaryColor: 0xff620a,
+  abyssSecondaryColor: 0xd9142a,
+  abyssY: ABYSS_Y,
+  abyssGlowIntensity: 1.05,
+  auroraColor: 0xff5a18,
+  auroraIntensity: 0.56,
+  bloomStrength: 0.38,
+  bloomThreshold: 1.14,
+  bloomRadius: 0.33,
+};
+
+const FORGE_CHARCOAL_STYLE = createSurfaceStyle({
+  baseColor: PALETTE_BASE.charcoal,
+  glowColor: PALETTE_GLOW.amber,
+  circuitDensity: 0.55,
+  emissiveStrength: 0.78,
+  roughness: 0.2,
+  edgeWidth: 0.95,
+});
+
+const FORGE_MOLTEN_STYLE = createSurfaceStyle({
+  baseColor: PALETTE_BASE.obsidian,
+  glowColor: PALETTE_GLOW.hotOrange,
+  circuitDensity: 0.62,
+  emissiveStrength: 1.65,
+  roughness: 0.15,
+  edgeWidth: 1.2,
+});
+
+const SLAB_TOP_STYLE = createSurfaceStyle({
+  baseColor: PALETTE_BASE.charcoal,
+  glowColor: PALETTE_GLOW.amber,
+  circuitDensity: 0.48,
+  emissiveStrength: 0.68,
+  roughness: 0.16,
+  edgeWidth: 0.9,
+});
+
+const CONDUIT_STYLE = createSurfaceStyle({
+  baseColor: PALETTE_BASE.deepVoid,
+  glowColor: PALETTE_GLOW.hotOrange,
+  circuitDensity: 0.68,
+  emissiveStrength: 2.1,
+  roughness: 0.14,
+  edgeWidth: 1.3,
+});
+
+const DIAMOND_PYLON_STYLE = createSurfaceStyle({
+  baseColor: PALETTE_BASE.obsidian,
+  glowColor: PALETTE_GLOW.amber,
+  circuitDensity: 0.52,
+  emissiveStrength: 1.75,
+  roughness: 0.1,
+  edgeWidth: 1.25,
+});
+
+function emitSplitSpiresAndMonoliths(ctx: SectorGenContext): void {
+  const { originX, originZ, rng, seed } = ctx;
+  const clusterOffsets: ReadonlyArray<readonly [number, number]> = [
+    [-56, -50],
+    [56, -50],
+    [-56, 50],
+    [56, 50],
+    [-44, 0],
+    [44, 0],
+    [0, -56],
+    [0, 56],
+  ];
+
+  for (let i = 0; i < clusterOffsets.length; i++) {
+    const [ox, oz] = clusterOffsets[i]!;
+    const cx = originX + ox + rng.range(-8, 8);
+    const cz = originZ + oz + rng.range(-8, 8);
+    if (getHighwayClearance(cx, cz, seed) < 15) continue;
+
+    const baseY = ABYSS_Y - 2;
+    const mainH = rng.range(72, 124);
+    const rad = rng.range(5.5, 9.0);
+    const splitAngle = rng.range(0, Math.PI * 2);
+    const sx = Math.cos(splitAngle);
+    const sz = Math.sin(splitAngle);
+
+    // Twin jagged split spires splaying outward from a blazing molten core seam
+    for (const dir of [-1, 1] as const) {
+      const spX = cx + sx * dir * 3.8;
+      const spZ = cz + sz * dir * 3.8;
+      const h = mainH * (dir === 1 ? 1.0 : rng.range(0.72, 0.92));
+      const lean = rng.range(6.0, 12.0);
+
+      ctx.builder.addTaperedPrism({
+        baseCenter: [spX, baseY, spZ],
+        height: h,
+        bottomRadius: [rad, rad * 0.68],
+        topRadius: 0,
+        sides: 4,
+        phaseAngle: splitAngle + Math.PI * 0.25,
+        topOffset: [sx * dir * lean, 0, sz * dir * lean],
+        capBottom: false,
+        style: dir === 1 ? FORGE_CHARCOAL_STYLE : FORGE_MOLTEN_STYLE,
+      });
+    }
+
+    // Glowing molten thermal core spine wedged between the split halves
+    const coreH = mainH * 0.62;
+    ctx.builder.addBox({
+      center: [cx, baseY + coreH * 0.5, cz],
+      size: [3.2, coreH, 3.2],
+      rotation: [0, splitAngle, 0],
+      style: CONDUIT_STYLE,
+      skipFaces: ['-y'],
+    });
+
+    ctx.addStructuralNode(
+      `forge_split_spire_${i}`,
+      'monolith',
+      boxFromCenter([cx, baseY + mainH * 0.5, cz], [rad + 10, mainH * 0.5, rad + 10]),
+    );
+
+    ctx.addParcel(
+      `forge_zone_${i}`,
+      [cx, 8, cz],
+      [11, 4, 11],
+      'occupied',
+      'overclockForge',
+    );
+  }
+}
+
+function emitSuspendedSlabsAndConduits(ctx: SectorGenContext): void {
+  const { originX, originZ, rng, seed } = ctx;
+  const slabPositions: ReadonlyArray<readonly [number, number]> = [
+    [-34, -30],
+    [34, -28],
+    [-32, 32],
+    [32, 30],
+    [-58, -14],
+    [58, 16],
+  ];
+
+  // Molten-orange structural energy conduits crisscrossing below the suspended slabs
+  const conduitY = -14;
+  ctx.builder.addTrussSpan({
+    start: [originX - 68, conduitY, originZ - 32],
+    end: [originX + 68, conduitY, originZ - 32],
+    width: 4.5,
+    height: 3.6,
+    segments: 8,
+    crossSection: 'box',
+    strutThickness: 0.45,
+    includeDeck: false,
+    style: CONDUIT_STYLE,
+  });
+  ctx.builder.addTrussSpan({
+    start: [originX - 68, conduitY - 2, originZ + 32],
+    end: [originX + 68, conduitY - 2, originZ + 32],
+    width: 4.5,
+    height: 3.6,
+    segments: 8,
+    crossSection: 'box',
+    strutThickness: 0.45,
+    includeDeck: false,
+    style: CONDUIT_STYLE,
+  });
+
+  const conduitNode = ctx.addStructuralNode(
+    'molten_conduits',
+    'truss',
+    boxFromCenter([originX, conduitY, originZ], [68, 4.5, 36]),
+  );
+
+  for (let i = 0; i < slabPositions.length; i++) {
+    const [ox, oz] = slabPositions[i]!;
+    const cx = originX + ox + rng.range(-4, 4);
+    const cz = originZ + oz + rng.range(-4, 4);
+
+    if (getHighwayClearance(cx, cz, seed) < 14.5) continue;
+
+    const cy = 5.5 + rng.range(-2.0, 5.0);
+    const radius = rng.range(12, 17);
+    const angle = rng.range(0, Math.PI * 2);
+    const tiltA = rng.range(-2.2, 2.2);
+    const tiltB = rng.range(-2.0, 2.0);
+
+    const p0: Vec3 = [cx + Math.cos(angle) * radius, cy + tiltA, cz - Math.sin(angle) * radius];
+    const p1: Vec3 = [
+      cx + Math.cos(angle + 2.15) * radius,
+      cy + tiltB,
+      cz - Math.sin(angle + 2.15) * radius,
+    ];
+    const p2: Vec3 = [
+      cx + Math.cos(angle + 4.25) * radius,
+      cy - (tiltA + tiltB) * 0.4,
+      cz - Math.sin(angle + 4.25) * radius,
+    ];
+
+    addFracturedTriPlate(ctx, {
+      p0,
+      p1,
+      p2,
+      thickness: 2.3,
+      topStyle: SLAB_TOP_STYLE,
+      underStyle: FORGE_MOLTEN_STYLE,
+      biomeId: 'overclockForge',
+      surfaceType: 'plate',
+      nodeId: `forge_slab_${i}`,
+      supportParentId: conduitNode.id,
+    });
+
+    ctx.addParcel(
+      `forge_pad_${i}`,
+      [cx, cy, cz],
+      [radius * 0.65, 2.5, radius * 0.65],
+      i % 2 === 0 ? 'anchor' : 'cleared',
+      'overclockForge',
+    );
+  }
+}
+
+function emitFloatingDiamondPylons(ctx: SectorGenContext): void {
+  const { sx, sz, originX, originZ, rng, seed } = ctx;
+  const pylonCoords: ReadonlyArray<readonly [number, number, number]> = [
+    [-34, 34, -30],
+    [34, 42, 30],
+    [0, 56, -42],
+  ];
+
+  for (let i = 0; i < pylonCoords.length; i++) {
+    const [ox, py, oz] = pylonCoords[i]!;
+    const px = originX + ox + rng.range(-5, 5);
+    const pz = originZ + oz + rng.range(-5, 5);
+    if (py < 30 && getHighwayClearance(px, pz, seed) < 10) continue;
+
+    const radius = i === 2 ? 9.5 : rng.range(6.2, 8.5);
+    const geom = buildCenteredLandmarkGeometry((b) => {
+      b.addPolyhedron({
+        center: [0, 0, 0],
+        radius,
+        kind: 'diamond',
+        scale: [0.85, 1.35, 0.85],
+        style: DIAMOND_PYLON_STYLE,
+      });
+      b.addRingTruss({
+        center: [0, 0, 0],
+        radius: radius * 1.45,
+        tubeWidth: 1.2,
+        tubeDepth: 1.0,
+        segments: 16,
+        rotation: [Math.PI * 0.5, 0, 0],
+        style: FORGE_CHARCOAL_STYLE,
+        accentStyle: CONDUIT_STYLE,
+      });
+    });
+
+    ctx.addAnimatedLandmark({
+      id: `forge_pylon_${sx}_${sz}_${i}`,
+      geometry: geom,
+      basePosition: [px, py, pz],
+      baseRotation: [0.12 * (i - 1), rng.range(0, Math.PI * 2), 0.08],
+      spinSpeed: [0, 0.24 * (i % 2 === 0 ? 1 : -1), 0.03],
+      bobAmplitude: 2.1,
+      bobFrequency: 0.85 + i * 0.15,
+      bobPhase: rng.range(0, Math.PI * 2),
+      hitRadius: radius * 1.5,
+    });
+
+    ctx.addStructuralNode(
+      `diamond_pylon_${i}`,
+      'pylon',
+      boxFromCenter([px, py, pz], [radius * 1.3, radius * 2.1, radius * 1.3]),
+    );
+  }
+}
+
+export const overclockForgeBiome: BiomeGenerator = {
+  id: 'overclockForge',
+  displayName: 'Overclock Forge',
+  subtitle: 'Split Charcoal Spires, Molten Conduits & Energy Pylons',
+  atmosphere: OVERCLOCK_FORGE_ATMOSPHERE,
+  generateSector(ctx: SectorGenContext): void {
+    emitSplitSpiresAndMonoliths(ctx);
+    emitSuspendedSlabsAndConduits(ctx);
+    emitFloatingDiamondPylons(ctx);
+  },
+};
