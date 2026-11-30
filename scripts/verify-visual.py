@@ -217,11 +217,28 @@ def main() -> int:
                 timeout=30_000,
             )
 
-            # Shot 1: Live 3D spawn scene behind translucent Mode Select overlay
+            # Shot 1: Live 3D sweeping Origami Reach crane shot behind refined luminous Title overlay
             s1_path = OUT_DIR / "01_boot_overlay.png"
             page.screenshot(path=str(s1_path), animations="disabled")
             s1_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
-            shot_reports.append({"shot": "01_boot_overlay", "png": inspect_png(s1_path), "stats": s1_stats})
+            s1_feed = page.evaluate(
+                """() => {
+                    const cap = document.querySelector('[data-ref="titleFeedCaption"]');
+                    const bar = document.querySelector('[data-ref="titleFeedBar"]');
+                    const btn = document.querySelector('[data-ref="titleNextVistaBtn"]');
+                    const r = bar ? bar.getBoundingClientRect() : null;
+                    return {
+                        caption: cap ? (cap.textContent || '').trim() : '',
+                        hasNextBtn: Boolean(btn),
+                        barBottom: r ? r.bottom : 9999,
+                        barLeft: r ? r.left : -1,
+                        vh: window.innerHeight,
+                    };
+                }"""
+            )
+            shot_reports.append(
+                {"shot": "01_boot_overlay", "png": inspect_png(s1_path), "stats": s1_stats, "feed": s1_feed}
+            )
 
             # Shot 2: Sandbox active, 3rd-person view (zoom=0.72), driving forward on Origami Reach
             # highway with a subtle camera offset so the glowing cyan light-ribbon wake fans out clearly
@@ -409,6 +426,8 @@ def main() -> int:
                     const rect = modal.getBoundingClientRect();
                     const poiToggles = modal.querySelectorAll('[data-poi-toggle]').length;
                     const poiPresets = modal.querySelectorAll('[data-poi-preset]').length;
+                    const hasMusicSlider = Boolean(modal.querySelector('[data-ref="musicVolInput"]'));
+                    const hasSfxSlider = Boolean(modal.querySelector('[data-ref="sfxVolInput"]'));
                     const footerBtn = modal.querySelector('[data-action="reset"]');
                     const fRect = footerBtn ? footerBtn.getBoundingClientRect() : null;
                     return {
@@ -422,6 +441,8 @@ def main() -> int:
                         vh: window.innerHeight,
                         poiToggles,
                         poiPresets,
+                        hasMusicSlider,
+                        hasSfxSlider,
                         footerBottom: fRect ? fRect.bottom : 0,
                     };
                 }"""
@@ -1119,10 +1140,34 @@ def main() -> int:
                 }
             )
 
-            # Verify Return to Title cleanly exits active run, restores Boot overlay, and selects Ares Pulse
-            page.evaluate("() => window.__GLOW_DEBUG__.returnToTitle()")
+            # Shot 44: Return to Title + switch to Shot 3 (208m Tilted Broken Halo Ring cinematic orbit)
+            # framing the colossal broken ring sweeping right behind the translucent chamfered Title Screen cards!
+            s44_shot_id = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.returnToTitle();
+                    return d.setTitleCameraShot(2);
+                }"""
+            )
             wait_frames(page, 1)
+            s44_path = OUT_DIR / "44_title_cinematic_halo.png"
+            page.screenshot(path=str(s44_path), animations="disabled")
+            s44_feed = page.evaluate(
+                """() => {
+                    const cap = document.querySelector('[data-ref="titleFeedCaption"]');
+                    return cap ? (cap.textContent || '').trim() : '';
+                }"""
+            )
             final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "44_title_cinematic_halo",
+                    "png": inspect_png(s44_path),
+                    "stats": final_stats,
+                    "shotId": s44_shot_id,
+                    "feedCaption": s44_feed,
+                }
+            )
 
             context.close()
             browser.close()
@@ -1138,18 +1183,31 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.017", (
-            f"Expected version === '0.017', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.018", (
+            f"Expected version === '0.018', got {final_stats.get('version')}"
         )
-        assert s1_stats.get("activeMusicTrack") == "ares_pulse", (
-            f"Expected Title Screen music track 'ares_pulse' in Shot 1, got {s1_stats.get('activeMusicTrack')}"
-        )
-        assert final_stats.get("playing") is False and final_stats.get("activeMusicTrack") == "ares_pulse", (
-            f"Expected returnToTitle() to pause run & select 'ares_pulse', got {final_stats}"
-        )
-        assert len(s2_stats.get("unlockedForms", [])) == 4, (
-            f"Expected Sandbox mode to unlock all 4 forms immediately in Shot 2, got {s2_stats.get('unlockedForms')}"
-        )
+        assert (
+            s1_stats.get("activeMusicTrack") == "ares_pulse"
+            and s1_stats.get("gameplaySfxMuted") is True
+            and s1_stats.get("titleCameraShotId") == "spawn_peaks"
+            and abs(s1_stats.get("musicVolume", -1) - 0.75) < 1e-3
+            and abs(s1_stats.get("sfxVolume", -1) - 0.85) < 1e-3
+            and "LIVE GRID FEED" in s1_feed.get("caption", "")
+            and s1_feed.get("hasNextBtn") is True
+            and s1_feed.get("barBottom", 9999) <= s1_feed.get("vh", 0)
+        ), f"Expected Title Screen audio hygiene, volumes & LIVE GRID FEED caption in Shot 1: {s1_stats} / {s1_feed}"
+        assert (
+            s2_stats.get("gameplaySfxMuted") is False
+            and len(s2_stats.get("unlockedForms", [])) == 4
+        ), f"Expected active play to unmute gameplay SFX & unlock 4 forms in Sandbox Shot 2: {s2_stats}"
+        assert (
+            final_stats.get("playing") is False
+            and final_stats.get("gameplaySfxMuted") is True
+            and final_stats.get("activeMusicTrack") == "ares_pulse"
+            and final_stats.get("titleCameraShotId") == "halo_ring"
+            and s44_shot_id == "halo_ring"
+            and "HALO RING" in s44_feed
+        ), f"Expected returnToTitle() + setTitleCameraShot(2) Halo Ring cinematic vista & audio hygiene in Shot 44: {final_stats} / {s44_feed}"
         assert final_stats.get("registeredShaders") == 4, (
             f"Expected registeredShaders === 4, got {final_stats.get('registeredShaders')}"
         )
@@ -1205,6 +1263,8 @@ def main() -> int:
             and s10_layout is not None
             and s10_layout.get("poiToggles") == 8
             and s10_layout.get("poiPresets") == 3
+            and s10_layout.get("hasMusicSlider") is True
+            and s10_layout.get("hasSfxSlider") is True
             and s10_layout.get("top", -1) >= 0
             and s10_layout.get("bottom", 9999) <= s10_layout.get("vh", 0)
             and s10_layout.get("footerBottom", 9999) <= s10_layout.get("bottom", 0)
@@ -1212,7 +1272,7 @@ def main() -> int:
             and s10_tablet_layout.get("top", -1) >= 0
             and s10_tablet_layout.get("bottom", 9999) <= s10_tablet_layout.get("vh", 0)
             and s10_tablet_layout.get("footerBottom", 9999) <= s10_tablet_layout.get("bottom", 0)
-        ), f"Expected unclipped Settings modal with 8 POI toggles & 3 presets at 1280x720 & 1024x768 in Shot 10: {s10_stats} / {s10_layout} / {s10_tablet_layout}"
+        ), f"Expected unclipped Settings modal with Music/FX sliders & 8 POI toggles at 1280x720 & 1024x768 in Shot 10: {s10_stats} / {s10_layout} / {s10_tablet_layout}"
         assert s11_stats.get("liveRelayGates", 0) >= 1 and s11_stats.get("activeDispatches", 0) >= 1, (
             f"Expected active Relay Gate dispatch in Shot 11: {s11_stats}"
         )
@@ -1385,11 +1445,11 @@ def main() -> int:
             and s43_toggle_check.get("afterDisable") == 0
             and s43_toggle_check.get("afterRestore", 0) >= 2
         ), f"Expected >= 2 live 3D proximity HUD markers & clean category toggle behavior in Shot 43: {s43_setup} / {s43_toggle_check} / {s43_stats}"
-        assert len(shot_reports) == 43, f"Expected 43 screenshots, got {len(shot_reports)}"
+        assert len(shot_reports) == 44, f"Expected 44 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 43/43 screenshots captured, 0 errors, v0.017, 4 shaders, "
-            "0 runtime compiles, Configurable 3D Proximity HUD World Markers & Settings Category Toggles verified."
+            "\nVISUAL VERIFICATION PASSED: 44/44 screenshots captured, 0 errors, v0.018, 4 shaders, "
+            "0 runtime compiles, Title Screen Melody-Only Audio Hygiene, Music/FX Volume Sliders & 4-Vista Cinematic Camera Tour verified."
         )
         return 0
     finally:

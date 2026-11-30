@@ -151,6 +151,10 @@ export interface AudioEngineOptions {
   ambientVolume?: number;
   /** Target master gain (default 0.85). */
   masterVolume?: number;
+  /** Independent music gain multiplier [0..1] (default 1.0). */
+  musicVolume?: number;
+  /** Independent FX gain multiplier [0..1] (default 1.0). */
+  sfxVolume?: number;
 }
 
 const SFX_FILES: Record<SfxId, string> = {
@@ -534,6 +538,7 @@ export class AudioEngine {
 
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private sfxMasterGain: GainNode | null = null;
   private humVoice: VehicleHumVoice | null = null;
   private riftHumVoice: RiftHumVoice | null = null;
 
@@ -554,9 +559,12 @@ export class AudioEngine {
   };
   private unlocked = false;
   private _muted = false;
+  private _gameplaySfxMuted = false;
   private _musicEnabled = true;
   private _engineHumEnabled = true;
   private masterVolumeLevel = 0.85;
+  private musicVolumeLevel = 1.0;
+  private sfxVolumeLevel = 1.0;
   private pitchCounter = 0;
   private lastDataChatterAt = -10;
 
@@ -565,6 +573,8 @@ export class AudioEngine {
     this.targetAmbientVolume = clampFinite(options.ambientVolume ?? 0.34, 0, 1, 0.34);
     this.targetMasterVolume = clampFinite(options.masterVolume ?? 0.85, 0, 1, 0.85);
     this.masterVolumeLevel = this.targetMasterVolume;
+    this.musicVolumeLevel = clampFinite(options.musicVolume ?? 1.0, 0, 1, 1.0);
+    this.sfxVolumeLevel = clampFinite(options.sfxVolume ?? 1.0, 0, 1, 1.0);
   }
 
   get isMuted(): boolean {
@@ -573,6 +583,31 @@ export class AudioEngine {
 
   get isUnlocked(): boolean {
     return this.unlocked;
+  }
+
+  get gameplaySfxMuted(): boolean {
+    return this._gameplaySfxMuted;
+  }
+
+  isGameplaySfxMuted(): boolean {
+    return this._gameplaySfxMuted;
+  }
+
+  /**
+   * Structurally silences all gameplay SFX, procedural synths, vehicle hum, and rift thermal hum
+   * (e.g. while on the Title Screen) while preserving streaming soundtrack music & subtle `ui_chime` clicks.
+   */
+  setGameplaySfxMuted(muted: boolean): void {
+    this._gameplaySfxMuted = Boolean(muted);
+    if (this._gameplaySfxMuted && this.ctx) {
+      const now = this.ctx.currentTime;
+      if (this.humVoice) {
+        setParamSmooth(this.humVoice.busGain.gain, 0.0, now, 0.05);
+      }
+      if (this.riftHumVoice) {
+        setParamSmooth(this.riftHumVoice.busGain.gain, 0.0, now, 0.05);
+      }
+    }
   }
 
   /**
@@ -635,9 +670,14 @@ export class AudioEngine {
         this.masterGain = this.ctx.createGain();
         this.masterGain.gain.value = this._muted ? 0 : this.masterVolumeLevel;
         this.masterGain.connect(this.ctx.destination);
+        this.sfxMasterGain = this.ctx.createGain();
+        this.sfxMasterGain.gain.value = this.sfxVolumeLevel;
+        this.sfxMasterGain.connect(this.masterGain);
         this.initVehicleHumNodes();
       } catch {
         this.ctx = null;
+        this.masterGain = null;
+        this.sfxMasterGain = null;
       }
     }
 
@@ -657,7 +697,7 @@ export class AudioEngine {
   }
 
   private initVehicleHumNodes(): void {
-    if (!this.ctx || !this.masterGain) return;
+    if (!this.ctx || !this.sfxMasterGain) return;
     const ctx = this.ctx;
     const allOscs: OscillatorNode[] = [];
     let noiseSource: AudioBufferSourceNode | null = null;
@@ -681,7 +721,7 @@ export class AudioEngine {
         altitude: 0,
       });
 
-      // Output stage: soft lowpass ceiling (<= 3400 Hz) -> hum bus gain -> masterGain
+      // Output stage: soft lowpass ceiling (<= 3400 Hz) -> hum bus gain -> sfxMasterGain -> masterGain
       const ceilingFilter = ctx.createBiquadFilter();
       ceilingFilter.type = 'lowpass';
       ceilingFilter.frequency.value = idle.ceilingFreq;
@@ -691,7 +731,7 @@ export class AudioEngine {
       busGain.gain.value = 0.0;
 
       ceilingFilter.connect(busGain);
-      busGain.connect(this.masterGain);
+      busGain.connect(this.sfxMasterGain);
 
       // Shared looped pink/white noise source for ionized air & aerodynamic jet-wind
       const noiseBuffer = createAirNoiseBuffer(ctx);
@@ -996,9 +1036,15 @@ export class AudioEngine {
     }
   }
 
+  private getSfxOutputBus(): GainNode | null {
+    return this.sfxMasterGain ?? this.masterGain;
+  }
+
   /** Plays a preloaded SFX buffer with subtle ±5% pitch variation. */
   playSfx(id: SfxId, options: PlaySfxOptions = {}): void {
-    if (this._muted || !this.ctx || !this.masterGain) return;
+    const outBus = this.getSfxOutputBus();
+    if (this._muted || !this.ctx || !outBus) return;
+    if (this._gameplaySfxMuted && id !== 'ui_chime') return;
     const buffer = this.sfxBuffers.get(id);
     if (!buffer) return;
 
@@ -1015,7 +1061,7 @@ export class AudioEngine {
       gainNode.gain.value = clampFinite(options.volume ?? 0.72, 0, 1.5, 0.72);
 
       src.connect(gainNode);
-      gainNode.connect(this.masterGain);
+      gainNode.connect(outBus);
       src.start();
     } catch {
       // Never throw on audio playback failures.
@@ -1028,7 +1074,8 @@ export class AudioEngine {
    * layered with glass bell overtone harmonics for unmistakable bank-shot audio feedback.
    */
   playRicochetChime(bounceIndex: number, proximity = 1.0): void {
-    if (this._muted || !this.ctx || !this.masterGain) return;
+    const outBus = this.getSfxOutputBus();
+    if (this._muted || this._gameplaySfxMuted || !this.ctx || !outBus) return;
     const now = this.ctx.currentTime;
     if (!Number.isFinite(now)) return;
 
@@ -1054,7 +1101,7 @@ export class AudioEngine {
         gain.gain.exponentialRampToValueAtTime(0.0001, now + decay);
 
         osc.connect(gain);
-        gain.connect(this.masterGain);
+        gain.connect(outBus);
         osc.start(now);
         osc.stop(now + decay + 0.02);
       }
@@ -1068,7 +1115,8 @@ export class AudioEngine {
    * Faction Relay Gate dispatch telegraph before an Enforcer emerges.
    */
   playRelayWarning(proximity = 1.0): void {
-    if (this._muted || !this.ctx || !this.masterGain) return;
+    const outBus = this.getSfxOutputBus();
+    if (this._muted || this._gameplaySfxMuted || !this.ctx || !outBus) return;
     const now = this.ctx.currentTime;
     if (!Number.isFinite(now)) return;
 
@@ -1102,7 +1150,7 @@ export class AudioEngine {
 
         osc.connect(filter);
         filter.connect(gain);
-        gain.connect(this.masterGain);
+        gain.connect(outBus);
         osc.start(t0);
         osc.stop(t0 + dur + 0.02);
       }
@@ -1117,7 +1165,8 @@ export class AudioEngine {
    * when a nearby actor data stream zips past or a Grand Plan stage materializes.
    */
   playDataChatter(proximity = 0.6, pitchTier = 0): void {
-    if (this._muted || !this.ctx || !this.masterGain) return;
+    const outBus = this.getSfxOutputBus();
+    if (this._muted || this._gameplaySfxMuted || !this.ctx || !outBus) return;
     const now = this.ctx.currentTime;
     if (!Number.isFinite(now) || now - this.lastDataChatterAt < 1.8) return;
     this.lastDataChatterAt = now;
@@ -1140,7 +1189,7 @@ export class AudioEngine {
         pipGain.gain.linearRampToValueAtTime(peakGain, startAt + 0.006);
         pipGain.gain.exponentialRampToValueAtTime(0.0001, startAt + 0.035);
         pipOsc.connect(pipGain);
-        pipGain.connect(this.masterGain);
+        pipGain.connect(outBus);
         pipOsc.start(startAt);
         pipOsc.stop(startAt + 0.042);
       }
@@ -1155,7 +1204,8 @@ export class AudioEngine {
    * Zero MP3 assets, safe no-op in headless Node environments.
    */
   playSyncPulse(kind: 'overcharge' | 'handshake' | 'gate_sync' | 'signal_complete'): void {
-    if (this._muted || !this.ctx || !this.masterGain) return;
+    const outBus = this.getSfxOutputBus();
+    if (this._muted || this._gameplaySfxMuted || !this.ctx || !outBus) return;
     const now = this.ctx.currentTime;
     if (!Number.isFinite(now)) return;
 
@@ -1175,7 +1225,7 @@ export class AudioEngine {
       lp.type = 'lowpass';
       lp.frequency.setValueAtTime(2800, now);
       lp.Q.value = 1.4;
-      lp.connect(this.masterGain);
+      lp.connect(outBus);
 
       cfg.notes.forEach((hz, idx) => {
         const t = now + idx * cfg.step;
@@ -1204,7 +1254,8 @@ export class AudioEngine {
    *   (65ms stagger, 0.55s crystalline decay).
    */
   playCelebrationFanfare(tier: 'grand' | 'major'): void {
-    if (this._muted || !this.ctx || !this.masterGain) return;
+    const outBus = this.getSfxOutputBus();
+    if (this._muted || this._gameplaySfxMuted || !this.ctx || !outBus) return;
     const ctx = this.ctx;
     const now = ctx.currentTime;
     if (!Number.isFinite(now)) return;
@@ -1222,14 +1273,14 @@ export class AudioEngine {
       shimmerFilter.type = 'lowpass';
       shimmerFilter.frequency.setValueAtTime(isGrand ? 3200 : 2800, now);
       shimmerFilter.Q.value = 1.1;
-      shimmerFilter.connect(this.masterGain);
+      shimmerFilter.connect(outBus);
 
       if (isGrand) {
         // Warm 130.8 Hz (C3) sub-pad swell supporting the crystalline arpeggio
         const padFilter = ctx.createBiquadFilter();
         padFilter.type = 'lowpass';
         padFilter.frequency.setValueAtTime(420, now);
-        padFilter.connect(this.masterGain);
+        padFilter.connect(outBus);
 
         const padOsc = ctx.createOscillator();
         const padGain = ctx.createGain();
@@ -1286,7 +1337,8 @@ export class AudioEngine {
    * - `isAbyss = true` (Abyss Trampoline Jet): deep electromagnetic charge dip + soaring vertical plasma surge.
    */
   playElasticBounce(intensity = 1.0, isAbyss = false): void {
-    if (this._muted || !this.ctx || !this.masterGain) return;
+    const outBus = this.getSfxOutputBus();
+    if (this._muted || this._gameplaySfxMuted || !this.ctx || !outBus) return;
     const now = this.ctx.currentTime;
     if (!Number.isFinite(now)) return;
 
@@ -1317,7 +1369,7 @@ export class AudioEngine {
 
       bodyOsc.connect(formant);
       formant.connect(bodyGain);
-      bodyGain.connect(this.masterGain);
+      bodyGain.connect(outBus);
       bodyOsc.start(now);
       bodyOsc.stop(now + dur + 0.03);
 
@@ -1331,7 +1383,7 @@ export class AudioEngine {
       harmGain.gain.linearRampToValueAtTime(Math.max(0.001, 0.14 * power), now + 0.055);
       harmGain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
       harmonicOsc.connect(harmGain);
-      harmGain.connect(this.masterGain);
+      harmGain.connect(outBus);
       harmonicOsc.start(now + 0.03);
       harmonicOsc.stop(now + dur + 0.03);
     } catch {
@@ -1343,7 +1395,8 @@ export class AudioEngine {
    * Pure Web Audio procedural hard-landing chassis crunch & low sub-thump scaled by `severity` [0..1].
    */
   playFallImpact(severity = 0.5): void {
-    if (this._muted || !this.ctx || !this.masterGain) return;
+    const outBus = this.getSfxOutputBus();
+    if (this._muted || this._gameplaySfxMuted || !this.ctx || !outBus) return;
     const now = this.ctx.currentTime;
     if (!Number.isFinite(now)) return;
 
@@ -1360,7 +1413,7 @@ export class AudioEngine {
       thumpGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
 
       thumpOsc.connect(thumpGain);
-      thumpGain.connect(this.masterGain);
+      thumpGain.connect(outBus);
       thumpOsc.start(now);
       thumpOsc.stop(now + 0.26);
 
@@ -1382,7 +1435,7 @@ export class AudioEngine {
 
       crunchOsc.connect(lp);
       lp.connect(crunchGain);
-      crunchGain.connect(this.masterGain);
+      crunchGain.connect(outBus);
       crunchOsc.start(now);
       crunchOsc.stop(now + 0.17);
     } catch {
@@ -1394,12 +1447,17 @@ export class AudioEngine {
    * Drives a subtle distance-attenuated rift thermal warning hum when within 140m of a fault rift.
    */
   updateRiftHum(nearestRiftDist: number, active: boolean): void {
-    if (!this.ctx || !this.masterGain) return;
+    const outBus = this.getSfxOutputBus();
+    if (!this.ctx || !outBus) return;
     const now = this.ctx.currentTime;
     if (!Number.isFinite(now)) return;
 
     const audible =
-      active && !this._muted && Number.isFinite(nearestRiftDist) && nearestRiftDist < 140;
+      active &&
+      !this._muted &&
+      !this._gameplaySfxMuted &&
+      Number.isFinite(nearestRiftDist) &&
+      nearestRiftDist < 140;
 
     if (!this.riftHumVoice) {
       if (!audible) return;
@@ -1412,7 +1470,7 @@ export class AudioEngine {
         const busGain = this.ctx.createGain();
         busGain.gain.value = 0.0;
         filter.connect(busGain);
-        busGain.connect(this.masterGain);
+        busGain.connect(outBus);
 
         const lowOsc = this.ctx.createOscillator();
         lowOsc.type = 'sine';
@@ -1445,6 +1503,16 @@ export class AudioEngine {
     setParamSmooth(voice.lowOsc.frequency, 68 + prox * 20, now, 0.1);
     setParamSmooth(voice.shimmerOsc.frequency, 138 + prox * 48, now, 0.1);
     setParamSmooth(voice.busGain.gain, gain, now, 0.12);
+  }
+
+  private computeMusicDeckVolume(deckGain: number): number {
+    if (this._muted || !this._musicEnabled) return 0;
+    return clampFinite(
+      this.targetAmbientVolume * this.masterVolumeLevel * this.musicVolumeLevel * deckGain,
+      0,
+      1,
+      0,
+    );
   }
 
   /**
@@ -1497,9 +1565,7 @@ export class AudioEngine {
         }
       }
       deck.el.muted = musicSilent;
-      deck.el.volume = musicSilent
-        ? 0
-        : clampFinite(this.targetAmbientVolume * this.masterVolumeLevel * deck.gain, 0, 1, 0);
+      deck.el.volume = this.computeMusicDeckVolume(deck.gain);
     }
   }
 
@@ -1549,7 +1615,7 @@ export class AudioEngine {
     if (!Number.isFinite(now)) return;
 
     const voice = this.humVoice;
-    if (!state.active || this._muted || !this._engineHumEnabled) {
+    if (!state.active || this._muted || !this._engineHumEnabled || this._gameplaySfxMuted) {
       setParamSmooth(voice.busGain.gain, 0.0, now, 0.08);
       return;
     }
@@ -1613,6 +1679,24 @@ export class AudioEngine {
     this.applyVolumeState();
   }
 
+  getMusicVolume(): number {
+    return this.musicVolumeLevel;
+  }
+
+  setMusicVolume(level: number): void {
+    this.musicVolumeLevel = clampFinite(level, 0, 1, this.musicVolumeLevel);
+    this.applyVolumeState();
+  }
+
+  getSfxVolume(): number {
+    return this.sfxVolumeLevel;
+  }
+
+  setSfxVolume(level: number): void {
+    this.sfxVolumeLevel = clampFinite(level, 0, 1, this.sfxVolumeLevel);
+    this.applyVolumeState();
+  }
+
   setMusicEnabled(enabled: boolean): void {
     this._musicEnabled = enabled;
     if (enabled && this.unlocked && !this._muted) {
@@ -1641,12 +1725,13 @@ export class AudioEngine {
       const target = this._muted ? 0 : this.masterVolumeLevel;
       setParamSmooth(this.masterGain.gain, target, this.ctx.currentTime, 0.03);
     }
+    if (this.ctx && this.sfxMasterGain) {
+      setParamSmooth(this.sfxMasterGain.gain, this.sfxVolumeLevel, this.ctx.currentTime, 0.03);
+    }
     const musicSilent = this._muted || !this._musicEnabled;
     for (const deck of this.musicDecks.values()) {
       deck.el.muted = musicSilent;
-      deck.el.volume = musicSilent
-        ? 0
-        : clampFinite(this.targetAmbientVolume * this.masterVolumeLevel * deck.gain, 0, 1, 0);
+      deck.el.volume = this.computeMusicDeckVolume(deck.gain);
     }
   }
 
@@ -1699,6 +1784,7 @@ export class AudioEngine {
       this.ctx = null;
     }
     this.masterGain = null;
+    this.sfxMasterGain = null;
     this.sfxBuffers.clear();
     this.rawSfxBytes.clear();
   }

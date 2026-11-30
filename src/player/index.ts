@@ -10,6 +10,7 @@ export * from './deltaWingForm.ts';
 export * from './siegeMonolithForm.ts';
 export * from './cycleController.ts';
 export * from './cameraRig.ts';
+export * from './titleCameraDirector.ts';
 export * from './targetingSystem.ts';
 export * from './energyBoltSystem.ts';
 export * from './beamCutterSystem.ts';

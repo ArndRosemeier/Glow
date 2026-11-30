@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.017';
+export const APP_VERSION = '0.018';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,17 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.018',
+    title: 'Title Screen Melody-Only Audio Hygiene, Independent Music & FX Volume Sliders & 4-Vista Cinematic Title Camera Tour',
+    date: '2026-11-30',
+    highlights: [
+      'Strict Title Screen Audio Hygiene (`setGameplaySfxMuted`): while on the Title Screen, the pounding *Ares Pulse* soundtrack melody plays cleanly alongside crisp UI button chimes (`ui_chime`), while vehicle engine hums, rift thermal hums, weapon/collapse SFX, relay warnings, data chatter, bounce/impact synths, and fanfares are structurally silenced — unlocking cleanly on the first Title click and re-enabling immediately when launching a run.',
+      'Independent Music Volume & FX Volume Sliders: added separate chamfered `MUSIC VOLUME` (default `75%`) and `FX VOLUME` (default `85%`) sliders beneath `MASTER VOLUME` in System Settings (`ESC`), persisted automatically in `SettingsStore` (`glow.settings.v1`) so streaming Lyria soundtrack decks and all Web Audio SFX/vehicle synth voices scale independently and smoothly.',
+      '4-Vista Cinematic Title Screen Camera Tour (`TitleCameraDirector`): replaced the static rear orbit with a lush 44-second live-world showcase cycling every `11s` across four curated landmarks with terrain-clearance safety clamping (`>= groundY + 4.5m`), live ambient sky-bus data trains, and a silky `0.55s` obsidian cut veil strictly behind the UI — (01) Origami Reach & Framing Peaks rising crane shot, (02) `(0, -160)` Twin Y-Portal Sky-Viaduct sweep, (03) `208m` Tilted Broken Halo Ring wide orbital arc, and (04) `152m` Origami Mountain Bore Tunnel exit glide.',
+      'Refined Luminous Title Backdrop & Live Grid Feed Pill: opened up the live 3D vista with a subtle centered radial obsidian gradient instead of a heavy flat dark blur, hid gameplay HUD chrome while on the Title Screen, and added a bottom-left `LIVE GRID FEED · 01 // ORIGAMI REACH PEAKS` caption bar with a clickable `▸ NEXT VISTA` button (exact 4 canonical shaders, 0 runtime compiles).',
+    ],
+  },
   {
     version: '0.017',
     title: 'Configurable 3D Proximity HUD World Markers & Per-Category Toggles in Settings',

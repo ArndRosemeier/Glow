@@ -126,6 +126,8 @@ export interface GlowHudCallbacks {
   onCopyRoomInvite?: () => void;
   onLeaveMultiplayerRoom?: () => void;
   onToggleMute?: () => void;
+  onNextTitleVista?: () => void;
+  onTitleInteract?: () => void;
 }
 
 const STYLE_ELEMENT_ID = 'glow-diegetic-hud-styles';
@@ -836,6 +838,17 @@ const HUD_CSS = /* css */ `
   font-weight: 700;
 }
 
+.glow-hud-root.title-active .glow-hud-status-wrap,
+.glow-hud-root.title-active .glow-hud-top-actions,
+.glow-hud-root.title-active .glow-hud-left-stack,
+.glow-hud-root.title-active .glow-hud-biome,
+.glow-hud-root.title-active .glow-hud-reticle-layer,
+.glow-hud-root.title-active .glow-hud-hints,
+.glow-hud-root.title-active .glow-hud-form-strip,
+.glow-hud-root.title-active .glow-target-layer {
+  display: none;
+}
+
 .glow-hud-modal {
   position: absolute;
   inset: 0;
@@ -846,8 +859,30 @@ const HUD_CSS = /* css */ `
   backdrop-filter: blur(5px);
   pointer-events: auto;
 }
+.glow-hud-modal.title-overlay {
+  background: radial-gradient(
+    ellipse 64% 60% at 50% 48%,
+    rgba(3, 10, 24, 0.34) 0%,
+    rgba(2, 7, 18, 0.14) 54%,
+    rgba(1, 4, 12, 0.54) 100%
+  );
+  backdrop-filter: none;
+}
 .glow-hud-modal.hidden {
   display: none;
+}
+.glow-title-cut-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(2, 6, 16, 0.86) 0%,
+    rgba(1, 3, 10, 0.98) 100%
+  );
+  opacity: 0;
+  will-change: opacity;
 }
 .glow-hud-card {
   width: min(500px, 92vw);
@@ -858,10 +893,89 @@ const HUD_CSS = /* css */ `
   text-align: center;
 }
 .glow-hud-card.mode-select {
+  position: relative;
+  z-index: 2;
   width: min(760px, 94vw);
   max-height: 92vh;
   overflow-y: auto;
   padding: 22px 26px;
+  background: rgba(3, 8, 20, 0.78);
+  backdrop-filter: blur(11px);
+  -webkit-backdrop-filter: blur(11px);
+  border-color: rgba(44, 246, 255, 0.52);
+  box-shadow:
+    0 16px 52px rgba(0, 0, 0, 0.58),
+    0 0 38px rgba(44, 246, 255, 0.2),
+    inset 0 0 22px rgba(44, 246, 255, 0.08);
+}
+@keyframes glowLiveFeedPulse {
+  0%, 100% {
+    opacity: 1;
+    box-shadow: 0 0 8px rgba(44, 246, 255, 0.95);
+  }
+  50% {
+    opacity: 0.42;
+    box-shadow: 0 0 3px rgba(44, 246, 255, 0.45);
+  }
+}
+.glow-title-feed-bar {
+  position: absolute;
+  left: 20px;
+  bottom: 18px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px 6px 12px;
+  border: 1px solid rgba(44, 246, 255, 0.36);
+  border-left: 3px solid #2cf6ff;
+  background: rgba(3, 8, 18, 0.72);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  clip-path: var(--gvec-chamfer-sm);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgba(220, 246, 255, 0.92);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.48), 0 0 14px rgba(44, 246, 255, 0.14);
+}
+.glow-title-feed-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #2cf6ff;
+  flex-shrink: 0;
+  animation: glowLiveFeedPulse 1.8s ease-in-out infinite;
+}
+.glow-title-feed-caption {
+  white-space: nowrap;
+  color: #e6fbff;
+  font-weight: 600;
+}
+.glow-title-feed-next {
+  appearance: none;
+  -webkit-appearance: none;
+  padding: 3px 9px;
+  border: 1px solid rgba(44, 246, 255, 0.48);
+  background: rgba(44, 246, 255, 0.12);
+  clip-path: var(--gvec-chamfer-sm);
+  color: #8df8ff;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  cursor: pointer;
+  outline: none;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+.glow-title-feed-next:hover,
+.glow-title-feed-next:focus-visible {
+  background: rgba(44, 246, 255, 0.26);
+  border-color: #2cf6ff;
+  color: #ffffff;
+  box-shadow: 0 0 12px rgba(44, 246, 255, 0.36);
 }
 .glow-hud-card.gameover {
   border-color: rgba(255, 46, 151, 0.65);
@@ -1519,6 +1633,8 @@ export class GlowHud {
   private telemetryBodyEl: HTMLDivElement | null = null;
 
   private modeModalEl: HTMLDivElement | null = null;
+  private titleCutVeilEl: HTMLDivElement | null = null;
+  private titleFeedCaptionEl: HTMLSpanElement | null = null;
   private prewarmStatusEl: HTMLDivElement | null = null;
   private normalBtnEl: HTMLButtonElement | null = null;
   private sandboxBtnEl: HTMLButtonElement | null = null;
@@ -1537,6 +1653,8 @@ export class GlowHud {
   private lastSyncPromptText = '';
   private lastSignalCardSignature = '';
   private lastMpPillSignature = '';
+  private lastTitleFeedCaption = '';
+  private lastTitleVeilOpacity = '';
   private readonly highlightedFormSlots = new Map<PlayerFormId, number>();
   private lastFormActiveId: PlayerFormId = 'cycle';
   private lastFormSlots: readonly FormStripSlotHud[] = [];
@@ -1551,7 +1669,7 @@ export class GlowHud {
     const mountParent = container ?? document.getElementById('app') ?? document.body;
 
     this.root = document.createElement('div');
-    this.root.className = 'glow-hud-root';
+    this.root.className = 'glow-hud-root title-active';
     this.root.innerHTML = this.buildMarkup();
     mountParent.appendChild(this.root);
 
@@ -1732,7 +1850,8 @@ export class GlowHud {
         <div data-ref="telemetryBody"></div>
       </div>
 
-      <div class="glow-hud-modal" data-ref="modeModal">
+      <div class="glow-hud-modal title-overlay" data-ref="modeModal">
+        <div class="glow-title-cut-veil" data-ref="titleCutVeil" aria-hidden="true"></div>
         <div class="glow-hud-card mode-select">
           <div class="glow-hud-logo">GLOW</div>
           <div class="glow-hud-subtitle" style="display:flex;align-items:center;justify-content:center;gap:10px;">
@@ -1769,6 +1888,11 @@ export class GlowHud {
             <button type="button" class="gvec-btn gvec-btn-ghost" data-ref="modeWhatsNewBtn" style="min-width:154px;padding:7px 14px;">&#10022; WHAT&apos;S NEW</button>
             <button type="button" class="gvec-btn gvec-btn-ghost" data-ref="modeSettingsBtn" style="min-width:154px;padding:7px 14px;">&#9881; SETTINGS</button>
           </div>
+        </div>
+        <div class="glow-title-feed-bar" data-ref="titleFeedBar">
+          <span class="glow-title-feed-dot" aria-hidden="true"></span>
+          <span class="glow-title-feed-caption" data-ref="titleFeedCaption">LIVE GRID FEED &middot; 01 // ORIGAMI REACH PEAKS</span>
+          <button type="button" class="glow-title-feed-next" data-ref="titleNextVistaBtn" title="Cycle Title Screen Cinematic Vista">&#9656; NEXT VISTA</button>
         </div>
       </div>
 
@@ -1870,6 +1994,8 @@ export class GlowHud {
     this.telemetryBodyEl = q<HTMLDivElement>('telemetryBody');
 
     this.modeModalEl = q<HTMLDivElement>('modeModal');
+    this.titleCutVeilEl = q<HTMLDivElement>('titleCutVeil');
+    this.titleFeedCaptionEl = q<HTMLSpanElement>('titleFeedCaption');
     this.prewarmStatusEl = q<HTMLDivElement>('prewarmStatus');
     this.normalBtnEl = q<HTMLButtonElement>('normalBtn');
     this.sandboxBtnEl = q<HTMLButtonElement>('sandboxBtn');
@@ -1878,6 +2004,16 @@ export class GlowHud {
 
     this.gameOverModalEl = q<HTMLDivElement>('gameOverModal');
     this.gameOverStatsEl = q<HTMLDivElement>('gameOverStats');
+
+    this.modeModalEl?.addEventListener('pointerdown', () => {
+      this.callbacks.onTitleInteract?.();
+    });
+
+    q<HTMLButtonElement>('titleNextVistaBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onTitleInteract?.();
+      this.callbacks.onNextTitleVista?.();
+    });
 
     this.formSlotsEl?.addEventListener('click', (e) => {
       const target = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-form-id]');
@@ -2003,11 +2139,31 @@ export class GlowHud {
   }
 
   showModeSelect(): void {
+    this.root?.classList.add('title-active');
     this.modeModalEl?.classList.remove('hidden');
   }
 
   hideModeSelect(): void {
+    this.root?.classList.remove('title-active');
     this.modeModalEl?.classList.add('hidden');
+    if (this.titleCutVeilEl && this.lastTitleVeilOpacity !== '0') {
+      this.titleCutVeilEl.style.opacity = '0';
+      this.lastTitleVeilOpacity = '0';
+    }
+  }
+
+  /** Updates the bottom-left Title Screen cinematic feed caption and non-flickering cut-transition veil. */
+  setTitleCameraFeed(code: string, caption: string, cutFade: number): void {
+    const nextCaption = `LIVE GRID FEED \u00b7 ${code} // ${caption}`;
+    if (this.titleFeedCaptionEl && nextCaption !== this.lastTitleFeedCaption) {
+      this.titleFeedCaptionEl.textContent = nextCaption;
+      this.lastTitleFeedCaption = nextCaption;
+    }
+    const opacityStr = (clampScalar(cutFade, 0, 1) * 0.55).toFixed(3);
+    if (this.titleCutVeilEl && opacityStr !== this.lastTitleVeilOpacity) {
+      this.titleCutVeilEl.style.opacity = opacityStr;
+      this.lastTitleVeilOpacity = opacityStr;
+    }
   }
 
   showGameOver(summary: RunTelemetrySummary): void {

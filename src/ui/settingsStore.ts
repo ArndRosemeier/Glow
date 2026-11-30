@@ -15,6 +15,8 @@ export interface GlowSettings {
   targetingMode: TargetingMode;
   autoLockMode: AutoLockMode;
   masterVolume: number;
+  musicVolume: number;
+  sfxVolume: number;
   musicEnabled: boolean;
   musicTheme: MusicThemeMode;
   engineHumEnabled: boolean;
@@ -33,6 +35,8 @@ export const DEFAULT_GLOW_SETTINGS: Readonly<GlowSettings> = Object.freeze({
   targetingMode: 'homing',
   autoLockMode: 'autoCone',
   masterVolume: 0.85,
+  musicVolume: 0.75,
+  sfxVolume: 0.85,
   musicEnabled: true,
   musicTheme: 'auto',
   engineHumEnabled: true,
@@ -97,6 +101,8 @@ function sanitizeSettings(raw: Partial<GlowSettings> | null | undefined): GlowSe
     targetingMode,
     autoLockMode,
     masterVolume: clamp01(s.masterVolume, DEFAULT_GLOW_SETTINGS.masterVolume),
+    musicVolume: clamp01(s.musicVolume, DEFAULT_GLOW_SETTINGS.musicVolume),
+    sfxVolume: clamp01(s.sfxVolume, DEFAULT_GLOW_SETTINGS.sfxVolume),
     musicEnabled:
       typeof s.musicEnabled === 'boolean' ? s.musicEnabled : DEFAULT_GLOW_SETTINGS.musicEnabled,
     musicTheme,

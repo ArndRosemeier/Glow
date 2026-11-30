@@ -27,6 +27,21 @@ class MockAudioParam {
     this.ramps.push({ value, startTime, timeConstant });
     this.value = value;
   }
+
+  setValueAtTime(value: number, _startTime: number): void {
+    if (!Number.isFinite(value)) throw new TypeError('Non-finite AudioParam value');
+    this.value = value;
+  }
+
+  linearRampToValueAtTime(value: number, _endTime: number): void {
+    if (!Number.isFinite(value)) throw new TypeError('Non-finite AudioParam value');
+    this.value = value;
+  }
+
+  exponentialRampToValueAtTime(value: number, _endTime: number): void {
+    if (!Number.isFinite(value)) throw new TypeError('Non-finite AudioParam value');
+    this.value = value;
+  }
 }
 
 class MockAudioNode {
@@ -445,8 +460,11 @@ describe('AudioEngine 4-Form Pure Web Audio Tron Voice Bank Graph', () => {
 
     // Toggling engine hum off smoothly ramps master hum bus gain to 0
     audio.setEngineHumEnabled(false);
-    const humBusGain = ctx.gains.find((g) => g.connections.includes(ctx.gains[0]))!;
+    const sfxMasterGain = ctx.gains[1]!;
+    expect(sfxMasterGain.connections.includes(ctx.gains[0])).toBe(true);
+    const humBusGain = ceilingFilter.connections[0] as MockGainNode;
     expect(humBusGain).toBeDefined();
+    expect(humBusGain.connections.includes(sfxMasterGain)).toBe(true);
     expect(humBusGain.gain.ramps.at(-1)?.value).toBe(0);
 
     // Dispose stops all oscillators, stops noise source, and closes the AudioContext
@@ -740,4 +758,232 @@ describe('5-Track Adaptive Crossfading Soundtrack Engine', () => {
     expect(createdDecks.every((d) => d.src === '')).toBe(true);
   });
 });
+
+describe('Title Screen Audio Hygiene & Independent Music/FX Volume Sliders', () => {
+  const originalWindow = globalThis.window;
+  const originalAudio = (globalThis as Record<string, unknown>).Audio;
+
+  afterEach(() => {
+    if (originalWindow === undefined) {
+      delete (globalThis as Record<string, unknown>).window;
+    } else {
+      globalThis.window = originalWindow;
+    }
+    if (originalAudio === undefined) {
+      delete (globalThis as Record<string, unknown>).Audio;
+    } else {
+      (globalThis as Record<string, unknown>).Audio = originalAudio;
+    }
+  });
+
+  it('silences all gameplay SFX, procedural synths, vehicle hum, and rift hum when gameplaySfxMuted is true while preserving ui_chime and Ares Pulse music', async () => {
+    let createdCtx: MockAudioContext | null = null;
+    class CapturingMockAudioContext extends MockAudioContext {
+      constructor() {
+        super();
+        createdCtx = this;
+      }
+    }
+    const createdDecks: MockHtmlAudio[] = [];
+    class CapturingMockAudio extends MockHtmlAudio {
+      constructor(src: string) {
+        super(src);
+        createdDecks.push(this);
+      }
+    }
+
+    (globalThis as unknown as { window: Record<string, unknown> }).window = {
+      AudioContext: CapturingMockAudioContext,
+    };
+    (globalThis as Record<string, unknown>).Audio = CapturingMockAudio;
+
+    const audio = new AudioEngine({ masterVolume: 1.0, ambientVolume: 0.4 });
+    expect(audio.gameplaySfxMuted).toBe(false);
+    expect(audio.isGameplaySfxMuted()).toBe(false);
+
+    audio.unlock();
+    await Promise.resolve();
+    const ctx = createdCtx!;
+
+    // Seed decoded SFX buffers for testing playSfx gating
+    const fakeBuf = ctx.createBuffer(1, 512, 44100) as unknown as AudioBuffer;
+    const sfxMap = (audio as unknown as { sfxBuffers: Map<string, AudioBuffer> }).sfxBuffers;
+    for (const id of [
+      'ui_chime',
+      'bolt_fire',
+      'bolt_impact',
+      'boost_surge',
+      'jump_launch',
+      'structure_collapse',
+      'shard_shatter',
+      'form_morph',
+    ]) {
+      sfxMap.set(id, fakeBuf);
+    }
+
+    // Activate vehicle hum & rift hum first to verify muting ramps them smoothly back to 0.0
+    audio.updateVehicleHum({
+      speed: 48,
+      maxSpeed: 60,
+      boosting: true,
+      grounded: true,
+      active: true,
+      formId: 'cycle',
+    });
+    audio.updateRiftHum(30, true);
+    const ceilingFilter = ctx.filters.find((f) => f.type === 'lowpass' && f.Q.value < 1)!;
+    const humBusGain = ceilingFilter.connections[0] as MockGainNode;
+    const riftVoice = (
+      audio as unknown as { riftHumVoice: { busGain: MockGainNode } | null }
+    ).riftHumVoice!;
+    expect(humBusGain.gain.ramps.at(-1)?.value).toBeGreaterThan(0);
+    expect(riftVoice.busGain.gain.ramps.at(-1)?.value).toBeGreaterThan(0);
+
+    // Engage Title Screen strict audio hygiene
+    audio.setGameplaySfxMuted(true);
+    expect(audio.gameplaySfxMuted).toBe(true);
+    expect(audio.isGameplaySfxMuted()).toBe(true);
+    expect(humBusGain.gain.ramps.at(-1)?.value).toBe(0);
+    expect(riftVoice.busGain.gain.ramps.at(-1)?.value).toBe(0);
+
+    // Even with active: true, updateVehicleHum & updateRiftHum keep both hum buses pinned at 0.0
+    ctx.currentTime += 0.25;
+    audio.updateVehicleHum({
+      speed: 60,
+      maxSpeed: 60,
+      boosting: true,
+      grounded: true,
+      active: true,
+      formId: 'delta_wing',
+      altitude: 40,
+    });
+    audio.updateRiftHum(12, true);
+    expect(humBusGain.gain.ramps.at(-1)?.value).toBe(0);
+    expect(riftVoice.busGain.gain.ramps.at(-1)?.value).toBe(0);
+
+    // Every gameplay SFX clip & every procedural synth must be a complete silent no-op
+    const oscBefore = ctx.oscillators.length;
+    const bufBefore = ctx.bufferSources.length;
+    audio.playSfx('bolt_fire');
+    audio.playSfx('bolt_impact');
+    audio.playSfx('boost_surge');
+    audio.playSfx('jump_launch');
+    audio.playSfx('structure_collapse');
+    audio.playSfx('shard_shatter');
+    audio.playSfx('form_morph');
+    audio.playRelayWarning(1.0);
+    audio.playDataChatter(1.0, 2);
+    audio.playRicochetChime(2, 1.0);
+    audio.playElasticBounce(1.0, false);
+    audio.playElasticBounce(1.0, true);
+    audio.playFallImpact(0.8);
+    audio.playSyncPulse('overcharge');
+    audio.playCelebrationFanfare('grand');
+    expect(ctx.oscillators.length).toBe(oscBefore);
+    expect(ctx.bufferSources.length).toBe(bufBefore);
+
+    // Subtle UI button click ('ui_chime') STILL plays cleanly on Title Screen!
+    audio.playSfx('ui_chime', { volume: 0.5 });
+    expect(ctx.bufferSources.length).toBe(bufBefore + 1);
+
+    // Ares Pulse Title Screen soundtrack continues fading in at full quality!
+    for (let i = 0; i < 20; i++) {
+      audio.updateMusic(0.1, {
+        onTitleScreen: true,
+        biomeId: 'origamiReach',
+        matchMode: 'free_roam',
+        inCombat: false,
+      });
+    }
+    expect(audio.getActiveMusicTrack()).toBe('ares_pulse');
+    expect(createdDecks[0]?.volume).toBeCloseTo(0.4, 3);
+
+    // Unmuting gameplay SFX on game start immediately restores synths & SFX
+    audio.setGameplaySfxMuted(false);
+    expect(audio.isGameplaySfxMuted()).toBe(false);
+    ctx.currentTime += 2.0;
+    audio.playSfx('bolt_fire');
+    expect(ctx.bufferSources.length).toBe(bufBefore + 2);
+    audio.playCelebrationFanfare('major');
+    expect(ctx.oscillators.length).toBeGreaterThan(oscBefore);
+
+    audio.dispose();
+  });
+
+  it('scales Music Volume and FX Volume independently without cross-bleeding', async () => {
+    let createdCtx: MockAudioContext | null = null;
+    class CapturingMockAudioContext extends MockAudioContext {
+      constructor() {
+        super();
+        createdCtx = this;
+      }
+    }
+    const createdDecks: MockHtmlAudio[] = [];
+    class CapturingMockAudio extends MockHtmlAudio {
+      constructor(src: string) {
+        super(src);
+        createdDecks.push(this);
+      }
+    }
+
+    (globalThis as unknown as { window: Record<string, unknown> }).window = {
+      AudioContext: CapturingMockAudioContext,
+    };
+    (globalThis as Record<string, unknown>).Audio = CapturingMockAudio;
+
+    const audio = new AudioEngine({
+      masterVolume: 0.8,
+      ambientVolume: 0.5,
+      musicVolume: 0.75,
+      sfxVolume: 0.85,
+    });
+    expect(audio.getMusicVolume()).toBeCloseTo(0.75, 4);
+    expect(audio.getSfxVolume()).toBeCloseTo(0.85, 4);
+
+    audio.unlock();
+    await Promise.resolve();
+    const ctx = createdCtx!;
+    const masterGain = ctx.gains[0]!;
+    const sfxMasterGain = ctx.gains[1]!;
+
+    expect(masterGain.gain.value).toBeCloseTo(0.8, 4);
+    expect(sfxMasterGain.gain.value).toBeCloseTo(0.85, 4);
+
+    for (let i = 0; i < 20; i++) {
+      audio.updateMusic(0.1, {
+        onTitleScreen: true,
+        biomeId: 'origamiReach',
+        matchMode: 'free_roam',
+        inCombat: false,
+      });
+    }
+    // 0.5 (ambientVolume) * 0.8 (master) * 0.75 (music) * 1.0 (gain) = 0.30
+    expect(createdDecks[0]?.volume).toBeCloseTo(0.3, 3);
+
+    // Turning Music Volume to 0 silences music deck while leaving FX gain untouched at 0.85
+    audio.setMusicVolume(0);
+    expect(audio.getMusicVolume()).toBe(0);
+    expect(createdDecks[0]?.volume).toBe(0);
+    expect(sfxMasterGain.gain.value).toBeCloseTo(0.85, 4);
+
+    // Adjusting FX Volume scales sfxMasterGain independently while leaving music volume unchanged
+    audio.setMusicVolume(0.5);
+    expect(createdDecks[0]?.volume).toBeCloseTo(0.2, 3); // 0.5 * 0.8 * 0.5
+    audio.setSfxVolume(0.25);
+    expect(audio.getSfxVolume()).toBeCloseTo(0.25, 4);
+    expect(sfxMasterGain.gain.ramps.at(-1)?.value).toBeCloseTo(0.25, 4);
+    expect(createdDecks[0]?.volume).toBeCloseTo(0.2, 3);
+
+    // Out-of-range / NaN inputs clamp safely to [0, 1]
+    audio.setMusicVolume(2.5);
+    expect(audio.getMusicVolume()).toBe(1);
+    audio.setSfxVolume(-0.4);
+    expect(audio.getSfxVolume()).toBe(0);
+    audio.setMusicVolume(Number.NaN);
+    expect(audio.getMusicVolume()).toBe(1);
+
+    audio.dispose();
+  });
+});
+
 

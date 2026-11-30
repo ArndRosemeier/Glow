@@ -53,6 +53,7 @@ import {
   SeismicCannonSystem,
   SiegeMonolithForm,
   TargetingSystem,
+  TitleCameraDirector,
   UpgradeStore,
   VECTOR_CYCLE_FORM_ID,
   computeMirrorPulseFalloffDamage,
@@ -72,6 +73,7 @@ import {
   type SurfaceSample,
   type TargetableEntity,
   type TargetingHudSnapshot,
+  type TitleCameraShotId,
   type WorldHit,
   type WorldQuery,
 } from './player/index.ts';
@@ -250,6 +252,10 @@ export interface GlowDebugStats {
   reassemblyProgress: number;
   activeMusicTrack: MusicTrackId;
   musicThemeMode: MusicThemeMode;
+  gameplaySfxMuted: boolean;
+  musicVolume: number;
+  sfxVolume: number;
+  titleCameraShotId: TitleCameraShotId;
   matchBriefingActive: boolean;
   matchBriefingCountdown: string | null;
   objectiveWaypointLabel: string | null;
@@ -476,6 +482,7 @@ export interface GlowDebugHook {
     queueLength: number;
   };
   setPoiHudCategory(category: PoiHudCategory, enabled: boolean): void;
+  setTitleCameraShot(index: number): TitleCameraShotId;
   getActorStats(): ActorSystemStats;
   getFactionStandings(): FactionStandingEntry[];
   getStats(): GlowDebugStats;
@@ -677,10 +684,12 @@ function bootstrap(): void {
   const spawnPos = new THREE.Vector3(spawnHw.offset, spawnHw.height, SPAWN_Z);
   const spawnYaw = Math.atan2(spawnHw.dOffset, 1);
 
-  // 5. Audio, HUD, EnergyPool, CycleController, CameraRig, DestructionSystem, and Multi-Form Weapons
+  // 5. Audio, HUD, EnergyPool, CycleController, CameraRig, TitleCameraDirector, DestructionSystem, and Multi-Form Weapons
   const audio = new AudioEngine();
+  audio.setGameplaySfxMuted(true);
   const energyPool = new EnergyPool();
   const cameraRig = new CameraRig(camera, { initialZoom: 0.76 });
+  const titleCameraDirector = new TitleCameraDirector({ seed: WORLD_SEED, spawnPos });
 
   let playing = false;
   let bootReady = false;
@@ -1176,13 +1185,32 @@ function bootstrap(): void {
     onToggleMute: () => {
       audio.toggleMute();
     },
+    onTitleInteract: () => {
+      audio.setGameplaySfxMuted(!playing);
+      audio.unlock();
+      if (!playing) {
+        audio.updateMusic(0, {
+          onTitleScreen: true,
+          biomeId: 'origamiReach',
+          matchMode: 'free_roam',
+          inCombat: false,
+        });
+      }
+    },
+    onNextTitleVista: () => {
+      playUiChime(0.45, 1.24);
+      onTitleNextVistaRef?.();
+    },
   });
+  let onTitleNextVistaRef: (() => void) | null = null;
   hudRef = hud;
   hud.setBootStatus(false, 'WARMING SECTORS & CANONICAL SHADERS...');
 
   const applySettings = (s: Readonly<GlowSettings>): void => {
     targetingSystem.setOptions(s.targetingMode, s.autoLockMode);
     audio.setMasterVolume(s.masterVolume);
+    audio.setMusicVolume(s.musicVolume);
+    audio.setSfxVolume(s.sfxVolume);
     audio.setMusicEnabled(s.musicEnabled);
     audio.setMusicThemeMode(s.musicTheme);
     audio.setEngineHumEnabled(s.engineHumEnabled);
@@ -1193,7 +1221,7 @@ function bootstrap(): void {
     touchControls.setMode(s.touchControls);
     hud.setHintsVisible(s.showHints);
     hud.setTelemetryVisible(s.showTelemetry);
-    minimap.setVisible(s.showMinimap);
+    minimap.setVisible(playing && s.showMinimap);
     minimap.setOrientation(s.minimapOrientation);
     activePoiHudSettings = s.poiHudMarkers;
   };
@@ -3391,15 +3419,19 @@ function bootstrap(): void {
       };
     });
 
-  const syncBiomeAndBackdrop = (state: CycleMotionState): void => {
-    const pos = state.position;
-    pipeline.updateBiomeAtmosphere(sectorManager.getBlendedAtmosphere(pos.x, pos.z));
+  const syncBiomeAndBackdrop = (
+    state: CycleMotionState,
+    focusPos: THREE.Vector3 = state.position,
+  ): void => {
+    pipeline.updateBiomeAtmosphere(sectorManager.getBlendedAtmosphere(focusPos.x, focusPos.z));
     skyDomeMesh.position.copy(camera.position);
 
-    const biomeInfo = sectorManager.getBiomeInfoAt(pos.x, pos.z);
+    const biomeInfo = sectorManager.getBiomeInfoAt(focusPos.x, focusPos.z);
     if (biomeInfo.id !== lastDominantBiomeId) {
       lastDominantBiomeId = biomeInfo.id;
-      hud.notifyBiome(biomeInfo.displayName);
+      if (playing) {
+        hud.notifyBiome(biomeInfo.displayName);
+      }
     }
   };
 
@@ -3796,6 +3828,37 @@ function bootstrap(): void {
     settingsModal.setActiveTrackLabel(audio.getActiveMusicTrackMeta().label);
   };
 
+  const sampleTitleGroundY = (x: number, z: number, referenceY?: number): number =>
+    sectorManager.sampleSurface(x, z, referenceY).height;
+
+  const applyTitleCameraFrame = (
+    dt: number,
+    options?: { warmupFocus?: boolean },
+  ) => {
+    let frame =
+      dt > 0
+        ? titleCameraDirector.update(dt, sampleTitleGroundY)
+        : titleCameraDirector.evaluateCurrent(sampleTitleGroundY);
+    if (options?.warmupFocus) {
+      sectorManager.warmupAround(frame.focusAnchor.x, frame.focusAnchor.z, 2);
+      frame = titleCameraDirector.evaluateCurrent(sampleTitleGroundY);
+    } else {
+      sectorManager.update(dt, elapsedSec, frame.focusAnchor);
+    }
+    titleCameraDirector.applyToCamera(camera, frame);
+    hud.setTitleCameraFeed(frame.shot.code, frame.shot.caption, frame.cutFade);
+    return frame;
+  };
+
+  onTitleNextVistaRef = () => {
+    if (playing) return;
+    titleCameraDirector.nextShot();
+    const frame = applyTitleCameraFrame(0, { warmupFocus: true });
+    const frameAtmo = sectorManager.getBlendedAtmosphere(frame.focusAnchor.x, frame.focusAnchor.z);
+    dataStreamSystem.update(0.04, elapsedSec, frame.focusAnchor, frameAtmo.auroraColor);
+    syncBiomeAndBackdrop(controller.getState(), frame.focusAnchor);
+  };
+
   const returnToTitleScreen = (): void => {
     if (playing && controller.mode === 'rogue' && !controller.isGameOver) {
       saveActiveRogueRunIfAlive();
@@ -3810,6 +3873,8 @@ function bootstrap(): void {
     debugForcedSpeed = null;
     lastCombatEventAt = -999;
     playing = false;
+    audio.setGameplaySfxMuted(true);
+    minimap.setVisible(false);
     matchHud.dismissBriefing();
     celebrationBanner.clear();
     celebrationFx.reset();
@@ -3817,8 +3882,11 @@ function bootstrap(): void {
     settingsModal.setInActiveRun(false);
     onboardingGuide.setVisible(false);
     hud.showBootOverlay(upgradeStore.hasSavedRogueRun());
+    titleCameraDirector.reset();
     const st = controller.getState();
-    syncAdaptiveMusic(0, st.position.x, st.position.z);
+    const titleFrame = applyTitleCameraFrame(0, { warmupFocus: true });
+    syncBiomeAndBackdrop(st, titleFrame.focusAnchor);
+    syncAdaptiveMusic(0, titleFrame.focusAnchor.x, titleFrame.focusAnchor.z);
     updateHudState(st);
   };
   returnToTitleScreenRef = returnToTitleScreen;
@@ -3947,6 +4015,8 @@ function bootstrap(): void {
     hud.hideModeSelect();
     hud.hideGameOver();
     playing = true;
+    audio.setGameplaySfxMuted(false);
+    minimap.setVisible(settingsStore.get().showMinimap);
     settingsModal.setInActiveRun(true);
     syncUpgradeModifiers({ silent: true });
     syncUpgradeModal();
@@ -3973,11 +4043,18 @@ function bootstrap(): void {
   const bootState = controller.getState();
   const bootVis = getActiveFormVisual();
   bootVis.update(0, bootState, 0);
-  cameraRig.update(0, bootState, sectorManager, bootVis, getActiveFormDef());
-  syncBiomeAndBackdrop(bootState);
+  const bootTitleFrame = applyTitleCameraFrame(0);
+  const bootAtmo = sectorManager.getBlendedAtmosphere(
+    bootTitleFrame.focusAnchor.x,
+    bootTitleFrame.focusAnchor.z,
+  );
+  dataStreamSystem.update(0.05, 0, bootTitleFrame.focusAnchor, bootAtmo.auroraColor);
+  syncBiomeAndBackdrop(bootState, bootTitleFrame.focusAnchor);
 
   pipeline.prewarm();
   audio.preload();
+  audio.setGameplaySfxMuted(true);
+  minimap.setVisible(false);
   bootReady = true;
 
   const prewarmStats = pipeline.getCompileStats();
@@ -6110,6 +6187,18 @@ function bootstrap(): void {
       });
       updatePoiHudMarkers(controller.getState());
     },
+    setTitleCameraShot: (index: number) => {
+      titleCameraDirector.selectShot(index, false);
+      const frame = applyTitleCameraFrame(0, { warmupFocus: true });
+      const frameAtmo = sectorManager.getBlendedAtmosphere(
+        frame.focusAnchor.x,
+        frame.focusAnchor.z,
+      );
+      dataStreamSystem.update(0.05, elapsedSec, frame.focusAnchor, frameAtmo.auroraColor);
+      syncBiomeAndBackdrop(controller.getState(), frame.focusAnchor);
+      pipeline.render(16.67, elapsedSec);
+      return frame.shot.id;
+    },
     getActorStats: () => actorSystem.getStats(),
     getFactionStandings: () => factionSystem.getAllStandings(),
     getStats: (): GlowDebugStats => {
@@ -6221,6 +6310,10 @@ function bootstrap(): void {
         reassemblyProgress: state.reassemblyProgress ?? 0,
         activeMusicTrack: audio.getActiveMusicTrack(),
         musicThemeMode: audio.getMusicThemeMode(),
+        gameplaySfxMuted: audio.isGameplaySfxMuted(),
+        musicVolume: audio.getMusicVolume(),
+        sfxVolume: audio.getSfxVolume(),
+        titleCameraShotId: titleCameraDirector.currentShotId,
         matchBriefingActive: matchHud.getActiveBriefing() !== null,
         matchBriefingCountdown: matchHud.getActiveBriefing()?.countdownLabel ?? null,
         objectiveWaypointLabel: matchHud.getLastProjectedWaypoint()?.label ?? null,
@@ -6375,7 +6468,10 @@ function bootstrap(): void {
     const activeFormVis = getActiveFormVisual();
     const activeFormDef = getActiveFormDef();
 
-    sectorManager.update(dt, elapsedSec, state.position);
+    let titleFocusPos: THREE.Vector3 | null = null;
+    if (playing) {
+      sectorManager.update(dt, elapsedSec, state.position);
+    }
     const formState: CycleMotionState = playing
       ? { ...state, aimYaw: cameraRig.getAimYaw() }
       : state;
@@ -6464,20 +6560,8 @@ function bootstrap(): void {
     } else if (playing) {
       cameraRig.update(dt, state, sectorManager, activeFormVis, activeFormDef);
     } else {
-      // Subtle cinematic orbit behind the glowing cycle while the Mode Select overlay is up
-      const sway = Math.sin(elapsedSec * 0.24) * 0.16;
-      const dist = 7.6;
-      const orbitYaw = state.yaw + sway;
-      camera.position.set(
-        state.position.x + Math.sin(orbitYaw) * dist,
-        state.position.y + 3.05 + Math.sin(elapsedSec * 0.35) * 0.18,
-        state.position.z + Math.cos(orbitYaw) * dist,
-      );
-      camera.lookAt(
-        state.position.x - Math.sin(state.yaw) * 16,
-        state.position.y + 2.2,
-        state.position.z - Math.cos(state.yaw) * 16,
-      );
+      const titleFrame = applyTitleCameraFrame(dt);
+      titleFocusPos = titleFrame.focusAnchor;
     }
 
     // Form 2 (Hover Prism) continuous mirror-reflecting Beam Cutter
@@ -6814,8 +6898,9 @@ function bootstrap(): void {
       onboardingGuide.setVisible(false);
     }
 
-    const frameAtmo = sectorManager.getBlendedAtmosphere(state.position.x, state.position.z);
-    dataStreamSystem.update(dt, elapsedSec, state.position, frameAtmo.auroraColor);
+    const activeFocusPos = titleFocusPos ?? state.position;
+    const frameAtmo = sectorManager.getBlendedAtmosphere(activeFocusPos.x, activeFocusPos.z);
+    dataStreamSystem.update(dt, elapsedSec, activeFocusPos, frameAtmo.auroraColor);
     quantaSystem.update(dt, elapsedSec, state.position);
     const liveDeltaLocks = upgradeStore.getModifiers(controller.mode).deltaMaxLocks;
     latestTargetingHud = targetingSystem.update(
@@ -6825,7 +6910,7 @@ function bootstrap(): void {
       getAllTargetableEntities(),
       { multiLockCount: controller.activeFormId === 'delta_wing' ? liveDeltaLocks : 1 },
     );
-    syncBiomeAndBackdrop(state);
+    syncBiomeAndBackdrop(state, activeFocusPos);
 
     if (
       activePlay &&
@@ -6833,7 +6918,7 @@ function bootstrap(): void {
     ) {
       lastCombatEventAt = elapsedSec;
     }
-    syncAdaptiveMusic(dt, state.position.x, state.position.z);
+    syncAdaptiveMusic(dt, activeFocusPos.x, activeFocusPos.z);
 
     audio.updateVehicleHum(
       {

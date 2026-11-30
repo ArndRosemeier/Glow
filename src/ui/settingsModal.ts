@@ -73,6 +73,12 @@ export class SettingsModal {
   private volFillEl: HTMLDivElement | null = null;
   private volValEl: HTMLSpanElement | null = null;
   private volInputEl: HTMLInputElement | null = null;
+  private musicVolFillEl: HTMLDivElement | null = null;
+  private musicVolValEl: HTMLSpanElement | null = null;
+  private musicVolInputEl: HTMLInputElement | null = null;
+  private sfxVolFillEl: HTMLDivElement | null = null;
+  private sfxVolValEl: HTMLSpanElement | null = null;
+  private sfxVolInputEl: HTMLInputElement | null = null;
   private shakeFillEl: HTMLDivElement | null = null;
   private shakeValEl: HTMLSpanElement | null = null;
   private shakeInputEl: HTMLInputElement | null = null;
@@ -211,7 +217,7 @@ export class SettingsModal {
         <div class="gvec-row">
           <div class="gvec-row-meta">
             <div class="gvec-row-label">Master Volume</div>
-            <div class="gvec-row-desc">Controls SFX, adaptive soundtrack decks, and turbine synth output.</div>
+            <div class="gvec-row-desc">Overall gain scaling both Music and FX channels together.</div>
           </div>
           <div class="gvec-slider-wrap">
             <div class="gvec-slider-track">
@@ -220,6 +226,34 @@ export class SettingsModal {
               <input type="range" min="0" max="100" step="1" class="gvec-slider" data-ref="volInput" aria-label="Master Volume" />
             </div>
             <span class="gvec-slider-val" data-ref="volVal">85%</span>
+          </div>
+        </div>
+        <div class="gvec-row">
+          <div class="gvec-row-meta">
+            <div class="gvec-row-label">Music Volume</div>
+            <div class="gvec-row-desc">Independent level for the 5-track adaptive Lyria soundtrack.</div>
+          </div>
+          <div class="gvec-slider-wrap">
+            <div class="gvec-slider-track">
+              <div class="gvec-slider-rail"></div>
+              <div class="gvec-slider-fill" data-ref="musicVolFill"></div>
+              <input type="range" min="0" max="100" step="1" class="gvec-slider" data-ref="musicVolInput" aria-label="Music Volume" />
+            </div>
+            <span class="gvec-slider-val" data-ref="musicVolVal">75%</span>
+          </div>
+        </div>
+        <div class="gvec-row">
+          <div class="gvec-row-meta">
+            <div class="gvec-row-label">FX Volume</div>
+            <div class="gvec-row-desc">Independent level for weapons, collapses, chimes &amp; 4-form vehicle synths.</div>
+          </div>
+          <div class="gvec-slider-wrap">
+            <div class="gvec-slider-track">
+              <div class="gvec-slider-rail"></div>
+              <div class="gvec-slider-fill" data-ref="sfxVolFill"></div>
+              <input type="range" min="0" max="100" step="1" class="gvec-slider" data-ref="sfxVolInput" aria-label="FX Volume" />
+            </div>
+            <span class="gvec-slider-val" data-ref="sfxVolVal">85%</span>
           </div>
         </div>
         <div class="gvec-row">
@@ -372,6 +406,12 @@ export class SettingsModal {
     this.volFillEl = root.querySelector('[data-ref="volFill"]');
     this.volValEl = root.querySelector('[data-ref="volVal"]');
     this.volInputEl = root.querySelector('[data-ref="volInput"]');
+    this.musicVolFillEl = root.querySelector('[data-ref="musicVolFill"]');
+    this.musicVolValEl = root.querySelector('[data-ref="musicVolVal"]');
+    this.musicVolInputEl = root.querySelector('[data-ref="musicVolInput"]');
+    this.sfxVolFillEl = root.querySelector('[data-ref="sfxVolFill"]');
+    this.sfxVolValEl = root.querySelector('[data-ref="sfxVolVal"]');
+    this.sfxVolInputEl = root.querySelector('[data-ref="sfxVolInput"]');
     this.shakeFillEl = root.querySelector('[data-ref="shakeFill"]');
     this.shakeValEl = root.querySelector('[data-ref="shakeVal"]');
     this.shakeInputEl = root.querySelector('[data-ref="shakeInput"]');
@@ -484,15 +524,20 @@ export class SettingsModal {
       });
     });
 
-    this.volInputEl?.addEventListener('input', () => {
-      const pct = Number(this.volInputEl?.value ?? 85);
-      this.store.update({ masterVolume: pct / 100 });
-    });
-
-    this.shakeInputEl?.addEventListener('input', () => {
-      const pct = Number(this.shakeInputEl?.value ?? 100);
-      this.store.update({ cameraShake: pct / 100 });
-    });
+    const bindSlider = (
+      el: HTMLInputElement | null,
+      key: 'masterVolume' | 'musicVolume' | 'sfxVolume' | 'cameraShake',
+      fallbackPct: number,
+    ): void => {
+      el?.addEventListener('input', () => {
+        const pct = Number(el.value ?? fallbackPct);
+        this.store.update({ [key]: pct / 100 });
+      });
+    };
+    bindSlider(this.volInputEl, 'masterVolume', 85);
+    bindSlider(this.musicVolInputEl, 'musicVolume', 75);
+    bindSlider(this.sfxVolInputEl, 'sfxVolume', 85);
+    bindSlider(this.shakeInputEl, 'cameraShake', 100);
   }
 
   private syncControls(s: Readonly<GlowSettings>): void {
@@ -570,15 +615,21 @@ export class SettingsModal {
       btn.classList.toggle('active', active);
     });
 
-    const volPct = Math.round(s.masterVolume * 100);
-    if (this.volInputEl) this.volInputEl.value = String(volPct);
-    if (this.volFillEl) this.volFillEl.style.width = `${volPct}%`;
-    if (this.volValEl) this.volValEl.textContent = `${volPct}%`;
-
-    const shakePct = Math.round(s.cameraShake * 100);
-    if (this.shakeInputEl) this.shakeInputEl.value = String(shakePct);
-    if (this.shakeFillEl) this.shakeFillEl.style.width = `${shakePct}%`;
-    if (this.shakeValEl) this.shakeValEl.textContent = `${shakePct}%`;
+    const syncSlider = (
+      inputEl: HTMLInputElement | null,
+      fillEl: HTMLDivElement | null,
+      valEl: HTMLSpanElement | null,
+      ratio: number,
+    ): void => {
+      const pct = Math.round(ratio * 100);
+      if (inputEl) inputEl.value = String(pct);
+      if (fillEl) fillEl.style.width = `${pct}%`;
+      if (valEl) valEl.textContent = `${pct}%`;
+    };
+    syncSlider(this.volInputEl, this.volFillEl, this.volValEl, s.masterVolume);
+    syncSlider(this.musicVolInputEl, this.musicVolFillEl, this.musicVolValEl, s.musicVolume);
+    syncSlider(this.sfxVolInputEl, this.sfxVolFillEl, this.sfxVolValEl, s.sfxVolume);
+    syncSlider(this.shakeInputEl, this.shakeFillEl, this.shakeValEl, s.cameraShake);
   }
 
   dispose(): void {

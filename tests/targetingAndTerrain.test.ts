@@ -333,17 +333,27 @@ describe('Dual-Mode Vector Targeting System & SettingsStore', () => {
 
     expect(store.get().targetingMode).toBe('homing');
     expect(store.get().musicTheme).toBe('auto');
+    expect(store.get().musicVolume).toBeCloseTo(0.75, 4);
+    expect(store.get().sfxVolume).toBeCloseTo(0.85, 4);
     store.update({
       targetingMode: 'predictive',
       bloomPreset: 'high',
       masterVolume: 1.5,
+      musicVolume: -0.25,
+      sfxVolume: 1.8,
       musicTheme: 'ares_pulse',
     });
     expect(store.get().targetingMode).toBe('predictive');
     expect(store.get().bloomPreset).toBe('high');
     expect(store.get().masterVolume).toBe(1);
+    expect(store.get().musicVolume).toBe(0);
+    expect(store.get().sfxVolume).toBe(1);
     expect(store.get().musicTheme).toBe('ares_pulse');
     expect(seen).toContain('predictive:high:ares_pulse');
+
+    store.update({ musicVolume: 0.42, sfxVolume: 0.64 });
+    expect(store.get().musicVolume).toBeCloseTo(0.42, 4);
+    expect(store.get().sfxVolume).toBeCloseTo(0.64, 4);
 
     // Invalid musicTheme values fall back cleanly to 'auto'
     store.update({ musicTheme: 'invalid_track' as unknown as 'auto' });
@@ -356,6 +366,8 @@ describe('Dual-Mode Vector Targeting System & SettingsStore', () => {
     expect(store.get().targetingMode).toBe('homing');
     expect(store.get().bloomPreset).toBe('medium');
     expect(store.get().musicTheme).toBe('auto');
+    expect(store.get().musicVolume).toBeCloseTo(0.75, 4);
+    expect(store.get().sfxVolume).toBeCloseTo(0.85, 4);
     unsub();
   });
 
