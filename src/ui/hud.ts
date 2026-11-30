@@ -334,7 +334,7 @@ const HUD_CSS = /* css */ `
 
 .glow-hud-sync-prompt {
   position: absolute;
-  bottom: 162px;
+  bottom: 178px;
   left: 50%;
   transform: translateX(-50%) translateY(6px);
   max-width: min(520px, calc(100vw - 44px));
@@ -363,31 +363,132 @@ const HUD_CSS = /* css */ `
   opacity: 1;
   transform: translateX(-50%) translateY(0);
 }
+@keyframes glowIntegrityCriticalPulse {
+  0%, 100% {
+    border-color: rgba(255, 58, 92, 0.95);
+    box-shadow:
+      inset 0 0 0 1px rgba(255, 58, 92, 0.22),
+      0 4px 16px rgba(0, 0, 0, 0.56),
+      0 0 18px rgba(255, 42, 84, 0.55);
+  }
+  50% {
+    border-color: rgba(255, 118, 140, 0.98);
+    box-shadow:
+      inset 0 0 10px rgba(255, 58, 92, 0.34),
+      0 4px 18px rgba(0, 0, 0, 0.6),
+      0 0 26px rgba(255, 42, 84, 0.85);
+  }
+}
 .glow-hud-integrity {
-  margin-bottom: 6px;
-  padding-bottom: 5px;
-  border-bottom: 1px solid rgba(255, 62, 92, 0.28);
-  display: none;
-}
-.glow-hud-integrity.visible {
-  display: block;
-}
-.glow-hud-integrity-head {
+  position: absolute;
+  left: 50%;
+  bottom: 8px;
+  transform: translateX(-50%);
+  width: 416px;
+  max-width: calc(100vw - 440px);
+  height: 18px;
+  padding: 0 9px;
   display: flex;
-  justify-content: space-between;
-  color: #ff8aa0;
-  font-size: 9.5px;
-  margin-bottom: 3px;
+  align-items: center;
+  gap: 8px;
+  background: linear-gradient(180deg, rgba(44, 246, 255, 0.06), rgba(3, 7, 15, 0.94));
+  border: 1px solid var(--gvec-border, rgba(44, 246, 255, 0.36));
+  clip-path: var(--gvec-chamfer-sm);
+  box-shadow:
+    inset 0 0 0 1px rgba(44, 246, 255, 0.08),
+    0 4px 16px rgba(0, 0, 0, 0.52),
+    0 0 12px rgba(44, 246, 255, 0.14);
+  font-family: var(--font-mono);
+  pointer-events: none;
+  z-index: 22;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.glow-hud-integrity-label {
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: rgba(178, 238, 248, 0.86);
+  text-transform: uppercase;
+  flex-shrink: 0;
 }
 .glow-hud-integrity-track {
-  height: 4px;
-  background: rgba(255, 40, 80, 0.18);
+  position: relative;
+  flex: 1;
+  height: 6px;
+  background: rgba(8, 20, 36, 0.9);
+  border: 1px solid rgba(44, 246, 255, 0.24);
   overflow: hidden;
+}
+.glow-hud-integrity-track::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(
+    90deg,
+    transparent 0px,
+    transparent 11px,
+    rgba(3, 7, 15, 0.62) 11px,
+    rgba(3, 7, 15, 0.62) 13px
+  );
+  pointer-events: none;
 }
 .glow-hud-integrity-fill {
   height: 100%;
-  background: linear-gradient(90deg, #ff2855, #ff9933);
-  transition: width 0.12s linear;
+  width: 100%;
+  background: linear-gradient(90deg, #16db9c, #2cf6ff);
+  box-shadow: 0 0 10px rgba(44, 246, 255, 0.65);
+  transition: width 0.12s linear, background 0.18s ease, box-shadow 0.18s ease;
+}
+.glow-hud-integrity-val {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #c8fff4;
+  min-width: 56px;
+  text-align: right;
+  flex-shrink: 0;
+  text-shadow: 0 0 8px rgba(44, 246, 255, 0.45);
+}
+.glow-hud-integrity.state-caution {
+  border-color: rgba(255, 190, 46, 0.66);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 190, 46, 0.12),
+    0 4px 16px rgba(0, 0, 0, 0.54),
+    0 0 14px rgba(255, 190, 46, 0.22);
+}
+.glow-hud-integrity.state-caution .glow-hud-integrity-label,
+.glow-hud-integrity.state-caution .glow-hud-integrity-val {
+  color: #ffe08a;
+  text-shadow: 0 0 8px rgba(255, 190, 46, 0.52);
+}
+.glow-hud-integrity.state-caution .glow-hud-integrity-track {
+  border-color: rgba(255, 190, 46, 0.36);
+}
+.glow-hud-integrity.state-caution .glow-hud-integrity-fill {
+  background: linear-gradient(90deg, #ff9224, #ffd24a);
+  box-shadow: 0 0 10px rgba(255, 190, 46, 0.72);
+}
+.glow-hud-integrity.state-critical {
+  border-color: rgba(255, 58, 92, 0.92);
+  animation: glowIntegrityCriticalPulse 0.78s ease-in-out infinite;
+}
+.glow-hud-integrity.state-critical .glow-hud-integrity-label,
+.glow-hud-integrity.state-critical .glow-hud-integrity-val {
+  color: #ff8aa0;
+  text-shadow: 0 0 9px rgba(255, 58, 92, 0.75);
+}
+.glow-hud-integrity.state-critical .glow-hud-integrity-track {
+  border-color: rgba(255, 58, 92, 0.48);
+}
+.glow-hud-integrity.state-critical .glow-hud-integrity-fill {
+  background: linear-gradient(90deg, #ff1e4a, #ff5c77);
+  box-shadow: 0 0 12px rgba(255, 58, 92, 0.85);
+}
+.glow-hud-integrity.damage-hit {
+  border-color: #ff4a70;
+  box-shadow:
+    inset 0 0 12px rgba(255, 58, 92, 0.55),
+    0 0 20px rgba(255, 42, 84, 0.85);
 }
 .glow-hud-faction-row {
   display: grid;
@@ -618,7 +719,7 @@ const HUD_CSS = /* css */ `
 .glow-hud-form-strip {
   position: absolute;
   left: 50%;
-  bottom: 14px;
+  bottom: 30px;
   transform: translateX(-50%);
   width: 416px;
   max-width: calc(100vw - 440px);
@@ -845,6 +946,7 @@ const HUD_CSS = /* css */ `
 .glow-hud-root.title-active .glow-hud-reticle-layer,
 .glow-hud-root.title-active .glow-hud-hints,
 .glow-hud-root.title-active .glow-hud-form-strip,
+.glow-hud-root.title-active .glow-hud-integrity,
 .glow-hud-root.title-active .glow-target-layer {
   display: none;
 }
@@ -1726,15 +1828,6 @@ export class GlowHud {
         </div>
 
         <div class="glow-hud-factions" data-ref="factionsPanel">
-          <div class="glow-hud-integrity" data-ref="integrityBox">
-            <div class="glow-hud-integrity-head">
-              <span>INTEGRITY</span>
-              <span data-ref="integrityVal">100%</span>
-            </div>
-            <div class="glow-hud-integrity-track">
-              <div class="glow-hud-integrity-fill" data-ref="integrityFill" style="width:100%"></div>
-            </div>
-          </div>
           <div data-ref="factionRows"></div>
           <div class="glow-hud-quanta-row">
             <span>QUANTA</span>
@@ -1840,6 +1933,14 @@ export class GlowHud {
           <span class="glow-hud-form-weapon" data-ref="formWeapon">ENERGY BOLT</span>
           <span class="glow-hud-form-hint" data-ref="formHint">WASD Drive &middot; SHIFT Boost &middot; SPACE Jump &middot; LMB Bolt</span>
         </div>
+      </div>
+
+      <div class="glow-hud-integrity" data-ref="integrityBox" role="meter" aria-label="Player Integrity" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100">
+        <span class="glow-hud-integrity-label">INTEGRITY</span>
+        <div class="glow-hud-integrity-track">
+          <div class="glow-hud-integrity-fill" data-ref="integrityFill" style="width:100%"></div>
+        </div>
+        <span class="glow-hud-integrity-val" data-ref="integrityVal">100 / 100</span>
       </div>
 
       <div class="glow-hud-telemetry" data-ref="telemetry">
@@ -2211,6 +2312,7 @@ export class GlowHud {
 
   triggerDamageFlash(): void {
     this.pulseClass('damage', this.damageFlashEl, 'active', 180);
+    this.pulseClass('integrityDamage', this.integrityBoxEl, 'damage-hit', 220);
   }
 
   notifyWorldEvent(message: string, accentColor = '#2cf6ff'): void {
@@ -2541,15 +2643,27 @@ export class GlowHud {
       }
     }
 
-    const integrity = state.integrity ?? 100;
-    const maxIntegrity = state.maxIntegrity ?? 100;
+    const rawMaxIntegrity = Math.max(1, state.maxIntegrity ?? 100);
+    const rawIntegrity = clampScalar(state.integrity ?? rawMaxIntegrity, 0, rawMaxIntegrity);
     if (this.integrityBoxEl) {
-      const damaged = integrity < maxIntegrity - 0.5;
-      this.integrityBoxEl.classList.toggle('visible', damaged);
-      if (damaged) {
-        const pct = clampScalar((integrity / Math.max(1, maxIntegrity)) * 100, 0, 100);
-        if (this.integrityValEl) this.integrityValEl.textContent = `${Math.round(pct)}%`;
-        if (this.integrityFillEl) this.integrityFillEl.style.width = `${pct.toFixed(1)}%`;
+      const pct = clampScalar((rawIntegrity / rawMaxIntegrity) * 100, 0, 100);
+      const curRounded = Math.round(rawIntegrity);
+      const maxRounded = Math.round(rawMaxIntegrity);
+      this.integrityBoxEl.classList.toggle('state-caution', pct >= 30 && pct < 60);
+      this.integrityBoxEl.classList.toggle('state-critical', pct < 30);
+      this.integrityBoxEl.setAttribute('aria-valuemax', String(maxRounded));
+      this.integrityBoxEl.setAttribute('aria-valuenow', String(curRounded));
+      if (this.integrityValEl) {
+        const nextVal = `${curRounded} / ${maxRounded}`;
+        if (this.integrityValEl.textContent !== nextVal) {
+          this.integrityValEl.textContent = nextVal;
+        }
+      }
+      if (this.integrityFillEl) {
+        const nextWidth = `${pct.toFixed(1)}%`;
+        if (this.integrityFillEl.style.width !== nextWidth) {
+          this.integrityFillEl.style.width = nextWidth;
+        }
       }
     }
 

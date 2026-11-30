@@ -132,6 +132,8 @@ import {
   createUpgradeModalViewState,
   formatBoostDockCoreLabel,
   getActiveFormOverclockSlots,
+  installGlobalMouseCapture,
+  isEditableTextTarget,
   projectPoiHudMarkers,
   type CelebrationEvent,
   type CelebrationTier,
@@ -4429,29 +4431,29 @@ function bootstrap(): void {
     { passive: false },
   );
 
-  canvas.addEventListener('contextmenu', (e) => {
-    e.preventDefault();
-  });
-
-  canvas.addEventListener('auxclick', (e) => {
-    if (e.button === 1) {
-      e.preventDefault();
-    }
-  });
+  // Global capture-phase suppression of browser context menus, middle-click autoscroll, and
+  // right/middle-click focus rings across canvas, HUD buttons, and overlays (preserving text inputs).
+  installGlobalMouseCapture(window);
 
   canvas.addEventListener('mousedown', (e) => {
     if (!playing || isAnyModalOpen()) return;
+    if (e.button !== 0) return;
     audio.unlock();
-    if (e.button === 0) {
-      mouseFireHeld = true;
-      tryFireActiveWeapon();
-    } else if (e.button === 1) {
-      // Middle Mouse Button: pure free camera look / orbit (suppress browser autoscroll)
+    mouseFireHeld = true;
+    tryFireActiveWeapon();
+  });
+
+  window.addEventListener('mousedown', (e) => {
+    if (!playing || isAnyModalOpen() || isEditableTextTarget(e.target)) return;
+    if (e.button === 1) {
+      // Middle Mouse Button: pure free camera look / orbit (works across canvas & HUD)
       e.preventDefault();
+      audio.unlock();
       middleDragging = true;
     } else if (e.button === 2) {
       // Right Mouse Button: direct vehicle mouse steering (+ flyer vertical pitch / climb)
       e.preventDefault();
+      audio.unlock();
       rmbSteeringHeld = true;
     }
   });

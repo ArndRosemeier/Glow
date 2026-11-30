@@ -508,3 +508,93 @@ export function injectStyleOnce(id: string, css: string): void {
   style.textContent = css;
   document.head.appendChild(style);
 }
+
+const NON_TEXT_INPUT_TYPES = new Set([
+  'button',
+  'checkbox',
+  'color',
+  'file',
+  'hidden',
+  'image',
+  'radio',
+  'range',
+  'reset',
+  'submit',
+]);
+
+/**
+ * Returns true when an event target is an editable text field (`<input type="text">`,
+ * `<textarea>`, or `contentEditable`) where native browser context menus (copy/paste)
+ * should stay enabled. Non-text `<input>` controls such as `type="range"` sliders return
+ * false so right-clicks never pop browser menus over HUD controls.
+ */
+export function isEditableTextTarget(target: EventTarget | null | undefined): boolean {
+  if (!target || typeof target !== 'object') return false;
+  const el = target as {
+    tagName?: unknown;
+    type?: unknown;
+    isContentEditable?: unknown;
+    contentEditable?: unknown;
+  };
+  if (el.isContentEditable === true || el.contentEditable === 'true') {
+    return true;
+  }
+  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+  if (tag === 'TEXTAREA') {
+    return true;
+  }
+  if (tag === 'INPUT') {
+    const inputType = typeof el.type === 'string' ? el.type.trim().toLowerCase() : '';
+    return !NON_TEXT_INPUT_TYPES.has(inputType);
+  }
+  return false;
+}
+
+function getMouseEventButton(event: Event): number {
+  const button = (event as { button?: unknown }).button;
+  return typeof button === 'number' && Number.isFinite(button) ? button : -1;
+}
+
+/**
+ * Installs capture-phase listeners on `window` (or a custom EventTarget) that suppress
+ * browser context menus, middle-click autoscroll, and right/middle-click focus rings
+ * everywhere across canvas, HUD buttons, and overlays — while preserving native copy/paste
+ * on editable `<input>` / `<textarea>` fields.
+ */
+export function installGlobalMouseCapture(
+  target: EventTarget | null | undefined = typeof window !== 'undefined' ? window : null,
+): () => void {
+  if (!target || typeof target.addEventListener !== 'function') {
+    return () => {};
+  }
+
+  const onContextMenu: EventListener = (event) => {
+    if (isEditableTextTarget(event.target)) return;
+    event.preventDefault();
+  };
+
+  const onNonPrimaryButton: EventListener = (event) => {
+    if (isEditableTextTarget(event.target)) return;
+    const button = getMouseEventButton(event);
+    if (button === 1 || button === 2) {
+      event.preventDefault();
+    }
+  };
+
+  // Note: intentionally do NOT call preventDefault() on `pointerdown` because the Pointer Events
+  // spec suppresses compatibility `mousedown`/`mousemove` events in Chromium when `pointerdown`
+  // is canceled, which would block RMB steering and MMB free-look. Canceling `mousedown` +
+  // `auxclick` + `contextmenu` prevents focus rings, autoscroll, and browser menus while keeping
+  // `mousedown`/`mousemove`/`mouseup` intact across canvas and HUD elements.
+  const captureOpts: AddEventListenerOptions = { capture: true };
+  target.addEventListener('contextmenu', onContextMenu, captureOpts);
+  target.addEventListener('auxclick', onNonPrimaryButton, captureOpts);
+  target.addEventListener('mousedown', onNonPrimaryButton, captureOpts);
+
+  return () => {
+    target.removeEventListener('contextmenu', onContextMenu, captureOpts);
+    target.removeEventListener('auxclick', onNonPrimaryButton, captureOpts);
+    target.removeEventListener('mousedown', onNonPrimaryButton, captureOpts);
+  };
+}
+

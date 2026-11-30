@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.019';
+export const APP_VERSION = '0.020';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,16 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.020',
+    title: 'Full Global Right-Click Capture, Seamless RMB Steering Across HUD & Centered Bottom-Center Player Integrity Bar',
+    date: '2026-11-30',
+    highlights: [
+      'Global Capture-Phase Right-Click & Middle-Click Suppression (`installGlobalMouseCapture`): installed window-level capture listeners (`contextmenu`, `auxclick`, `mousedown`) eliminating native browser context menus, middle-click autoscroll, and accidental focus rings across the WebGL canvas, Boost Dock pills, Form Strip slots, Corner Minimap, top-right HUD buttons, Settings range sliders, and overlays — while preserving native copy/paste right-click menus inside editable `<input type="text">` / `<textarea>` fields (Callsign, Room Name, Room Code).',
+      'Seamless RMB Mouse Steering & MMB Free-Look Over HUD Elements: moved Right Mouse Button steering (`button === 2`) and Middle Mouse Button camera orbit (`button === 1`) engagement cleanly to `window` `mousedown` while keeping primary Left-Click weapon fire strictly scoped to the WebGL canvas, and updated `BoostDockOverlay` so non-primary mouse buttons never have propagation swallowed — letting you start or drag RMB steering and MMB free-look anywhere on screen without interruption.',
+      'Centered Bottom-Center Player Integrity Bar: relocated Player Integrity out of the top-left Factions corner into a sleek chamfered obsidian-glass bar anchored directly beneath the Form Strip (`bottom: 8px`, matching Form Strip width, `18px` tall) with a segmented luminous fill, live `100 / 100` readout, dynamic health states (emerald-cyan `>= 60%`, warm amber `30%–59%`, pulsing crimson `< 30%`, plus damage-hit flash), and harmonized `+18px` bottom-center HUD spacing across both `1280×720` desktop and `1024×768` tablet touch layouts (exact 4 canonical shaders, 0 runtime compiles).',
+    ],
+  },
   {
     version: '0.019',
     title: 'Clickable On-Screen Boost & Overclock Dock with Vivid Active Glow States & Optional Printed Hotkeys',

@@ -676,7 +676,7 @@ body.${TOUCH_ACTIVE_BODY_CLASS} .glow-hud-biome {
 }
 
 body.${TOUCH_ACTIVE_BODY_CLASS} .gvec-onb-banner {
-  bottom: 126px;
+  bottom: 148px;
   max-width: min(440px, calc(100vw - 568px));
   padding: 4px 8px 4px 7px;
   gap: 6px;
@@ -687,10 +687,20 @@ body.${TOUCH_ACTIVE_BODY_CLASS} .gvec-onb-text {
   font-size: 10px;
 }
 
+body.${TOUCH_ACTIVE_BODY_CLASS} .glow-hud-sync-prompt {
+  bottom: 184px;
+}
+
+body.${TOUCH_ACTIVE_BODY_CLASS} .glow-hud-integrity {
+  width: 372px;
+  max-width: calc(100vw - 540px);
+  bottom: 8px;
+}
+
 body.${TOUCH_ACTIVE_BODY_CLASS} .glow-hud-form-strip {
   width: 372px;
   max-width: calc(100vw - 540px);
-  bottom: 14px;
+  bottom: 32px;
   padding: 6px 7px 5px;
 }
 
@@ -728,9 +738,15 @@ body.${TOUCH_ACTIVE_BODY_CLASS} .glow-hud-top-actions .gvec-icon-btn {
     width: 130px;
     height: 130px;
   }
+  body.${TOUCH_ACTIVE_BODY_CLASS} .glow-hud-integrity {
+    width: 280px;
+    max-width: calc(100vw - 440px);
+    bottom: 8px;
+  }
   body.${TOUCH_ACTIVE_BODY_CLASS} .glow-hud-form-strip {
     width: 280px;
     max-width: calc(100vw - 440px);
+    bottom: 32px;
   }
   body.${TOUCH_ACTIVE_BODY_CLASS} .gvec-onb-banner {
     max-width: calc(100vw - 480px);

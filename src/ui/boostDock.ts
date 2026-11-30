@@ -130,7 +130,7 @@ const HEAT_CLASSES: readonly ReactorHeatLevel[] = ['idle', 'nominal', 'elevated'
 export const BOOST_DOCK_CSS = /* css */ `
 .gvec-boost-dock {
   position: fixed;
-  bottom: 76px;
+  bottom: 92px;
   left: 50%;
   transform: translateX(-50%);
   pointer-events: auto;
@@ -512,7 +512,7 @@ export const BOOST_DOCK_CSS = /* css */ `
 
 @media (max-width: 1120px) {
   .gvec-boost-dock {
-    bottom: 72px;
+    bottom: 90px;
     max-width: calc(100vw - 380px);
     padding: 4px 6px;
     gap: 4px;
@@ -546,7 +546,7 @@ export const BOOST_DOCK_CSS = /* css */ `
 }
 
 body.glow-touch-active .gvec-boost-dock {
-  bottom: 83px;
+  bottom: 102px;
   max-width: calc(100vw - 548px);
   padding: 4px 6px;
   gap: 4px;
@@ -559,7 +559,7 @@ body.glow-touch-active .gvec-boost-dock .gvec-bdock-kbd {
 @media (max-width: 960px) {
   .gvec-boost-dock,
   body.glow-touch-active .gvec-boost-dock {
-    bottom: 80px;
+    bottom: 100px;
     max-width: calc(100vw - 420px);
     padding: 3px 5px;
     gap: 3px;
@@ -609,10 +609,6 @@ const DEFAULT_BOOST_DOCK_STATE: BoostDockState = Object.freeze({
   visible: true,
 });
 
-function stopEventPropagation(e: Event): void {
-  e.stopPropagation();
-}
-
 function getPointerId(e: Event): number | null {
   const candidate = (e as { pointerId?: unknown }).pointerId;
   return typeof candidate === 'number' && Number.isFinite(candidate) ? candidate : null;
@@ -620,7 +616,14 @@ function getPointerId(e: Event): number | null {
 
 function isNonPrimaryMouseButton(e: Event): boolean {
   const ptr = e as { pointerType?: unknown; button?: unknown };
-  return ptr.pointerType === 'mouse' && typeof ptr.button === 'number' && ptr.button !== 0;
+  if (typeof ptr.button !== 'number') return false;
+  if (ptr.pointerType !== undefined && ptr.pointerType !== 'mouse') return false;
+  return ptr.button !== 0;
+}
+
+function stopPrimaryEventPropagation(e: Event): void {
+  if (isNonPrimaryMouseButton(e)) return;
+  e.stopPropagation();
 }
 
 /**
@@ -685,10 +688,11 @@ export class BoostDockOverlay {
     root.setAttribute('role', 'toolbar');
     root.setAttribute('aria-label', 'Boost and Overclock Dock');
 
-    // Prevent clicks/pointerdowns on dock background from bubbling to canvas weapon fire.
-    this.listen(root, 'pointerdown', stopEventPropagation);
-    this.listen(root, 'mousedown', stopEventPropagation);
-    this.listen(root, 'click', stopEventPropagation);
+    // Prevent primary clicks/pointerdowns on dock background from bubbling to canvas weapon fire,
+    // while allowing RMB steering (button 2) and MMB free-look (button 1) to reach window cleanly.
+    this.listen(root, 'pointerdown', stopPrimaryEventPropagation);
+    this.listen(root, 'mousedown', stopPrimaryEventPropagation);
+    this.listen(root, 'click', stopPrimaryEventPropagation);
 
     // 1. Holdable [SHIFT] BOOST pill
     const boostBtn = document.createElement('button');
@@ -717,18 +721,18 @@ export class BoostDockOverlay {
     root.appendChild(boostBtn);
 
     this.listen(boostBtn, 'pointerdown', (e) => {
-      if (this.disposed) return;
+      if (this.disposed || isNonPrimaryMouseButton(e)) return;
       e.preventDefault();
       e.stopPropagation();
-      if (isNonPrimaryMouseButton(e)) return;
       const pid = getPointerId(e) ?? 0;
       this.boostPointerIds.add(pid);
       this.setBoostHeld(true);
     });
 
     const handleBoostRelease = (e: Event): void => {
-      e.stopPropagation();
       if (!this.boostHeld && this.boostPointerIds.size === 0) return;
+      if (isNonPrimaryMouseButton(e)) return;
+      e.stopPropagation();
       const pid = getPointerId(e);
       if (pid !== null && this.boostPointerIds.has(pid)) {
         this.boostPointerIds.delete(pid);
@@ -743,7 +747,7 @@ export class BoostDockOverlay {
     this.listen(boostBtn, 'pointerup', handleBoostRelease);
     this.listen(boostBtn, 'pointerleave', handleBoostRelease);
     this.listen(boostBtn, 'pointercancel', handleBoostRelease);
-    this.listen(boostBtn, 'mousedown', stopEventPropagation);
+    this.listen(boostBtn, 'mousedown', stopPrimaryEventPropagation);
     this.listen(boostBtn, 'click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -805,8 +809,8 @@ export class BoostDockOverlay {
       };
       this.overclockSlots.push(slot);
 
-      this.listen(btn, 'pointerdown', stopEventPropagation);
-      this.listen(btn, 'mousedown', stopEventPropagation);
+      this.listen(btn, 'pointerdown', stopPrimaryEventPropagation);
+      this.listen(btn, 'mousedown', stopPrimaryEventPropagation);
       this.listen(btn, 'click', (e) => {
         if (this.disposed) return;
         e.preventDefault();
@@ -859,8 +863,8 @@ export class BoostDockOverlay {
     coreBtn.appendChild(reactor);
     root.appendChild(coreBtn);
 
-    this.listen(coreBtn, 'pointerdown', stopEventPropagation);
-    this.listen(coreBtn, 'mousedown', stopEventPropagation);
+    this.listen(coreBtn, 'pointerdown', stopPrimaryEventPropagation);
+    this.listen(coreBtn, 'mousedown', stopPrimaryEventPropagation);
     this.listen(coreBtn, 'click', (e) => {
       if (this.disposed) return;
       e.preventDefault();
@@ -890,8 +894,8 @@ export class BoostDockOverlay {
     allModsBtn.appendChild(allLabel);
     root.appendChild(allModsBtn);
 
-    this.listen(allModsBtn, 'pointerdown', stopEventPropagation);
-    this.listen(allModsBtn, 'mousedown', stopEventPropagation);
+    this.listen(allModsBtn, 'pointerdown', stopPrimaryEventPropagation);
+    this.listen(allModsBtn, 'mousedown', stopPrimaryEventPropagation);
     this.listen(allModsBtn, 'click', (e) => {
       if (this.disposed) return;
       e.preventDefault();

@@ -250,17 +250,36 @@ def main() -> int:
                     d.setForwardSpeed(42);
                 }"""
             )
-            wait_frames(page, 1)
             # Gentle middle-drag orbit peek so the vertical cyan light-ribbon wake shows full 3D depth
             page.mouse.move(640, 360)
             page.mouse.down(button="middle")
-            page.mouse.move(575, 355, steps=4)
+            page.mouse.move(575, 355, steps=3)
             page.mouse.up(button="middle")
             wait_frames(page, 1)
             s2_path = OUT_DIR / "02_origami_3p_spawn.png"
             page.screenshot(path=str(s2_path), animations="disabled")
             s2_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
-            shot_reports.append({"shot": "02_origami_3p_spawn", "png": inspect_png(s2_path), "stats": s2_stats})
+            s2_layout = page.evaluate(
+                """() => {
+                    const rect = (sel) => {
+                        const el = document.querySelector(sel);
+                        if (!el) return null;
+                        const r = el.getBoundingClientRect();
+                        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
+                    };
+                    const valEl = document.querySelector('[data-ref="integrityVal"]');
+                    return {
+                        vw: window.innerWidth,
+                        vh: window.innerHeight,
+                        formStrip: rect('[data-ref="formStrip"]'),
+                        integrityBar: rect('[data-ref="integrityBox"]'),
+                        integrityText: valEl ? (valEl.textContent || '').trim() : '',
+                    };
+                }"""
+            )
+            shot_reports.append(
+                {"shot": "02_origami_3p_spawn", "png": inspect_png(s2_path), "stats": s2_stats, "layout": s2_layout}
+            )
 
             # Shot 3: Wide off-road open-horizon vista in Origami Reach (verifies 360-deg open ground,
             # zero invisible walls, zero abyss sea ocean, and sculpted faceted terrain fading to horizon mist)
@@ -360,7 +379,7 @@ def main() -> int:
             if not destruction_setup.get("ok"):
                 raise AssertionError(f"Shot 7 destruction setup failed: {destruction_setup}")
 
-            wait_frames(page, 2)
+            wait_frames(page, 1)
             page.mouse.move(640, 310)
             page.evaluate("() => window.__GLOW_DEBUG__.fireBolt()")
             wait_frames(page, 1)
@@ -449,7 +468,6 @@ def main() -> int:
             )
             # Verify SettingsModal unclipped at 1024x768 tablet viewport as well
             page.set_viewport_size({"width": 1024, "height": 768})
-            wait_frames(page, 1)
             s10_tablet_layout = page.evaluate(
                 """() => {
                     const modal = document.querySelector('[data-ref="settingsModal"] .gvec-panel');
@@ -471,7 +489,6 @@ def main() -> int:
                 }"""
             )
             page.set_viewport_size({"width": 1280, "height": 720})
-            wait_frames(page, 1)
             shot_reports.append(
                 {
                     "shot": "10_settings_modal",
@@ -642,11 +659,10 @@ def main() -> int:
                     d.setForwardSpeed(0);
                 }"""
             )
-            wait_frames(page, 1)
             # Gentle middle-drag orbit & upward pitch peek to frame the overhead Y-portal viaduct arch
             page.mouse.move(640, 360)
             page.mouse.down(button="middle")
-            page.mouse.move(585, 255, steps=5)
+            page.mouse.move(585, 255, steps=3)
             page.mouse.up(button="middle")
             s18_path = OUT_DIR / "18_under_viaduct_valley_floor.png"
             page.screenshot(path=str(s18_path), animations="disabled")
@@ -820,10 +836,13 @@ def main() -> int:
                         return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
                     };
                     return {
+                        vw: window.innerWidth,
+                        vh: window.innerHeight,
                         syncPrompt: rect('[data-ref="syncPrompt"]'),
                         onboarding: rect('[data-ref="onboardingGuide"]'),
                         boostDock: rect('[data-ref="boostDock"]'),
                         formStrip: rect('[data-ref="formStrip"]'),
+                        integrityBar: rect('[data-ref="integrityBox"]'),
                     };
                 }"""
             )
@@ -852,7 +871,7 @@ def main() -> int:
 
             # Shot 30: iPad/Tablet Landscape Viewport (1024x768) with Full Touch Controls Active in Hover-Prism
             # (verifies virtual thumbstick, Fire/Boost/Ascend/Down/Lock/Sync/Map cluster, Boost Dock, Form Strip,
-            # Corner Minimap, and clean top HUD with zero overlap or clipping)
+            # Integrity Bar, Corner Minimap, and clean top HUD with zero overlap or clipping)
             page.set_viewport_size({"width": 1024, "height": 768})
             page.evaluate(
                 """() => {
@@ -866,9 +885,6 @@ def main() -> int:
                     d.setTouchControlsMode('on');
                 }"""
             )
-            s30_path = OUT_DIR / "30_tablet_touch_controls.png"
-            page.screenshot(path=str(s30_path), animations="disabled")
-            s30_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             s30_layout = page.evaluate(
                 """() => {
                     const rect = (sel) => {
@@ -878,14 +894,20 @@ def main() -> int:
                         return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
                     };
                     return {
+                        vw: window.innerWidth,
+                        vh: window.innerHeight,
                         boostDock: rect('[data-ref="boostDock"]'),
                         formStrip: rect('[data-ref="formStrip"]'),
+                        integrityBar: rect('[data-ref="integrityBox"]'),
                         onboarding: rect('[data-ref="onboardingGuide"]'),
                         leftStick: rect('.glow-touch-stick-zone'),
                         primaryStack: rect('.glow-touch-primary-stack'),
                     };
                 }"""
             )
+            s30_path = OUT_DIR / "30_tablet_touch_controls.png"
+            page.screenshot(path=str(s30_path), animations="disabled")
+            s30_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
                     "shot": "30_tablet_touch_controls",
@@ -918,11 +940,21 @@ def main() -> int:
             s32_path = OUT_DIR / "32_multiplayer_lobby_modal.png"
             page.screenshot(path=str(s32_path), animations="disabled")
             s32_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            s32_editable_ctx = page.evaluate(
+                """() => {
+                    const input = document.querySelector('[data-ref="joinCodeInput"]');
+                    if (!input) return { found: false, defaultPrevented: true };
+                    const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 });
+                    input.dispatchEvent(ev);
+                    return { found: true, defaultPrevented: ev.defaultPrevented };
+                }"""
+            )
             shot_reports.append(
                 {
                     "shot": "32_multiplayer_lobby_modal",
                     "png": inspect_png(s32_path),
                     "stats": s32_stats,
+                    "editableContextMenu": s32_editable_ctx,
                 }
             )
 
@@ -1189,8 +1221,11 @@ def main() -> int:
                     const oc1 = document.querySelector('[data-ref="overclockSlot1"]');
                     const coreBtn = document.querySelector('[data-ref="coreBtn"]');
                     return {
+                        vw: window.innerWidth,
+                        vh: window.innerHeight,
                         dock: rect('[data-ref="boostDock"]'),
                         formStrip: rect('[data-ref="formStrip"]'),
+                        integrityBar: rect('[data-ref="integrityBox"]'),
                         boostActive: Boolean(boostBtn && boostBtn.classList.contains('active')),
                         oc0Active: Boolean(oc0 && oc0.classList.contains('active')),
                         oc1Active: Boolean(oc1 && oc1.classList.contains('active')),
@@ -1200,6 +1235,62 @@ def main() -> int:
                 }"""
             )
             s45_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+
+            # v0.020 Global Right-Click & Middle-Click Capture + Seamless RMB Steering Over HUD Verification
+            rmb_capture_check = page.evaluate(
+                """() => {
+                    const selectors = [
+                        '#glow-canvas',
+                        '.gvec-bdock-pill',
+                        '.glow-form-slot',
+                        '.glow-minimap-widget',
+                        '.gvec-icon-btn',
+                    ];
+                    const results = {};
+                    for (const sel of selectors) {
+                        const el = document.querySelector(sel);
+                        if (!el) {
+                            results[sel] = { found: false };
+                            continue;
+                        }
+                        const ctxEv = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 });
+                        el.dispatchEvent(ctxEv);
+                        const rmbDownEv = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 2 });
+                        el.dispatchEvent(rmbDownEv);
+                        const rmbUpEv = new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 2 });
+                        window.dispatchEvent(rmbUpEv);
+                        const mmbDownEv = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 1 });
+                        el.dispatchEvent(mmbDownEv);
+                        const mmbUpEv = new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 1 });
+                        window.dispatchEvent(mmbUpEv);
+                        const mmbAuxEv = new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 });
+                        el.dispatchEvent(mmbAuxEv);
+                        results[sel] = {
+                            found: true,
+                            contextmenuPrevented: ctxEv.defaultPrevented,
+                            rmbMousedownPrevented: rmbDownEv.defaultPrevented,
+                            mmbMousedownPrevented: mmbDownEv.defaultPrevented,
+                            mmbAuxclickPrevented: mmbAuxEv.defaultPrevented,
+                        };
+                    }
+                    const boostBtn = document.querySelector('[data-ref="boostBtn"]');
+                    const r = boostBtn ? boostBtn.getBoundingClientRect() : null;
+                    return {
+                        targets: results,
+                        boostBtnCenter: r ? { x: r.left + r.width * 0.5, y: r.top + r.height * 0.5 } : null,
+                        yawBefore: window.__GLOW_DEBUG__.getStats().yaw,
+                    };
+                }"""
+            )
+            btn_center = rmb_capture_check.get("boostBtnCenter")
+            if btn_center:
+                page.mouse.move(btn_center["x"], btn_center["y"])
+                page.mouse.down(button="right")
+                page.mouse.move(btn_center["x"] - 90, btn_center["y"], steps=2)
+                wait_frames(page, 1)
+                page.mouse.up(button="right")
+            rmb_capture_check["yawAfter"] = page.evaluate("() => window.__GLOW_DEBUG__.getStats().yaw")
+
             shot_reports.append(
                 {
                     "shot": "45_boost_dock_active",
@@ -1207,6 +1298,7 @@ def main() -> int:
                     "stats": s45_stats,
                     "boostDockDemo": s45_demo,
                     "layout": s45_layout,
+                    "rmbCaptureCheck": rmb_capture_check,
                 }
             )
 
@@ -1253,8 +1345,8 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.019", (
-            f"Expected version === '0.019', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.020", (
+            f"Expected version === '0.020', got {final_stats.get('version')}"
         )
         assert (
             s1_stats.get("activeMusicTrack") == "ares_pulse"
@@ -1271,7 +1363,17 @@ def main() -> int:
             s2_stats.get("gameplaySfxMuted") is False
             and s2_stats.get("boostDockVisible") is True
             and len(s2_stats.get("unlockedForms", [])) == 4
-        ), f"Expected active play to unmute gameplay SFX, show Boost Dock & unlock 4 forms in Sandbox Shot 2: {s2_stats}"
+            and s2_layout.get("formStrip") is not None
+            and s2_layout.get("integrityBar") is not None
+            and s2_layout["integrityBar"]["top"] >= s2_layout["formStrip"]["bottom"]
+            and s2_layout["integrityBar"]["bottom"] <= s2_layout["vh"]
+            and abs(
+                (s2_layout["integrityBar"]["left"] + s2_layout["integrityBar"]["right"]) * 0.5
+                - s2_layout["vw"] * 0.5
+            )
+            <= 2.5
+            and "/" in s2_layout.get("integrityText", "")
+        ), f"Expected active play to unmute gameplay SFX, show Boost Dock, unlock 4 forms & center Integrity Bar below Form Strip in Shot 2: {s2_stats} / {s2_layout}"
         assert (
             s44_stats.get("playing") is False
             and s44_stats.get("gameplaySfxMuted") is True
@@ -1420,10 +1522,13 @@ def main() -> int:
             and s28_layout.get("onboarding") is not None
             and s28_layout.get("boostDock") is not None
             and s28_layout.get("formStrip") is not None
+            and s28_layout.get("integrityBar") is not None
             and s28_layout["syncPrompt"]["bottom"] <= s28_layout["onboarding"]["top"]
             and s28_layout["onboarding"]["bottom"] <= s28_layout["boostDock"]["top"]
             and s28_layout["boostDock"]["bottom"] <= s28_layout["formStrip"]["top"]
-        ), f"Expected live [E] Sync, Active Faction Signal, Onboarding & zero-overlap bottom stack in Shot 28: {s28_sync} / {s28_layout} / {s28_stats}"
+            and s28_layout["formStrip"]["bottom"] <= s28_layout["integrityBar"]["top"]
+            and s28_layout["integrityBar"]["bottom"] <= s28_layout["vh"]
+        ), f"Expected live [E] Sync, Active Faction Signal, Onboarding & zero-overlap bottom stack + Integrity Bar in Shot 28: {s28_sync} / {s28_layout} / {s28_stats}"
         assert (
             s29_stats.get("fieldGuideOpen") is True
             and s29_stats.get("settingsOpen") is False
@@ -1436,12 +1541,17 @@ def main() -> int:
             and s30_stats.get("boostDockVisible") is True
             and s30_layout.get("boostDock") is not None
             and s30_layout.get("formStrip") is not None
+            and s30_layout.get("integrityBar") is not None
             and s30_layout.get("leftStick") is not None
             and s30_layout.get("primaryStack") is not None
             and s30_layout["boostDock"]["bottom"] <= s30_layout["formStrip"]["top"]
+            and s30_layout["formStrip"]["bottom"] <= s30_layout["integrityBar"]["top"]
+            and s30_layout["integrityBar"]["bottom"] <= s30_layout["vh"]
             and s30_layout["boostDock"]["left"] >= s30_layout["leftStick"]["right"]
             and s30_layout["boostDock"]["right"] <= s30_layout["primaryStack"]["left"]
-        ), f"Expected Tablet Touch Controls active in Hover-Prism with zero Boost Dock overlap in Shot 30: {s30_layout} / {s30_stats}"
+            and s30_layout["integrityBar"]["left"] >= s30_layout["leftStick"]["right"]
+            and s30_layout["integrityBar"]["right"] <= s30_layout["primaryStack"]["left"]
+        ), f"Expected Tablet Touch Controls active in Hover-Prism with zero Boost Dock / Integrity Bar overlap in Shot 30: {s30_layout} / {s30_stats}"
         assert (
             s31_demo.get("remotePilotCount") == 3
             and s31_demo.get("visibleLabels", 0) >= 3
@@ -1453,7 +1563,9 @@ def main() -> int:
             and s32_stats.get("settingsOpen") is False
             and s32_stats.get("worldMapOpen") is False
             and s32_stats.get("fieldGuideOpen") is False
-        ), f"Expected Multiplayer & Match Modes modal open exclusively in Shot 32: {s32_stats}"
+            and s32_editable_ctx.get("found") is True
+            and s32_editable_ctx.get("defaultPrevented") is False
+        ), f"Expected Multiplayer & Match Modes modal open exclusively with native contextmenu preserved on text input in Shot 32: {s32_stats} / {s32_editable_ctx}"
         assert (
             s33_demo.get("aiPilotCount") == 4
             and s33_demo.get("aiWingmanCount", 0) >= 1
@@ -1548,13 +1660,40 @@ def main() -> int:
             and s45_layout.get("coreActive") is True
             and s45_layout.get("dock") is not None
             and s45_layout.get("formStrip") is not None
+            and s45_layout.get("integrityBar") is not None
             and s45_layout["dock"]["bottom"] <= s45_layout["formStrip"]["top"]
-        ), f"Expected active glowing Boost Dock ([SHIFT], [Z], [X], [V] CORE T2) stacked cleanly above Form Strip in Shot 45: {s45_demo} / {s45_layout} / {final_stats}"
+            and s45_layout["formStrip"]["bottom"] <= s45_layout["integrityBar"]["top"]
+            and s45_layout["integrityBar"]["bottom"] <= s45_layout["vh"]
+            and abs(
+                (s45_layout["integrityBar"]["left"] + s45_layout["integrityBar"]["right"]) * 0.5
+                - s45_layout["vw"] * 0.5
+            )
+            <= 2.5
+        ), f"Expected active glowing Boost Dock stacked cleanly above Form Strip & centered Integrity Bar in Shot 45: {s45_demo} / {s45_layout} / {final_stats}"
+        rmb_targets = rmb_capture_check.get("targets", {})
+        for sel in (
+            "#glow-canvas",
+            ".gvec-bdock-pill",
+            ".glow-form-slot",
+            ".glow-minimap-widget",
+            ".gvec-icon-btn",
+        ):
+            entry = rmb_targets.get(sel, {})
+            assert (
+                entry.get("found") is True
+                and entry.get("contextmenuPrevented") is True
+                and entry.get("rmbMousedownPrevented") is True
+                and entry.get("mmbMousedownPrevented") is True
+                and entry.get("mmbAuxclickPrevented") is True
+            ), f"Expected full global right-click/middle-click capture on {sel}: {entry}"
+        assert (
+            abs(rmb_capture_check.get("yawAfter", 0.0) - rmb_capture_check.get("yawBefore", 0.0)) > 0.05
+        ), f"Expected RMB drag started over Boost Dock HUD button to steer vehicle yaw cleanly: {rmb_capture_check}"
         assert len(shot_reports) == 45, f"Expected 45 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 45/45 screenshots captured, 0 errors, v0.019, 4 shaders, "
-            "0 runtime compiles, Clickable On-Screen Boost & Overclock Dock with Active Glow States & Zero-Overlap HUD verified."
+            "\nVISUAL VERIFICATION PASSED: 45/45 screenshots captured, 0 errors, v0.020, 4 shaders, "
+            "0 runtime compiles, Full Global Right-Click Capture, Seamless RMB Steering Over HUD & Centered Bottom-Center Player Integrity Bar verified."
         )
         return 0
     finally:

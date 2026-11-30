@@ -12,7 +12,11 @@ import {
   type BoostDockCallbacks,
   type BoostDockState,
 } from '../src/ui/boostDock.ts';
-import { GLOW_DESIGN_SYSTEM_STYLE_ID } from '../src/ui/designTokens.ts';
+import {
+  GLOW_DESIGN_SYSTEM_STYLE_ID,
+  installGlobalMouseCapture,
+  isEditableTextTarget,
+} from '../src/ui/designTokens.ts';
 
 class MockClassList {
   private readonly classes = new Set<string>();
@@ -671,4 +675,132 @@ describe('BoostDockOverlay DOM rendering, interactions, and visual contrast', ()
     expect(boostBtn.listenerCount('pointerdown')).toBe(0);
     expect(env.windowListeners.get('blur')?.size ?? 0).toBe(0);
   });
+
+  it('never swallows RMB (button=2) or MMB (button=1) events so window steering and free-look work seamlessly across Boost Dock', () => {
+    const env = installMockDom();
+    const onBoostHoldChange = vi.fn();
+    const dock = new BoostDockOverlay(env.container as unknown as HTMLElement, {
+      onBoostHoldChange,
+    });
+
+    const targets = [
+      env.container.findByRef('boostDock')!,
+      env.container.findByRef('boostBtn')!,
+      env.container.findByRef('overclockSlot0')!,
+      env.container.findByRef('coreBtn')!,
+      env.container.findByRef('allModsBtn')!,
+    ];
+
+    for (const el of targets) {
+      for (const button of [1, 2]) {
+        const ptrDown = el.dispatch('pointerdown', { pointerType: 'mouse', button, pointerId: 12 });
+        const mouseDown = el.dispatch('mousedown', { pointerType: undefined, button });
+        expect(ptrDown.stopped).toBe(false);
+        expect(mouseDown.stopped).toBe(false);
+      }
+      // Primary LMB still stops propagation so clicking dock pills never fires canvas weapons
+      const lmbPtr = el.dispatch('pointerdown', { pointerType: 'mouse', button: 0, pointerId: 13 });
+      const lmbDown = el.dispatch('mousedown', { pointerType: undefined, button: 0 });
+      expect(lmbPtr.stopped).toBe(true);
+      expect(lmbDown.stopped).toBe(true);
+    }
+
+    dock.dispose();
+  });
 });
+
+describe('Global right-click & middle-click capture helper', () => {
+  it('distinguishes editable text fields from HUD buttons, canvas, and range sliders', () => {
+    expect(isEditableTextTarget(null)).toBe(false);
+    expect(isEditableTextTarget(undefined)).toBe(false);
+    expect(isEditableTextTarget({ tagName: 'CANVAS' } as unknown as EventTarget)).toBe(false);
+    expect(isEditableTextTarget({ tagName: 'BUTTON' } as unknown as EventTarget)).toBe(false);
+    expect(isEditableTextTarget({ tagName: 'DIV' } as unknown as EventTarget)).toBe(false);
+    expect(isEditableTextTarget({ tagName: 'INPUT', type: 'range' } as unknown as EventTarget)).toBe(false);
+    expect(isEditableTextTarget({ tagName: 'INPUT', type: 'checkbox' } as unknown as EventTarget)).toBe(false);
+
+    expect(isEditableTextTarget({ tagName: 'INPUT', type: 'text' } as unknown as EventTarget)).toBe(true);
+    expect(isEditableTextTarget({ tagName: 'INPUT', type: '' } as unknown as EventTarget)).toBe(true);
+    expect(isEditableTextTarget({ tagName: 'TEXTAREA' } as unknown as EventTarget)).toBe(true);
+    expect(
+      isEditableTextTarget({ tagName: 'DIV', isContentEditable: true } as unknown as EventTarget),
+    ).toBe(true);
+  });
+
+  it('prevents contextmenu and middle/right-click browser defaults on canvas/buttons/overlays while allowing editable inputs', () => {
+    const captureListeners = new Map<string, Set<EventListener>>();
+    const mockTarget = {
+      addEventListener(type: string, listener: EventListener, opts?: AddEventListenerOptions | boolean): void {
+        const isCapture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+        expect(isCapture).toBe(true);
+        let set = captureListeners.get(type);
+        if (!set) {
+          set = new Set<EventListener>();
+          captureListeners.set(type, set);
+        }
+        set.add(listener);
+      },
+      removeEventListener(type: string, listener: EventListener): void {
+        captureListeners.get(type)?.delete(listener);
+      },
+    } as unknown as EventTarget;
+
+    const dispatch = (
+      type: string,
+      target: Record<string, unknown>,
+      button?: number,
+    ): boolean => {
+      let prevented = false;
+      const ev = {
+        type,
+        target,
+        button,
+        preventDefault: () => {
+          prevented = true;
+        },
+      } as unknown as Event;
+      for (const listener of [...(captureListeners.get(type) ?? [])]) {
+        listener(ev);
+      }
+      return prevented;
+    };
+
+    const cleanup = installGlobalMouseCapture(mockTarget);
+
+    // Canvas, HUD buttons, overlays, and range sliders suppress contextmenu & RMB/MMB defaults
+    // while leaving pointerdown uncanceled so Chromium still fires compatibility mousedown/mousemove.
+    for (const el of [
+      { tagName: 'CANVAS' },
+      { tagName: 'BUTTON' },
+      { tagName: 'DIV' },
+      { tagName: 'INPUT', type: 'range' },
+    ]) {
+      expect(dispatch('contextmenu', el, 2)).toBe(true);
+      expect(dispatch('mousedown', el, 2)).toBe(true);
+      expect(dispatch('pointerdown', el, 2)).toBe(false);
+      expect(dispatch('mousedown', el, 1)).toBe(true);
+      expect(dispatch('auxclick', el, 1)).toBe(true);
+      // Primary LMB click default is never blocked
+      expect(dispatch('mousedown', el, 0)).toBe(false);
+      expect(dispatch('pointerdown', el, 0)).toBe(false);
+    }
+
+    // Editable text inputs & textareas preserve native browser contextmenu (copy/paste room codes)
+    for (const editable of [
+      { tagName: 'INPUT', type: 'text' },
+      { tagName: 'TEXTAREA' },
+      { tagName: 'DIV', isContentEditable: true },
+    ]) {
+      expect(dispatch('contextmenu', editable, 2)).toBe(false);
+      expect(dispatch('mousedown', editable, 2)).toBe(false);
+      expect(dispatch('mousedown', editable, 1)).toBe(false);
+      expect(dispatch('auxclick', editable, 1)).toBe(false);
+    }
+
+    cleanup();
+    expect(captureListeners.get('contextmenu')?.size ?? 0).toBe(0);
+    expect(captureListeners.get('mousedown')?.size ?? 0).toBe(0);
+    expect(captureListeners.get('auxclick')?.size ?? 0).toBe(0);
+  });
+});
+
