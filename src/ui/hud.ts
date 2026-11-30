@@ -73,6 +73,7 @@ export interface HudTelemetrySnapshot {
 }
 
 export interface HudUpdateState {
+  dt?: number;
   speed: number;
   maxSpeed: number;
   boosting: boolean;
@@ -619,7 +620,7 @@ const HUD_CSS = /* css */ `
   transform: translateX(-50%);
   width: 416px;
   max-width: calc(100vw - 440px);
-  padding: 6px 8px 5px;
+  padding: 8px 9px 5px;
   border: 1px solid var(--gvec-border, rgba(44, 246, 255, 0.34));
   background: var(--gvec-bg-deep, rgba(3, 7, 15, 0.90));
   clip-path: var(--gvec-chamfer-md);
@@ -637,9 +638,15 @@ const HUD_CSS = /* css */ `
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 5px;
 }
+.glow-form-slot-wrap {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
 .glow-form-slot {
   appearance: none;
   -webkit-appearance: none;
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -667,6 +674,62 @@ const HUD_CSS = /* css */ `
   border-color: var(--slot-accent, var(--gvec-cyan, #2cf6ff));
   color: #ffffff;
   box-shadow: 0 0 12px rgba(44, 246, 255, 0.26);
+}
+@keyframes glowFormSpotPulse {
+  0%, 100% {
+    background: linear-gradient(180deg, rgba(44, 246, 255, 0.34), rgba(255, 190, 46, 0.16));
+    border-color: #2cf6ff;
+    box-shadow: 0 0 14px rgba(44, 246, 255, 0.68), inset 0 0 10px rgba(255, 190, 46, 0.32);
+  }
+  50% {
+    background: linear-gradient(180deg, rgba(255, 190, 46, 0.38), rgba(44, 246, 255, 0.22));
+    border-color: #ffbe2e;
+    box-shadow: 0 0 20px rgba(255, 190, 46, 0.85), inset 0 0 14px rgba(44, 246, 255, 0.45);
+  }
+}
+@keyframes glowFormSpotRing {
+  0% {
+    opacity: 0.95;
+    transform: scale(0.96);
+  }
+  70% {
+    opacity: 0.35;
+    transform: scale(1.1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.16);
+  }
+}
+.glow-form-slot-wrap.spotlight .glow-form-slot {
+  color: #ffffff;
+  animation: glowFormSpotPulse 0.9s ease-in-out infinite;
+}
+.glow-form-spot-ring {
+  position: absolute;
+  inset: -3px;
+  border: 2px solid var(--slot-accent, #2cf6ff);
+  box-shadow: 0 0 12px var(--slot-accent, #2cf6ff), 0 0 8px rgba(255, 190, 46, 0.72);
+  pointer-events: none;
+  z-index: 2;
+  animation: glowFormSpotRing 1.1s ease-out infinite;
+}
+.glow-form-new-badge {
+  position: absolute;
+  top: -7px;
+  right: 3px;
+  padding: 1px 4px;
+  background: linear-gradient(90deg, #2cf6ff, #ffbe2e);
+  color: #020814;
+  font-family: var(--font-mono);
+  font-size: 7.5px;
+  font-weight: 900;
+  letter-spacing: 0.12em;
+  line-height: 1.15;
+  clip-path: polygon(3px 0, 100% 0, 100% calc(100% - 3px), calc(100% - 3px) 100%, 0 100%, 0 3px);
+  box-shadow: 0 0 10px rgba(255, 190, 46, 0.85);
+  pointer-events: none;
+  z-index: 3;
 }
 .glow-form-slot.locked {
   background: rgba(4, 10, 20, 0.36);
@@ -1474,6 +1537,9 @@ export class GlowHud {
   private lastSyncPromptText = '';
   private lastSignalCardSignature = '';
   private lastMpPillSignature = '';
+  private readonly highlightedFormSlots = new Map<PlayerFormId, number>();
+  private lastFormActiveId: PlayerFormId = 'cycle';
+  private lastFormSlots: readonly FormStripSlotHud[] = [];
 
   constructor(container?: HTMLElement | null, callbacks: GlowHudCallbacks = {}) {
     this.callbacks = callbacks;
@@ -2153,27 +2219,84 @@ export class GlowHud {
     }
   }
 
+  /**
+   * Pulses a glowing cyan/gold expanding spotlight ring + "NEW" micro-badge on a Form Strip slot
+   * whenever a Morph Form unlocks, visually linking the celebration banner straight to `[2]`/`[3]`/`[4]`.
+   * Driven deterministically by simulation frame `dt` so it never expires prematurely on slow frames.
+   */
+  highlightFormSlot(formId: PlayerFormId, durationSec = 6.0): void {
+    this.highlightedFormSlots.set(formId, clampScalar(durationSec, 0.2, 30));
+    this.lastFormStripSignature = '';
+    if (this.lastFormSlots.length > 0) {
+      this.renderFormStrip(this.lastFormActiveId, this.lastFormSlots);
+    }
+  }
+
+  tickFormHighlights(dt: number): void {
+    if (this.highlightedFormSlots.size === 0) return;
+    const safeDt = Number.isFinite(dt) ? clampScalar(dt, 0, 0.1) : 0;
+    if (safeDt <= 0) return;
+    let changed = false;
+    for (const [formId, rem] of this.highlightedFormSlots.entries()) {
+      const next = rem - safeDt;
+      if (next <= 0) {
+        this.highlightedFormSlots.delete(formId);
+        changed = true;
+      } else {
+        this.highlightedFormSlots.set(formId, next);
+      }
+    }
+    if (changed) {
+      this.lastFormStripSignature = '';
+      if (this.lastFormSlots.length > 0) {
+        this.renderFormStrip(this.lastFormActiveId, this.lastFormSlots);
+      }
+    }
+  }
+
+  clearFormSlotHighlights(): void {
+    if (this.highlightedFormSlots.size === 0) return;
+    this.highlightedFormSlots.clear();
+    this.lastFormStripSignature = '';
+    if (this.lastFormSlots.length > 0) {
+      this.renderFormStrip(this.lastFormActiveId, this.lastFormSlots);
+    }
+  }
+
+  getHighlightedFormSlots(): PlayerFormId[] {
+    return Array.from(this.highlightedFormSlots.keys());
+  }
+
   private renderFormStrip(
     activeFormId: PlayerFormId,
     slots: readonly FormStripSlotHud[],
   ): void {
+    this.lastFormActiveId = activeFormId;
+    this.lastFormSlots = slots;
     if (!this.formSlotsEl) return;
-    const sig = `${activeFormId}|${slots.map((s) => `${s.id}:${s.unlocked ? 1 : 0}`).join(',')}`;
+    const sig = `${activeFormId}|${slots.map((s) => `${s.id}:${s.unlocked ? 1 : 0}:${this.highlightedFormSlots.has(s.id) ? 1 : 0}`).join(',')}`;
     if (sig === this.lastFormStripSignature) return;
     this.lastFormStripSignature = sig;
 
     this.formSlotsEl.innerHTML = slots
       .map((s) => {
         const isActive = s.id === activeFormId;
+        const isSpotlight = this.highlightedFormSlots.has(s.id);
         const cls = `glow-form-slot${isActive ? ' active' : ''}${s.unlocked ? '' : ' locked'}`;
         const lockSvg = s.unlocked
           ? ''
           : '<svg class="glow-form-lock-icon" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><rect x="2.2" y="5.4" width="7.6" height="5.2" rx="1"/><path d="M3.8 5.4V3.9a2.2 2.2 0 0 1 4.4 0v1.5"/></svg>';
+        const spotMarkup = isSpotlight
+          ? '<span class="glow-form-spot-ring" aria-hidden="true"></span><span class="glow-form-new-badge">NEW</span>'
+          : '';
         return `
-          <button type="button" class="${cls}" data-form-id="${s.id}" style="--slot-accent:${s.accentColor}">
-            <span class="glow-form-slot-key">[${s.slot}]</span>
-            ${lockSvg}<span>${s.shortLabel}</span>
-          </button>
+          <div class="glow-form-slot-wrap${isSpotlight ? ' spotlight' : ''}" style="--slot-accent:${s.accentColor}">
+            ${spotMarkup}
+            <button type="button" class="${cls}" data-form-id="${s.id}" style="--slot-accent:${s.accentColor}">
+              <span class="glow-form-slot-key">[${s.slot}]</span>
+              ${lockSvg}<span>${s.shortLabel}</span>
+            </button>
+          </div>
         `;
       })
       .join('');
@@ -2192,6 +2315,9 @@ export class GlowHud {
 
   /** Refreshes arcs, status pill, faction strip, integrity bar, form strip, targeting overlay, reticle, biome banner, and F3 telemetry. */
   update(state: HudUpdateState): void {
+    if (state.dt !== undefined) {
+      this.tickFormHighlights(state.dt);
+    }
     if (!this.root) return;
 
     const speedRatio = clampScalar(state.speed / Math.max(1, state.maxSpeed), 0, 1);

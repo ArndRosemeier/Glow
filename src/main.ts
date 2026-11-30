@@ -30,7 +30,13 @@ import {
   type SignalCompletionEvent,
   type SyncCandidate,
 } from './factions/index.ts';
-import { CourierPacketFx, DataStreamSystem, ElasticSlingshotFx, SyncRingFx } from './fx/index.ts';
+import {
+  CelebrationFx,
+  CourierPacketFx,
+  DataStreamSystem,
+  ElasticSlingshotFx,
+  SyncRingFx,
+} from './fx/index.ts';
 import {
   ALL_PLAYER_FORM_IDS,
   BeamCutterSystem,
@@ -97,7 +103,9 @@ import {
 import { RendererPipeline } from './render/index.ts';
 import {
   BLOOM_PRESET_MULTIPLIER,
+  CelebrationBanner,
   ChangelogModal,
+  FORM_CELEBRATION_HIGHLIGHT,
   FieldGuideModal,
   GlowHud,
   MatchHud,
@@ -114,6 +122,8 @@ import {
   WorldMapStore,
   applyCanvasTouchLock,
   createUpgradeModalViewState,
+  type CelebrationEvent,
+  type CelebrationTier,
   type FieldGuideChapterId,
   type FormStripSlotHud,
   type GlowSettings,
@@ -238,6 +248,9 @@ export interface GlowDebugStats {
   matchBriefingCountdown: string | null;
   objectiveWaypointLabel: string | null;
   objectiveWaypointOffScreen: boolean;
+  celebrationActive: boolean;
+  celebrationTitle: string | null;
+  celebrationFxActive: boolean;
 }
 
 export interface DebugDestructibleTarget {
@@ -445,6 +458,16 @@ export interface GlowDebugHook {
     graftId: string | null;
     streamsEmitted: number;
   } | null;
+  triggerCelebrationDemo(formId?: PlayerFormId): {
+    active: boolean;
+    tier: CelebrationTier | null;
+    title: string | null;
+    actionChip: string | null;
+    formId: PlayerFormId;
+    fxActive: boolean;
+    highlightedSlots: PlayerFormId[];
+    queueLength: number;
+  };
   getActorStats(): ActorSystemStats;
   getFactionStandings(): FactionStandingEntry[];
   getStats(): GlowDebugStats;
@@ -632,6 +655,11 @@ function bootstrap(): void {
   });
   scene.add(courierPacketFx.group);
 
+  const celebrationFx = new CelebrationFx({
+    onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
+  });
+  scene.add(celebrationFx.group);
+
   const formUnlockStore = new FormUnlockStore();
   const upgradeStore = new UpgradeStore();
   const vaultAlarmCount = new Map<string, number>();
@@ -790,6 +818,8 @@ function bootstrap(): void {
       });
     },
   });
+
+  const celebrationBanner = new CelebrationBanner(appContainer);
 
   const replayOnboardingHints = (): void => {
     onboardingGuideRef?.replay();
@@ -1371,6 +1401,44 @@ function bootstrap(): void {
 
   let dataStreamSystemRef: DataStreamSystem | null = null;
 
+  const triggerMilestoneCelebration = (
+    event: CelebrationEvent,
+    accentHex: number,
+    origin: THREE.Vector3 = controller.getState().position,
+  ): void => {
+    celebrationBanner.enqueue(event);
+    celebrationFx.trigger(origin, accentHex, event.tier);
+    audio.playCelebrationFanfare(event.tier);
+    cameraRig.addTrauma(event.tier === 'grand' ? 0.24 : 0.14);
+  };
+
+  const triggerFormUnlockCelebration = (
+    formId: PlayerFormId,
+    eyebrow: string,
+    origin: THREE.Vector3 = controller.getState().position,
+    accentHexOverride?: number,
+    accentCssOverride?: string,
+  ): void => {
+    const formDef = formRegistry.get(formId);
+    const accentHex = accentHexOverride ?? FORM_ACCENT_HEX[formId];
+    const accentCss = accentCssOverride ?? FORM_ACCENT_CSS[formId];
+    const highlight = FORM_CELEBRATION_HIGHLIGHT[formId];
+    hud.highlightFormSlot(formId, 6.0);
+    triggerMilestoneCelebration(
+      {
+        tier: 'grand',
+        eyebrow,
+        title: `[${formDef.slot}] ${formDef.displayName.toUpperCase()} UNLOCKED`,
+        actionChip: `PRESS [${formDef.slot}] TO MORPH NOW · ${highlight}`,
+        accentColor: accentCss,
+        icon: formId,
+        formId,
+      },
+      accentHex,
+      origin,
+    );
+  };
+
   const factionSystem = new FactionSystem({
     onStanceChange: (event) => {
       const def = FACTION_DEFINITIONS[event.factionId];
@@ -1404,8 +1472,29 @@ function bootstrap(): void {
             `ALLIED GIFT · ${def.displayName.toUpperCase()} GRANTED [${giftDef.slot}] ${giftDef.displayName.toUpperCase()}`,
             FORM_ACCENT_CSS[giftForm],
           );
+          triggerFormUnlockCelebration(giftForm, 'ALLIED FACTION GIFT', playerPos);
+          celebrationBanner.enqueue({
+            tier: 'major',
+            eyebrow: 'ALLIED STANDING REACHED',
+            title: `ALLIED · ${def.displayName.toUpperCase()}`,
+            actionChip: `ALLIED STANDING · ${def.displayName.toUpperCase()} · TERRITORY OPEN`,
+            accentColor: def.cssColor,
+            icon: 'allied',
+          });
           return;
         }
+        triggerMilestoneCelebration(
+          {
+            tier: 'major',
+            eyebrow: 'ALLIED STANDING REACHED',
+            title: `ALLIED · ${def.displayName.toUpperCase()}`,
+            actionChip: `ALLIED STANDING · ${def.displayName.toUpperCase()} · TERRITORY OPEN`,
+            accentColor: def.cssColor,
+            icon: 'allied',
+          },
+          def.glowHex,
+          playerPos,
+        );
       }
 
       const suffix =
@@ -1441,6 +1530,20 @@ function bootstrap(): void {
           ev.tier === 3 ? '#ff7ef2' : '#ffbe2e',
         );
       }
+      if (ev.tier === 3) {
+        triggerMilestoneCelebration(
+          {
+            tier: 'major',
+            eyebrow: 'PRISM SINGULARITY ABSORBED',
+            title: 'TIER-3 PRISM SINGULARITY',
+            actionChip: `+${ev.quantaValue} ◈ QUANTA · +${Math.round(ev.energyValue)} ENERGY`,
+            accentColor: '#ff3ea5',
+            icon: 'singularity',
+          },
+          0xff3ea5,
+          controller.getState().position,
+        );
+      }
     },
     onBlueprintCollect: (event) => {
       const unlockRes = formUnlockStore.unlock(
@@ -1456,6 +1559,13 @@ function bootstrap(): void {
         `VAULT HEIST COMPLETE · [${def.slot}] ${def.displayName.toUpperCase()} ${unlockRes.newlyUnlocked ? 'UNLOCKED' : 'SECURED'}`,
         FORM_ACCENT_CSS[event.formId],
       );
+      if (unlockRes.newlyUnlocked) {
+        triggerFormUnlockCelebration(
+          event.formId,
+          'VAULT HEIST COMPLETE',
+          controller.getState().position,
+        );
+      }
     },
   });
 
@@ -1478,6 +1588,18 @@ function bootstrap(): void {
       hud.notifyWorldEvent(
         `SIGNAL COMPLETE · ${ev.signal.title} · +${ev.standingGain} ${def.shortCode} · +45 ◈ Q`,
         '#ffbe2e',
+      );
+      triggerMilestoneCelebration(
+        {
+          tier: 'major',
+          eyebrow: 'FACTION SIGNAL COMPLETE',
+          title: `SIGNAL COMPLETE · ${ev.signal.title.toUpperCase()}`,
+          actionChip: `+45 ◈ QUANTA · +${ev.standingGain} ${def.shortCode} STANDING`,
+          accentColor: '#ffbe2e',
+          icon: 'signal',
+        },
+        0xffbe2e,
+        controller.getState().position,
       );
     } else if (ev.outcome === 'expired') {
       audio.playSfx('ui_chime', { volume: 0.45, playbackRate: 0.72 });
@@ -1521,6 +1643,18 @@ function bootstrap(): void {
           matchModeController.recordGateSilenced(pledgedFactionId);
         }
         hud.notifyWorldEvent('RELAY GATE SILENCED · PRISM SINGULARITY DROPPED (+75 ◈ Q)', '#ff7ef2');
+        triggerMilestoneCelebration(
+          {
+            tier: 'major',
+            eyebrow: 'RELAY GATE SILENCED',
+            title: 'RELAY GATE SILENCED · LOCAL SPAWNS DISABLED',
+            actionChip: 'PRISM SINGULARITY DROPPED · +75 ◈ QUANTA',
+            accentColor: '#ff3ea5',
+            icon: 'gate',
+          },
+          0xff3ea5,
+          controller.getState().position,
+        );
       } else if (event.kind === 'blueprint_vault') {
         const vault = sectorManager
           .getBlueprintVaultsInActiveSectors()
@@ -1625,6 +1759,18 @@ function bootstrap(): void {
         upgradeStore.addQuanta(30, controller.mode);
         syncUpgradeModifiersRef?.();
         syncUpgradeModalRef?.();
+        triggerMilestoneCelebration(
+          {
+            tier: 'major',
+            eyebrow: 'GRAND PLAN EXPANSION COMPLETE',
+            title: `${def.displayName.toUpperCase()} · ${event.label.toUpperCase()}`,
+            actionChip: '+30 ◈ QUANTA · BUILDER OVERCHARGE COMPLETE',
+            accentColor: def.cssColor,
+            icon: 'grand_plan',
+          },
+          def.glowHex,
+          controller.getState().position,
+        );
       }
       hud.notifyWorldEvent(
         `${def.displayName.toUpperCase()} · ${event.label}${overchargeBonus ? ' · +30 ◈ Q' : ''}`,
@@ -3368,6 +3514,7 @@ function bootstrap(): void {
     const { waypoint: objectiveWaypoint } = resolveActiveMatchObjective(matchSnap, state);
     const reactorLoad = upgradeStore.getReactorLoad(state.mode);
     hud.update({
+      dt: hudDt,
       speed: state.speed,
       maxSpeed: state.maxSpeed,
       boosting: state.boosting,
@@ -3506,6 +3653,9 @@ function bootstrap(): void {
     lastCombatEventAt = -999;
     playing = false;
     matchHud.dismissBriefing();
+    celebrationBanner.clear();
+    celebrationFx.reset();
+    hud.clearFormSlotHighlights();
     settingsModal.setInActiveRun(false);
     onboardingGuide.setVisible(false);
     hud.showBootOverlay(upgradeStore.hasSavedRogueRun());
@@ -3611,6 +3761,9 @@ function bootstrap(): void {
     elasticSlingshotFx.reset(pipeline.circuitAbyssMaterial);
     syncRingFx.reset();
     courierPacketFx.reset();
+    celebrationFx.reset();
+    celebrationBanner.clear();
+    hud.clearFormSlotHighlights();
     dataStreamSystem.reset(false);
     actorSystem.reset(true);
     quantaSystem.reset();
@@ -5755,6 +5908,37 @@ function bootstrap(): void {
         aiPilotCount: aiPilotSystem.getPilotCount(),
       };
     },
+    triggerCelebrationDemo: (formId: PlayerFormId = 'delta_wing') => {
+      closeOtherModals();
+      hud.setTelemetryVisible(false);
+      startMode('normal');
+      matchHud.dismissBriefing();
+      formUnlockStore.unlock(formId, controller.mode, 'relic_shrine', `demo_relic_${formId}`);
+      cameraRig.setZoomImmediate(0.95);
+      const st = controller.getState();
+      const activeVis = getActiveFormVisual();
+      activeVis.update(0, st, elapsedSec);
+      cameraRig.update(0, st, sectorManager, activeVis, getActiveFormDef());
+      camera.updateMatrixWorld(true);
+      triggerFormUnlockCelebration(formId, 'RELIC ABSORBED', st.position);
+      for (let i = 1; i <= 4; i++) {
+        celebrationBanner.update(0.09);
+        celebrationFx.update(0.09, elapsedSec + i * 0.09);
+      }
+      syncBiomeAndBackdrop(st);
+      updateHudState(st);
+      const activeState = celebrationBanner.getActiveState();
+      return {
+        active: celebrationBanner.isActive(),
+        tier: activeState?.event.tier ?? null,
+        title: activeState?.event.title ?? null,
+        actionChip: activeState?.event.actionChip ?? null,
+        formId,
+        fxActive: celebrationFx.isActive(),
+        highlightedSlots: hud.getHighlightedFormSlots(),
+        queueLength: celebrationBanner.getQueueLength(),
+      };
+    },
     getActorStats: () => actorSystem.getStats(),
     getFactionStandings: () => factionSystem.getAllStandings(),
     getStats: (): GlowDebugStats => {
@@ -5870,6 +6054,9 @@ function bootstrap(): void {
         matchBriefingCountdown: matchHud.getActiveBriefing()?.countdownLabel ?? null,
         objectiveWaypointLabel: matchHud.getLastProjectedWaypoint()?.label ?? null,
         objectiveWaypointOffScreen: matchHud.getLastProjectedWaypoint()?.offScreen ?? false,
+        celebrationActive: celebrationBanner.isActive(),
+        celebrationTitle: celebrationBanner.getActiveState()?.event.title ?? null,
+        celebrationFxActive: celebrationFx.isActive(),
       };
     },
   };
@@ -6044,6 +6231,8 @@ function bootstrap(): void {
     morphEffect.update(dt, elapsedSec);
     elasticSlingshotFx.update(dt, elapsedSec, pipeline.circuitAbyssMaterial);
     syncRingFx.update(dt, elapsedSec);
+    celebrationFx.update(dt, elapsedSec);
+    celebrationBanner.update(dt);
 
     // Path 1 — Rare World Relic Shrine proximity absorption (within 8m)
     if (activePlay && !controller.isReassembling) {
@@ -6079,6 +6268,15 @@ function bootstrap(): void {
             `RELIC ABSORBED · [${formDef.slot}] ${formDef.displayName.toUpperCase()} ${unlockRes.newlyUnlocked ? 'UNLOCKED' : 'RESONATED'}`,
             shrine.spec.accentCss,
           );
+          if (unlockRes.newlyUnlocked) {
+            triggerFormUnlockCelebration(
+              shrine.spec.formId,
+              'RELIC ABSORBED',
+              state.position,
+              shrine.spec.accentHex,
+              shrine.spec.accentCss,
+            );
+          }
         }
       }
     }

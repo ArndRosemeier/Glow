@@ -218,9 +218,8 @@ def main() -> int:
             )
 
             # Shot 1: Live 3D spawn scene behind translucent Mode Select overlay
-            wait_frames(page, 1)
             s1_path = OUT_DIR / "01_boot_overlay.png"
-            page.screenshot(path=str(s1_path))
+            page.screenshot(path=str(s1_path), animations="disabled")
             s1_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append({"shot": "01_boot_overlay", "png": inspect_png(s1_path), "stats": s1_stats})
 
@@ -242,7 +241,7 @@ def main() -> int:
             page.mouse.up(button="middle")
             wait_frames(page, 1)
             s2_path = OUT_DIR / "02_origami_3p_spawn.png"
-            page.screenshot(path=str(s2_path))
+            page.screenshot(path=str(s2_path), animations="disabled")
             s2_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append({"shot": "02_origami_3p_spawn", "png": inspect_png(s2_path), "stats": s2_stats})
 
@@ -256,9 +255,8 @@ def main() -> int:
                     d.setForwardSpeed(38);
                 }"""
             )
-            wait_frames(page, 1)
             s3_path = OUT_DIR / "03_origami_offroad_horizon.png"
-            page.screenshot(path=str(s3_path))
+            page.screenshot(path=str(s3_path), animations="disabled")
             s3_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {"shot": "03_origami_offroad_horizon", "png": inspect_png(s3_path), "stats": s3_stats}
@@ -274,9 +272,8 @@ def main() -> int:
                     d.setForwardSpeed(36);
                 }"""
             )
-            wait_frames(page, 1)
             s4_path = OUT_DIR / "04_lattice_megacity.png"
-            page.screenshot(path=str(s4_path))
+            page.screenshot(path=str(s4_path), animations="disabled")
             s4_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append({"shot": "04_lattice_megacity", "png": inspect_png(s4_path), "stats": s4_stats})
 
@@ -290,9 +287,8 @@ def main() -> int:
                     d.setForwardSpeed(34);
                 }"""
             )
-            wait_frames(page, 1)
             s5_path = OUT_DIR / "05_alabaster_archive.png"
-            page.screenshot(path=str(s5_path))
+            page.screenshot(path=str(s5_path), animations="disabled")
             s5_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append({"shot": "05_alabaster_archive", "png": inspect_png(s5_path), "stats": s5_stats})
 
@@ -313,9 +309,8 @@ def main() -> int:
             fired = page.evaluate("() => window.__GLOW_DEBUG__.fireBolt()")
             if not fired:
                 raise AssertionError("Expected Energy Bolt to fire cleanly in shot 6.")
-            wait_frames(page, 1)
             s6_path = OUT_DIR / "06_overclock_forge_telemetry.png"
-            page.screenshot(path=str(s6_path))
+            page.screenshot(path=str(s6_path), animations="disabled")
             s6_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {"shot": "06_overclock_forge_telemetry", "png": inspect_png(s6_path), "stats": s6_stats}
@@ -353,7 +348,7 @@ def main() -> int:
             page.evaluate("() => window.__GLOW_DEBUG__.fireBolt()")
             wait_frames(page, 1)
             s7_path = OUT_DIR / "07_destruction_collapse.png"
-            page.screenshot(path=str(s7_path))
+            page.screenshot(path=str(s7_path), animations="disabled")
             s7_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
@@ -375,9 +370,8 @@ def main() -> int:
                     return d.stageFactionDemo();
                 }"""
             )
-            wait_frames(page, 1)
             s8_path = OUT_DIR / "08_factions_builders_harvesters.png"
-            page.screenshot(path=str(s8_path))
+            page.screenshot(path=str(s8_path), animations="disabled")
             s8_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
@@ -396,9 +390,8 @@ def main() -> int:
                     d.setChangelogOpen(true);
                 }"""
             )
-            wait_frames(page, 1)
             s9_path = OUT_DIR / "09_whats_new_modal.png"
-            page.screenshot(path=str(s9_path))
+            page.screenshot(path=str(s9_path), animations="disabled")
             s9_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {"shot": "09_whats_new_modal", "png": inspect_png(s9_path), "stats": s9_stats}
@@ -406,9 +399,8 @@ def main() -> int:
 
             # Shot 10: System Settings Modal (Vector UI, mutually exclusive with What's New)
             page.evaluate("() => window.__GLOW_DEBUG__.setSettingsOpen(true)")
-            wait_frames(page, 1)
             s10_path = OUT_DIR / "10_settings_modal.png"
-            page.screenshot(path=str(s10_path))
+            page.screenshot(path=str(s10_path), animations="disabled")
             s10_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {"shot": "10_settings_modal", "png": inspect_png(s10_path), "stats": s10_stats}
@@ -427,9 +419,8 @@ def main() -> int:
             )
             if not relay_demo:
                 raise AssertionError("Shot 11 Relay Gate dispatch demo setup failed.")
-            wait_frames(page, 1)
             s11_path = OUT_DIR / "11_relay_gate_dispatch.png"
-            page.screenshot(path=str(s11_path))
+            page.screenshot(path=str(s11_path), animations="disabled")
             s11_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
@@ -451,7 +442,7 @@ def main() -> int:
                 raise AssertionError(f"Shot 12 Mirror Ricochet demo setup failed: {ricochet_demo}")
             wait_frames(page, 1)
             s12_path = OUT_DIR / "12_mirror_ricochet.png"
-            page.screenshot(path=str(s12_path))
+            page.screenshot(path=str(s12_path), animations="disabled")
             s12_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
@@ -464,9 +455,8 @@ def main() -> int:
 
             # Shot 13: Full-Screen Interactive Tactical World Map (M Key, mutually exclusive with Settings/Changelog)
             page.evaluate("() => window.__GLOW_DEBUG__.setWorldMapOpen(true)")
-            wait_frames(page, 1)
             s13_path = OUT_DIR / "13_tactical_world_map.png"
-            page.screenshot(path=str(s13_path))
+            page.screenshot(path=str(s13_path), animations="disabled")
             s13_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {"shot": "13_tactical_world_map", "png": inspect_png(s13_path), "stats": s13_stats}
@@ -486,9 +476,8 @@ def main() -> int:
             )
             if not s14_mega:
                 raise AssertionError("Shot 14 megastructure interior teleport failed.")
-            wait_frames(page, 1)
             s14_path = OUT_DIR / "14_indoor_megastructure_interior.png"
-            page.screenshot(path=str(s14_path))
+            page.screenshot(path=str(s14_path), animations="disabled")
             s14_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
@@ -512,7 +501,7 @@ def main() -> int:
                 raise AssertionError("Shot 15 megastructure indoor collapse staging failed.")
             wait_frames(page, 3)
             s15_path = OUT_DIR / "15_indoor_upper_tier_and_collapse.png"
-            page.screenshot(path=str(s15_path))
+            page.screenshot(path=str(s15_path), animations="disabled")
             s15_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
@@ -533,9 +522,8 @@ def main() -> int:
             )
             if not s16_gp:
                 raise AssertionError("Shot 16 Grand Plan & Data Streams staging failed.")
-            wait_frames(page, 1)
             s16_path = OUT_DIR / "16_grand_plan_and_data_streams.png"
-            page.screenshot(path=str(s16_path))
+            page.screenshot(path=str(s16_path), animations="disabled")
             s16_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
@@ -557,9 +545,8 @@ def main() -> int:
                     d.setForwardSpeed(40);
                 }"""
             )
-            wait_frames(page, 1)
             s17_path = OUT_DIR / "17_sky_viaduct_and_mountains.png"
-            page.screenshot(path=str(s17_path))
+            page.screenshot(path=str(s17_path), animations="disabled")
             s17_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
@@ -585,9 +572,8 @@ def main() -> int:
             page.mouse.down(button="middle")
             page.mouse.move(585, 255, steps=5)
             page.mouse.up(button="middle")
-            wait_frames(page, 1)
             s18_path = OUT_DIR / "18_under_viaduct_valley_floor.png"
-            page.screenshot(path=str(s18_path))
+            page.screenshot(path=str(s18_path), animations="disabled")
             s18_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
@@ -601,9 +587,8 @@ def main() -> int:
             s19_beam = page.evaluate("() => window.__GLOW_DEBUG__.stageHoverPrismBeamDemo()")
             if not s19_beam or not s19_beam.get("beamActive"):
                 raise AssertionError(f"Shot 19 Hover-Prism beam demo failed: {s19_beam}")
-            wait_frames(page, 1)
             s19_path = OUT_DIR / "19_hover_prism_beam_ricochet.png"
-            page.screenshot(path=str(s19_path))
+            page.screenshot(path=str(s19_path), animations="disabled")
             s19_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
@@ -618,9 +603,8 @@ def main() -> int:
             s20_delta = page.evaluate("() => window.__GLOW_DEBUG__.stageDeltaWingFlightDemo()")
             if not s20_delta or not s20_delta.get("salvoFired"):
                 raise AssertionError(f"Shot 20 Delta-Wing flight salvo demo failed: {s20_delta}")
-            wait_frames(page, 1)
             s20_path = OUT_DIR / "20_delta_wing_flight_salvo.png"
-            page.screenshot(path=str(s20_path))
+            page.screenshot(path=str(s20_path), animations="disabled")
             s20_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
@@ -635,9 +619,8 @@ def main() -> int:
             s21_siege = page.evaluate("() => window.__GLOW_DEBUG__.stageSiegeShockwaveDemo()")
             if not s21_siege or not s21_siege.get("fired"):
                 raise AssertionError(f"Shot 21 Siege Monolith shockwave demo failed: {s21_siege}")
-            wait_frames(page, 1)
             s21_path = OUT_DIR / "21_siege_monolith_shockwave.png"
-            page.screenshot(path=str(s21_path))
+            page.screenshot(path=str(s21_path), animations="disabled")
             s21_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
@@ -652,9 +635,8 @@ def main() -> int:
             s22_relic = page.evaluate("() => window.__GLOW_DEBUG__.stageRelicAndVaultDemo()")
             if not s22_relic:
                 raise AssertionError("Shot 22 Relic Shrine & Vault demo failed.")
-            wait_frames(page, 1)
             s22_path = OUT_DIR / "22_relic_shrine_and_vault.png"
-            page.screenshot(path=str(s22_path))
+            page.screenshot(path=str(s22_path), animations="disabled")
             s22_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
@@ -669,9 +651,8 @@ def main() -> int:
             s23_rift = page.evaluate("() => window.__GLOW_DEBUG__.stageRiftUpdraftDemo()")
             if not s23_rift:
                 raise AssertionError("Shot 23 Rift Updraft Plumes demo failed.")
-            wait_frames(page, 1)
             s23_path = OUT_DIR / "23_rift_updraft_plumes.png"
-            page.screenshot(path=str(s23_path))
+            page.screenshot(path=str(s23_path), animations="disabled")
             s23_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
@@ -688,7 +669,7 @@ def main() -> int:
                 raise AssertionError("Shot 24 Abyss Trampoline Jet demo failed.")
             wait_frames(page, 1)
             s24_path = OUT_DIR / "24_abyss_trampoline_jet.png"
-            page.screenshot(path=str(s24_path))
+            page.screenshot(path=str(s24_path), animations="disabled")
             s24_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
@@ -705,7 +686,7 @@ def main() -> int:
                 raise AssertionError("Shot 25 Elastic Bumper Slingshot demo failed.")
             wait_frames(page, 1)
             s25_path = OUT_DIR / "25_elastic_bumper_slingshot.png"
-            page.screenshot(path=str(s25_path))
+            page.screenshot(path=str(s25_path), animations="disabled")
             s25_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
@@ -720,9 +701,8 @@ def main() -> int:
             s26_tunnel = page.evaluate("() => window.__GLOW_DEBUG__.teleportToTunnel(-1, 0)")
             if not s26_tunnel:
                 raise AssertionError("Shot 26 Mountain Bore Tunnel teleport failed.")
-            wait_frames(page, 1)
             s26_path = OUT_DIR / "26_mountain_bore_tunnel.png"
-            page.screenshot(path=str(s26_path))
+            page.screenshot(path=str(s26_path), animations="disabled")
             s26_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
@@ -737,9 +717,8 @@ def main() -> int:
             s27_cp = page.evaluate("() => window.__GLOW_DEBUG__.teleportToCenterpiece(1, -2)")
             if not s27_cp:
                 raise AssertionError("Shot 27 Colossal Regional Centerpiece vista teleport failed.")
-            wait_frames(page, 1)
             s27_path = OUT_DIR / "27_colossal_centerpiece_vista.png"
-            page.screenshot(path=str(s27_path))
+            page.screenshot(path=str(s27_path), animations="disabled")
             s27_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
@@ -757,7 +736,7 @@ def main() -> int:
                 raise AssertionError(f"Shot 28 Sync & Signal demo failed: {s28_sync}")
             wait_frames(page, 1)
             s28_path = OUT_DIR / "28_actor_sync_and_signal.png"
-            page.screenshot(path=str(s28_path))
+            page.screenshot(path=str(s28_path), animations="disabled")
             s28_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
@@ -770,9 +749,8 @@ def main() -> int:
 
             # Shot 29: Full [H] Vector UI Field Guide Modal (3 Material Rules, 4 Morph Forms, [E] Direct Sync, Keybinds)
             page.evaluate("() => window.__GLOW_DEBUG__.setFieldGuideOpen(true)")
-            wait_frames(page, 1)
             s29_path = OUT_DIR / "29_field_guide_modal.png"
-            page.screenshot(path=str(s29_path))
+            page.screenshot(path=str(s29_path), animations="disabled")
             s29_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
@@ -798,9 +776,8 @@ def main() -> int:
                     d.setTouchControlsMode('on');
                 }"""
             )
-            wait_frames(page, 1)
             s30_path = OUT_DIR / "30_tablet_touch_controls.png"
-            page.screenshot(path=str(s30_path))
+            page.screenshot(path=str(s30_path), animations="disabled")
             s30_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
@@ -817,9 +794,8 @@ def main() -> int:
             # Shot 31: Staged 4-Form Co-Op Remote Pilots (Cycle Host, Delta-Wing Flyer, Siege Hover-Tank)
             # with floating callsign badges, Room Pill, and Corner Minimap winged pilot chevrons
             s31_demo = page.evaluate("() => window.__GLOW_DEBUG__.stageRemotePilotsDemo()")
-            wait_frames(page, 1)
             s31_path = OUT_DIR / "31_remote_pilots_coop.png"
-            page.screenshot(path=str(s31_path))
+            page.screenshot(path=str(s31_path), animations="disabled")
             s31_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
@@ -832,9 +808,8 @@ def main() -> int:
 
             # Shot 32: Glow Vector UI Multiplayer & Match Modes Modal ([P])
             page.evaluate("() => window.__GLOW_DEBUG__.setMultiplayerModalOpen(true)")
-            wait_frames(page, 1)
             s32_path = OUT_DIR / "32_multiplayer_lobby_modal.png"
-            page.screenshot(path=str(s32_path))
+            page.screenshot(path=str(s32_path), animations="disabled")
             s32_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
@@ -846,9 +821,8 @@ def main() -> int:
 
             # Shot 33: 4-Form Autonomous AI Pilots + [E] Escort Wingman Handshake Ring + [AI] Callsigns + Minimap Chevrons
             s33_demo = page.evaluate("() => window.__GLOW_DEBUG__.stageAiPilotEscortDemo()")
-            wait_frames(page, 1)
             s33_path = OUT_DIR / "33_ai_pilots_wingman.png"
-            page.screenshot(path=str(s33_path))
+            page.screenshot(path=str(s33_path), animations="disabled")
             s33_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
@@ -861,9 +835,8 @@ def main() -> int:
 
             # Shot 34: Light-Run 3D Morph Circuit (glowing checkpoint rings + golden guide spire + Light-Run HUD scoreboard)
             s34_demo = page.evaluate("() => window.__GLOW_DEBUG__.stageLightRunDemo()")
-            wait_frames(page, 1)
             s34_path = OUT_DIR / "34_light_run_circuit.png"
-            page.screenshot(path=str(s34_path))
+            page.screenshot(path=str(s34_path), animations="disabled")
             s34_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
@@ -876,9 +849,8 @@ def main() -> int:
 
             # Shot 35: Prism Crown Chase (blazing golden Prism Crown + 140m vertical sky-beacon + Prism Crown HUD scoreboard)
             s35_demo = page.evaluate("() => window.__GLOW_DEBUG__.stagePrismCrownDemo()")
-            wait_frames(page, 1)
             s35_path = OUT_DIR / "35_prism_crown_and_map.png"
-            page.screenshot(path=str(s35_path))
+            page.screenshot(path=str(s35_path), animations="disabled")
             s35_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
@@ -891,9 +863,8 @@ def main() -> int:
 
             # Shot 36: Full [B] Core Subroutines & Overclocks Modal (live Quanta, Drain Q/s, Load ×M, Run Time, Tier pips & Overclocks)
             s36_demo = page.evaluate("() => window.__GLOW_DEBUG__.stageSubroutinesModalDemo()")
-            wait_frames(page, 1)
             s36_path = OUT_DIR / "36_subroutines_modal.png"
-            page.screenshot(path=str(s36_path))
+            page.screenshot(path=str(s36_path), animations="disabled")
             s36_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
@@ -908,9 +879,8 @@ def main() -> int:
             page.evaluate("() => window.__GLOW_DEBUG__.setUpgradeModalOpen(false)")
             page.wait_for_timeout(320)
             s37_demo = page.evaluate("() => window.__GLOW_DEBUG__.stageMirrorResonanceAndQuantaDemo()")
-            wait_frames(page, 1)
             s37_path = OUT_DIR / "37_mirror_resonance_aoe_and_quanta.png"
-            page.screenshot(path=str(s37_path))
+            page.screenshot(path=str(s37_path), animations="disabled")
             s37_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
@@ -923,9 +893,8 @@ def main() -> int:
 
             # Shot 38: NORMAL Mode 4.5s Base Reassembly Holographic Reconstruction Bar + Scanning Rings (Quanta Purged · Standby)
             s38_demo = page.evaluate("() => window.__GLOW_DEBUG__.stageNormalBaseReassemblyDemo()")
-            wait_frames(page, 1)
             s38_path = OUT_DIR / "38_normal_base_reassembly.png"
-            page.screenshot(path=str(s38_path))
+            page.screenshot(path=str(s38_path), animations="disabled")
             s38_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
@@ -978,13 +947,28 @@ def main() -> int:
             )
             wait_frames(page, 2)
             s41_path = OUT_DIR / "41_mode_briefing_and_waypoint.png"
-            page.screenshot(path=str(s41_path))
+            page.screenshot(path=str(s41_path), animations="disabled")
             s41_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
                     "shot": "41_mode_briefing_and_waypoint",
                     "png": inspect_png(s41_path),
                     "stats": s41_stats,
+                }
+            )
+
+            # Shot 42: Celebratory Form Unlock Fanfare (v0.016) — Glowing [3] DELTA WING UNLOCKED Holo-Banner,
+            # Pulsing [3] DELTA NEW Form Strip Spotlight & 3D Vertical Triumph Pillar + Triple Rising Holo-Rings + Spiral Sparks
+            s42_demo = page.evaluate("() => window.__GLOW_DEBUG__.triggerCelebrationDemo('delta_wing')")
+            s42_path = OUT_DIR / "42_form_unlock_celebration.png"
+            page.screenshot(path=str(s42_path), animations="disabled")
+            s42_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "42_form_unlock_celebration",
+                    "png": inspect_png(s42_path),
+                    "stats": s42_stats,
+                    "demo": s42_demo,
                 }
             )
 
@@ -1007,8 +991,8 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.015", (
-            f"Expected version === '0.015', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.016", (
+            f"Expected version === '0.016', got {final_stats.get('version')}"
         )
         assert s1_stats.get("activeMusicTrack") == "ares_pulse", (
             f"Expected Title Screen music track 'ares_pulse' in Shot 1, got {s1_stats.get('activeMusicTrack')}"
@@ -1221,11 +1205,23 @@ def main() -> int:
             and s41_stats.get("objectiveWaypointOffScreen") is False
             and s41_stats.get("aiPilotCount") == 4
         ), f"Expected Live Prism Crown Mode Briefing + Countdown + 3D Golden Waypoint in Shot 41: {s41_stats}"
-        assert len(shot_reports) == 41, f"Expected 41 screenshots, got {len(shot_reports)}"
+        assert (
+            s42_demo.get("active") is True
+            and s42_demo.get("tier") == "grand"
+            and isinstance(s42_demo.get("title"), str)
+            and "DELTA WING UNLOCKED" in s42_demo.get("title", "")
+            and isinstance(s42_demo.get("actionChip"), str)
+            and "PRESS [3] TO MORPH NOW" in s42_demo.get("actionChip", "")
+            and s42_demo.get("fxActive") is True
+            and "delta_wing" in s42_demo.get("highlightedSlots", [])
+            and s42_stats.get("celebrationActive") is True
+            and s42_stats.get("celebrationFxActive") is True
+        ), f"Expected Celebratory Form Unlock Holo-Banner, Form Strip Spotlight & 3D FX in Shot 42: {s42_demo} / {s42_stats}"
+        assert len(shot_reports) == 42, f"Expected 42 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 41/41 screenshots captured, 0 errors, v0.015, 4 shaders, "
-            "0 runtime compiles, Mode Briefings & 3-2-1-GO! Countdown, Open-Sightline Staging, 3D Waypoints & AI Tunnel Exit Fix verified."
+            "\nVISUAL VERIFICATION PASSED: 42/42 screenshots captured, 0 errors, v0.016, 4 shaders, "
+            "0 runtime compiles, Celebratory Unlock Holo-Fanfare, Form Strip Spotlight & 3D Triumph VFX verified."
         )
         return 0
     finally:

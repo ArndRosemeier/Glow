@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.015';
+export const APP_VERSION = '0.016';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,17 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.016',
+    title: 'Celebratory Unlock Holo-Fanfare, Form Strip Spotlight, 3D Triumph VFX & Tron Synth Chimes',
+    date: '2026-11-30',
+    highlights: [
+      'Non-Blocking Queued Celebration Holo-Banner (`CelebrationBanner`): unlocking a new Morph Form (via Relic Shrine, Blueprint Vault Heist, or Allied Faction Gift) now triggers a dramatic `4.6s` chamfered obsidian-glass grand holo-banner (`top: 94px`) with animated neon border sweep, expanding corner brackets, custom inline Vector Form SVG emblem, and a glowing `PRESS [slot] TO MORPH NOW` action callout chip — paired with sleek `3.3s` major milestone cards for Allied Standing, Tier-3 Prism Singularities (`+75 ◈ Q`), completed Faction Signals, silenced Relay Gates, and Overcharged Grand Plans in a clean FIFO queue that smoothly prioritizes grand unlocks ahead of queued major banners without ever blocking movement or overlapping HUD panels at `1280×720` or `1024×768`.',
+      'Form Strip Spotlight Ring & `NEW` Micro-Badge: whenever a new Morph Form unlocks, its bottom-center Form Strip slot (`[2]`, `[3]`, or `[4]`) pulses for `6.0s` with an expanding cyan/gold spotlight ring and a high-contrast `NEW` badge directly linking the unlock announcement to its morph key.',
+      'Pooled 3D Triumph Light Pillar, Triple Rising Holo-Rings & Spiral Spark Fountain (`CelebrationFx`): unlocking a form or completing a major milestone erupts a `58m` translucent white-to-accent vertical triumph pillar (`1.7s`), three staggered concentric rising holo-rings (`0.0s / 0.14s / 0.28s`, expanding up to `24m` and soaring `+28m` skyward), and a `32`-mote (`24` for major) radiant octahedral spiral spark fountain (`1.9s`) — strictly pre-allocated on canonical `tronRibbonEffect` (`4` shaders total, `0` runtime shader compiles).',
+      'Pure Web Audio Celebratory Tron Synth Fanfare (`playCelebrationFanfare`): synthesized crystalline ascending arpeggios (`C4 → G4 → B4 → D5 → G5` with glassy fifth harmonic shimmer & warm `130.8 Hz` sub-pad swell for grand unlocks; crisp `G4 → B4 → D5` triumph chime for major milestones) with zero external downloads and full volume/mute compliance.',
+    ],
+  },
   {
     version: '0.015',
     title: 'Mode Briefings & 3·2·1·GO! Countdown, Instant Open-Sightline Staging, 3D Projected Waypoints & AI Tunnel Fix',

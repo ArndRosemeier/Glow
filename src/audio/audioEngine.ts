@@ -1197,6 +1197,90 @@ export class AudioEngine {
   }
 
   /**
+   * Pure Web Audio celebratory Tron synth fanfare (zero MP3 downloads, headless-Node safe):
+   * - `'grand'` (Morph Form Unlock): ascending C4 -> G4 -> B4 -> D5 -> G5 crystalline arpeggio
+   *   (75ms stagger, pure sine + glassy fifth harmonic + 130.8 Hz warm sub-pad swell, 0.9s shimmer decay).
+   * - `'major'` (Major Milestone): crisp 3-note G4 -> B4 -> D5 ascending triumph chime
+   *   (65ms stagger, 0.55s crystalline decay).
+   */
+  playCelebrationFanfare(tier: 'grand' | 'major'): void {
+    if (this._muted || !this.ctx || !this.masterGain) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    if (!Number.isFinite(now)) return;
+
+    const isGrand = tier === 'grand';
+    const notes = isGrand
+      ? ([261.6, 392.0, 493.9, 587.3, 784.0] as const)
+      : ([392.0, 493.9, 587.3] as const);
+    const staggerSec = isGrand ? 0.075 : 0.065;
+    const decaySec = isGrand ? 0.9 : 0.55;
+    const baseGain = isGrand ? 0.165 : 0.135;
+
+    try {
+      const shimmerFilter = ctx.createBiquadFilter();
+      shimmerFilter.type = 'lowpass';
+      shimmerFilter.frequency.setValueAtTime(isGrand ? 3200 : 2800, now);
+      shimmerFilter.Q.value = 1.1;
+      shimmerFilter.connect(this.masterGain);
+
+      if (isGrand) {
+        // Warm 130.8 Hz (C3) sub-pad swell supporting the crystalline arpeggio
+        const padFilter = ctx.createBiquadFilter();
+        padFilter.type = 'lowpass';
+        padFilter.frequency.setValueAtTime(420, now);
+        padFilter.connect(this.masterGain);
+
+        const padOsc = ctx.createOscillator();
+        const padGain = ctx.createGain();
+        padOsc.type = 'sine';
+        padOsc.frequency.setValueAtTime(130.8, now);
+        padGain.gain.setValueAtTime(0.0001, now);
+        padGain.gain.linearRampToValueAtTime(0.18, now + 0.18);
+        padGain.gain.exponentialRampToValueAtTime(0.0001, now + 1.25);
+        padOsc.connect(padGain);
+        padGain.connect(padFilter);
+        padOsc.start(now);
+        padOsc.stop(now + 1.3);
+      }
+
+      for (let i = 0; i < notes.length; i++) {
+        const startAt = now + i * staggerSec;
+        const hz = notes[i]!;
+        const accentBoost = i === notes.length - 1 ? 1.15 : 1.0;
+
+        // Fundamental pure sine voice
+        const fundOsc = ctx.createOscillator();
+        const fundEnv = ctx.createGain();
+        fundOsc.type = 'sine';
+        fundOsc.frequency.setValueAtTime(hz, startAt);
+        fundEnv.gain.setValueAtTime(0.0001, startAt);
+        fundEnv.gain.linearRampToValueAtTime(baseGain * accentBoost, startAt + 0.012);
+        fundEnv.gain.exponentialRampToValueAtTime(0.0001, startAt + decaySec);
+        fundOsc.connect(fundEnv);
+        fundEnv.connect(shimmerFilter);
+        fundOsc.start(startAt);
+        fundOsc.stop(startAt + decaySec + 0.04);
+
+        // Glassy fifth harmonic shimmer (1.5x frequency)
+        const harmOsc = ctx.createOscillator();
+        const harmEnv = ctx.createGain();
+        harmOsc.type = 'sine';
+        harmOsc.frequency.setValueAtTime(hz * 1.5, startAt);
+        harmEnv.gain.setValueAtTime(0.0001, startAt);
+        harmEnv.gain.linearRampToValueAtTime(baseGain * (isGrand ? 0.34 : 0.22), startAt + 0.016);
+        harmEnv.gain.exponentialRampToValueAtTime(0.0001, startAt + decaySec * 0.82);
+        harmOsc.connect(harmEnv);
+        harmEnv.connect(shimmerFilter);
+        harmOsc.start(startAt);
+        harmOsc.stop(startAt + decaySec + 0.04);
+      }
+    } catch {
+      // Never throw on Web Audio synthesis errors.
+    }
+  }
+
+  /**
    * Pure Web Audio procedural elastic bounce / abyss plasma-jet surge cue:
    * - `isAbyss = false` (Kinetic Elastic Bumper): crisp tension bend + emerald harmonic slingshot snap.
    * - `isAbyss = true` (Abyss Trampoline Jet): deep electromagnetic charge dip + soaring vertical plasma surge.
