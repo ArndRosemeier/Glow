@@ -327,18 +327,35 @@ describe('Dual-Mode Vector Targeting System & SettingsStore', () => {
   it('persists, clamps, notifies, and resets Glow settings via SettingsStore', () => {
     const store = new SettingsStore();
     const seen: string[] = [];
-    const unsub = store.subscribe((s) => seen.push(`${s.targetingMode}:${s.bloomPreset}`));
+    const unsub = store.subscribe((s) =>
+      seen.push(`${s.targetingMode}:${s.bloomPreset}:${s.musicTheme}`),
+    );
 
     expect(store.get().targetingMode).toBe('homing');
-    store.update({ targetingMode: 'predictive', bloomPreset: 'high', masterVolume: 1.5 });
+    expect(store.get().musicTheme).toBe('auto');
+    store.update({
+      targetingMode: 'predictive',
+      bloomPreset: 'high',
+      masterVolume: 1.5,
+      musicTheme: 'ares_pulse',
+    });
     expect(store.get().targetingMode).toBe('predictive');
     expect(store.get().bloomPreset).toBe('high');
     expect(store.get().masterVolume).toBe(1);
-    expect(seen).toContain('predictive:high');
+    expect(store.get().musicTheme).toBe('ares_pulse');
+    expect(seen).toContain('predictive:high:ares_pulse');
+
+    // Invalid musicTheme values fall back cleanly to 'auto'
+    store.update({ musicTheme: 'invalid_track' as unknown as 'auto' });
+    expect(store.get().musicTheme).toBe('auto');
+
+    store.update({ musicTheme: 'forge_overdrive' });
+    expect(store.get().musicTheme).toBe('forge_overdrive');
 
     store.resetDefaults();
     expect(store.get().targetingMode).toBe('homing');
     expect(store.get().bloomPreset).toBe('medium');
+    expect(store.get().musicTheme).toBe('auto');
     unsub();
   });
 });

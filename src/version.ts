@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.013';
+export const APP_VERSION = '0.014';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,17 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.014',
+    title: 'Interactive Animated Field Manual, 5-Track Adaptive Lyria Soundtrack, Return to Title & Title Screen Overhaul',
+    date: '2026-11-29',
+    highlights: [
+      '6-Chapter Interactive Animated Field Manual (`[H]`): completely reimagined the Vector UI Field Guide into an inviting live-animated Holo-Codex with real-time HTML5 2D canvas demonstrations across 6 chapters — Drive & Look (`RMB` Steering, `MMB` Free-Look, 1P↔3P zoom), 3 Physical Materials (live 3-panel Obsidian fracture, Chrome Mirror Resonance AoE bounce, and Emerald Elastic slingshot), 4 Morph Forms (interactive auto-cycling showcase stage), Quanta Reactor (live crystal tiers & load multiplier), Factions & Rifts (`[E]` Direct Sync & Abyss Trampoline), and Modes & Co-Op.',
+      '5-Track Adaptive Crossfading Lyria Soundtrack Engine: added 4 custom Google Lyria Pro compositions alongside Grid Drift — *Ares Pulse* (pounding 124 BPM Title Screen & high-intensity combat/Prism Crown/Faction War anthem), *Origami Horizon* (sweeping 108 BPM alpine exploration score), *Alabaster Sanctuary* (luminous 88 BPM mirror archive sanctuary), *Forge Overdrive* (132 BPM Light-Run circuit & Overclock Forge racing theme), and *Grid Drift* (minimalist Expanse ambient) — smoothly crossfading over `1.8s` via lazy streaming audio decks, plus a chamfered `SOUNDTRACK THEME` selector (`AUTO · ARES · ORIGAMI · ALABASTER · FORGE · DRIFT`) and click-to-cycle `♪` track pill in Settings.',
+      '`RETURN TO TITLE` in System Settings (`ESC`): cleanly return to the Boot / Mode Select screen anytime during a run — automatically saving active Ironman Rogue runs (lighting up `RESUME IRONMAN RUN`), cleanly leaving Multiplayer rooms, resetting inputs, and crossfading back to *Ares Pulse*.',
+      'Prominent Title Screen Feature Cards & Clearer HUD Labels: placed two glowing chamfered feature cards (`◈ ONLINE MULTIPLAYER & MODES [P]` and `◈ ANIMATED FIELD MANUAL [H]`) right beneath the 3 mode cards on the Title Screen, paired with clear top-right HUD labels (`MULTIPLAYER [P]`, `MANUAL [H]`, `MODS [B]`, `MAP [M]`, `NEW`, `⚙`) verified at both `1280×720` and `1024×768` with exact 4 canonical shaders and 0 runtime compiles.',
+    ],
+  },
   {
     version: '0.013',
     title: 'Live Quanta-Powered Subroutines & Overclocks, Mirror Resonance AoE Pulses, Base Reassembly & Ironman Rogue',

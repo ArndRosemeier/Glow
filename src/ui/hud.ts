@@ -795,15 +795,17 @@ const HUD_CSS = /* css */ `
   text-align: center;
 }
 .glow-hud-card.mode-select {
-  width: min(740px, 94vw);
-  padding: 26px 28px;
+  width: min(760px, 94vw);
+  max-height: 92vh;
+  overflow-y: auto;
+  padding: 22px 26px;
 }
 .glow-hud-card.gameover {
   border-color: rgba(255, 46, 151, 0.65);
   box-shadow: 0 0 42px rgba(255, 46, 151, 0.22), inset 0 0 24px rgba(255, 46, 151, 0.08);
 }
 .glow-hud-logo {
-  font-size: 40px;
+  font-size: 38px;
   font-weight: 700;
   letter-spacing: 0.36em;
   padding-left: 0.36em;
@@ -811,7 +813,7 @@ const HUD_CSS = /* css */ `
   text-shadow: 0 0 20px rgba(44, 246, 255, 0.82);
 }
 .glow-hud-subtitle {
-  margin-top: 6px;
+  margin-top: 5px;
   font-family: var(--font-mono);
   font-size: 11px;
   letter-spacing: 0.22em;
@@ -819,12 +821,12 @@ const HUD_CSS = /* css */ `
   text-transform: uppercase;
 }
 .glow-hud-prewarm {
-  margin: 18px 0 20px;
-  padding: 8px 12px;
+  margin: 13px 0 14px;
+  padding: 7px 12px;
   border: 1px solid rgba(44, 246, 255, 0.24);
   background: rgba(8, 18, 34, 0.65);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 10.5px;
   letter-spacing: 0.08em;
   color: #7eeeff;
 }
@@ -832,14 +834,14 @@ const HUD_CSS = /* css */ `
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 12px;
-  margin-top: 14px;
+  margin-top: 12px;
 }
 .glow-hud-actions.three-col {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
 }
 .glow-hud-btn {
-  padding: 13px 12px;
+  padding: 12px 11px;
   border: 1px solid rgba(44, 246, 255, 0.65);
   background: rgba(12, 34, 52, 0.55);
   color: #e8fdff;
@@ -880,12 +882,84 @@ const HUD_CSS = /* css */ `
 }
 .glow-hud-btn-desc {
   display: block;
-  margin-top: 6px;
+  margin-top: 5px;
   font-size: 9.5px;
   font-weight: 400;
   line-height: 1.35;
   letter-spacing: 0.05em;
   color: rgba(206, 232, 246, 0.78);
+}
+.glow-hud-feature-cards {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-top: 12px;
+}
+.glow-hud-feature-card {
+  appearance: none;
+  -webkit-appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  gap: 5px;
+  padding: 12px 14px;
+  border: 1px solid rgba(44, 246, 255, 0.56);
+  border-left: 3px solid var(--feat-accent, #ffbe2e);
+  background: linear-gradient(125deg, rgba(44, 246, 255, 0.12), rgba(6, 14, 28, 0.86) 56%);
+  clip-path: var(--gvec-chamfer-md);
+  color: #eefcff;
+  font-family: var(--font-mono);
+  cursor: pointer;
+  outline: none;
+  transition: background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease, transform 0.1s ease;
+}
+.glow-hud-feature-card.mp {
+  --feat-accent: #ffbe2e;
+  border-color: rgba(255, 190, 46, 0.58);
+  background: linear-gradient(125deg, rgba(255, 190, 46, 0.14), rgba(6, 14, 28, 0.86) 58%);
+}
+.glow-hud-feature-card.manual {
+  --feat-accent: #24ff9e;
+  border-color: rgba(36, 255, 158, 0.58);
+  background: linear-gradient(125deg, rgba(36, 255, 158, 0.14), rgba(6, 14, 28, 0.86) 58%);
+}
+.glow-hud-feature-card:hover,
+.glow-hud-feature-card:focus-visible {
+  border-color: var(--feat-accent, #2cf6ff);
+  box-shadow: 0 0 22px rgba(44, 246, 255, 0.28);
+  transform: translateY(-1px);
+}
+.glow-hud-feature-card.mp:hover,
+.glow-hud-feature-card.mp:focus-visible {
+  background: linear-gradient(125deg, rgba(255, 190, 46, 0.24), rgba(10, 20, 38, 0.92) 60%);
+  box-shadow: 0 0 22px rgba(255, 190, 46, 0.34);
+}
+.glow-hud-feature-card.manual:hover,
+.glow-hud-feature-card.manual:focus-visible {
+  background: linear-gradient(125deg, rgba(36, 255, 158, 0.24), rgba(10, 20, 38, 0.92) 60%);
+  box-shadow: 0 0 22px rgba(36, 255, 158, 0.34);
+}
+.glow-hud-feature-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: #f4feff;
+}
+.glow-hud-feature-card.mp .glow-hud-feature-title {
+  color: #ffe28a;
+  text-shadow: 0 0 10px rgba(255, 190, 46, 0.45);
+}
+.glow-hud-feature-card.manual .glow-hud-feature-title {
+  color: #9effd3;
+  text-shadow: 0 0 10px rgba(36, 255, 158, 0.45);
+}
+.glow-hud-feature-sub {
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  line-height: 1.32;
+  color: rgba(212, 236, 248, 0.84);
 }
 .glow-hud-stats-grid {
   display: grid;
@@ -1447,12 +1521,12 @@ export class GlowHud {
       </div>
 
       <div class="glow-hud-top-actions">
+        <button type="button" class="gvec-icon-btn" data-ref="multiplayerBtn" data-open-mp="true" title="Online Multiplayer &amp; Modes (P)">&#9672; MULTIPLAYER [P]</button>
+        <button type="button" class="gvec-icon-btn" data-ref="fieldGuideBtn" title="Animated Field Manual (H)">? MANUAL [H]</button>
         <button type="button" class="gvec-icon-btn" data-ref="upgradesBtn" title="Core Subroutines &amp; Overclocks (B)">&#9672; MODS [B]</button>
-        <button type="button" class="gvec-icon-btn" data-ref="multiplayerBtn" title="Multiplayer Grid (P)">&#9672; MP [P]</button>
         <button type="button" class="gvec-icon-btn" data-ref="worldMapBtn" title="Tactical World Map (M)">&#9672; MAP [M]</button>
-        <button type="button" class="gvec-icon-btn" data-ref="fieldGuideBtn" title="Field Guide (H)">? GUIDE [H]</button>
         <button type="button" class="gvec-icon-btn" data-ref="whatsNewBtn" title="Release Changelog — What's New">&#10022; NEW</button>
-        <button type="button" class="gvec-icon-btn" data-ref="settingsBtn" title="System Settings (ESC)">&#9881; SETTINGS</button>
+        <button type="button" class="gvec-icon-btn" data-ref="settingsBtn" title="System Settings (ESC)" aria-label="System Settings">&#9881;</button>
       </div>
 
       <div class="glow-hud-left-stack">
@@ -1573,7 +1647,7 @@ export class GlowHud {
       <div class="glow-hud-sync-prompt" data-ref="syncPrompt"></div>
 
       <div class="glow-hud-hints" data-ref="hints">
-        1-4 Morph &middot; B Mods &middot; RMB Steer (+Fly) &middot; MMB Look &middot; E Sync &middot; P MP &middot; M Map &middot; H Guide &middot; ESC Settings
+        1-4 Morph &middot; B Mods &middot; RMB Steer (+Fly) &middot; MMB Look &middot; E Sync &middot; P MP &middot; M Map &middot; H Manual &middot; ESC Settings
       </div>
 
       <div class="glow-hud-form-strip" data-ref="formStrip">
@@ -1615,10 +1689,19 @@ export class GlowHud {
               <span class="glow-hud-btn-desc" data-ref="rogueDesc">Fresh earned unlocks &middot; permadeath at 0 HP</span>
             </button>
           </div>
-          <div style="margin-top:12px;display:flex;justify-content:center;gap:10px;flex-wrap:wrap;">
-            <button type="button" class="gvec-btn gvec-btn-ghost" data-ref="modeMultiplayerBtn" style="min-width:168px;padding:8px 14px;">&#9672; MP [P]</button>
-            <button type="button" class="gvec-btn gvec-btn-ghost" data-ref="modeSettingsBtn" style="min-width:168px;padding:8px 14px;">&#9881; SYSTEM SETTINGS</button>
-            <button type="button" class="gvec-btn gvec-btn-ghost" data-ref="modeWhatsNewBtn" style="min-width:168px;padding:8px 14px;">&#10022; WHAT&apos;S NEW</button>
+          <div class="glow-hud-feature-cards">
+            <button type="button" class="glow-hud-feature-card mp" data-ref="modeMultiplayerBtn" data-open-mp="true">
+              <span class="glow-hud-feature-title">&#9672; ONLINE MULTIPLAYER &amp; MODES [P]</span>
+              <span class="glow-hud-feature-sub">Host / Join Grid &middot; AI Pilots &middot; Light Run &middot; Faction War &middot; Prism Crown</span>
+            </button>
+            <button type="button" class="glow-hud-feature-card manual" data-ref="modeFieldGuideBtn" data-open-manual="true">
+              <span class="glow-hud-feature-title">&#9672; ANIMATED FIELD MANUAL [H]</span>
+              <span class="glow-hud-feature-sub">6-Chapter Interactive Holo-Codex &middot; Controls, Materials, Forms &amp; Reactor</span>
+            </button>
+          </div>
+          <div style="margin-top:10px;display:flex;justify-content:center;gap:10px;flex-wrap:wrap;">
+            <button type="button" class="gvec-btn gvec-btn-ghost" data-ref="modeWhatsNewBtn" style="min-width:154px;padding:7px 14px;">&#10022; WHAT&apos;S NEW</button>
+            <button type="button" class="gvec-btn gvec-btn-ghost" data-ref="modeSettingsBtn" style="min-width:154px;padding:7px 14px;">&#9881; SETTINGS</button>
           </div>
         </div>
       </div>
@@ -1784,6 +1867,10 @@ export class GlowHud {
       e.stopPropagation();
       this.callbacks.onOpenFieldGuide?.();
     });
+    q<HTMLButtonElement>('modeFieldGuideBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onOpenFieldGuide?.();
+    });
     q<HTMLButtonElement>('signalsBtn')?.addEventListener('click', (e) => {
       e.stopPropagation();
       this.callbacks.onOpenSignals?.();
@@ -1839,6 +1926,14 @@ export class GlowHud {
         ? 'Resume saved Ironman run · save deleted on load'
         : 'Fresh earned unlocks · permadeath at 0 HP';
     }
+  }
+
+  showBootOverlay(hasSavedRogueRun?: boolean): void {
+    if (typeof hasSavedRogueRun === 'boolean') {
+      this.setRogueResumeAvailable(hasSavedRogueRun);
+    }
+    this.hideGameOver();
+    this.showModeSelect();
   }
 
   showModeSelect(): void {

@@ -1,3 +1,4 @@
+import { isMusicThemeMode, type MusicThemeMode } from '../audio/audioEngine.ts';
 import type { TouchControlsMode } from './touchControls.ts';
 
 export type TargetingMode = 'homing' | 'predictive' | 'manual';
@@ -10,6 +11,7 @@ export interface GlowSettings {
   autoLockMode: AutoLockMode;
   masterVolume: number;
   musicEnabled: boolean;
+  musicTheme: MusicThemeMode;
   engineHumEnabled: boolean;
   bloomPreset: BloomPreset;
   cameraShake: number;
@@ -26,6 +28,7 @@ export const DEFAULT_GLOW_SETTINGS: Readonly<GlowSettings> = Object.freeze({
   autoLockMode: 'autoCone',
   masterVolume: 0.85,
   musicEnabled: true,
+  musicTheme: 'auto',
   engineHumEnabled: true,
   bloomPreset: 'medium',
   cameraShake: 1.0,
@@ -72,6 +75,9 @@ function sanitizeSettings(raw: Partial<GlowSettings> | null | undefined): GlowSe
     s.touchControls === 'auto' || s.touchControls === 'on' || s.touchControls === 'off'
       ? s.touchControls
       : DEFAULT_GLOW_SETTINGS.touchControls;
+  const musicTheme: MusicThemeMode = isMusicThemeMode(s.musicTheme)
+    ? s.musicTheme
+    : DEFAULT_GLOW_SETTINGS.musicTheme;
 
   return {
     targetingMode,
@@ -79,6 +85,7 @@ function sanitizeSettings(raw: Partial<GlowSettings> | null | undefined): GlowSe
     masterVolume: clamp01(s.masterVolume, DEFAULT_GLOW_SETTINGS.masterVolume),
     musicEnabled:
       typeof s.musicEnabled === 'boolean' ? s.musicEnabled : DEFAULT_GLOW_SETTINGS.musicEnabled,
+    musicTheme,
     engineHumEnabled:
       typeof s.engineHumEnabled === 'boolean'
         ? s.engineHumEnabled

@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   AudioEngine,
+  MUSIC_THEME_CYCLE_ORDER,
+  MUSIC_TRACKS,
   computeFormAudioProfile,
   computeLightCycleSynthParams,
+  resolveAutoMusicTrack,
+  type MusicTrackId,
 } from '../src/audio/audioEngine.ts';
 import type { PlayerFormId } from '../src/player/types.ts';
 
@@ -452,3 +456,288 @@ describe('AudioEngine 4-Form Pure Web Audio Tron Voice Bank Graph', () => {
     expect(ctx.closed).toBe(true);
   });
 });
+
+class MockHtmlAudio {
+  src: string;
+  loop = false;
+  preload = '';
+  crossOrigin: string | null = null;
+  volume = 1;
+  muted = false;
+  playCalls = 0;
+  pauseCalls = 0;
+  shouldRejectPlay = false;
+
+  constructor(src: string) {
+    this.src = src;
+  }
+
+  play(): Promise<void> {
+    this.playCalls++;
+    if (this.shouldRejectPlay) {
+      return Promise.reject(new Error('Autoplay blocked'));
+    }
+    return Promise.resolve();
+  }
+
+  pause(): void {
+    this.pauseCalls++;
+  }
+}
+
+describe('5-Track Adaptive Crossfading Soundtrack Engine', () => {
+  const originalWindow = globalThis.window;
+  const originalAudio = (globalThis as Record<string, unknown>).Audio;
+
+  afterEach(() => {
+    if (originalWindow === undefined) {
+      delete (globalThis as Record<string, unknown>).window;
+    } else {
+      globalThis.window = originalWindow;
+    }
+    if (originalAudio === undefined) {
+      delete (globalThis as Record<string, unknown>).Audio;
+    } else {
+      (globalThis as Record<string, unknown>).Audio = originalAudio;
+    }
+  });
+
+  it('registers all 5 canonical Lyria soundtrack tracks with distinct files and labels', () => {
+    expect(MUSIC_TRACKS.length).toBe(5);
+    const ids = MUSIC_TRACKS.map((t) => t.id);
+    expect(ids).toEqual([
+      'ares_pulse',
+      'origami_horizon',
+      'alabaster_sanctuary',
+      'forge_overdrive',
+      'ambient_grid',
+    ]);
+    expect(MUSIC_TRACKS.find((t) => t.id === 'ares_pulse')?.file).toBe('./audio/theme_ares_pulse.mp3');
+    expect(MUSIC_TRACKS.find((t) => t.id === 'origami_horizon')?.file).toBe(
+      './audio/theme_origami_horizon.mp3',
+    );
+    expect(MUSIC_TRACKS.find((t) => t.id === 'alabaster_sanctuary')?.file).toBe(
+      './audio/theme_alabaster_sanctuary.mp3',
+    );
+    expect(MUSIC_TRACKS.find((t) => t.id === 'forge_overdrive')?.file).toBe(
+      './audio/theme_forge_overdrive.mp3',
+    );
+    expect(MUSIC_TRACKS.find((t) => t.id === 'ambient_grid')?.file).toBe('./audio/ambient_grid.mp3');
+  });
+
+  it('resolves the adaptive track cleanly across Title Screen, Match Modes, Combat, Biomes, and Expanses', () => {
+    expect(
+      resolveAutoMusicTrack({
+        onTitleScreen: true,
+        biomeId: 'alabasterArchive',
+        zoneKind: 'expanse',
+        matchMode: 'light_run',
+        inCombat: false,
+      }),
+    ).toBe('ares_pulse');
+
+    expect(
+      resolveAutoMusicTrack({
+        onTitleScreen: false,
+        biomeId: 'origamiReach',
+        matchMode: 'prism_crown',
+        inCombat: false,
+      }),
+    ).toBe('ares_pulse');
+
+    expect(
+      resolveAutoMusicTrack({
+        onTitleScreen: false,
+        biomeId: 'origamiReach',
+        matchMode: 'faction_war',
+        inCombat: false,
+      }),
+    ).toBe('ares_pulse');
+
+    expect(
+      resolveAutoMusicTrack({
+        onTitleScreen: false,
+        biomeId: 'alabasterArchive',
+        matchMode: 'free_roam',
+        inCombat: true,
+      }),
+    ).toBe('ares_pulse');
+
+    expect(
+      resolveAutoMusicTrack({
+        onTitleScreen: false,
+        biomeId: 'origamiReach',
+        matchMode: 'light_run',
+        inCombat: false,
+      }),
+    ).toBe('forge_overdrive');
+
+    expect(
+      resolveAutoMusicTrack({
+        onTitleScreen: false,
+        biomeId: 'overclockForge',
+        matchMode: 'free_roam',
+        inCombat: false,
+      }),
+    ).toBe('forge_overdrive');
+
+    expect(
+      resolveAutoMusicTrack({
+        onTitleScreen: false,
+        biomeId: 'alabasterArchive',
+        matchMode: 'free_roam',
+        inCombat: false,
+      }),
+    ).toBe('alabaster_sanctuary');
+
+    expect(
+      resolveAutoMusicTrack({
+        onTitleScreen: false,
+        biomeId: 'origamiReach',
+        zoneKind: 'expanse',
+        matchMode: 'free_roam',
+        inCombat: false,
+      }),
+    ).toBe('ambient_grid');
+
+    expect(
+      resolveAutoMusicTrack({
+        onTitleScreen: false,
+        biomeId: 'origamiReach',
+        zoneKind: 'corridor',
+        matchMode: 'free_roam',
+        inCombat: false,
+      }),
+    ).toBe('origami_horizon');
+  });
+
+  it('supports setMusicThemeMode, cycleMusicTheme, and zero-throw headless Node operation without Audio', () => {
+    delete (globalThis as Record<string, unknown>).Audio;
+    const audio = new AudioEngine();
+    expect(audio.getMusicThemeMode()).toBe('auto');
+    expect(audio.getActiveMusicTrack()).toBe('ares_pulse');
+
+    const visited: string[] = [audio.getMusicThemeMode()];
+    for (let i = 0; i < MUSIC_THEME_CYCLE_ORDER.length; i++) {
+      visited.push(audio.cycleMusicTheme());
+    }
+    expect(visited.slice(0, MUSIC_THEME_CYCLE_ORDER.length)).toEqual([...MUSIC_THEME_CYCLE_ORDER]);
+    expect(visited.at(-1)).toBe('auto');
+
+    audio.setMusicThemeMode('alabaster_sanctuary');
+    expect(audio.getActiveMusicTrack()).toBe('alabaster_sanctuary');
+    // Still returns pinned track even when context says Title Screen
+    audio.updateMusic(0.05, {
+      onTitleScreen: true,
+      biomeId: 'overclockForge',
+      matchMode: 'light_run',
+      inCombat: true,
+    });
+    expect(audio.getActiveMusicTrack()).toBe('alabaster_sanctuary');
+
+    // Switching back to auto follows context cleanly
+    audio.setMusicThemeMode('auto');
+    audio.updateMusic(0.05, {
+      onTitleScreen: false,
+      biomeId: 'overclockForge',
+      matchMode: 'free_roam',
+      inCombat: false,
+    });
+    expect(audio.getActiveMusicTrack()).toBe('forge_overdrive');
+
+    audio.setAmbientEnabled(false);
+    audio.setMasterVolume(0.5);
+    audio.dispose();
+  });
+
+  it('lazily creates decks, crossfades smoothly over ~1.8s, respects mute/ambient/master volume, and swallows autoplay rejections', async () => {
+    const createdDecks: MockHtmlAudio[] = [];
+    class CapturingMockAudio extends MockHtmlAudio {
+      constructor(src: string) {
+        super(src);
+        createdDecks.push(this);
+      }
+    }
+
+    (globalThis as unknown as { window: Record<string, unknown> }).window = {
+      AudioContext: MockAudioContext,
+    };
+    (globalThis as Record<string, unknown>).Audio = CapturingMockAudio;
+
+    const audio = new AudioEngine({ masterVolume: 1.0, ambientVolume: 0.4 });
+    // Nothing created until unlocked
+    expect(createdDecks.length).toBe(0);
+
+    audio.unlock();
+    await Promise.resolve();
+    expect(createdDecks.length).toBe(1);
+    const aresDeck = createdDecks[0]!;
+    expect(aresDeck.src).toBe('./audio/theme_ares_pulse.mp3');
+    expect(aresDeck.loop).toBe(true);
+    expect(aresDeck.preload).toBe('none');
+    expect(aresDeck.crossOrigin).toBe('anonymous');
+
+    // Fade in Ares Pulse over ~1.8s (20 steps of 0.1s)
+    for (let i = 0; i < 20; i++) {
+      audio.updateMusic(0.1, {
+        onTitleScreen: true,
+        biomeId: 'origamiReach',
+        matchMode: 'free_roam',
+        inCombat: false,
+      });
+    }
+    expect(aresDeck.volume).toBeCloseTo(0.4, 3);
+
+    // Transition to Origami Horizon exploration -> lazily spawns 2nd deck & crossfades
+    audio.updateMusic(0.1, {
+      onTitleScreen: false,
+      biomeId: 'origamiReach',
+      zoneKind: 'corridor',
+      matchMode: 'free_roam',
+      inCombat: false,
+    });
+    await Promise.resolve();
+    expect(createdDecks.length).toBe(2);
+    const origamiDeck = createdDecks[1]!;
+    expect(origamiDeck.src).toBe('./audio/theme_origami_horizon.mp3');
+
+    // Mid-crossfade (~0.9s): both decks partially audible
+    for (let i = 0; i < 8; i++) {
+      audio.updateMusic(0.1);
+    }
+    expect(aresDeck.volume).toBeGreaterThan(0.05);
+    expect(aresDeck.volume).toBeLessThan(0.35);
+    expect(origamiDeck.volume).toBeGreaterThan(0.05);
+
+    // Finish crossfade (~1.5s more): old deck paused at 0, new deck full volume
+    for (let i = 0; i < 16; i++) {
+      audio.updateMusic(0.1);
+    }
+    expect(aresDeck.volume).toBe(0);
+    expect(aresDeck.pauseCalls).toBeGreaterThanOrEqual(1);
+    expect(origamiDeck.volume).toBeCloseTo(0.4, 3);
+
+    // Master volume and ambient toggle update active deck seamlessly
+    audio.setMasterVolume(0.5);
+    expect(origamiDeck.volume).toBeCloseTo(0.2, 3);
+    audio.setAmbientEnabled(false);
+    expect(origamiDeck.muted).toBe(true);
+    expect(origamiDeck.volume).toBe(0);
+    audio.setAmbientEnabled(true);
+    expect(origamiDeck.muted).toBe(false);
+    expect(origamiDeck.volume).toBeCloseTo(0.2, 3);
+
+    // Switching to a track whose play() rejects must never throw or emit unhandled rejection
+    const nextTrack: MusicTrackId = 'alabaster_sanctuary';
+    audio.setMusicThemeMode(nextTrack);
+    const alaDeck = createdDecks[2]!;
+    alaDeck.shouldRejectPlay = true;
+    audio.setMusicThemeMode('forge_overdrive');
+    await Promise.resolve();
+    expect(audio.getActiveMusicTrack()).toBe('forge_overdrive');
+
+    audio.dispose();
+    expect(createdDecks.every((d) => d.src === '')).toBe(true);
+  });
+});
+

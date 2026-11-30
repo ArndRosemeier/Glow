@@ -218,7 +218,7 @@ def main() -> int:
             )
 
             # Shot 1: Live 3D spawn scene behind translucent Mode Select overlay
-            wait_frames(page, 3)
+            wait_frames(page, 1)
             s1_path = OUT_DIR / "01_boot_overlay.png"
             page.screenshot(path=str(s1_path))
             s1_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
@@ -234,13 +234,13 @@ def main() -> int:
                     d.setForwardSpeed(42);
                 }"""
             )
-            wait_frames(page, 3)
+            wait_frames(page, 2)
             # Gentle middle-drag orbit peek so the vertical cyan light-ribbon wake shows full 3D depth
             page.mouse.move(640, 360)
             page.mouse.down(button="middle")
             page.mouse.move(575, 355, steps=4)
             page.mouse.up(button="middle")
-            wait_frames(page, 2)
+            wait_frames(page, 1)
             s2_path = OUT_DIR / "02_origami_3p_spawn.png"
             page.screenshot(path=str(s2_path))
             s2_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
@@ -256,7 +256,7 @@ def main() -> int:
                     d.setForwardSpeed(38);
                 }"""
             )
-            wait_frames(page, 2)
+            wait_frames(page, 1)
             s3_path = OUT_DIR / "03_origami_offroad_horizon.png"
             page.screenshot(path=str(s3_path))
             s3_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
@@ -274,7 +274,7 @@ def main() -> int:
                     d.setForwardSpeed(36);
                 }"""
             )
-            wait_frames(page, 2)
+            wait_frames(page, 1)
             s4_path = OUT_DIR / "04_lattice_megacity.png"
             page.screenshot(path=str(s4_path))
             s4_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
@@ -290,7 +290,7 @@ def main() -> int:
                     d.setForwardSpeed(34);
                 }"""
             )
-            wait_frames(page, 2)
+            wait_frames(page, 1)
             s5_path = OUT_DIR / "05_alabaster_archive.png"
             page.screenshot(path=str(s5_path))
             s5_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
@@ -309,7 +309,7 @@ def main() -> int:
             )
             # Aim slightly above horizon so the Energy Bolt streaks cleanly mid-air across the Forge
             page.mouse.move(640, 270)
-            wait_frames(page, 2)
+            wait_frames(page, 1)
             fired = page.evaluate("() => window.__GLOW_DEBUG__.fireBolt()")
             if not fired:
                 raise AssertionError("Expected Energy Bolt to fire cleanly in shot 6.")
@@ -348,7 +348,7 @@ def main() -> int:
             if not destruction_setup.get("ok"):
                 raise AssertionError(f"Shot 7 destruction setup failed: {destruction_setup}")
 
-            wait_frames(page, 7)
+            wait_frames(page, 4)
             page.mouse.move(640, 310)
             page.evaluate("() => window.__GLOW_DEBUG__.fireBolt()")
             wait_frames(page, 1)
@@ -375,7 +375,7 @@ def main() -> int:
                     return d.stageFactionDemo();
                 }"""
             )
-            wait_frames(page, 2)
+            wait_frames(page, 1)
             s8_path = OUT_DIR / "08_factions_builders_harvesters.png"
             page.screenshot(path=str(s8_path))
             s8_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
@@ -486,7 +486,7 @@ def main() -> int:
             )
             if not s14_mega:
                 raise AssertionError("Shot 14 megastructure interior teleport failed.")
-            wait_frames(page, 2)
+            wait_frames(page, 1)
             s14_path = OUT_DIR / "14_indoor_megastructure_interior.png"
             page.screenshot(path=str(s14_path))
             s14_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
@@ -510,7 +510,7 @@ def main() -> int:
             )
             if not s15_collapse:
                 raise AssertionError("Shot 15 megastructure indoor collapse staging failed.")
-            wait_frames(page, 6)
+            wait_frames(page, 3)
             s15_path = OUT_DIR / "15_indoor_upper_tier_and_collapse.png"
             page.screenshot(path=str(s15_path))
             s15_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
@@ -533,7 +533,7 @@ def main() -> int:
             )
             if not s16_gp:
                 raise AssertionError("Shot 16 Grand Plan & Data Streams staging failed.")
-            wait_frames(page, 2)
+            wait_frames(page, 1)
             s16_path = OUT_DIR / "16_grand_plan_and_data_streams.png"
             page.screenshot(path=str(s16_path))
             s16_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
@@ -557,7 +557,7 @@ def main() -> int:
                     d.setForwardSpeed(40);
                 }"""
             )
-            wait_frames(page, 2)
+            wait_frames(page, 1)
             s17_path = OUT_DIR / "17_sky_viaduct_and_mountains.png"
             page.screenshot(path=str(s17_path))
             s17_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
@@ -926,15 +926,48 @@ def main() -> int:
             wait_frames(page, 1)
             s38_path = OUT_DIR / "38_normal_base_reassembly.png"
             page.screenshot(path=str(s38_path))
-            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            s38_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
                     "shot": "38_normal_base_reassembly",
                     "png": inspect_png(s38_path),
-                    "stats": final_stats,
+                    "stats": s38_stats,
                     "demo": s38_demo,
                 }
             )
+
+            # Shot 39: Animated Field Manual Chapter 2 (3 Materials — live Obsidian / Chrome Mirror AoE / Emerald Elastic canvas)
+            page.evaluate("() => window.__GLOW_DEBUG__.openFieldGuideChapter('materials')")
+            wait_frames(page, 1)
+            s39_path = OUT_DIR / "39_animated_manual_materials.png"
+            page.screenshot(path=str(s39_path), animations="disabled")
+            s39_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "39_animated_manual_materials",
+                    "png": inspect_png(s39_path),
+                    "stats": s39_stats,
+                }
+            )
+
+            # Shot 40: Animated Field Manual Chapter 3 (4 Morph Forms — interactive 4-Form Morph Showcase Stage)
+            page.evaluate("() => window.__GLOW_DEBUG__.openFieldGuideChapter('forms')")
+            wait_frames(page, 1)
+            s40_path = OUT_DIR / "40_animated_manual_forms.png"
+            page.screenshot(path=str(s40_path), animations="disabled")
+            s40_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "40_animated_manual_forms",
+                    "png": inspect_png(s40_path),
+                    "stats": s40_stats,
+                }
+            )
+
+            # Verify Return to Title cleanly exits active run, restores Boot overlay, and selects Ares Pulse
+            page.evaluate("() => window.__GLOW_DEBUG__.returnToTitle()")
+            wait_frames(page, 1)
+            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
 
             context.close()
             browser.close()
@@ -950,8 +983,14 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.013", (
-            f"Expected version === '0.013', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.014", (
+            f"Expected version === '0.014', got {final_stats.get('version')}"
+        )
+        assert s1_stats.get("activeMusicTrack") == "ares_pulse", (
+            f"Expected Title Screen music track 'ares_pulse' in Shot 1, got {s1_stats.get('activeMusicTrack')}"
+        )
+        assert final_stats.get("playing") is False and final_stats.get("activeMusicTrack") == "ares_pulse", (
+            f"Expected returnToTitle() to pause run & select 'ares_pulse', got {final_stats}"
         )
         assert len(s2_stats.get("unlockedForms", [])) == 4, (
             f"Expected Sandbox mode to unlock all 4 forms immediately in Shot 2, got {s2_stats.get('unlockedForms')}"
@@ -1138,13 +1177,17 @@ def main() -> int:
             and s38_demo.get("quantaAfterDeath") == 0
             and s38_demo.get("reassembling") is True
             and 0.2 < s38_demo.get("reassemblyProgress", 0) < 0.85
-            and final_stats.get("reassembling") is True
-        ), f"Expected Normal mode Base Reassembly active with Quanta stripped to 0 in Shot 38: {s38_demo} / {final_stats}"
-        assert len(shot_reports) == 38, f"Expected 38 screenshots, got {len(shot_reports)}"
+            and s38_stats.get("reassembling") is True
+        ), f"Expected Normal mode Base Reassembly active with Quanta stripped to 0 in Shot 38: {s38_demo} / {s38_stats}"
+        assert (
+            s39_stats.get("fieldGuideOpen") is True
+            and s40_stats.get("fieldGuideOpen") is True
+        ), f"Expected Animated Field Manual open in Shots 39-40: {s39_stats} / {s40_stats}"
+        assert len(shot_reports) == 40, f"Expected 40 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 38/38 screenshots captured, 0 errors, v0.013, 4 shaders, "
-            "0 runtime compiles, Live Subroutines/Overclocks, Mirror Resonance AoE, 3-Tier Quanta & Base Reassembly verified."
+            "\nVISUAL VERIFICATION PASSED: 40/40 screenshots captured, 0 errors, v0.014, 4 shaders, "
+            "0 runtime compiles, Animated Field Manual, 5-Track Adaptive Lyria Soundtrack, Return to Title & Title Screen Overhaul verified."
         )
         return 0
     finally:

@@ -8,7 +8,7 @@ import {
   type AiWorldPilotTarget,
   type QuantaTier,
 } from './actors/index.ts';
-import { AudioEngine } from './audio/index.ts';
+import { AudioEngine, type MusicThemeMode, type MusicTrackId } from './audio/index.ts';
 import {
   DestructionSystem,
   SectorDeltaLog,
@@ -113,6 +113,7 @@ import {
   WorldMapStore,
   applyCanvasTouchLock,
   createUpgradeModalViewState,
+  type FieldGuideChapterId,
   type FormStripSlotHud,
   type GlowSettings,
   type HudMultiplayerRoomState,
@@ -229,6 +230,8 @@ export interface GlowDebugStats {
   mirrorPulseCount: number;
   reassembling: boolean;
   reassemblyProgress: number;
+  activeMusicTrack: MusicTrackId;
+  musicThemeMode: MusicThemeMode;
 }
 
 export interface DebugDestructibleTarget {
@@ -255,6 +258,7 @@ export interface DebugMegastructureSummary {
 
 export interface GlowDebugHook {
   startMode(mode: GameMode): void;
+  returnToTitle(): void;
   morphForm(formId: PlayerFormId, free?: boolean): MorphResult;
   teleportTo(x: number, z: number, yaw?: number, referenceY?: number): void;
   setZoom(level: number): void;
@@ -265,6 +269,7 @@ export interface GlowDebugHook {
   setChangelogOpen(open: boolean): void;
   setWorldMapOpen(open: boolean): void;
   setFieldGuideOpen(open: boolean): void;
+  openFieldGuideChapter(id: FieldGuideChapterId): void;
   setSignalModalOpen(open: boolean): void;
   setMultiplayerModalOpen(open: boolean): void;
   setUpgradeModalOpen(open: boolean): void;
@@ -661,6 +666,8 @@ function bootstrap(): void {
   let prevJumpHeld = false;
   let reassemblyScanTimer = 0;
   let lastBuilderOverchargeAt = -999;
+  let lastCombatEventAt = -999;
+  let returnToTitleScreenRef: (() => void) | null = null;
   let syncUpgradeModifiersRef: ((opts?: { silent?: boolean }) => void) | null = null;
   let syncUpgradeModalRef: (() => void) | null = null;
 
@@ -788,6 +795,14 @@ function bootstrap(): void {
     onReplayOnboarding: () => {
       replayOnboardingHints();
       settingsModal.close();
+    },
+    onReturnToTitle: () => {
+      returnToTitleScreenRef?.();
+    },
+    onCycleMusicTheme: () => {
+      const next = audio.cycleMusicTheme();
+      settingsStore.update({ musicTheme: next });
+      settingsModal.setActiveTrackLabel(audio.getActiveMusicTrackMeta().label);
     },
     onClose: () => {
       resetInputs();
@@ -1122,7 +1137,9 @@ function bootstrap(): void {
     targetingSystem.setOptions(s.targetingMode, s.autoLockMode);
     audio.setMasterVolume(s.masterVolume);
     audio.setMusicEnabled(s.musicEnabled);
+    audio.setMusicThemeMode(s.musicTheme);
     audio.setEngineHumEnabled(s.engineHumEnabled);
+    settingsModal.setActiveTrackLabel(audio.getActiveMusicTrackMeta().label);
     pipeline.setBloomMultiplier(BLOOM_PRESET_MULTIPLIER[s.bloomPreset]);
     cameraRig.setShakeScale(s.cameraShake);
     cameraRig.setInvertY(s.invertLookY);
@@ -1175,6 +1192,7 @@ function bootstrap(): void {
         netSessionRef?.broadcastMorph(nextForm, [pos.x, pos.y, pos.z]);
       },
       onDamage: (_amount, _remaining) => {
+        lastCombatEventAt = elapsedSec;
         hud.triggerDamageFlash();
         cameraRig.addTrauma(0.42);
         audio.playSfx('bolt_impact', { volume: 0.78, playbackRate: 0.82 });
@@ -1273,6 +1291,7 @@ function bootstrap(): void {
           audio.playSfx('ui_chime', { volume: 0.7 });
         } else {
           playing = false;
+          settingsModal.setInActiveRun(false);
           resetInputs();
           debugForcedSpeed = null;
           upgradeStore.wipeRogueRun();
@@ -3234,6 +3253,42 @@ function bootstrap(): void {
     hud.setRogueResumeAvailable(true);
   };
 
+  const syncAdaptiveMusic = (dt: number, posX: number, posZ: number): void => {
+    const curSec = sectorManager.getSector(worldToSectorCoord(posX), worldToSectorCoord(posZ));
+    const inCombat = playing && !controller.isGameOver && elapsedSec - lastCombatEventAt < 8.0;
+    audio.updateMusic(dt, {
+      onTitleScreen: !playing,
+      biomeId: lastDominantBiomeId || curSec?.biomeId || 'origamiReach',
+      zoneKind: curSec?.zoneKind,
+      matchMode: matchModeController.getMode(),
+      inCombat,
+    });
+    settingsModal.setActiveTrackLabel(audio.getActiveMusicTrackMeta().label);
+  };
+
+  const returnToTitleScreen = (): void => {
+    if (playing && controller.mode === 'rogue' && !controller.isGameOver) {
+      saveActiveRogueRunIfAlive();
+    }
+    if (netSession.isInRoom() || demoRoomPillState !== null) {
+      demoRoomPillState = null;
+      remotePlayerManager.clearAll();
+      void netSession.leaveRoom().then(() => syncMultiplayerModalRef?.());
+    }
+    closeOtherModals();
+    resetInputs();
+    debugForcedSpeed = null;
+    lastCombatEventAt = -999;
+    playing = false;
+    settingsModal.setInActiveRun(false);
+    onboardingGuide.setVisible(false);
+    hud.showBootOverlay(upgradeStore.hasSavedRogueRun());
+    const st = controller.getState();
+    syncAdaptiveMusic(0, st.position.x, st.position.z);
+    updateHudState(st);
+  };
+  returnToTitleScreenRef = returnToTitleScreen;
+
   const startMode = (
     mode: GameMode,
     options?: { preserveNetSession?: boolean; freshRogue?: boolean },
@@ -3253,6 +3308,7 @@ function bootstrap(): void {
     repulsorNovaCooldown = 0;
     prevJumpHeld = false;
     reassemblyScanTimer = 0;
+    lastCombatEventAt = -999;
     resetInputs();
     settingsModal.setGameMode(mode);
     closeOtherModals();
@@ -3354,6 +3410,7 @@ function bootstrap(): void {
     hud.hideModeSelect();
     hud.hideGameOver();
     playing = true;
+    settingsModal.setInActiveRun(true);
     syncUpgradeModifiers({ silent: true });
     syncUpgradeModal();
 
@@ -3367,6 +3424,7 @@ function bootstrap(): void {
     cameraRig.update(0, state, sectorManager, activeVis, getActiveFormDef());
     matchModeVisuals.update(0, elapsedSec, matchModeController.exportSnapshot(), getLocalPilotId());
     syncBiomeAndBackdrop(state);
+    syncAdaptiveMusic(0, state.position.x, state.position.z);
     updateHudState(state);
   };
 
@@ -3702,6 +3760,9 @@ function bootstrap(): void {
     startMode: (mode: GameMode) => {
       startMode(mode);
     },
+    returnToTitle: () => {
+      returnToTitleScreen();
+    },
     morphForm: (formId: PlayerFormId, free = true) => {
       const res = requestFormMorph(formId, { free });
       const state = controller.getState();
@@ -3764,6 +3825,11 @@ function bootstrap(): void {
       onboardingGuide.setVisible(!isAnyModalOpen());
     },
     setFieldGuideOpen: (open: boolean) => setDebugModalOpen('fieldGuide', open, fieldGuideModal),
+    openFieldGuideChapter: (id: FieldGuideChapterId) => {
+      closeOtherModals('fieldGuide');
+      fieldGuideModal.openChapter(id);
+      onboardingGuide.setVisible(!isAnyModalOpen());
+    },
     setSignalModalOpen: (open: boolean) =>
       setDebugModalOpen('signals', open, signalModal, () => refreshSignalsModalRef?.()),
     setMultiplayerModalOpen: (open: boolean) =>
@@ -5568,6 +5634,8 @@ function bootstrap(): void {
         mirrorPulseCount,
         reassembling: controller.isReassembling,
         reassemblyProgress: state.reassemblyProgress ?? 0,
+        activeMusicTrack: audio.getActiveMusicTrack(),
+        musicThemeMode: audio.getMusicThemeMode(),
       };
     },
   };
@@ -6152,6 +6220,14 @@ function bootstrap(): void {
       { multiLockCount: controller.activeFormId === 'delta_wing' ? liveDeltaLocks : 1 },
     );
     syncBiomeAndBackdrop(state);
+
+    if (
+      activePlay &&
+      (latestTargetingHud.offscreenThreats.length > 0 || Boolean(latestTargetingHud.locked?.hostile))
+    ) {
+      lastCombatEventAt = elapsedSec;
+    }
+    syncAdaptiveMusic(dt, state.position.x, state.position.z);
 
     audio.updateVehicleHum(
       {

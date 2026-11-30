@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { FieldGuideModal } from '../src/ui/fieldGuideModal.ts';
+import {
+  FIELD_GUIDE_CHAPTERS,
+  FieldGuideModal,
+  type FieldGuideChapterId,
+  type FieldGuideShowcaseFormId,
+} from '../src/ui/fieldGuideModal.ts';
 import {
   ONBOARDING_STEP_ORDER,
   ONBOARDING_STEPS,
@@ -244,54 +249,53 @@ describe('FieldGuideModal', () => {
     vi.unstubAllGlobals();
   });
 
-  it('supports full open/close/toggle/replay/dispose lifecycle safely in headless Node', () => {
-    const onClose = vi.fn();
-    const onReplayOnboarding = vi.fn();
-    const onUiInteract = vi.fn();
+  function createMockDomEnv(options: { withCanvas2d?: boolean } = {}) {
+    type Listener = (ev: Record<string, unknown>) => void;
 
-    const modal = new FieldGuideModal(null, {
-      onClose,
-      onReplayOnboarding,
-      onUiInteract,
-    });
-
-    expect(modal.isOpen).toBe(false);
-
-    // Closing while already closed is a safe no-op
-    modal.close();
-    expect(onClose).not.toHaveBeenCalled();
-
-    // Open & close
-    modal.open();
-    expect(modal.isOpen).toBe(true);
-
-    modal.close();
-    expect(modal.isOpen).toBe(false);
-    expect(onClose).toHaveBeenCalledTimes(1);
-
-    // Toggle open -> close
-    expect(modal.toggle()).toBe(true);
-    expect(modal.isOpen).toBe(true);
-    expect(modal.toggle()).toBe(false);
-    expect(modal.isOpen).toBe(false);
-    expect(onClose).toHaveBeenCalledTimes(2);
-
-    // Replay onboarding callback hook
-    modal.triggerReplayOnboarding();
-    expect(onUiInteract).toHaveBeenCalledTimes(1);
-    expect(onReplayOnboarding).toHaveBeenCalledTimes(1);
-
-    expect(() => modal.dispose()).not.toThrow();
-  });
-
-  it('renders Glow Vector UI markup with all required reference sections and wires button events', () => {
-    type Listener = (ev: { target?: unknown }) => void;
+    const ctxCalls: string[] = [];
+    const mockGradient = { addColorStop: vi.fn() };
+    const mockCtx2d = {
+      save: () => ctxCalls.push('save'),
+      restore: () => ctxCalls.push('restore'),
+      setTransform: vi.fn(),
+      createLinearGradient: () => mockGradient,
+      createRadialGradient: () => mockGradient,
+      fillRect: () => ctxCalls.push('fillRect'),
+      strokeRect: vi.fn(),
+      beginPath: vi.fn(),
+      closePath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      quadraticCurveTo: vi.fn(),
+      bezierCurveTo: vi.fn(),
+      arc: vi.fn(),
+      ellipse: vi.fn(),
+      rect: vi.fn(),
+      clip: vi.fn(),
+      fill: vi.fn(),
+      stroke: () => ctxCalls.push('stroke'),
+      translate: vi.fn(),
+      rotate: vi.fn(),
+      scale: vi.fn(),
+      setLineDash: vi.fn(),
+      fillText: () => ctxCalls.push('fillText'),
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      lineDashOffset: 0,
+      font: '',
+      textAlign: 'left',
+      globalAlpha: 1,
+    };
 
     class MockElement {
       tagName: string;
       id = '';
       className = '';
       textContent = '';
+      width = 760;
+      height = 210;
+      offsetWidth = 760;
       dataset: Record<string, string> = {};
       style: Record<string, string> = {};
       attributes = new Map<string, string>();
@@ -311,6 +315,13 @@ describe('FieldGuideModal', () => {
           parts.delete(cls);
           this.className = [...parts].join(' ');
         },
+        toggle: (cls: string, force?: boolean) => {
+          const has = this.classList.contains(cls);
+          const next = force ?? !has;
+          if (next) this.classList.add(cls);
+          else this.classList.remove(cls);
+          return next;
+        },
         contains: (cls: string) => this.className.split(/\s+/).includes(cls),
       };
 
@@ -324,19 +335,84 @@ describe('FieldGuideModal', () => {
 
       set innerHTML(val: string) {
         this._innerHTML = val;
-        // Materialize action buttons for event binding assertions
         this.children = [];
+
+        // Materialize key interactive nodes from markup for event binding & state assertions
+        if (val.includes('data-ref="stageCanvas"')) {
+          const canvas = new MockElement('canvas');
+          canvas.dataset['ref'] = 'stageCanvas';
+          this.children.push(canvas);
+        }
+        if (val.includes('data-ref="stageSweep"')) {
+          const el = new MockElement('div');
+          el.dataset['ref'] = 'stageSweep';
+          this.children.push(el);
+        }
+        if (val.includes('data-ref="chapterCounter"')) {
+          const el = new MockElement('div');
+          el.dataset['ref'] = 'chapterCounter';
+          this.children.push(el);
+        }
+        if (val.includes('data-ref="liveChipText"')) {
+          const el = new MockElement('span');
+          el.dataset['ref'] = 'liveChipText';
+          this.children.push(el);
+        }
+
         const closeMatches = val.match(/data-action="close"/g) ?? [];
         for (let i = 0; i < closeMatches.length; i++) {
           const btn = new MockElement('button');
           btn.dataset['action'] = 'close';
           this.children.push(btn);
         }
-        if (val.includes('data-action="replay-onboarding"')) {
+        for (const singleAction of ['replay-onboarding', 'prev-chapter', 'next-chapter', 'stage-action']) {
+          if (val.includes(`data-action="${singleAction}"`)) {
+            const btn = new MockElement('button');
+            btn.dataset['action'] = singleAction;
+            this.children.push(btn);
+          }
+        }
+
+        for (const m of val.matchAll(/data-action="select-chapter"[\s\S]*?data-chapter="([^"]+)"/g)) {
           const btn = new MockElement('button');
-          btn.dataset['action'] = 'replay-onboarding';
+          btn.dataset['action'] = 'select-chapter';
+          btn.dataset['chapter'] = m[1]!;
           this.children.push(btn);
         }
+        for (const m of val.matchAll(/data-action="select-pip"\s+data-chapter="([^"]+)"/g)) {
+          const btn = new MockElement('button');
+          btn.dataset['action'] = 'select-pip';
+          btn.dataset['chapter'] = m[1]!;
+          this.children.push(btn);
+        }
+        for (const m of val.matchAll(/data-chapter-deck="([^"]+)"/g)) {
+          const deck = new MockElement('div');
+          deck.dataset['chapterDeck'] = m[1]!;
+          this.children.push(deck);
+        }
+        for (const m of val.matchAll(/data-action="select-form"\s+data-form="([^"]+)"/g)) {
+          const btn = new MockElement('button');
+          btn.dataset['action'] = 'select-form';
+          btn.dataset['form'] = m[1]!;
+          this.children.push(btn);
+        }
+        for (const m of val.matchAll(/data-action="select-material"[\s\S]*?data-material="([^"]+)"/g)) {
+          const btn = new MockElement('button');
+          btn.dataset['action'] = 'select-material';
+          btn.dataset['material'] = m[1]!;
+          this.children.push(btn);
+        }
+      }
+
+      getContext(type: string) {
+        if (options.withCanvas2d && this.tagName === 'canvas' && type === '2d') {
+          return mockCtx2d;
+        }
+        return null;
+      }
+
+      getBoundingClientRect() {
+        return { left: 0, top: 0, width: 760, height: 210 };
       }
 
       setAttribute(k: string, v: string): void {
@@ -354,9 +430,9 @@ describe('FieldGuideModal', () => {
         this.listeners.set(type, list);
       }
 
-      dispatchClick(target: unknown = this): void {
+      dispatchClick(target: unknown = this, extra: Record<string, unknown> = {}): void {
         for (const cb of this.listeners.get('click') ?? []) {
-          cb({ target });
+          cb({ target, ...extra });
         }
       }
 
@@ -366,10 +442,18 @@ describe('FieldGuideModal', () => {
       }
 
       querySelectorAll(selector: string): MockElement[] {
-        const m = selector.match(/\[data-action="([^"]+)"\]/);
-        if (!m) return [];
-        const action = m[1];
-        return this.children.filter((c) => c.dataset['action'] === action);
+        const actionMatch = selector.match(/\[data-action="([^"]+)"\]/);
+        if (actionMatch) {
+          return this.children.filter((c) => c.dataset['action'] === actionMatch[1]);
+        }
+        const refMatch = selector.match(/\[data-ref="([^"]+)"\]/);
+        if (refMatch) {
+          return this.children.filter((c) => c.dataset['ref'] === refMatch[1]);
+        }
+        if (selector === '[data-chapter-deck]') {
+          return this.children.filter((c) => Boolean(c.dataset['chapterDeck']));
+        }
+        return [];
       }
 
       remove(): void {
@@ -380,6 +464,7 @@ describe('FieldGuideModal', () => {
     const head = new MockElement('head');
     const container = new MockElement('div');
     const stylesById = new Map<string, MockElement>();
+    const windowListeners = new Map<string, Listener[]>();
 
     vi.stubGlobal('document', {
       head: {
@@ -391,6 +476,105 @@ describe('FieldGuideModal', () => {
       getElementById: (id: string) => stylesById.get(id) ?? null,
       createElement: (tag: string) => new MockElement(tag),
     });
+
+    vi.stubGlobal('window', {
+      devicePixelRatio: 1,
+      addEventListener: (type: string, cb: Listener) => {
+        const list = windowListeners.get(type) ?? [];
+        list.push(cb);
+        windowListeners.set(type, list);
+      },
+      removeEventListener: (type: string, cb: Listener) => {
+        const list = windowListeners.get(type) ?? [];
+        windowListeners.set(
+          type,
+          list.filter((fn) => fn !== cb),
+        );
+      },
+    });
+
+    const dispatchWindowKey = (key: string) => {
+      const preventDefault = vi.fn();
+      for (const cb of windowListeners.get('keydown') ?? []) {
+        cb({ key, preventDefault });
+      }
+      return preventDefault;
+    };
+
+    return { container, ctxCalls, windowListeners, dispatchWindowKey };
+  }
+
+  it('supports full open/close/toggle/chapter/form/replay/dispose lifecycle safely in headless Node', () => {
+    const onClose = vi.fn();
+    const onReplayOnboarding = vi.fn();
+    const onUiInteract = vi.fn();
+
+    const modal = new FieldGuideModal(null, {
+      onClose,
+      onReplayOnboarding,
+      onUiInteract,
+    });
+
+    expect(modal.isOpen).toBe(false);
+    expect(modal.getActiveChapterId()).toBe('controls');
+    expect(modal.getShowcaseForm()).toBe('cycle');
+    expect(FIELD_GUIDE_CHAPTERS.map((c) => c.id)).toEqual([
+      'controls',
+      'materials',
+      'forms',
+      'quanta',
+      'world',
+      'modes',
+    ]);
+
+    // Closing while already closed is a safe no-op
+    modal.close();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Open & close
+    modal.open();
+    expect(modal.isOpen).toBe(true);
+
+    // Chapter navigation & wrap-around in headless Node
+    expect(modal.nextChapter()).toBe('materials');
+    expect(modal.getActiveChapterId()).toBe('materials');
+    expect(modal.prevChapter()).toBe('controls');
+    expect(modal.prevChapter()).toBe('modes');
+    expect(modal.nextChapter()).toBe('controls');
+
+    modal.close();
+    expect(modal.isOpen).toBe(false);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // openChapter opens modal directly onto requested chapter
+    modal.openChapter('quanta');
+    expect(modal.isOpen).toBe(true);
+    expect(modal.getActiveChapterId()).toBe('quanta');
+
+    // Showcase form & material focus safe in headless Node
+    modal.setShowcaseForm('siege', true);
+    expect(modal.getShowcaseForm()).toBe('siege');
+    modal.triggerMaterialPulse('elastic');
+    expect(modal.getMaterialFocus()).toBe('elastic');
+
+    // Toggle close -> open
+    expect(modal.toggle()).toBe(false);
+    expect(modal.isOpen).toBe(false);
+    expect(onClose).toHaveBeenCalledTimes(2);
+    expect(modal.toggle()).toBe(true);
+    expect(modal.isOpen).toBe(true);
+
+    // Replay onboarding callback hook
+    modal.triggerReplayOnboarding();
+    expect(onUiInteract).toHaveBeenCalledTimes(1);
+    expect(onReplayOnboarding).toHaveBeenCalledTimes(1);
+
+    expect(() => modal.dispose()).not.toThrow();
+    expect(modal.isOpen).toBe(false);
+  });
+
+  it('renders 6-chapter Glow Vector Grid Codex markup and wires tabs, forms, materials, and buttons', () => {
+    const { container, dispatchWindowKey, windowListeners } = createMockDomEnv();
 
     const onClose = vi.fn();
     const onReplayOnboarding = vi.fn();
@@ -407,8 +591,10 @@ describe('FieldGuideModal', () => {
     expect(backdrop.classList.contains('gvec-backdrop')).toBe(true);
     expect(backdrop.classList.contains('hidden')).toBe(true);
 
-    // Check essential sections & keybinds are present in markup
+    // Verify all 6 chapter tabs & core Grid Codex copy exist in markup
     const html = backdrop.innerHTML;
+    expect(html).toContain('GRID CODEX');
+    expect(html).toContain('INTERACTIVE FIELD MANUAL');
     expect(html).toContain('OBSIDIAN');
     expect(html).toContain('#2CF6FF');
     expect(html).toContain('CHROME MIRROR');
@@ -422,26 +608,87 @@ describe('FieldGuideModal', () => {
     expect(html).toContain('HOVER-PRISM');
     expect(html).toContain('DELTA WING');
     expect(html).toContain('SIEGE TANK');
+    expect(html).toContain('5-Lock Delta Salvo');
+    expect(html).toContain('24m Seismic Shockwave');
+
+    expect(html).toContain('+10 Q');
+    expect(html).toContain('+30 Q');
+    expect(html).toContain('+75 Q');
+    expect(html).toContain('Standby Brown-Out');
 
     expect(html).toContain('Builders');
     expect(html).toContain('Friendly Actors');
     expect(html).toContain('Relay Gates');
     expect(html).toContain('Rifts');
+    expect(html).toContain('Abyss Trampoline');
 
-    for (const key of ['WASD', 'SHIFT', 'SPACE/C', 'LMB', 'TAB/Q', '1–4', 'E', 'M', 'H', 'U', 'ESC', 'SCROLL']) {
+    expect(html).toContain('4.5s');
+    expect(html).toContain('0 Q/s');
+    expect(html).toContain('Ironman');
+    expect(html).toContain('[AI] Wingmen');
+
+    for (const key of ['WASD', 'RMB', 'MMB', 'SHIFT', 'SPACE/C', 'LMB', 'TAB/Q', '1–4', 'E', 'M', 'P', 'H', 'U', 'ESC', 'SCROLL']) {
       expect(html).toContain(key);
     }
+
+    const chapterTabs = backdrop.querySelectorAll('[data-action="select-chapter"]');
+    expect(chapterTabs).toHaveLength(6);
+    const decks = backdrop.querySelectorAll('[data-chapter-deck]');
+    expect(decks).toHaveLength(6);
 
     // Open removes hidden class
     modal.open();
     expect(backdrop.classList.contains('hidden')).toBe(false);
+
+    // Clicking chapter tab switches active chapter and deck visibility
+    const formsTab = chapterTabs.find((el) => el.dataset['chapter'] === 'forms')!;
+    formsTab.dispatchClick();
+    expect(modal.getActiveChapterId()).toBe('forms');
+    const formsDeck = decks.find((el) => el.dataset['chapterDeck'] === 'forms')!;
+    const controlsDeck = decks.find((el) => el.dataset['chapterDeck'] === 'controls')!;
+    expect(formsDeck.classList.contains('hidden')).toBe(false);
+    expect(controlsDeck.classList.contains('hidden')).toBe(true);
+
+    // Form showcase sub-tab switching (click + keyboard 1-4)
+    const formButtons = backdrop.querySelectorAll('[data-action="select-form"]');
+    expect(formButtons).toHaveLength(4);
+    for (const formId of ['prism', 'delta', 'siege', 'cycle'] as FieldGuideShowcaseFormId[]) {
+      const btn = formButtons.find((el) => el.dataset['form'] === formId)!;
+      btn.dispatchClick();
+      expect(modal.getShowcaseForm()).toBe(formId);
+      expect(btn.classList.contains('active')).toBe(true);
+    }
+    dispatchWindowKey('3');
+    expect(modal.getShowcaseForm()).toBe('delta');
+
+    // Keyboard ArrowRight / ArrowLeft flip chapters smoothly while open
+    const preventRight = dispatchWindowKey('ArrowRight');
+    expect(preventRight).toHaveBeenCalled();
+    expect(modal.getActiveChapterId()).toBe('quanta');
+
+    const preventLeft = dispatchWindowKey('ArrowLeft');
+    expect(preventLeft).toHaveBeenCalled();
+    expect(modal.getActiveChapterId()).toBe('forms');
+
+    // Prev / Next footer buttons
+    backdrop.querySelector('[data-action="prev-chapter"]')!.dispatchClick();
+    expect(modal.getActiveChapterId()).toBe('materials');
+
+    const elasticCard = backdrop
+      .querySelectorAll('[data-action="select-material"]')
+      .find((el) => el.dataset['material'] === 'elastic')!;
+    elasticCard.dispatchClick();
+    expect(modal.getMaterialFocus()).toBe('elastic');
+    expect(elasticCard.classList.contains('active')).toBe(true);
+
+    backdrop.querySelector('[data-action="next-chapter"]')!.dispatchClick();
+    expect(modal.getActiveChapterId()).toBe('forms');
 
     // Clicking replay button invokes callback
     const replayBtn = backdrop.querySelector('[data-action="replay-onboarding"]');
     expect(replayBtn).not.toBeNull();
     replayBtn!.dispatchClick();
     expect(onReplayOnboarding).toHaveBeenCalledTimes(1);
-    expect(onUiInteract).toHaveBeenCalledTimes(1);
 
     // Clicking close button closes modal
     const closeBtn = backdrop.querySelector('[data-action="close"]');
@@ -451,6 +698,10 @@ describe('FieldGuideModal', () => {
     expect(backdrop.classList.contains('hidden')).toBe(true);
     expect(onClose).toHaveBeenCalledTimes(1);
 
+    // Arrow keys ignored while closed
+    dispatchWindowKey('ArrowRight');
+    expect(modal.getActiveChapterId()).toBe('forms');
+
     // Clicking backdrop closes modal when open
     modal.open();
     backdrop.dispatchClick(backdrop);
@@ -459,5 +710,73 @@ describe('FieldGuideModal', () => {
 
     modal.dispose();
     expect(backdrop.removed).toBe(true);
+    expect(windowListeners.get('keydown') ?? []).toHaveLength(0);
+  });
+
+  it('starts 60fps vector canvas RAF loop only while open, renders all 6 chapters cleanly, and tears down on close/dispose', () => {
+    const { container, ctxCalls } = createMockDomEnv({ withCanvas2d: true });
+
+    let nextRafId = 1;
+    const activeRafs = new Map<number, FrameRequestCallback>();
+    const requestAnimationFrameMock = vi.fn((cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      activeRafs.set(id, cb);
+      return id;
+    });
+    const cancelAnimationFrameMock = vi.fn((id: number) => {
+      activeRafs.delete(id);
+    });
+
+    vi.stubGlobal('requestAnimationFrame', requestAnimationFrameMock);
+    vi.stubGlobal('cancelAnimationFrame', cancelAnimationFrameMock);
+
+    const modal = new FieldGuideModal(container as unknown as HTMLElement);
+
+    // Constructed closed -> zero RAF scheduled
+    expect(requestAnimationFrameMock).not.toHaveBeenCalled();
+
+    // Open starts RAF loop and draws initial frame
+    modal.open();
+    expect(requestAnimationFrameMock).toHaveBeenCalledTimes(1);
+    expect(activeRafs.size).toBe(1);
+    expect(ctxCalls.length).toBeGreaterThan(0);
+
+    // Render live animation frames across all 6 chapters & all 4 morph forms without error
+    const chapters: FieldGuideChapterId[] = ['controls', 'materials', 'forms', 'quanta', 'world', 'modes'];
+    let now = 100;
+    for (const ch of chapters) {
+      modal.openChapter(ch);
+      if (ch === 'forms') {
+        for (const formId of ['cycle', 'prism', 'delta', 'siege'] as FieldGuideShowcaseFormId[]) {
+          modal.setShowcaseForm(formId, true);
+          const pending = [...activeRafs.entries()];
+          for (const [id, cb] of pending) {
+            activeRafs.delete(id);
+            now += 32;
+            cb(now);
+          }
+        }
+      } else {
+        const pending = [...activeRafs.entries()];
+        for (const [id, cb] of pending) {
+          activeRafs.delete(id);
+          now += 32;
+          cb(now);
+        }
+      }
+    }
+
+    // Close cancels active RAF cleanly
+    const countBeforeClose = cancelAnimationFrameMock.mock.calls.length;
+    modal.close();
+    expect(cancelAnimationFrameMock.mock.calls.length).toBe(countBeforeClose + 1);
+    expect(activeRafs.size).toBe(0);
+
+    // Re-open & dispose also cancels active RAF cleanly
+    modal.openChapter('modes');
+    expect(activeRafs.size).toBe(1);
+    modal.dispose();
+    expect(activeRafs.size).toBe(0);
+    expect(cancelAnimationFrameMock.mock.calls.length).toBe(countBeforeClose + 2);
   });
 });

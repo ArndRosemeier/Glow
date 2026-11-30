@@ -1,3 +1,4 @@
+import { getMusicTrackMeta, type MusicThemeMode } from '../audio/audioEngine.ts';
 import type { GameMode } from '../player/types.ts';
 import type {
   AutoLockMode,
@@ -12,6 +13,8 @@ import type { TouchControlsMode } from './touchControls.ts';
 export interface SettingsModalCallbacks {
   onClose?: () => void;
   onReplayOnboarding?: () => void;
+  onReturnToTitle?: () => void;
+  onCycleMusicTheme?: () => void;
   onUiInteract?: () => void;
 }
 
@@ -20,6 +23,9 @@ const TARGETING_DESCRIPTIONS: Record<TargetingMode, string> = {
   predictive: 'Computes exact moving-target intercept lead & displays a holographic lead diamond.',
   manual: 'Pure free-aim straight to cursor reticle with zero lock-on assistance.',
 };
+
+const AUTO_MUSIC_DESC =
+  'Adaptive crossfade across Title (Ares Pulse), Biomes, Expanses, Light-Run & Combat.';
 
 /**
  * Vector-styled Settings Modal adhering strictly to the Glow Design Language
@@ -30,7 +36,12 @@ export class SettingsModal {
   private readonly store: SettingsStore;
   private readonly callbacks: SettingsModalCallbacks;
   private _open = false;
+  private inActiveRun = false;
+  private activeTrackLabel = 'Ares Pulse';
   private targetingDescEl: HTMLDivElement | null = null;
+  private musicThemeDescEl: HTMLDivElement | null = null;
+  private trackPillEl: HTMLButtonElement | null = null;
+  private returnTitleBtnEl: HTMLButtonElement | null = null;
   private volFillEl: HTMLDivElement | null = null;
   private volValEl: HTMLSpanElement | null = null;
   private volInputEl: HTMLInputElement | null = null;
@@ -66,6 +77,21 @@ export class SettingsModal {
     this.syncControls(this.store.get());
   }
 
+  setInActiveRun(inRun: boolean): void {
+    this.inActiveRun = inRun;
+    if (this.returnTitleBtnEl) {
+      this.returnTitleBtnEl.style.display = inRun ? 'inline-flex' : 'none';
+    }
+  }
+
+  setActiveTrackLabel(label: string): void {
+    if (!label || this.activeTrackLabel === label) return;
+    this.activeTrackLabel = label;
+    if (this.trackPillEl) {
+      this.trackPillEl.textContent = `\u266a ${label.toUpperCase()}`;
+    }
+  }
+
   open(): void {
     this._open = true;
     this.syncControls(this.store.get());
@@ -87,16 +113,16 @@ export class SettingsModal {
 
   private buildMarkup(): string {
     return /* html */ `
-      <div class="gvec-panel" style="width:min(620px,92vw);max-height:90vh;display:flex;flex-direction:column;padding:16px 24px;">
+      <div class="gvec-panel" style="width:min(680px,94vw);max-height:90vh;display:flex;flex-direction:column;padding:16px 24px;">
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;flex-shrink:0;">
           <div>
             <div style="font-family:var(--font-sans);font-size:18px;font-weight:700;letter-spacing:0.26em;text-shadow:0 0 18px rgba(44,246,255,0.45);">SYSTEM SETTINGS</div>
-            <div style="font-family:var(--font-mono);font-size:9.5px;letter-spacing:0.18em;color:var(--gvec-text-dim);margin-top:1px;">VECTOR FIRE-CONTROL · AUDIO · DISPLAY</div>
+            <div style="font-family:var(--font-mono);font-size:9.5px;letter-spacing:0.18em;color:var(--gvec-text-dim);margin-top:1px;">VECTOR FIRE-CONTROL · ADAPTIVE SOUNDTRACK · DISPLAY</div>
           </div>
           <button type="button" class="gvec-icon-btn" data-action="close">ESC ✕</button>
         </div>
 
-        <div style="flex:1;min-height:0;overflow-y:auto;padding-right:6px;">
+        <div class="gvec-scroll" style="flex:1;min-height:0;overflow-y:auto;padding-right:6px;">
         <div class="gvec-section-title">Targeting &amp; Fire Control</div>
         <div class="gvec-row">
           <div class="gvec-row-meta">
@@ -124,7 +150,7 @@ export class SettingsModal {
         <div class="gvec-row">
           <div class="gvec-row-meta">
             <div class="gvec-row-label">Master Volume</div>
-            <div class="gvec-row-desc">Controls SFX, ambient soundtrack, and turbine synth output.</div>
+            <div class="gvec-row-desc">Controls SFX, adaptive soundtrack decks, and turbine synth output.</div>
           </div>
           <div class="gvec-slider-wrap">
             <div class="gvec-slider-track">
@@ -138,11 +164,28 @@ export class SettingsModal {
         <div class="gvec-row">
           <div class="gvec-row-meta">
             <div class="gvec-row-label">Ambient Soundtrack</div>
-            <div class="gvec-row-desc">Streaming dark-synth grid soundscape.</div>
+            <div class="gvec-row-desc">5-track streaming Lyria crossfading score. Click track pill to cycle.</div>
           </div>
-          <button type="button" class="gvec-toggle" data-toggle="musicEnabled">
-            <span data-label>ON</span><span class="gvec-toggle-pip"></span>
-          </button>
+          <div style="display:inline-flex;align-items:center;gap:8px;flex-shrink:0;">
+            <button type="button" class="gvec-icon-btn" data-action="cycle-track" data-ref="activeTrackPill" title="Click to cycle soundtrack theme" style="padding:4px 9px;font-size:9px;letter-spacing:0.12em;color:#ffd978;border-color:rgba(255,190,46,0.48);">&#9834; ARES PULSE</button>
+            <button type="button" class="gvec-toggle" data-toggle="musicEnabled">
+              <span data-label>ON</span><span class="gvec-toggle-pip"></span>
+            </button>
+          </div>
+        </div>
+        <div class="gvec-row" style="flex-direction:column;align-items:stretch;gap:6px;">
+          <div class="gvec-row-meta">
+            <div class="gvec-row-label">Soundtrack Theme</div>
+            <div class="gvec-row-desc" data-ref="musicThemeDesc">${AUTO_MUSIC_DESC}</div>
+          </div>
+          <div class="gvec-seg-group" data-seg="musicTheme" style="width:100%;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;">
+            <button type="button" class="gvec-seg-btn" data-val="auto" style="padding:5px 4px;font-size:9.5px;text-align:center;">Auto</button>
+            <button type="button" class="gvec-seg-btn" data-val="ares_pulse" style="padding:5px 4px;font-size:9.5px;text-align:center;">Ares</button>
+            <button type="button" class="gvec-seg-btn" data-val="origami_horizon" style="padding:5px 4px;font-size:9.5px;text-align:center;">Origami</button>
+            <button type="button" class="gvec-seg-btn" data-val="alabaster_sanctuary" style="padding:5px 4px;font-size:9.5px;text-align:center;">Alabaster</button>
+            <button type="button" class="gvec-seg-btn" data-val="forge_overdrive" style="padding:5px 4px;font-size:9.5px;text-align:center;">Forge</button>
+            <button type="button" class="gvec-seg-btn" data-val="ambient_grid" style="padding:5px 4px;font-size:9.5px;text-align:center;">Drift</button>
+          </div>
         </div>
         <div class="gvec-row">
           <div class="gvec-row-meta">
@@ -231,7 +274,7 @@ export class SettingsModal {
         <div class="gvec-row">
           <div class="gvec-row-meta">
             <div class="gvec-row-label">Spatial Onboarding Hints</div>
-            <div class="gvec-row-desc">Reset completed contextual cues and replay from step 1 (Field Guide: H).</div>
+            <div class="gvec-row-desc">Reset completed contextual cues and replay from step 1 (Field Manual: H).</div>
           </div>
           <button type="button" class="gvec-icon-btn" data-action="replay-onboarding">REPLAY ONBOARDING HINTS</button>
         </div>
@@ -246,9 +289,12 @@ export class SettingsModal {
         </div>
         </div>
 
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;padding-top:10px;border-top:1px solid rgba(44,246,255,0.16);gap:12px;flex-shrink:0;">
-          <button type="button" class="gvec-btn gvec-btn-ghost" data-action="reset">Reset Defaults</button>
-          <button type="button" class="gvec-btn" data-action="close" style="min-width:168px;">Resume [ESC]</button>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;padding-top:10px;border-top:1px solid rgba(44,246,255,0.16);gap:10px;flex-shrink:0;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:nowrap;">
+            <button type="button" class="gvec-btn gvec-btn-ghost" data-action="reset" style="padding:9px 14px;">Reset Defaults</button>
+            <button type="button" class="gvec-btn gvec-btn-danger" data-action="return-title" data-ref="returnTitleBtn" style="display:none;padding:9px 14px;">Return to Title</button>
+          </div>
+          <button type="button" class="gvec-btn" data-action="close" style="min-width:154px;padding:9px 16px;">Resume [ESC]</button>
         </div>
       </div>
     `;
@@ -259,6 +305,9 @@ export class SettingsModal {
     if (!root) return;
 
     this.targetingDescEl = root.querySelector('[data-ref="targetingDesc"]');
+    this.musicThemeDescEl = root.querySelector('[data-ref="musicThemeDesc"]');
+    this.trackPillEl = root.querySelector('[data-ref="activeTrackPill"]');
+    this.returnTitleBtnEl = root.querySelector('[data-ref="returnTitleBtn"]');
     this.volFillEl = root.querySelector('[data-ref="volFill"]');
     this.volValEl = root.querySelector('[data-ref="volVal"]');
     this.volInputEl = root.querySelector('[data-ref="volInput"]');
@@ -286,6 +335,20 @@ export class SettingsModal {
     });
 
     root
+      .querySelector<HTMLButtonElement>('[data-action="return-title"]')
+      ?.addEventListener('click', () => {
+        this.callbacks.onUiInteract?.();
+        this.callbacks.onReturnToTitle?.();
+      });
+
+    root
+      .querySelector<HTMLButtonElement>('[data-action="cycle-track"]')
+      ?.addEventListener('click', () => {
+        this.callbacks.onUiInteract?.();
+        this.callbacks.onCycleMusicTheme?.();
+      });
+
+    root
       .querySelector<HTMLButtonElement>('[data-action="replay-onboarding"]')
       ?.addEventListener('click', () => {
         this.callbacks.onUiInteract?.();
@@ -296,6 +359,7 @@ export class SettingsModal {
       const key = group.dataset['seg'] as
         | 'targetingMode'
         | 'autoLockMode'
+        | 'musicTheme'
         | 'bloomPreset'
         | 'minimapOrientation'
         | 'touchControls';
@@ -307,6 +371,8 @@ export class SettingsModal {
             this.store.update({ targetingMode: val as TargetingMode });
           } else if (key === 'autoLockMode' && val) {
             this.store.update({ autoLockMode: val as AutoLockMode });
+          } else if (key === 'musicTheme' && val) {
+            this.store.update({ musicTheme: val as MusicThemeMode });
           } else if (key === 'bloomPreset' && val) {
             this.store.update({ bloomPreset: val as BloomPreset });
           } else if (key === 'minimapOrientation' && val) {
@@ -351,6 +417,22 @@ export class SettingsModal {
     if (this.targetingDescEl) {
       this.targetingDescEl.textContent = TARGETING_DESCRIPTIONS[s.targetingMode];
     }
+    if (this.musicThemeDescEl) {
+      this.musicThemeDescEl.textContent =
+        s.musicTheme === 'auto'
+          ? AUTO_MUSIC_DESC
+          : `Pinned Track: ${getMusicTrackMeta(s.musicTheme).label} — ${getMusicTrackMeta(s.musicTheme).subtitle}`;
+    }
+    if (this.trackPillEl) {
+      const label =
+        s.musicTheme === 'auto'
+          ? this.activeTrackLabel
+          : getMusicTrackMeta(s.musicTheme).label;
+      this.trackPillEl.textContent = `\u266a ${label.toUpperCase()}`;
+    }
+    if (this.returnTitleBtnEl) {
+      this.returnTitleBtnEl.style.display = this.inActiveRun ? 'inline-flex' : 'none';
+    }
 
     const syncSeg = (segKey: string, activeVal: string): void => {
       root
@@ -361,6 +443,7 @@ export class SettingsModal {
     };
     syncSeg('targetingMode', s.targetingMode);
     syncSeg('autoLockMode', s.autoLockMode);
+    syncSeg('musicTheme', s.musicTheme);
     syncSeg('bloomPreset', s.bloomPreset);
     syncSeg('minimapOrientation', s.minimapOrientation);
     syncSeg('touchControls', s.touchControls);

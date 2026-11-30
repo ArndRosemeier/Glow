@@ -27,10 +27,127 @@ export interface VehicleHumState {
   altitude?: number;
 }
 
+export type MusicTrackId =
+  | 'ares_pulse'
+  | 'origami_horizon'
+  | 'alabaster_sanctuary'
+  | 'forge_overdrive'
+  | 'ambient_grid';
+
+export type MusicThemeMode = 'auto' | MusicTrackId;
+
+export interface MusicTrackMeta {
+  readonly id: MusicTrackId;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly subtitle: string;
+  readonly file: string;
+}
+
+export interface MusicContext {
+  onTitleScreen: boolean;
+  biomeId: string;
+  zoneKind?: string;
+  matchMode: string;
+  inCombat: boolean;
+}
+
+export const MUSIC_TRACKS: readonly MusicTrackMeta[] = [
+  {
+    id: 'ares_pulse',
+    label: 'Ares Pulse',
+    shortLabel: 'ARES',
+    subtitle: 'Dark pounding title anthem & high-intensity combat (124 BPM)',
+    file: './audio/theme_ares_pulse.mp3',
+  },
+  {
+    id: 'origami_horizon',
+    label: 'Origami Horizon',
+    shortLabel: 'ORIGAMI',
+    subtitle: 'Monumental cinematic alpine exploration theme (108 BPM)',
+    file: './audio/theme_origami_horizon.mp3',
+  },
+  {
+    id: 'alabaster_sanctuary',
+    label: 'Alabaster Sanctuary',
+    shortLabel: 'ALABASTER',
+    subtitle: 'Luminous minimalist crystal sanctuary theme (88 BPM)',
+    file: './audio/theme_alabaster_sanctuary.mp3',
+  },
+  {
+    id: 'forge_overdrive',
+    label: 'Forge Overdrive',
+    shortLabel: 'FORGE',
+    subtitle: 'High-octane Light-Run & Overclock Forge overdrive (132 BPM)',
+    file: './audio/theme_forge_overdrive.mp3',
+  },
+  {
+    id: 'ambient_grid',
+    label: 'Grid Drift',
+    shortLabel: 'DRIFT',
+    subtitle: 'Minimalist deep-grid expanse soundscape',
+    file: './audio/ambient_grid.mp3',
+  },
+] as const;
+
+export const MUSIC_THEME_CYCLE_ORDER: readonly MusicThemeMode[] = [
+  'auto',
+  'ares_pulse',
+  'origami_horizon',
+  'alabaster_sanctuary',
+  'forge_overdrive',
+  'ambient_grid',
+] as const;
+
+const MUSIC_TRACK_BY_ID: Readonly<Record<MusicTrackId, MusicTrackMeta>> = {
+  ares_pulse: MUSIC_TRACKS[0]!,
+  origami_horizon: MUSIC_TRACKS[1]!,
+  alabaster_sanctuary: MUSIC_TRACKS[2]!,
+  forge_overdrive: MUSIC_TRACKS[3]!,
+  ambient_grid: MUSIC_TRACKS[4]!,
+};
+
+export function isMusicThemeMode(value: unknown): value is MusicThemeMode {
+  return (
+    value === 'auto' ||
+    value === 'ares_pulse' ||
+    value === 'origami_horizon' ||
+    value === 'alabaster_sanctuary' ||
+    value === 'forge_overdrive' ||
+    value === 'ambient_grid'
+  );
+}
+
+export function getMusicTrackMeta(id: MusicTrackId): MusicTrackMeta {
+  return MUSIC_TRACK_BY_ID[id];
+}
+
+/**
+ * Pure adaptive soundtrack track resolver mapping live gameplay context
+ * (Title Screen, Match Modes, Combat, Biomes, and Macro District Zones)
+ * to one of the 5 verified Lyria soundtrack tracks.
+ */
+export function resolveAutoMusicTrack(ctx: MusicContext): MusicTrackId {
+  if (ctx.onTitleScreen) return 'ares_pulse';
+  if (ctx.matchMode === 'prism_crown' || ctx.matchMode === 'faction_war' || ctx.inCombat) {
+    return 'ares_pulse';
+  }
+  if (ctx.matchMode === 'light_run' || ctx.biomeId === 'overclockForge') {
+    return 'forge_overdrive';
+  }
+  if (ctx.biomeId === 'alabasterArchive') {
+    return 'alabaster_sanctuary';
+  }
+  if (ctx.zoneKind === 'expanse') {
+    return 'ambient_grid';
+  }
+  return 'origami_horizon';
+}
+
 export interface AudioEngineOptions {
-  /** Base URL path where verified MP3 audio assets are served (default '/audio'). */
+  /** Base URL path where verified MP3 audio assets are served (default './audio'). */
   basePath?: string;
-  /** Target streaming volume for ambient_grid.mp3 (default 0.3). */
+  /** Target streaming volume for soundtrack decks (default 0.34). */
   ambientVolume?: number;
   /** Target master gain (default 0.85). */
   masterVolume?: number;
@@ -47,8 +164,7 @@ const SFX_FILES: Record<SfxId, string> = {
   form_morph: 'form_morph.mp3',
 };
 
-const AMBIENT_FILE = 'ambient_grid.mp3';
-
+const MUSIC_CROSSFADE_DURATION_SEC = 1.8;
 const MAX_CEILING_FREQ_HZ = 3400;
 const FORM_CROSSFADE_TC = 0.14;
 
@@ -393,10 +509,19 @@ interface RiftHumVoice {
   busGain: GainNode;
 }
 
+interface MusicDeck {
+  readonly id: MusicTrackId;
+  readonly el: HTMLAudioElement;
+  gain: number;
+  playing: boolean;
+  playPending: boolean;
+  playBlocked: boolean;
+}
+
 /**
  * Web Audio + streaming media manager for Glow:
  * - Preloads & decodes verified OpenRouter SFX MP3s into AudioBuffers with ±5% pitch variation.
- * - Streams Lyria ambient soundtrack via HTMLAudioElement with smooth gesture fade-in.
+ * - Streams 5 adaptive crossfading Lyria soundtrack decks via lazy HTMLAudioElements.
  * - Synthesizes 4 unmistakably distinct crossfading pure Web Audio Tron voices (Vector Cycle
  *   liquid-glass turbine + ionized air, Hover-Prism crystalline chord + LFO shimmer, Delta Wing
  *   aerodynamic jet-wind + whistle, Siege Monolith Recognizer slow-beating sub-bass + cavern formant).
@@ -417,9 +542,16 @@ export class AudioEngine {
   private preloadStarted = false;
   private decodeStarted = false;
 
-  private ambientEl: HTMLAudioElement | null = null;
-  private ambientFade = 0;
-  private ambientPlaying = false;
+  private readonly musicDecks = new Map<MusicTrackId, MusicDeck>();
+  private musicThemeMode: MusicThemeMode = 'auto';
+  private activeMusicTrack: MusicTrackId = 'ares_pulse';
+  private musicContext: MusicContext = {
+    onTitleScreen: true,
+    biomeId: 'origamiReach',
+    zoneKind: 'corridor',
+    matchMode: 'free_roam',
+    inCombat: false,
+  };
   private unlocked = false;
   private _muted = false;
   private _musicEnabled = true;
@@ -430,7 +562,7 @@ export class AudioEngine {
 
   constructor(options: AudioEngineOptions = {}) {
     this.basePath = (options.basePath ?? './audio').replace(/\/+$/, '');
-    this.targetAmbientVolume = clampFinite(options.ambientVolume ?? 0.3, 0, 1, 0.3);
+    this.targetAmbientVolume = clampFinite(options.ambientVolume ?? 0.34, 0, 1, 0.34);
     this.targetMasterVolume = clampFinite(options.masterVolume ?? 0.85, 0, 1, 0.85);
     this.masterVolumeLevel = this.targetMasterVolume;
   }
@@ -785,35 +917,82 @@ export class AudioEngine {
     }
   }
 
-  private startAmbientStream(): void {
-    if (typeof Audio === 'undefined') return;
-    if (!this.ambientEl) {
-      try {
-        const el = new Audio(`${this.basePath}/${AMBIENT_FILE}`);
-        el.loop = true;
-        el.preload = 'auto';
-        el.volume = 0;
-        el.muted = this._muted;
-        this.ambientEl = el;
-      } catch {
-        this.ambientEl = null;
-        return;
-      }
-    }
+  private resolveDesiredMusicTrack(): MusicTrackId {
+    return this.musicThemeMode === 'auto'
+      ? resolveAutoMusicTrack(this.musicContext)
+      : this.musicThemeMode;
+  }
 
-    if (this.ambientEl && !this.ambientPlaying) {
-      const playPromise = this.ambientEl.play();
+  private resolveTrackUrl(trackId: MusicTrackId): string {
+    const fileName = MUSIC_TRACK_BY_ID[trackId].file.replace(/^\.\/audio\//, '');
+    return `${this.basePath}/${fileName}`;
+  }
+
+  private getOrCreateMusicDeck(trackId: MusicTrackId): MusicDeck | null {
+    const existing = this.musicDecks.get(trackId);
+    if (existing) return existing;
+    if (typeof Audio === 'undefined') return null;
+
+    try {
+      const el = new Audio(this.resolveTrackUrl(trackId));
+      el.loop = true;
+      el.preload = 'none';
+      el.crossOrigin = 'anonymous';
+      el.volume = 0;
+      el.muted = this._muted || !this._musicEnabled;
+      const deck: MusicDeck = {
+        id: trackId,
+        el,
+        gain: 0,
+        playing: false,
+        playPending: false,
+        playBlocked: false,
+      };
+      this.musicDecks.set(trackId, deck);
+      return deck;
+    } catch {
+      return null;
+    }
+  }
+
+  private tryPlayDeck(deck: MusicDeck, forceRetry = false): void {
+    if (deck.playing || deck.playPending) return;
+    if (deck.playBlocked && !forceRetry) return;
+    deck.playBlocked = false;
+    try {
+      const playPromise = deck.el.play();
       if (playPromise && typeof playPromise.then === 'function') {
+        deck.playPending = true;
         void playPromise
           .then(() => {
-            this.ambientPlaying = true;
+            deck.playPending = false;
+            deck.playing = true;
+            deck.playBlocked = false;
           })
           .catch(() => {
-            this.ambientPlaying = false;
+            deck.playPending = false;
+            deck.playing = false;
+            deck.playBlocked = true;
           });
       } else {
-        this.ambientPlaying = true;
+        deck.playing = true;
       }
+    } catch {
+      deck.playPending = false;
+      deck.playing = false;
+      deck.playBlocked = true;
+    }
+  }
+
+  private startAmbientStream(): void {
+    this.activeMusicTrack = this.resolveDesiredMusicTrack();
+    for (const deck of this.musicDecks.values()) {
+      deck.playBlocked = false;
+    }
+    if (this._muted || !this._musicEnabled) return;
+    const deck = this.getOrCreateMusicDeck(this.activeMusicTrack);
+    if (deck) {
+      this.tryPlayDeck(deck, true);
     }
   }
 
@@ -1185,22 +1364,99 @@ export class AudioEngine {
   }
 
   /**
-   * Updates the 4-form pure Web Audio Tron voice bank & smooth ambient fade-in
-   * from live vehicle speed, altitude, boost intensity, and active morph form.
+   * Advances the 5-track adaptive streaming soundtrack crossfader (~1.8s fade out / fade in),
+   * switching seamlessly between Title Screen, Biomes, Expanses, Match Modes, and Combat.
    */
-  updateVehicleHum(state: VehicleHumState, dt = 1 / 60): void {
-    const safeDt = clampFinite(dt, 0, 0.1, 1 / 60);
-
-    // Smooth ambient grid soundtrack fade-in over ~2.2 seconds
-    if (this.ambientEl && this.ambientPlaying) {
-      this.ambientFade = Math.min(1, this.ambientFade + safeDt * 0.45);
-      const musicSilent = this._muted || !this._musicEnabled;
-      this.ambientEl.muted = musicSilent;
-      this.ambientEl.volume = musicSilent
-        ? 0
-        : this.targetAmbientVolume * this.masterVolumeLevel * this.ambientFade;
+  updateMusic(dt: number, ctx?: Partial<MusicContext>): void {
+    if (ctx) {
+      this.musicContext = {
+        onTitleScreen: ctx.onTitleScreen ?? this.musicContext.onTitleScreen,
+        biomeId: ctx.biomeId ?? this.musicContext.biomeId,
+        zoneKind: ctx.zoneKind ?? this.musicContext.zoneKind,
+        matchMode: ctx.matchMode ?? this.musicContext.matchMode,
+        inCombat: ctx.inCombat ?? this.musicContext.inCombat,
+      };
     }
 
+    const desired = this.resolveDesiredMusicTrack();
+    this.activeMusicTrack = desired;
+
+    const musicSilent = this._muted || !this._musicEnabled;
+    if (this.unlocked && !musicSilent) {
+      const targetDeck = this.getOrCreateMusicDeck(desired);
+      if (targetDeck) {
+        this.tryPlayDeck(targetDeck, false);
+      }
+    }
+
+    const safeDt = clampFinite(dt, 0, 0.1, 1 / 60);
+    const step = safeDt / MUSIC_CROSSFADE_DURATION_SEC;
+
+    for (const deck of this.musicDecks.values()) {
+      const shouldPlay = deck.id === desired && this.unlocked && !musicSilent;
+      if (shouldPlay) {
+        if (deck.playing) {
+          deck.gain = Math.min(1, deck.gain + step);
+        }
+      } else {
+        deck.gain = Math.max(0, deck.gain - step);
+        if (deck.gain <= 0.0005) {
+          deck.gain = 0;
+          if (deck.playing) {
+            try {
+              deck.el.pause();
+            } catch {
+              // Ignore pause errors cleanly.
+            }
+            deck.playing = false;
+          }
+        }
+      }
+      deck.el.muted = musicSilent;
+      deck.el.volume = musicSilent
+        ? 0
+        : clampFinite(this.targetAmbientVolume * this.masterVolumeLevel * deck.gain, 0, 1, 0);
+    }
+  }
+
+  getMusicThemeMode(): MusicThemeMode {
+    return this.musicThemeMode;
+  }
+
+  setMusicThemeMode(mode: MusicThemeMode): void {
+    const valid: MusicThemeMode = isMusicThemeMode(mode) ? mode : 'auto';
+    this.musicThemeMode = valid;
+    const desired = this.resolveDesiredMusicTrack();
+    this.activeMusicTrack = desired;
+    if (this.unlocked && !this._muted && this._musicEnabled) {
+      const deck = this.getOrCreateMusicDeck(desired);
+      if (deck) {
+        this.tryPlayDeck(deck, true);
+      }
+    }
+    this.applyVolumeState();
+  }
+
+  getActiveMusicTrack(): MusicTrackId {
+    return this.activeMusicTrack;
+  }
+
+  getActiveMusicTrackMeta(): MusicTrackMeta {
+    return getMusicTrackMeta(this.activeMusicTrack);
+  }
+
+  cycleMusicTheme(): MusicThemeMode {
+    const idx = MUSIC_THEME_CYCLE_ORDER.indexOf(this.musicThemeMode);
+    const next = MUSIC_THEME_CYCLE_ORDER[(idx + 1) % MUSIC_THEME_CYCLE_ORDER.length] ?? 'auto';
+    this.setMusicThemeMode(next);
+    return next;
+  }
+
+  /**
+   * Updates the 4-form pure Web Audio Tron voice bank
+   * from live vehicle speed, altitude, boost intensity, and active morph form.
+   */
+  updateVehicleHum(state: VehicleHumState, _dt = 1 / 60): void {
     if (!this.ctx || !this.humVoice) {
       return;
     }
@@ -1275,7 +1531,18 @@ export class AudioEngine {
 
   setMusicEnabled(enabled: boolean): void {
     this._musicEnabled = enabled;
+    if (enabled && this.unlocked && !this._muted) {
+      const deck = this.getOrCreateMusicDeck(this.resolveDesiredMusicTrack());
+      if (deck) {
+        this.tryPlayDeck(deck, true);
+      }
+    }
     this.applyVolumeState();
+  }
+
+  /** Alias for `setMusicEnabled` keeping ambient soundtrack API backwards-compatible. */
+  setAmbientEnabled(enabled: boolean): void {
+    this.setMusicEnabled(enabled);
   }
 
   setEngineHumEnabled(enabled: boolean): void {
@@ -1290,12 +1557,12 @@ export class AudioEngine {
       const target = this._muted ? 0 : this.masterVolumeLevel;
       setParamSmooth(this.masterGain.gain, target, this.ctx.currentTime, 0.03);
     }
-    if (this.ambientEl) {
-      const musicSilent = this._muted || !this._musicEnabled;
-      this.ambientEl.muted = musicSilent;
-      this.ambientEl.volume = musicSilent
+    const musicSilent = this._muted || !this._musicEnabled;
+    for (const deck of this.musicDecks.values()) {
+      deck.el.muted = musicSilent;
+      deck.el.volume = musicSilent
         ? 0
-        : this.targetAmbientVolume * this.masterVolumeLevel * this.ambientFade;
+        : clampFinite(this.targetAmbientVolume * this.masterVolumeLevel * deck.gain, 0, 1, 0);
     }
   }
 
@@ -1310,15 +1577,15 @@ export class AudioEngine {
   }
 
   dispose(): void {
-    if (this.ambientEl) {
+    for (const deck of this.musicDecks.values()) {
       try {
-        this.ambientEl.pause();
-        this.ambientEl.src = '';
+        deck.el.pause();
+        deck.el.src = '';
       } catch {
         // Ignore cleanup errors
       }
-      this.ambientEl = null;
     }
+    this.musicDecks.clear();
     const stoppables: Array<{ stop(): void; disconnect(): void }> = [];
     if (this.humVoice) {
       stoppables.push(...this.humVoice.allOscs);
