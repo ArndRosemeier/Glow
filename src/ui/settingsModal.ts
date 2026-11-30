@@ -1,5 +1,12 @@
 import { getMusicTrackMeta, type MusicThemeMode } from '../audio/audioEngine.ts';
 import type { GameMode } from '../player/types.ts';
+import {
+  DEFAULT_POI_HUD_SETTINGS,
+  POI_HUD_CATEGORY_META,
+  isPoiHudCategory,
+  type PoiHudCategory,
+  type PoiHudSettings,
+} from './poiHudMarkers.ts';
 import type {
   AutoLockMode,
   BloomPreset,
@@ -23,6 +30,27 @@ const TARGETING_DESCRIPTIONS: Record<TargetingMode, string> = {
   predictive: 'Computes exact moving-target intercept lead & displays a holographic lead diamond.',
   manual: 'Pure free-aim straight to cursor reticle with zero lock-on assistance.',
 };
+
+const POI_MODAL_SHORT_NAMES: Readonly<Record<PoiHudCategory, string>> = {
+  relic_shrine: 'RELIC SHRINES',
+  blueprint_vault: 'BLUEPRINT VAULTS',
+  regional_centerpiece: 'CENTERPIECES',
+  mountain_tunnel: 'BORE TUNNELS',
+  grand_plan: 'GRAND PLANS',
+  relay_gate: 'RELAY GATES',
+  megastructure: 'MEGASTRUCTURES',
+  elastic_bumper: 'ELASTIC BUMPERS',
+};
+
+function buildPoiPreset(mode: 'all_on' | 'defaults' | 'all_off'): PoiHudSettings {
+  if (mode === 'defaults') return { ...DEFAULT_POI_HUD_SETTINGS };
+  const val = mode === 'all_on';
+  const next = { ...DEFAULT_POI_HUD_SETTINGS };
+  for (const meta of POI_HUD_CATEGORY_META) {
+    next[meta.id] = val;
+  }
+  return next;
+}
 
 const AUTO_MUSIC_DESC =
   'Adaptive crossfade across Title (Ares Pulse), Biomes, Expanses, Light-Run & Combat.';
@@ -112,12 +140,33 @@ export class SettingsModal {
   }
 
   private buildMarkup(): string {
+    const poiTogglesHtml = POI_HUD_CATEGORY_META.map((meta) => {
+      const shortName = POI_MODAL_SHORT_NAMES[meta.id];
+      return /* html */ `
+          <button
+            type="button"
+            class="gvec-toggle"
+            data-poi-toggle="${meta.id}"
+            title="${meta.description}"
+            style="width:100%;min-width:0;padding:5px 9px;gap:6px;justify-content:space-between;"
+          >
+            <span style="display:inline-flex;align-items:center;gap:6px;min-width:0;overflow:hidden;">
+              <span style="color:${meta.accentCss};text-shadow:0 0 8px ${meta.accentCss};font-size:11px;line-height:1;flex-shrink:0;">${meta.glyph}</span>
+              <span style="font-size:9.5px;letter-spacing:0.09em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${shortName} · ${meta.rangeM}M</span>
+            </span>
+            <span style="display:inline-flex;align-items:center;gap:5px;flex-shrink:0;">
+              <span data-label style="font-size:9px;">${meta.defaultEnabled ? 'ON' : 'OFF'}</span>
+              <span class="gvec-toggle-pip"></span>
+            </span>
+          </button>`;
+    }).join('');
+
     return /* html */ `
       <div class="gvec-panel" style="width:min(680px,94vw);max-height:90vh;display:flex;flex-direction:column;padding:16px 24px;">
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;flex-shrink:0;">
           <div>
             <div style="font-family:var(--font-sans);font-size:18px;font-weight:700;letter-spacing:0.26em;text-shadow:0 0 18px rgba(44,246,255,0.45);">SYSTEM SETTINGS</div>
-            <div style="font-family:var(--font-mono);font-size:9.5px;letter-spacing:0.18em;color:var(--gvec-text-dim);margin-top:1px;">VECTOR FIRE-CONTROL · ADAPTIVE SOUNDTRACK · DISPLAY</div>
+            <div style="font-family:var(--font-mono);font-size:9.5px;letter-spacing:0.18em;color:var(--gvec-text-dim);margin-top:1px;">VECTOR FIRE-CONTROL · HUD MARKERS · SOUNDTRACK · DISPLAY</div>
           </div>
           <button type="button" class="gvec-icon-btn" data-action="close">ESC ✕</button>
         </div>
@@ -144,6 +193,18 @@ export class SettingsModal {
             <button type="button" class="gvec-seg-btn" data-val="autoCone">Auto + Tab</button>
             <button type="button" class="gvec-seg-btn" data-val="tabOnly">Tab Only</button>
           </div>
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin:10px 0 5px;">
+          <div class="gvec-section-title" style="margin:0;flex:1;">HUD World Markers</div>
+          <div style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0;">
+            <button type="button" class="gvec-seg-btn" data-poi-preset="all_on" style="padding:3px 7px;font-size:8.5px;letter-spacing:0.12em;">ALL ON</button>
+            <button type="button" class="gvec-seg-btn" data-poi-preset="defaults" style="padding:3px 7px;font-size:8.5px;letter-spacing:0.12em;">DEFAULTS</button>
+            <button type="button" class="gvec-seg-btn" data-poi-preset="all_off" style="padding:3px 7px;font-size:8.5px;letter-spacing:0.12em;">ALL OFF</button>
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding:2px 0 6px;">
+          ${poiTogglesHtml}
         </div>
 
         <div class="gvec-section-title">Audio &amp; Synth</div>
@@ -399,6 +460,30 @@ export class SettingsModal {
       });
     });
 
+    root.querySelectorAll<HTMLButtonElement>('[data-poi-toggle]').forEach((btn) => {
+      const cat = btn.dataset['poiToggle'];
+      if (!isPoiHudCategory(cat)) return;
+      btn.addEventListener('click', () => {
+        this.callbacks.onUiInteract?.();
+        const curPoi = this.store.get().poiHudMarkers;
+        this.store.update({
+          poiHudMarkers: {
+            ...curPoi,
+            [cat]: !curPoi[cat],
+          },
+        });
+      });
+    });
+
+    root.querySelectorAll<HTMLButtonElement>('[data-poi-preset]').forEach((btn) => {
+      const preset = btn.dataset['poiPreset'] as 'all_on' | 'defaults' | 'all_off' | undefined;
+      if (!preset) return;
+      btn.addEventListener('click', () => {
+        this.callbacks.onUiInteract?.();
+        this.store.update({ poiHudMarkers: buildPoiPreset(preset) });
+      });
+    });
+
     this.volInputEl?.addEventListener('input', () => {
       const pct = Number(this.volInputEl?.value ?? 85);
       this.store.update({ masterVolume: pct / 100 });
@@ -461,6 +546,29 @@ export class SettingsModal {
     syncToggle('showMinimap', s.showMinimap);
     syncToggle('showHints', s.showHints);
     syncToggle('showTelemetry', s.showTelemetry);
+
+    let allOn = true;
+    let allOff = true;
+    let isDefaults = true;
+    for (const meta of POI_HUD_CATEGORY_META) {
+      const on = Boolean(s.poiHudMarkers[meta.id]);
+      if (!on) allOn = false;
+      if (on) allOff = false;
+      if (on !== DEFAULT_POI_HUD_SETTINGS[meta.id]) isDefaults = false;
+      const btn = root.querySelector<HTMLButtonElement>(`[data-poi-toggle="${meta.id}"]`);
+      if (!btn) continue;
+      btn.classList.toggle('on', on);
+      const label = btn.querySelector('[data-label]');
+      if (label) label.textContent = on ? 'ON' : 'OFF';
+    }
+    root.querySelectorAll<HTMLButtonElement>('[data-poi-preset]').forEach((btn) => {
+      const p = btn.dataset['poiPreset'];
+      const active =
+        (p === 'all_on' && allOn) ||
+        (p === 'defaults' && isDefaults) ||
+        (p === 'all_off' && allOff);
+      btn.classList.toggle('active', active);
+    });
 
     const volPct = Math.round(s.masterVolume * 100);
     if (this.volInputEl) this.volInputEl.value = String(volPct);

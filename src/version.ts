@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.016';
+export const APP_VERSION = '0.017';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,16 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.017',
+    title: 'Configurable 3D Proximity HUD World Markers & Per-Category Toggles in Settings',
+    date: '2026-11-30',
+    highlights: [
+      'Live 3D Proximity HUD World Markers (`PoiHudMarkerOverlay`): key nearby Points of Interest now project directly into the 3D viewport as sleek chamfered obsidian-glass vector pills (`◈ PRISM RELIC · 118M`, `▣ DELTA VAULT · 148M`, `◎ TILTED BROKEN HALO RING · 295M`, `][ ORIGAMI WEST BORE TUNNEL · 164M`, `✦ GRAND PLAN STG 2/4 · 138M`) using an 8-slot pre-allocated DOM pool with zero per-frame DOM churn and zero extra WebGL shaders (exact 4 canonical shaders, 0 runtime compiles).',
+      'Smart Sightline & Clutter Discipline: each category uses tuned proximity ranges (`150m–520m`), skips claimed Relic Shrines & breached Blueprint Vaults, projects Mountain Bore Tunnels onto whichever portal mouth is closer, floats Regional Centerpiece markers cleanly on monumental silhouettes, caps simultaneous markers at `6` prioritized by discovery value, fades smoothly toward range edges (`1.0 → 0.25`), dims gently near the center crosshair, and clears bottom Form Strip & Minimap zones automatically.',
+      'Per-Category HUD World Marker Toggles in Settings (`ESC`): added a compact 2-column chamfered `.gvec-toggle` grid covering all 8 categories (5 enabled by default: Relic Shrines, Blueprint Vaults, Centerpieces, Bore Tunnels, Grand Plans; 3 opt-in: Relay Gates, Megastructures, Elastic Bumpers) with one-click `ALL ON`, `DEFAULTS`, and `ALL OFF` pills persisted automatically in `SettingsStore` (`glow.settings.v1`).',
+    ],
+  },
   {
     version: '0.016',
     title: 'Celebratory Unlock Holo-Fanfare, Form Strip Spotlight, 3D Triumph VFX & Tron Synth Chimes',

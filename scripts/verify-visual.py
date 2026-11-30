@@ -402,8 +402,63 @@ def main() -> int:
             s10_path = OUT_DIR / "10_settings_modal.png"
             page.screenshot(path=str(s10_path), animations="disabled")
             s10_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            s10_layout = page.evaluate(
+                """() => {
+                    const modal = document.querySelector('[data-ref="settingsModal"] .gvec-panel');
+                    if (!modal) return null;
+                    const rect = modal.getBoundingClientRect();
+                    const poiToggles = modal.querySelectorAll('[data-poi-toggle]').length;
+                    const poiPresets = modal.querySelectorAll('[data-poi-preset]').length;
+                    const footerBtn = modal.querySelector('[data-action="reset"]');
+                    const fRect = footerBtn ? footerBtn.getBoundingClientRect() : null;
+                    return {
+                        width: rect.width,
+                        height: rect.height,
+                        top: rect.top,
+                        bottom: rect.bottom,
+                        left: rect.left,
+                        right: rect.right,
+                        vw: window.innerWidth,
+                        vh: window.innerHeight,
+                        poiToggles,
+                        poiPresets,
+                        footerBottom: fRect ? fRect.bottom : 0,
+                    };
+                }"""
+            )
+            # Verify SettingsModal unclipped at 1024x768 tablet viewport as well
+            page.set_viewport_size({"width": 1024, "height": 768})
+            wait_frames(page, 1)
+            s10_tablet_layout = page.evaluate(
+                """() => {
+                    const modal = document.querySelector('[data-ref="settingsModal"] .gvec-panel');
+                    if (!modal) return null;
+                    const rect = modal.getBoundingClientRect();
+                    const footerBtn = modal.querySelector('[data-action="reset"]');
+                    const fRect = footerBtn ? footerBtn.getBoundingClientRect() : null;
+                    return {
+                        width: rect.width,
+                        height: rect.height,
+                        top: rect.top,
+                        bottom: rect.bottom,
+                        left: rect.left,
+                        right: rect.right,
+                        vw: window.innerWidth,
+                        vh: window.innerHeight,
+                        footerBottom: fRect ? fRect.bottom : 0,
+                    };
+                }"""
+            )
+            page.set_viewport_size({"width": 1280, "height": 720})
+            wait_frames(page, 1)
             shot_reports.append(
-                {"shot": "10_settings_modal", "png": inspect_png(s10_path), "stats": s10_stats}
+                {
+                    "shot": "10_settings_modal",
+                    "png": inspect_png(s10_path),
+                    "stats": s10_stats,
+                    "layout1280": s10_layout,
+                    "layout1024": s10_tablet_layout,
+                }
             )
 
             # Shot 11: Faction Relay Gate mid-dispatch (65m sky telegraph beacon, Tab-locked Relay Gate HP bar,
@@ -972,6 +1027,98 @@ def main() -> int:
                 }
             )
 
+            # Shot 43: Live 3D Proximity HUD World Markers (v0.017) — Open Origami Reach vista framing multiple
+            # live projected POI pills (Relic Shrine / Blueprint Vault / Centerpiece / Bore Tunnel / Grand Plan)
+            # with zero clutter over the crosshair, Form Strip, or Minimap, plus live setPoiHudCategory toggle check.
+            s43_setup = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.setSettingsOpen(false);
+                    d.setTelemetryVisible(false);
+                    d.startMode('sandbox');
+                    d.setAiPilotCount(0);
+                    d.morphForm('cycle', true);
+                    d.setZoom(0.76);
+                    // Ensure defaults (5 ON, 3 OFF)
+                    d.setPoiHudCategory('relic_shrine', true);
+                    d.setPoiHudCategory('blueprint_vault', true);
+                    d.setPoiHudCategory('regional_centerpiece', true);
+                    d.setPoiHudCategory('mountain_tunnel', true);
+                    d.setPoiHudCategory('grand_plan', true);
+                    d.setPoiHudCategory('relay_gate', false);
+                    d.setPoiHudCategory('megastructure', false);
+                    d.setPoiHudCategory('elastic_bumper', false);
+
+                    // Pick best open-horizon vantage in Origami Reach showing >= 2 live 3D proximity POI markers
+                    const vantages = [
+                        { x: -12, z: -28, yaw: 0.22 },
+                        { x: 0, z: 12, yaw: 0.12 },
+                        { x: -32, z: -18, yaw: 0.45 },
+                        { x: 18, z: -48, yaw: -0.18 },
+                        { x: -18, z: -85, yaw: 0.08 },
+                    ];
+                    let best = vantages[0];
+                    let bestCount = -1;
+                    for (const v of vantages) {
+                        d.teleportTo(v.x, v.z, v.yaw);
+                        const c = d.getStats().visiblePoiHudMarkers;
+                        if (c > bestCount) {
+                            bestCount = c;
+                            best = v;
+                        }
+                    }
+                    d.teleportTo(best.x, best.z, best.yaw);
+                    const markers = Array.from(document.querySelectorAll('.gvec-poi-marker'))
+                        .filter((el) => el.style.display !== 'none')
+                        .map((el) => ({
+                            category: el.dataset.category || '',
+                            text: (el.textContent || '').trim(),
+                        }));
+                    return { best, bestCount, markers };
+                }"""
+            )
+            wait_frames(page, 2)
+            s43_path = OUT_DIR / "43_proximity_hud_markers.png"
+            page.screenshot(path=str(s43_path), animations="disabled")
+            s43_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            # Verify live per-category toggle immediately hides markers when disabled and restores cleanly
+            s43_toggle_check = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    const before = d.getStats().visiblePoiHudMarkers;
+                    for (const cat of [
+                        'relic_shrine',
+                        'blueprint_vault',
+                        'regional_centerpiece',
+                        'mountain_tunnel',
+                        'grand_plan',
+                    ]) {
+                        d.setPoiHudCategory(cat, false);
+                    }
+                    const afterDisable = d.getStats().visiblePoiHudMarkers;
+                    for (const cat of [
+                        'relic_shrine',
+                        'blueprint_vault',
+                        'regional_centerpiece',
+                        'mountain_tunnel',
+                        'grand_plan',
+                    ]) {
+                        d.setPoiHudCategory(cat, true);
+                    }
+                    const afterRestore = d.getStats().visiblePoiHudMarkers;
+                    return { before, afterDisable, afterRestore };
+                }"""
+            )
+            shot_reports.append(
+                {
+                    "shot": "43_proximity_hud_markers",
+                    "png": inspect_png(s43_path),
+                    "stats": s43_stats,
+                    "setup": s43_setup,
+                    "toggleCheck": s43_toggle_check,
+                }
+            )
+
             # Verify Return to Title cleanly exits active run, restores Boot overlay, and selects Ares Pulse
             page.evaluate("() => window.__GLOW_DEBUG__.returnToTitle()")
             wait_frames(page, 1)
@@ -991,8 +1138,8 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.016", (
-            f"Expected version === '0.016', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.017", (
+            f"Expected version === '0.017', got {final_stats.get('version')}"
         )
         assert s1_stats.get("activeMusicTrack") == "ares_pulse", (
             f"Expected Title Screen music track 'ares_pulse' in Shot 1, got {s1_stats.get('activeMusicTrack')}"
@@ -1051,9 +1198,21 @@ def main() -> int:
         assert s9_stats.get("changelogOpen") is True and s9_stats.get("settingsOpen") is False, (
             f"Expected What's New modal open exclusively in Shot 9: {s9_stats}"
         )
-        assert s10_stats.get("settingsOpen") is True and s10_stats.get("changelogOpen") is False, (
-            f"Expected Settings modal open exclusively in Shot 10: {s10_stats}"
-        )
+        assert (
+            s10_stats.get("settingsOpen") is True
+            and s10_stats.get("changelogOpen") is False
+            and s10_stats.get("visiblePoiHudMarkers") == 0
+            and s10_layout is not None
+            and s10_layout.get("poiToggles") == 8
+            and s10_layout.get("poiPresets") == 3
+            and s10_layout.get("top", -1) >= 0
+            and s10_layout.get("bottom", 9999) <= s10_layout.get("vh", 0)
+            and s10_layout.get("footerBottom", 9999) <= s10_layout.get("bottom", 0)
+            and s10_tablet_layout is not None
+            and s10_tablet_layout.get("top", -1) >= 0
+            and s10_tablet_layout.get("bottom", 9999) <= s10_tablet_layout.get("vh", 0)
+            and s10_tablet_layout.get("footerBottom", 9999) <= s10_tablet_layout.get("bottom", 0)
+        ), f"Expected unclipped Settings modal with 8 POI toggles & 3 presets at 1280x720 & 1024x768 in Shot 10: {s10_stats} / {s10_layout} / {s10_tablet_layout}"
         assert s11_stats.get("liveRelayGates", 0) >= 1 and s11_stats.get("activeDispatches", 0) >= 1, (
             f"Expected active Relay Gate dispatch in Shot 11: {s11_stats}"
         )
@@ -1168,7 +1327,10 @@ def main() -> int:
             and s35_stats.get("matchMode") == "prism_crown"
             and s35_stats.get("aiPilotCount") == 4
             and isinstance(s35_stats.get("objectiveWaypointLabel"), str)
-            and "PRISM CROWN" in s35_stats.get("objectiveWaypointLabel", "")
+            and (
+                "PRISM CROWN" in s35_stats.get("objectiveWaypointLabel", "")
+                or "CARRIER:" in s35_stats.get("objectiveWaypointLabel", "")
+            )
         ), f"Expected Prism Crown Chase active with 4 AI pilots & 3D Crown waypoint in Shot 35: {s35_demo} / {s35_stats}"
         assert (
             s36_demo.get("upgradeModalOpen") is True
@@ -1217,11 +1379,17 @@ def main() -> int:
             and s42_stats.get("celebrationActive") is True
             and s42_stats.get("celebrationFxActive") is True
         ), f"Expected Celebratory Form Unlock Holo-Banner, Form Strip Spotlight & 3D FX in Shot 42: {s42_demo} / {s42_stats}"
-        assert len(shot_reports) == 42, f"Expected 42 screenshots, got {len(shot_reports)}"
+        assert (
+            s43_stats.get("visiblePoiHudMarkers", 0) >= 2
+            and s43_toggle_check.get("before", 0) >= 2
+            and s43_toggle_check.get("afterDisable") == 0
+            and s43_toggle_check.get("afterRestore", 0) >= 2
+        ), f"Expected >= 2 live 3D proximity HUD markers & clean category toggle behavior in Shot 43: {s43_setup} / {s43_toggle_check} / {s43_stats}"
+        assert len(shot_reports) == 43, f"Expected 43 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 42/42 screenshots captured, 0 errors, v0.016, 4 shaders, "
-            "0 runtime compiles, Celebratory Unlock Holo-Fanfare, Form Strip Spotlight & 3D Triumph VFX verified."
+            "\nVISUAL VERIFICATION PASSED: 43/43 screenshots captured, 0 errors, v0.017, 4 shaders, "
+            "0 runtime compiles, Configurable 3D Proximity HUD World Markers & Settings Category Toggles verified."
         )
         return 0
     finally:

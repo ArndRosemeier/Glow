@@ -1,4 +1,9 @@
 import { isMusicThemeMode, type MusicThemeMode } from '../audio/audioEngine.ts';
+import {
+  DEFAULT_POI_HUD_SETTINGS,
+  sanitizePoiHudSettings,
+  type PoiHudSettings,
+} from './poiHudMarkers.ts';
 import type { TouchControlsMode } from './touchControls.ts';
 
 export type TargetingMode = 'homing' | 'predictive' | 'manual';
@@ -21,6 +26,7 @@ export interface GlowSettings {
   showTelemetry: boolean;
   showMinimap: boolean;
   minimapOrientation: MinimapOrientation;
+  poiHudMarkers: PoiHudSettings;
 }
 
 export const DEFAULT_GLOW_SETTINGS: Readonly<GlowSettings> = Object.freeze({
@@ -38,6 +44,7 @@ export const DEFAULT_GLOW_SETTINGS: Readonly<GlowSettings> = Object.freeze({
   showTelemetry: false,
   showMinimap: true,
   minimapOrientation: 'headingUp',
+  poiHudMarkers: Object.freeze({ ...DEFAULT_POI_HUD_SETTINGS }),
 });
 
 export const BLOOM_PRESET_MULTIPLIER: Readonly<Record<BloomPreset, number>> = {
@@ -51,6 +58,13 @@ const STORAGE_KEY = 'glow.settings.v1';
 function clamp01(val: unknown, fallback: number): number {
   if (typeof val !== 'number' || !Number.isFinite(val)) return fallback;
   return Math.max(0, Math.min(1, val));
+}
+
+function cloneSettings(s: GlowSettings): GlowSettings {
+  return {
+    ...s,
+    poiHudMarkers: { ...s.poiHudMarkers },
+  };
 }
 
 function sanitizeSettings(raw: Partial<GlowSettings> | null | undefined): GlowSettings {
@@ -101,6 +115,7 @@ function sanitizeSettings(raw: Partial<GlowSettings> | null | undefined): GlowSe
     showMinimap:
       typeof s.showMinimap === 'boolean' ? s.showMinimap : DEFAULT_GLOW_SETTINGS.showMinimap,
     minimapOrientation,
+    poiHudMarkers: sanitizePoiHudSettings(s.poiHudMarkers),
   };
 }
 
@@ -116,24 +131,51 @@ export class SettingsStore {
 
   constructor(initial?: Partial<GlowSettings>) {
     const persisted = this.loadFromStorage();
-    this.current = sanitizeSettings({ ...persisted, ...initial });
+    const mergedPoi =
+      persisted?.poiHudMarkers || initial?.poiHudMarkers
+        ? {
+            ...sanitizePoiHudSettings(persisted?.poiHudMarkers),
+            ...(initial?.poiHudMarkers && typeof initial.poiHudMarkers === 'object'
+              ? initial.poiHudMarkers
+              : {}),
+          }
+        : undefined;
+    this.current = sanitizeSettings({
+      ...persisted,
+      ...initial,
+      ...(mergedPoi ? { poiHudMarkers: mergedPoi } : {}),
+    });
   }
 
   get(): Readonly<GlowSettings> {
-    return this.current;
+    return cloneSettings(this.current);
   }
 
   update(patch: Partial<GlowSettings>): Readonly<GlowSettings> {
-    this.current = sanitizeSettings({ ...this.current, ...patch });
+    const nextPoi =
+      patch.poiHudMarkers !== undefined
+        ? patch.poiHudMarkers && typeof patch.poiHudMarkers === 'object' && !Array.isArray(patch.poiHudMarkers)
+          ? { ...this.current.poiHudMarkers, ...patch.poiHudMarkers }
+          : patch.poiHudMarkers
+        : this.current.poiHudMarkers;
+    this.current = sanitizeSettings({
+      ...this.current,
+      ...patch,
+      poiHudMarkers: nextPoi,
+    });
     this.saveToStorage();
+    const snapshot = cloneSettings(this.current);
     for (const listener of this.listeners) {
-      listener(this.current);
+      listener(snapshot);
     }
-    return this.current;
+    return snapshot;
   }
 
   resetDefaults(): Readonly<GlowSettings> {
-    return this.update({ ...DEFAULT_GLOW_SETTINGS });
+    return this.update({
+      ...DEFAULT_GLOW_SETTINGS,
+      poiHudMarkers: { ...DEFAULT_POI_HUD_SETTINGS },
+    });
   }
 
   subscribe(listener: SettingsListener): () => void {

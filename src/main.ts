@@ -112,6 +112,7 @@ import {
   MultiplayerModal,
   OnboardingGuideOverlay,
   OnboardingStore,
+  PoiHudMarkerOverlay,
   SettingsModal,
   SettingsStore,
   SignalModal,
@@ -122,6 +123,7 @@ import {
   WorldMapStore,
   applyCanvasTouchLock,
   createUpgradeModalViewState,
+  projectPoiHudMarkers,
   type CelebrationEvent,
   type CelebrationTier,
   type FieldGuideChapterId,
@@ -131,6 +133,9 @@ import {
   type MatchHudWingmanInfo,
   type MatchObjectiveWaypointInput,
   type MatchSelectionConfig,
+  type PoiHudCandidate,
+  type PoiHudCategory,
+  type PoiHudSettings,
   type TargetingMode,
   type TouchControlsMode,
 } from './ui/index.ts';
@@ -143,6 +148,7 @@ import {
   SectorManager,
   evaluateEWHighway,
   evaluateNSHighway,
+  formatMegastructureLabel,
   isChasmAt,
   worldToSectorCoord,
 } from './world/index.ts';
@@ -251,6 +257,7 @@ export interface GlowDebugStats {
   celebrationActive: boolean;
   celebrationTitle: string | null;
   celebrationFxActive: boolean;
+  visiblePoiHudMarkers: number;
 }
 
 export interface DebugDestructibleTarget {
@@ -468,6 +475,7 @@ export interface GlowDebugHook {
     highlightedSlots: PlayerFormId[];
     queueLength: number;
   };
+  setPoiHudCategory(category: PoiHudCategory, enabled: boolean): void;
   getActorStats(): ActorSystemStats;
   getFactionStandings(): FactionStandingEntry[];
   getStats(): GlowDebugStats;
@@ -820,6 +828,9 @@ function bootstrap(): void {
   });
 
   const celebrationBanner = new CelebrationBanner(appContainer);
+  const poiHudOverlay = new PoiHudMarkerOverlay(appContainer);
+  let activePoiHudSettings: PoiHudSettings = settingsStore.get().poiHudMarkers;
+  const poiHudCandidates: PoiHudCandidate[] = [];
 
   const replayOnboardingHints = (): void => {
     onboardingGuideRef?.replay();
@@ -1184,6 +1195,7 @@ function bootstrap(): void {
     hud.setTelemetryVisible(s.showTelemetry);
     minimap.setVisible(s.showMinimap);
     minimap.setOrientation(s.minimapOrientation);
+    activePoiHudSettings = s.poiHudMarkers;
   };
   applySettings(settingsStore.get());
   settingsStore.subscribe(applySettings);
@@ -3504,6 +3516,151 @@ function bootstrap(): void {
     return demoRoomPillState;
   };
 
+  const updatePoiHudMarkers = (state: CycleMotionState): void => {
+    if (!playing || controller.isGameOver || isAnyModalOpen() || state.reassembling) {
+      poiHudOverlay.setVisible(false);
+      return;
+    }
+
+    const poiCfg = activePoiHudSettings;
+    poiHudCandidates.length = 0;
+    const px = state.position.x;
+    const pz = state.position.z;
+
+    if (poiCfg.relic_shrine) {
+      for (const shrine of sectorManager.getRelicShrinesInActiveSectors()) {
+        if (shrine.claimed || formUnlockStore.isSiteClaimed(shrine.spec.shrineId, controller.mode)) {
+          continue;
+        }
+        const meta = FORM_REWARD_META[shrine.spec.formId];
+        poiHudCandidates.push({
+          id: shrine.spec.shrineId,
+          category: 'relic_shrine',
+          label: meta ? `${meta.shortLabel} RELIC` : 'RELIC SHRINE',
+          x: shrine.spec.position[0],
+          y: shrine.spec.position[1] + 5.5,
+          z: shrine.spec.position[2],
+        });
+      }
+    }
+
+    if (poiCfg.blueprint_vault) {
+      for (const vault of sectorManager.getBlueprintVaultsInActiveSectors()) {
+        if (!vault.live) continue;
+        const meta = FORM_REWARD_META[vault.formId];
+        poiHudCandidates.push({
+          id: vault.vaultId,
+          category: 'blueprint_vault',
+          label: meta ? `${meta.shortLabel} VAULT` : 'BLUEPRINT VAULT',
+          x: vault.position[0],
+          y: vault.position[1] + 6.5,
+          z: vault.position[2],
+        });
+      }
+    }
+
+    if (poiCfg.regional_centerpiece) {
+      for (const cp of sectorManager.getCenterpiecesInActiveSectors()) {
+        poiHudCandidates.push({
+          id: cp.id,
+          category: 'regional_centerpiece',
+          label: cp.label,
+          x: cp.center[0],
+          y: cp.center[1] + Math.min(48, cp.peakHeight * 0.35),
+          z: cp.center[2],
+        });
+      }
+    }
+
+    if (poiCfg.mountain_tunnel) {
+      for (const tunnel of sectorManager.getTunnelsInActiveSectors()) {
+        const ps = tunnel.portalStart;
+        const pe = tunnel.portalEnd;
+        const dsSq = (ps.x - px) * (ps.x - px) + (ps.z - pz) * (ps.z - pz);
+        const deSq = (pe.x - px) * (pe.x - px) + (pe.z - pz) * (pe.z - pz);
+        const portal = dsSq <= deSq ? ps : pe;
+        poiHudCandidates.push({
+          id: tunnel.id,
+          category: 'mountain_tunnel',
+          label: tunnel.label,
+          x: portal.x,
+          y: portal.y + 8.5,
+          z: portal.z,
+        });
+      }
+    }
+
+    if (poiCfg.grand_plan) {
+      for (const gp of sectorManager.getGrandPlanTargetsInActiveSectors()) {
+        if (gp.kind !== 'stage_expansion' || gp.currentStage === undefined || gp.currentStage >= 4) {
+          continue;
+        }
+        poiHudCandidates.push({
+          id: `gp_${gp.id}`,
+          category: 'grand_plan',
+          label: `GRAND PLAN STG ${gp.currentStage}/4`,
+          x: gp.anchorPosition[0],
+          y: gp.anchorPosition[1] + 8.0,
+          z: gp.anchorPosition[2],
+        });
+      }
+    }
+
+    if (poiCfg.relay_gate) {
+      for (const gate of sectorManager.getRelayGatesInActiveSectors()) {
+        if (!gate.live) continue;
+        const fDef = FACTION_DEFINITIONS[gate.factionId];
+        poiHudCandidates.push({
+          id: gate.gateId,
+          category: 'relay_gate',
+          label: `${fDef.shortCode} RELAY GATE`,
+          x: gate.position[0],
+          y: gate.position[1] + 10.0,
+          z: gate.position[2],
+          accentCss: fDef.cssColor,
+        });
+      }
+    }
+
+    if (poiCfg.megastructure) {
+      for (const mega of sectorManager.getMegastructuresInActiveSectors()) {
+        poiHudCandidates.push({
+          id: `mega_${mega.id}`,
+          category: 'megastructure',
+          label: formatMegastructureLabel(mega.dna),
+          x: mega.center[0],
+          y: mega.center[1] + 12.0,
+          z: mega.center[2],
+        });
+      }
+    }
+
+    if (poiCfg.elastic_bumper) {
+      for (const bumper of sectorManager.getElasticBumpersInActiveSectors()) {
+        poiHudCandidates.push({
+          id: bumper.meta.id,
+          category: 'elastic_bumper',
+          label: 'ELASTIC BUMPER',
+          x: bumper.meta.center[0],
+          y: bumper.meta.center[1] + bumper.meta.height * 0.65,
+          z: bumper.meta.center[2],
+        });
+      }
+    }
+
+    const projected = projectPoiHudMarkers(
+      camera,
+      state.position,
+      poiHudCandidates,
+      poiCfg,
+      window.innerWidth,
+      window.innerHeight,
+      6,
+    );
+    poiHudOverlay.setVisible(true);
+    poiHudOverlay.update(projected);
+  };
+
   const updateHudState = (state: CycleMotionState, hudDt = 0): void => {
     const m = sampleEngineMetrics(state);
     const remoteLabels =
@@ -3599,6 +3756,7 @@ function bootstrap(): void {
       viewportW: window.innerWidth,
       viewportH: window.innerHeight,
     });
+    updatePoiHudMarkers(state);
     renderTacticalMaps(state);
   };
 
@@ -4132,6 +4290,7 @@ function bootstrap(): void {
       modal.close();
     }
     onboardingGuide.setVisible(!isAnyModalOpen());
+    updatePoiHudMarkers(controller.getState());
   };
 
   // 8. Debug / Visual Verification Hook (window.__GLOW_DEBUG__)
@@ -4202,12 +4361,14 @@ function bootstrap(): void {
         worldMapModal.close();
       }
       onboardingGuide.setVisible(!isAnyModalOpen());
+      updatePoiHudMarkers(controller.getState());
     },
     setFieldGuideOpen: (open: boolean) => setDebugModalOpen('fieldGuide', open, fieldGuideModal),
     openFieldGuideChapter: (id: FieldGuideChapterId) => {
       closeOtherModals('fieldGuide');
       fieldGuideModal.openChapter(id);
       onboardingGuide.setVisible(!isAnyModalOpen());
+      updatePoiHudMarkers(controller.getState());
     },
     setSignalModalOpen: (open: boolean) =>
       setDebugModalOpen('signals', open, signalModal, () => refreshSignalsModalRef?.()),
@@ -5939,6 +6100,16 @@ function bootstrap(): void {
         queueLength: celebrationBanner.getQueueLength(),
       };
     },
+    setPoiHudCategory: (category: PoiHudCategory, enabled: boolean) => {
+      const curPoi = settingsStore.get().poiHudMarkers;
+      settingsStore.update({
+        poiHudMarkers: {
+          ...curPoi,
+          [category]: Boolean(enabled),
+        },
+      });
+      updatePoiHudMarkers(controller.getState());
+    },
     getActorStats: () => actorSystem.getStats(),
     getFactionStandings: () => factionSystem.getAllStandings(),
     getStats: (): GlowDebugStats => {
@@ -6057,6 +6228,7 @@ function bootstrap(): void {
         celebrationActive: celebrationBanner.isActive(),
         celebrationTitle: celebrationBanner.getActiveState()?.event.title ?? null,
         celebrationFxActive: celebrationFx.isActive(),
+        visiblePoiHudMarkers: poiHudOverlay.getActiveCount(),
       };
     },
   };

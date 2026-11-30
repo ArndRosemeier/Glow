@@ -358,4 +358,98 @@ describe('Dual-Mode Vector Targeting System & SettingsStore', () => {
     expect(store.get().musicTheme).toBe('auto');
     unsub();
   });
+
+  it('persists, merges partial updates, deep-clones, and resets poiHudMarkers in SettingsStore', () => {
+    const storageData = new Map<string, string>();
+    const prevWindow = globalThis.window;
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        localStorage: {
+          getItem: (key: string) => storageData.get(key) ?? null,
+          setItem: (key: string, val: string) => {
+            storageData.set(key, val);
+          },
+          removeItem: (key: string) => {
+            storageData.delete(key);
+          },
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      const store = new SettingsStore();
+      // 1. Defaults: 5 ON, 3 OFF
+      const initial = store.get();
+      expect(initial.poiHudMarkers).toEqual({
+        relic_shrine: true,
+        blueprint_vault: true,
+        regional_centerpiece: true,
+        mountain_tunnel: true,
+        grand_plan: true,
+        relay_gate: false,
+        megastructure: false,
+        elastic_bumper: false,
+      });
+
+      // 2. Deep-clone isolation on get()
+      initial.poiHudMarkers.relic_shrine = false;
+      expect(store.get().poiHudMarkers.relic_shrine).toBe(true);
+
+      // 3. Partial update merges cleanly without wiping sibling categories
+      store.update({
+        poiHudMarkers: {
+          relay_gate: true,
+          grand_plan: false,
+        } as unknown as ReturnType<SettingsStore['get']>['poiHudMarkers'],
+      });
+      expect(store.get().poiHudMarkers.relay_gate).toBe(true);
+      expect(store.get().poiHudMarkers.grand_plan).toBe(false);
+      expect(store.get().poiHudMarkers.relic_shrine).toBe(true);
+      expect(store.get().poiHudMarkers.elastic_bumper).toBe(false);
+
+      // 4. Persisted to localStorage and hydrated cleanly on reload
+      const reloaded = new SettingsStore();
+      expect(reloaded.get().poiHudMarkers.relay_gate).toBe(true);
+      expect(reloaded.get().poiHudMarkers.grand_plan).toBe(false);
+      expect(reloaded.get().poiHudMarkers.relic_shrine).toBe(true);
+      expect(reloaded.get().poiHudMarkers.megastructure).toBe(false);
+
+      // 5. Corrupt persisted values sanitize cleanly back to defaults
+      storageData.set(
+        'glow.settings.v1',
+        JSON.stringify({ poiHudMarkers: { relay_gate: 'bad', elastic_bumper: true } }),
+      );
+      const sanitizedReload = new SettingsStore();
+      expect(sanitizedReload.get().poiHudMarkers.relay_gate).toBe(false);
+      expect(sanitizedReload.get().poiHudMarkers.elastic_bumper).toBe(true);
+      expect(sanitizedReload.get().poiHudMarkers.mountain_tunnel).toBe(true);
+
+      // 6. resetDefaults restores exact default 5-ON / 3-OFF map and deep-clones
+      const resetSnap = sanitizedReload.resetDefaults();
+      expect(resetSnap.poiHudMarkers).toEqual({
+        relic_shrine: true,
+        blueprint_vault: true,
+        regional_centerpiece: true,
+        mountain_tunnel: true,
+        grand_plan: true,
+        relay_gate: false,
+        megastructure: false,
+        elastic_bumper: false,
+      });
+      resetSnap.poiHudMarkers.blueprint_vault = false;
+      expect(sanitizedReload.get().poiHudMarkers.blueprint_vault).toBe(true);
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as Record<string, unknown>)['window'];
+      } else {
+        Object.defineProperty(globalThis, 'window', {
+          value: prevWindow,
+          configurable: true,
+          writable: true,
+        });
+      }
+    }
+  });
 });
