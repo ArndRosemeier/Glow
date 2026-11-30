@@ -334,7 +334,7 @@ const HUD_CSS = /* css */ `
 
 .glow-hud-sync-prompt {
   position: absolute;
-  bottom: 120px;
+  bottom: 162px;
   left: 50%;
   transform: translateX(-50%) translateY(6px);
   max-width: min(520px, calc(100vw - 44px));
@@ -1831,7 +1831,7 @@ export class GlowHud {
       <div class="glow-hud-sync-prompt" data-ref="syncPrompt"></div>
 
       <div class="glow-hud-hints" data-ref="hints">
-        1-4 Morph &middot; B Mods &middot; RMB Steer (+Fly) &middot; MMB Look &middot; E Sync &middot; P MP &middot; M Map &middot; H Manual &middot; ESC Settings
+        1-4 Morph &middot; Dock / Z&middot;X&middot;V&middot;B Boost &amp; Mods &middot; RMB Steer &middot; MMB Look &middot; E Sync &middot; P MP &middot; M Map &middot; H Manual &middot; ESC
       </div>
 
       <div class="glow-hud-form-strip" data-ref="formStrip">

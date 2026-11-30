@@ -1503,7 +1503,7 @@ export class FieldGuideModal {
             <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">WASD</span><span class="gvec-fg-key-label">Drive / Steer / Strafe</span></div>
             <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">RMB</span><span class="gvec-fg-key-label">Mouse Steer (+Fly Pitch)</span></div>
             <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">MMB</span><span class="gvec-fg-key-label">Free Mouse Look Orbit</span></div>
-            <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">SHIFT</span><span class="gvec-fg-key-label">Overdrive Boost</span></div>
+            <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">SHIFT</span><span class="gvec-fg-key-label">Overdrive Boost (or Click Dock)</span></div>
             <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">SCROLL</span><span class="gvec-fg-key-label">Camera Zoom 1P&#8596;3P</span></div>
           </div>
 
@@ -1513,7 +1513,7 @@ export class FieldGuideModal {
             <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">1–4</span><span class="gvec-fg-key-label">Morph Active Form</span></div>
             <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">SPACE/C</span><span class="gvec-fg-key-label">Ascend / Descend</span></div>
             <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">TAB/Q</span><span class="gvec-fg-key-label">Lock / Clear Target</span></div>
-            <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">B</span><span class="gvec-fg-key-label">Quanta Subroutines</span></div>
+            <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">Z/X/V·B</span><span class="gvec-fg-key-label">Boost Dock / All Mods</span></div>
           </div>
 
           <div class="gvec-fg-cluster">
@@ -1684,12 +1684,12 @@ export class FieldGuideModal {
         </div>
         <div class="gvec-fg-two-col">
           <div class="gvec-fg-info-card" style="--card-accent:#2cf6ff;--card-border:rgba(44,246,255,0.3);">
-            <div class="gvec-fg-info-head"><span>CORE SUBROUTINES</span><span>[B]</span></div>
-            <div class="gvec-fg-info-body">Tune tiered <strong>Shield Matrix</strong>, <strong>Kinetic Drive</strong>, <strong>Weapon Flux</strong>, and <strong>Crystal Magnet</strong> outputs. Higher tiers raise live reactor <strong>LOAD &times;M</strong> draw.</div>
+            <div class="gvec-fg-info-head"><span>CORE SUBROUTINES</span><span>[V] DOCK · [B] ALL</span></div>
+            <div class="gvec-fg-info-body">Click the on-screen <strong>Boost Dock</strong> (or press <strong>[V]</strong>) for 1-click Core Boost, or open <strong>[B]</strong> to tune Tiers 0–3. Higher tiers raise live reactor <strong>LOAD &times;M</strong> draw.</div>
           </div>
           <div class="gvec-fg-info-card" style="--card-accent:#ff3a5c;--card-border:rgba(255,58,92,0.35);">
-            <div class="gvec-fg-info-head"><span>OVERCLOCKS &amp; STANDBY</span><span>STBY GUARD</span></div>
-            <div class="gvec-fg-info-body">Toggle form-specific <strong>Overclocks</strong> for peak output. Draining to <strong>0 Q</strong> trips a <strong>Standby Brown-Out</strong> until crystals refill the core or load is trimmed.</div>
+            <div class="gvec-fg-info-head"><span>OVERCLOCKS &amp; STANDBY</span><span>[Z]/[X] DOCK</span></div>
+            <div class="gvec-fg-info-body">Click form <strong>Overclock</strong> pills on the Boost Dock (optional <strong>[Z]/[X]</strong>) for vivid boosts. Draining to <strong>0 Q</strong> trips a <strong>Standby Brown-Out</strong> until crystals refill the core.</div>
           </div>
         </div>
       </div>

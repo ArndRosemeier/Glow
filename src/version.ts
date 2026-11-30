@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.018';
+export const APP_VERSION = '0.019';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,17 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.019',
+    title: 'Clickable On-Screen Boost & Overclock Dock with Vivid Active Glow States & Optional Printed Hotkeys',
+    date: '2026-11-30',
+    highlights: [
+      'Clickable On-Screen Boost & Overclock Dock (`BoostDockOverlay`): anchored cleanly above the bottom-center Form Strip (`bottom: 76px`) with zero overlap at both `1280×720` desktop and `1024×768` tablet — giving instant click / press-and-hold access to `[SHIFT] BOOST`, form-adaptive `[Z]` / `[X]` Overclocks (`TWIN BOLT`, `LIGHT WAKE`, `SPLIT BEAM`, `5-LOCK SALVO`, `24M AFTERSHOCK`, `REPULSOR NOVA`), 1-click `[V] CORE BOOST` with live Quanta reactor readout, and `[B] ALL` full Modulator access.',
+      'Unmistakable Peripheral-Vision Active Glow States: inactive pills stay dark obsidian glass with muted borders and hollow `◇` pips, engaged pills ignite with pulsing neon gradients, solid glowing `◆` pips, and reactor heat color progression (cyan → gold → crimson-magenta), and zero-Quanta brown-outs flip cleanly into pulsing dashed amber `STBY` badges.',
+      'Optional Printed Hotkeys (`SHIFT` / `Z` / `X` / `V` / `B`) & Smart Core Loadout Memory: press `[Z]` / `[X]` to toggle your active form’s Overclocks, press `[V]` (or click `CORE`) to toggle all 4 Core Subroutines on/off while remembering your custom tier loadout (defaulting to Tier 1 on first click), and hold `[SHIFT]` or press-and-hold the `BOOST` pill for thruster overdrive without firing weapons into the canvas.',
+      'Zero-Overlap Bottom-Center HUD Stack & POI Clearance: elevated the spatial Onboarding Micro-Banner (`122px`), contextual `[E]` Sync Prompt (`162px`), and 3D Proximity HUD Marker bottom margin (`128px`), while harmonizing tablet touch mode so every bottom-center control stacks crisply with exact 4 canonical shaders and 0 runtime compiles.',
+    ],
+  },
   {
     version: '0.018',
     title: 'Title Screen Melody-Only Audio Hygiene, Independent Music & FX Volume Sliders & 4-Vista Cinematic Title Camera Tour',

@@ -38,6 +38,7 @@ import {
   SyncRingFx,
 } from './fx/index.ts';
 import {
+  ALL_CORE_SUBROUTINE_IDS,
   ALL_PLAYER_FORM_IDS,
   BeamCutterSystem,
   CameraRig,
@@ -46,6 +47,7 @@ import {
   EnergyPool,
   FORM_ACCENT_CSS,
   FORM_ACCENT_HEX,
+  FORM_OVERCLOCKS,
   FORM_UNLOCK_HINTS,
   FormRegistry,
   FormUnlockStore,
@@ -62,7 +64,9 @@ import {
   createHoverPrismFormDefinition,
   createSiegeMonolithFormDefinition,
   createVectorCycleFormDefinition,
+  type CoreSubroutineId,
   type CycleMotionState,
+  type FormOverclockId,
   type GameMode,
   type MorphResult,
   type PlayerFormDefinition,
@@ -105,6 +109,7 @@ import {
 import { RendererPipeline } from './render/index.ts';
 import {
   BLOOM_PRESET_MULTIPLIER,
+  BoostDockOverlay,
   CelebrationBanner,
   ChangelogModal,
   FORM_CELEBRATION_HIGHLIGHT,
@@ -125,6 +130,8 @@ import {
   WorldMapStore,
   applyCanvasTouchLock,
   createUpgradeModalViewState,
+  formatBoostDockCoreLabel,
+  getActiveFormOverclockSlots,
   projectPoiHudMarkers,
   type CelebrationEvent,
   type CelebrationTier,
@@ -264,6 +271,7 @@ export interface GlowDebugStats {
   celebrationTitle: string | null;
   celebrationFxActive: boolean;
   visiblePoiHudMarkers: number;
+  boostDockVisible: boolean;
 }
 
 export interface DebugDestructibleTarget {
@@ -483,6 +491,15 @@ export interface GlowDebugHook {
   };
   setPoiHudCategory(category: PoiHudCategory, enabled: boolean): void;
   setTitleCameraShot(index: number): TitleCameraShotId;
+  stageBoostDockActiveDemo(): {
+    boostDockVisible: boolean;
+    boosting: boolean;
+    activeOverclocks: FormOverclockId[];
+    coreLabel: string;
+    quanta: number;
+    drainPerSec: number;
+    heatLevel: string;
+  };
   getActorStats(): ActorSystemStats;
   getFactionStandings(): FactionStandingEntry[];
   getStats(): GlowDebugStats;
@@ -769,6 +786,8 @@ function bootstrap(): void {
     mouseSteerActive: false,
   };
 
+  let dockBoostHeld = false;
+  let boostDockRef: BoostDockOverlay | null = null;
   let touchControlsRef: TouchControlsOverlay | null = null;
   let tryExecuteSyncRef: (() => void) | null = null;
 
@@ -781,11 +800,13 @@ function bootstrap(): void {
     input.jump = false;
     input.descend = false;
     input.fire = false;
+    dockBoostHeld = false;
     mouseFireHeld = false;
     middleDragging = false;
     rmbSteeringHeld = false;
     pendingSteerYawDelta = 0;
     pendingSteerPitchDelta = 0;
+    boostDockRef?.resetInputs();
     touchControlsRef?.resetInputs();
   };
 
@@ -1107,6 +1128,90 @@ function bootstrap(): void {
   const minimap = new VectorMinimap(appContainer, {
     onOpenWorldMap: () => openWorldMap(),
   });
+
+  const savedCoreLoadoutByMode: Partial<Record<GameMode, Record<CoreSubroutineId, number>>> = {};
+
+  const toggleDockOverclock = (overclockId: FormOverclockId): void => {
+    if (!playing || controller.isGameOver || controller.isReassembling) return;
+    const mode = controller.mode;
+    const enabled = upgradeStore.toggleOverclock(overclockId, mode);
+    playUiChime(0.48, enabled ? 1.24 : 0.92);
+    syncUpgradeModifiersRef?.({ silent: true });
+    syncUpgradeModalRef?.();
+    const def = FORM_OVERCLOCKS[overclockId];
+    const label =
+      getActiveFormOverclockSlots(def.formId).find((s) => s.id === overclockId)?.shortLabel ??
+      def.name;
+    if (!enabled) {
+      hudRef?.notifyWorldEvent(`${label} DISENGAGED`, '#8ab4d0');
+    } else if (mode !== 'sandbox' && upgradeStore.getQuanta(mode) <= 0) {
+      hudRef?.notifyWorldEvent('STANDBY — HARVEST QUANTA TO POWER', '#ff9f2e');
+    } else {
+      hudRef?.notifyWorldEvent(`${label} ENGAGED`, '#24ff9e');
+    }
+  };
+
+  const toggleDockCoreBoost = (): void => {
+    if (!playing || controller.isGameOver || controller.isReassembling) return;
+    const mode = controller.mode;
+    const snap = upgradeStore.getModeSnapshot(mode);
+    const hasActiveCore = ALL_CORE_SUBROUTINE_IDS.some((id) => snap.coreTiers[id] > 0);
+    if (hasActiveCore) {
+      savedCoreLoadoutByMode[mode] = { ...snap.coreTiers };
+      for (const id of ALL_CORE_SUBROUTINE_IDS) {
+        upgradeStore.setCoreTier(id, 0, mode);
+      }
+      playUiChime(0.48, 0.9);
+      syncUpgradeModifiersRef?.({ silent: true });
+      syncUpgradeModalRef?.();
+      hudRef?.notifyWorldEvent('CORE BOOST OFF', '#8ab4d0');
+      return;
+    }
+
+    const saved = savedCoreLoadoutByMode[mode];
+    const hasSaved =
+      saved !== undefined && ALL_CORE_SUBROUTINE_IDS.some((id) => (saved[id] ?? 0) > 0);
+    for (const id of ALL_CORE_SUBROUTINE_IDS) {
+      upgradeStore.setCoreTier(id, hasSaved ? (saved[id] ?? 0) : 1, mode);
+    }
+    playUiChime(0.48, 1.28);
+    syncUpgradeModifiersRef?.({ silent: true });
+    syncUpgradeModalRef?.();
+    if (mode !== 'sandbox' && upgradeStore.getQuanta(mode) <= 0) {
+      hudRef?.notifyWorldEvent('STANDBY — HARVEST QUANTA TO POWER', '#ff9f2e');
+    } else {
+      const nextSnap = upgradeStore.getModeSnapshot(mode);
+      const load = upgradeStore.getReactorLoad(mode);
+      const activeCoreCount = ALL_CORE_SUBROUTINE_IDS.filter(
+        (id) => nextSnap.coreTiers[id] > 0,
+      ).length;
+      hudRef?.notifyWorldEvent(
+        `${formatBoostDockCoreLabel(activeCoreCount, load.activeCoreTiers)} ENGAGED`,
+        '#2cf6ff',
+      );
+    }
+  };
+
+  const boostDock = new BoostDockOverlay(appContainer, {
+    onBoostHoldChange: (held) => {
+      dockBoostHeld = held;
+      if (held) {
+        debugForcedSpeed = null;
+        audio.unlock();
+      }
+    },
+    onToggleOverclock: (overclockId) => {
+      toggleDockOverclock(overclockId);
+    },
+    onToggleCoreBoost: () => {
+      toggleDockCoreBoost();
+    },
+    onOpenAllMods: () => {
+      openUpgradeModal();
+    },
+  });
+  boostDock.setVisible(false);
+  boostDockRef = boostDock;
 
   let requestFormMorphRef: ((formId: PlayerFormId, options?: { free?: boolean }) => MorphResult) | null =
     null;
@@ -3774,8 +3879,29 @@ function bootstrap(): void {
         netStatus: netSession.getStatus(),
       },
     });
+    const dockVisible =
+      playing && !controller.isGameOver && !isAnyModalOpen() && !state.reassembling;
+    const upgSnap = upgradeStore.getModeSnapshot(state.mode);
+    let activeCoreCount = 0;
+    for (const id of ALL_CORE_SUBROUTINE_IDS) {
+      if (upgSnap.coreTiers[id] > 0) activeCoreCount += 1;
+    }
+    boostDock.update({
+      visible: dockVisible,
+      activeFormId: controller.activeFormId,
+      mode: state.mode,
+      boosting: state.boosting,
+      energyAvailable: energyPool.energy >= 4,
+      quanta: upgSnap.quanta,
+      drainPerSec: reactorLoad.drainPerSec,
+      heatLevel: reactorLoad.heatLevel,
+      brownOut: reactorLoad.brownOut,
+      activeCoreCount,
+      totalCoreTiers: reactorLoad.activeCoreTiers,
+      activeOverclocks: upgSnap.overclocks,
+    });
     matchHud.update({
-      visible: playing && !controller.isGameOver && !isAnyModalOpen() && !state.reassembling,
+      visible: dockVisible,
       telemetryOpen: hud.isTelemetryVisible,
       snapshot: matchSnap,
       localPilotId: getLocalPilotId(),
@@ -3875,6 +4001,7 @@ function bootstrap(): void {
     playing = false;
     audio.setGameplaySfxMuted(true);
     minimap.setVisible(false);
+    boostDock.setVisible(false);
     matchHud.dismissBriefing();
     celebrationBanner.clear();
     celebrationFx.reset();
@@ -4221,6 +4348,27 @@ function bootstrap(): void {
       return;
     }
 
+    if (e.code === 'KeyZ' && playing) {
+      e.preventDefault();
+      audio.unlock();
+      const slot0 = getActiveFormOverclockSlots(controller.activeFormId)[0];
+      if (slot0) toggleDockOverclock(slot0.id);
+      return;
+    }
+    if (e.code === 'KeyX' && playing) {
+      e.preventDefault();
+      audio.unlock();
+      const slot1 = getActiveFormOverclockSlots(controller.activeFormId)[1];
+      if (slot1) toggleDockOverclock(slot1.id);
+      return;
+    }
+    if (e.code === 'KeyV' && playing) {
+      e.preventDefault();
+      audio.unlock();
+      toggleDockCoreBoost();
+      return;
+    }
+
     const morphTarget = DIGIT_TO_FORM[e.code];
     if (morphTarget && playing) {
       audio.unlock();
@@ -4367,6 +4515,9 @@ function bootstrap(): void {
       modal.close();
     }
     onboardingGuide.setVisible(!isAnyModalOpen());
+    boostDock.setVisible(
+      playing && !controller.isGameOver && !isAnyModalOpen() && !controller.isReassembling,
+    );
     updatePoiHudMarkers(controller.getState());
   };
 
@@ -4445,6 +4596,7 @@ function bootstrap(): void {
       closeOtherModals('fieldGuide');
       fieldGuideModal.openChapter(id);
       onboardingGuide.setVisible(!isAnyModalOpen());
+      boostDock.setVisible(false);
       updatePoiHudMarkers(controller.getState());
     },
     setSignalModalOpen: (open: boolean) =>
@@ -6199,6 +6351,84 @@ function bootstrap(): void {
       pipeline.render(16.67, elapsedSec);
       return frame.shot.id;
     },
+    stageBoostDockActiveDemo: () => {
+      debugForcedSpeed = null;
+      resetInputs();
+      closeOtherModals();
+      demoRoomPillState = null;
+      settingsStore.update({ showTelemetry: false, touchControls: 'off' });
+      touchControls.setMode('off');
+      const startedFresh = !playing || controller.mode !== 'normal';
+      if (startedFresh) {
+        startMode('normal');
+      }
+      hud.hideModeSelect();
+      hud.hideGameOver();
+      matchHud.dismissBriefing();
+      celebrationBanner.clear();
+      celebrationFx.reset();
+      hud.clearFormSlotHighlights();
+      playing = true;
+
+      requestFormMorph('cycle', { free: true });
+      upgradeStore.disableAllModules('normal');
+      upgradeStore.stripQuantaOnDeath('normal');
+      upgradeStore.addQuanta(265, 'normal');
+      for (const id of ALL_CORE_SUBROUTINE_IDS) {
+        upgradeStore.setCoreTier(id, 2, 'normal');
+      }
+      upgradeStore.setOverclock('cycle_twin_bolt', true, 'normal');
+      upgradeStore.setOverclock('cycle_hardlight_wake', true, 'normal');
+      syncUpgradeModifiers({ silent: true });
+      syncUpgradeModal();
+
+      if (!startedFresh) {
+        window.__GLOW_DEBUG__?.teleportTo(spawnPos.x, spawnPos.z, spawnYaw);
+      }
+      cameraRig.setZoomImmediate(0.76);
+      energyPool.reset();
+
+      input.forward = true;
+      dockBoostHeld = true;
+      const demoStepInput: PlayerInputState = {
+        forward: true,
+        backward: false,
+        left: false,
+        right: false,
+        boost: true,
+        jump: false,
+        descend: false,
+        fire: false,
+        steerYawDelta: 0,
+        steerPitchDelta: 0,
+        mouseSteerActive: false,
+      };
+      let st = controller.getState();
+      const activeVis = getActiveFormVisual();
+      for (let i = 0; i < 12; i += 1) {
+        st = controller.update(0.03, demoStepInput, combatWorldQuery);
+        activeVis.update(0.03, st, elapsedSec + i * 0.03);
+      }
+      cameraRig.update(0.03, st, sectorManager, activeVis, getActiveFormDef());
+      syncBiomeAndBackdrop(st);
+      updateHudState(st, 0.03);
+      pipeline.render(16.67, elapsedSec);
+
+      const load = upgradeStore.getReactorLoad('normal');
+      const snap = upgradeStore.getModeSnapshot('normal');
+      const activeCoreCount = ALL_CORE_SUBROUTINE_IDS.filter(
+        (id) => snap.coreTiers[id] > 0,
+      ).length;
+      return {
+        boostDockVisible: boostDock.isVisible(),
+        boosting: st.boosting,
+        activeOverclocks: [...snap.overclocks],
+        coreLabel: formatBoostDockCoreLabel(activeCoreCount, load.activeCoreTiers),
+        quanta: snap.quanta,
+        drainPerSec: load.drainPerSec,
+        heatLevel: load.heatLevel,
+      };
+    },
     getActorStats: () => actorSystem.getStats(),
     getFactionStandings: () => factionSystem.getAllStandings(),
     getStats: (): GlowDebugStats => {
@@ -6322,6 +6552,7 @@ function bootstrap(): void {
         celebrationTitle: celebrationBanner.getActiveState()?.event.title ?? null,
         celebrationFxActive: celebrationFx.isActive(),
         visiblePoiHudMarkers: poiHudOverlay.getActiveCount(),
+        boostDockVisible: boostDock.isVisible(),
       };
     },
   };
@@ -6352,7 +6583,7 @@ function bootstrap(): void {
     mergedInput.backward = input.backward || touch.backward;
     mergedInput.left = input.left || touch.turnLeft;
     mergedInput.right = input.right || touch.turnRight;
-    mergedInput.boost = input.boost || touch.boost;
+    mergedInput.boost = input.boost || touch.boost || dockBoostHeld;
     mergedInput.jump = input.jump || touch.jump;
     mergedInput.descend = Boolean(input.descend) || touch.descend;
     mergedInput.fire = input.fire || touch.fire;

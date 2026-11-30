@@ -282,7 +282,7 @@ const ONBOARDING_STYLE_ID = 'glow-onboarding-guide-styles';
 const ONBOARDING_CSS = /* css */ `
 .gvec-onb-banner {
   position: fixed;
-  bottom: 84px;
+  bottom: 122px;
   left: 50%;
   transform: translateX(-50%);
   max-width: min(640px, calc(100vw - 32px));

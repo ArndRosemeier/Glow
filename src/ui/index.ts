@@ -14,4 +14,5 @@ export * from './matchHud.ts';
 export * from './upgradeModal.ts';
 export * from './celebrationBanner.ts';
 export * from './poiHudMarkers.ts';
+export * from './boostDock.ts';
 export * from './hud.ts';

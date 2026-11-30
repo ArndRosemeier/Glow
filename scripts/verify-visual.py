@@ -250,7 +250,7 @@ def main() -> int:
                     d.setForwardSpeed(42);
                 }"""
             )
-            wait_frames(page, 2)
+            wait_frames(page, 1)
             # Gentle middle-drag orbit peek so the vertical cyan light-ribbon wake shows full 3D depth
             page.mouse.move(640, 360)
             page.mouse.down(button="middle")
@@ -360,7 +360,7 @@ def main() -> int:
             if not destruction_setup.get("ok"):
                 raise AssertionError(f"Shot 7 destruction setup failed: {destruction_setup}")
 
-            wait_frames(page, 4)
+            wait_frames(page, 2)
             page.mouse.move(640, 310)
             page.evaluate("() => window.__GLOW_DEBUG__.fireBolt()")
             wait_frames(page, 1)
@@ -575,7 +575,7 @@ def main() -> int:
             )
             if not s15_collapse:
                 raise AssertionError("Shot 15 megastructure indoor collapse staging failed.")
-            wait_frames(page, 3)
+            wait_frames(page, 1)
             s15_path = OUT_DIR / "15_indoor_upper_tier_and_collapse.png"
             page.screenshot(path=str(s15_path), animations="disabled")
             s15_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
@@ -743,7 +743,6 @@ def main() -> int:
             s24_abyss = page.evaluate("() => window.__GLOW_DEBUG__.stageAbyssTrampolineJetDemo()")
             if not s24_abyss:
                 raise AssertionError("Shot 24 Abyss Trampoline Jet demo failed.")
-            wait_frames(page, 1)
             s24_path = OUT_DIR / "24_abyss_trampoline_jet.png"
             page.screenshot(path=str(s24_path), animations="disabled")
             s24_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
@@ -760,7 +759,6 @@ def main() -> int:
             s25_bumper = page.evaluate("() => window.__GLOW_DEBUG__.stageElasticBumperDemo()")
             if not s25_bumper:
                 raise AssertionError("Shot 25 Elastic Bumper Slingshot demo failed.")
-            wait_frames(page, 1)
             s25_path = OUT_DIR / "25_elastic_bumper_slingshot.png"
             page.screenshot(path=str(s25_path), animations="disabled")
             s25_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
@@ -810,16 +808,32 @@ def main() -> int:
             s28_sync = page.evaluate("() => window.__GLOW_DEBUG__.stageSyncAndSignalDemo()")
             if not s28_sync or not s28_sync.get("overchargeOk"):
                 raise AssertionError(f"Shot 28 Sync & Signal demo failed: {s28_sync}")
-            wait_frames(page, 1)
             s28_path = OUT_DIR / "28_actor_sync_and_signal.png"
             page.screenshot(path=str(s28_path), animations="disabled")
             s28_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            s28_layout = page.evaluate(
+                """() => {
+                    const rect = (sel) => {
+                        const el = document.querySelector(sel);
+                        if (!el) return null;
+                        const r = el.getBoundingClientRect();
+                        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+                    };
+                    return {
+                        syncPrompt: rect('[data-ref="syncPrompt"]'),
+                        onboarding: rect('[data-ref="onboardingGuide"]'),
+                        boostDock: rect('[data-ref="boostDock"]'),
+                        formStrip: rect('[data-ref="formStrip"]'),
+                    };
+                }"""
+            )
             shot_reports.append(
                 {
                     "shot": "28_actor_sync_and_signal",
                     "png": inspect_png(s28_path),
                     "stats": s28_stats,
                     "syncDemo": s28_sync,
+                    "layout": s28_layout,
                 }
             )
 
@@ -837,7 +851,7 @@ def main() -> int:
             )
 
             # Shot 30: iPad/Tablet Landscape Viewport (1024x768) with Full Touch Controls Active in Hover-Prism
-            # (verifies virtual thumbstick, Fire/Boost/Ascend/Down/Lock/Sync/Map cluster, Form Strip,
+            # (verifies virtual thumbstick, Fire/Boost/Ascend/Down/Lock/Sync/Map cluster, Boost Dock, Form Strip,
             # Corner Minimap, and clean top HUD with zero overlap or clipping)
             page.set_viewport_size({"width": 1024, "height": 768})
             page.evaluate(
@@ -855,17 +869,34 @@ def main() -> int:
             s30_path = OUT_DIR / "30_tablet_touch_controls.png"
             page.screenshot(path=str(s30_path), animations="disabled")
             s30_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            s30_layout = page.evaluate(
+                """() => {
+                    const rect = (sel) => {
+                        const el = document.querySelector(sel);
+                        if (!el) return null;
+                        const r = el.getBoundingClientRect();
+                        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+                    };
+                    return {
+                        boostDock: rect('[data-ref="boostDock"]'),
+                        formStrip: rect('[data-ref="formStrip"]'),
+                        onboarding: rect('[data-ref="onboardingGuide"]'),
+                        leftStick: rect('.glow-touch-stick-zone'),
+                        primaryStack: rect('.glow-touch-primary-stack'),
+                    };
+                }"""
+            )
             shot_reports.append(
                 {
                     "shot": "30_tablet_touch_controls",
                     "png": inspect_png(s30_path, expected_size=(1024, 768)),
                     "stats": s30_stats,
+                    "layout": s30_layout,
                 }
             )
 
             # Restore 1280x720 desktop viewport for Shots 31–35 (Co-Op Remote Pilots, Lobby, AI Pilots & Match Modes)
             page.set_viewport_size({"width": 1280, "height": 720})
-            wait_frames(page, 1)
 
             # Shot 31: Staged 4-Form Co-Op Remote Pilots (Cycle Host, Delta-Wing Flyer, Siege Hover-Tank)
             # with floating callsign badges, Room Pill, and Corner Minimap winged pilot chevrons
@@ -1021,7 +1052,7 @@ def main() -> int:
                     d.setMatchMode('prism_crown', { aiPilotCount: 4 });
                 }"""
             )
-            wait_frames(page, 2)
+            wait_frames(page, 1)
             s41_path = OUT_DIR / "41_mode_briefing_and_waypoint.png"
             page.screenshot(path=str(s41_path), animations="disabled")
             s41_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
@@ -1098,7 +1129,6 @@ def main() -> int:
                     return { best, bestCount, markers };
                 }"""
             )
-            wait_frames(page, 2)
             s43_path = OUT_DIR / "43_proximity_hud_markers.png"
             page.screenshot(path=str(s43_path), animations="disabled")
             s43_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
@@ -1140,6 +1170,46 @@ def main() -> int:
                 }
             )
 
+            # Shot 45: Clickable On-Screen Boost & Overclock Dock with Vivid Active Glow States
+            # ([SHIFT] BOOST, [Z] TWIN BOLT, [X] LIGHT WAKE, [V] CORE T2, [B] ALL) stacked cleanly above Form Strip
+            s45_demo = page.evaluate("() => window.__GLOW_DEBUG__.stageBoostDockActiveDemo()")
+            s45_path = OUT_DIR / "45_boost_dock_active.png"
+            page.screenshot(path=str(s45_path), animations="disabled")
+            s45_layout = page.evaluate(
+                """() => {
+                    const rect = (sel) => {
+                        const el = document.querySelector(sel);
+                        if (!el) return null;
+                        const r = el.getBoundingClientRect();
+                        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
+                    };
+                    const dock = document.querySelector('[data-ref="boostDock"]');
+                    const boostBtn = document.querySelector('[data-ref="boostBtn"]');
+                    const oc0 = document.querySelector('[data-ref="overclockSlot0"]');
+                    const oc1 = document.querySelector('[data-ref="overclockSlot1"]');
+                    const coreBtn = document.querySelector('[data-ref="coreBtn"]');
+                    return {
+                        dock: rect('[data-ref="boostDock"]'),
+                        formStrip: rect('[data-ref="formStrip"]'),
+                        boostActive: Boolean(boostBtn && boostBtn.classList.contains('active')),
+                        oc0Active: Boolean(oc0 && oc0.classList.contains('active')),
+                        oc1Active: Boolean(oc1 && oc1.classList.contains('active')),
+                        coreActive: Boolean(coreBtn && coreBtn.classList.contains('active')),
+                        dockHidden: Boolean(!dock || dock.classList.contains('hidden')),
+                    };
+                }"""
+            )
+            s45_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "45_boost_dock_active",
+                    "png": inspect_png(s45_path),
+                    "stats": s45_stats,
+                    "boostDockDemo": s45_demo,
+                    "layout": s45_layout,
+                }
+            )
+
             # Shot 44: Return to Title + switch to Shot 3 (208m Tilted Broken Halo Ring cinematic orbit)
             # framing the colossal broken ring sweeping right behind the translucent chamfered Title Screen cards!
             s44_shot_id = page.evaluate(
@@ -1149,7 +1219,6 @@ def main() -> int:
                     return d.setTitleCameraShot(2);
                 }"""
             )
-            wait_frames(page, 1)
             s44_path = OUT_DIR / "44_title_cinematic_halo.png"
             page.screenshot(path=str(s44_path), animations="disabled")
             s44_feed = page.evaluate(
@@ -1159,11 +1228,12 @@ def main() -> int:
                 }"""
             )
             final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            s44_stats = final_stats
             shot_reports.append(
                 {
                     "shot": "44_title_cinematic_halo",
                     "png": inspect_png(s44_path),
-                    "stats": final_stats,
+                    "stats": s44_stats,
                     "shotId": s44_shot_id,
                     "feedCaption": s44_feed,
                 }
@@ -1183,31 +1253,34 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.018", (
-            f"Expected version === '0.018', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.019", (
+            f"Expected version === '0.019', got {final_stats.get('version')}"
         )
         assert (
             s1_stats.get("activeMusicTrack") == "ares_pulse"
             and s1_stats.get("gameplaySfxMuted") is True
             and s1_stats.get("titleCameraShotId") == "spawn_peaks"
+            and s1_stats.get("boostDockVisible") is False
             and abs(s1_stats.get("musicVolume", -1) - 0.75) < 1e-3
             and abs(s1_stats.get("sfxVolume", -1) - 0.85) < 1e-3
             and "LIVE GRID FEED" in s1_feed.get("caption", "")
             and s1_feed.get("hasNextBtn") is True
             and s1_feed.get("barBottom", 9999) <= s1_feed.get("vh", 0)
-        ), f"Expected Title Screen audio hygiene, volumes & LIVE GRID FEED caption in Shot 1: {s1_stats} / {s1_feed}"
+        ), f"Expected Title Screen audio hygiene, volumes, hidden Boost Dock & LIVE GRID FEED caption in Shot 1: {s1_stats} / {s1_feed}"
         assert (
             s2_stats.get("gameplaySfxMuted") is False
+            and s2_stats.get("boostDockVisible") is True
             and len(s2_stats.get("unlockedForms", [])) == 4
-        ), f"Expected active play to unmute gameplay SFX & unlock 4 forms in Sandbox Shot 2: {s2_stats}"
+        ), f"Expected active play to unmute gameplay SFX, show Boost Dock & unlock 4 forms in Sandbox Shot 2: {s2_stats}"
         assert (
-            final_stats.get("playing") is False
-            and final_stats.get("gameplaySfxMuted") is True
-            and final_stats.get("activeMusicTrack") == "ares_pulse"
-            and final_stats.get("titleCameraShotId") == "halo_ring"
+            s44_stats.get("playing") is False
+            and s44_stats.get("gameplaySfxMuted") is True
+            and s44_stats.get("boostDockVisible") is False
+            and s44_stats.get("activeMusicTrack") == "ares_pulse"
+            and s44_stats.get("titleCameraShotId") == "halo_ring"
             and s44_shot_id == "halo_ring"
             and "HALO RING" in s44_feed
-        ), f"Expected returnToTitle() + setTitleCameraShot(2) Halo Ring cinematic vista & audio hygiene in Shot 44: {final_stats} / {s44_feed}"
+        ), f"Expected returnToTitle() + setTitleCameraShot(2) Halo Ring cinematic vista & audio hygiene in Shot 44: {s44_stats} / {s44_feed}"
         assert final_stats.get("registeredShaders") == 4, (
             f"Expected registeredShaders === 4, got {final_stats.get('registeredShaders')}"
         )
@@ -1343,7 +1416,14 @@ def main() -> int:
             and s28_stats.get("activeSignalTitle") is not None
             and s28_stats.get("syncCandidateKind") is not None
             and s28_stats.get("onboardingStep") is not None
-        ), f"Expected live [E] Sync, Active Faction Signal, and Onboarding cue in Shot 28: {s28_sync} / {s28_stats}"
+            and s28_layout.get("syncPrompt") is not None
+            and s28_layout.get("onboarding") is not None
+            and s28_layout.get("boostDock") is not None
+            and s28_layout.get("formStrip") is not None
+            and s28_layout["syncPrompt"]["bottom"] <= s28_layout["onboarding"]["top"]
+            and s28_layout["onboarding"]["bottom"] <= s28_layout["boostDock"]["top"]
+            and s28_layout["boostDock"]["bottom"] <= s28_layout["formStrip"]["top"]
+        ), f"Expected live [E] Sync, Active Faction Signal, Onboarding & zero-overlap bottom stack in Shot 28: {s28_sync} / {s28_layout} / {s28_stats}"
         assert (
             s29_stats.get("fieldGuideOpen") is True
             and s29_stats.get("settingsOpen") is False
@@ -1353,7 +1433,15 @@ def main() -> int:
             s30_stats.get("touchControlsActive") is True
             and s30_stats.get("activeFormId") == "hover_prism"
             and s30_stats.get("fieldGuideOpen") is False
-        ), f"Expected Tablet Touch Controls active in Hover-Prism in Shot 30: {s30_stats}"
+            and s30_stats.get("boostDockVisible") is True
+            and s30_layout.get("boostDock") is not None
+            and s30_layout.get("formStrip") is not None
+            and s30_layout.get("leftStick") is not None
+            and s30_layout.get("primaryStack") is not None
+            and s30_layout["boostDock"]["bottom"] <= s30_layout["formStrip"]["top"]
+            and s30_layout["boostDock"]["left"] >= s30_layout["leftStick"]["right"]
+            and s30_layout["boostDock"]["right"] <= s30_layout["primaryStack"]["left"]
+        ), f"Expected Tablet Touch Controls active in Hover-Prism with zero Boost Dock overlap in Shot 30: {s30_layout} / {s30_stats}"
         assert (
             s31_demo.get("remotePilotCount") == 3
             and s31_demo.get("visibleLabels", 0) >= 3
@@ -1445,11 +1533,28 @@ def main() -> int:
             and s43_toggle_check.get("afterDisable") == 0
             and s43_toggle_check.get("afterRestore", 0) >= 2
         ), f"Expected >= 2 live 3D proximity HUD markers & clean category toggle behavior in Shot 43: {s43_setup} / {s43_toggle_check} / {s43_stats}"
-        assert len(shot_reports) == 44, f"Expected 44 screenshots, got {len(shot_reports)}"
+        assert (
+            s45_demo.get("boostDockVisible") is True
+            and s45_demo.get("boosting") is True
+            and "cycle_twin_bolt" in s45_demo.get("activeOverclocks", [])
+            and "cycle_hardlight_wake" in s45_demo.get("activeOverclocks", [])
+            and s45_demo.get("coreLabel") == "CORE T2"
+            and s45_demo.get("quanta", 0) > 0
+            and s45_stats.get("boostDockVisible") is True
+            and s45_layout.get("dockHidden") is False
+            and s45_layout.get("boostActive") is True
+            and s45_layout.get("oc0Active") is True
+            and s45_layout.get("oc1Active") is True
+            and s45_layout.get("coreActive") is True
+            and s45_layout.get("dock") is not None
+            and s45_layout.get("formStrip") is not None
+            and s45_layout["dock"]["bottom"] <= s45_layout["formStrip"]["top"]
+        ), f"Expected active glowing Boost Dock ([SHIFT], [Z], [X], [V] CORE T2) stacked cleanly above Form Strip in Shot 45: {s45_demo} / {s45_layout} / {final_stats}"
+        assert len(shot_reports) == 45, f"Expected 45 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 44/44 screenshots captured, 0 errors, v0.018, 4 shaders, "
-            "0 runtime compiles, Title Screen Melody-Only Audio Hygiene, Music/FX Volume Sliders & 4-Vista Cinematic Camera Tour verified."
+            "\nVISUAL VERIFICATION PASSED: 45/45 screenshots captured, 0 errors, v0.019, 4 shaders, "
+            "0 runtime compiles, Clickable On-Screen Boost & Overclock Dock with Active Glow States & Zero-Overlap HUD verified."
         )
         return 0
     finally:

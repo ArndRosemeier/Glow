@@ -676,7 +676,7 @@ body.${TOUCH_ACTIVE_BODY_CLASS} .glow-hud-biome {
 }
 
 body.${TOUCH_ACTIVE_BODY_CLASS} .gvec-onb-banner {
-  bottom: 92px;
+  bottom: 126px;
   max-width: min(440px, calc(100vw - 568px));
   padding: 4px 8px 4px 7px;
   gap: 6px;
