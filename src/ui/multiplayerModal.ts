@@ -397,6 +397,19 @@ const MULTIPLAYER_MODAL_CSS = /* css */ `
   gap: 8px 14px;
 }
 
+.gvec-mp-mode-blurb {
+  padding: 5px 10px;
+  background: rgba(3, 10, 22, 0.78);
+  border: 1px solid rgba(44, 246, 255, 0.22);
+  border-left: 2px solid var(--blurb-accent, var(--gvec-cyan));
+  clip-path: var(--gvec-chamfer-sm);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  line-height: 1.42;
+  letter-spacing: 0.06em;
+  color: rgba(214, 240, 255, 0.9);
+}
+
 .gvec-mp-context-row {
   display: flex;
   align-items: center;
@@ -455,6 +468,25 @@ function statusPillLabel(status: NetConnectionStatus, configured: boolean): stri
   }
 }
 
+const MATCH_MODE_BLURBS: Readonly<Record<MatchModeId, { text: string; accent: string }>> = {
+  free_roam: {
+    text: 'FREE ROAM · Explore the open frontier, demolish faction towers, sync [E] Escort Wingmen, or toggle non-lethal PvP Sparring.',
+    accent: '#24ff9e',
+  },
+  light_run: {
+    text: 'LIGHT RUN · Race 9 glowing rings through Bore Tunnels, Sky-Viaducts & the 208m Halo Ring. Morph freely [1–4] — [3] Delta Wing for high gates!',
+    accent: '#2cf6ff',
+  },
+  faction_war: {
+    text: 'FACTION WAR · Pledge a faction (5 min / 500 PTS): Silence rival Relay Gates (+60), Overcharge allied Builders (+20), shatter rival towers (+10).',
+    accent: '#ff3ea5',
+  },
+  prism_crown: {
+    text: 'PRISM CROWN · Grab the Golden Prism Crown ahead (+6 PTS/S at >35 m/s, first to 180). Shoot carriers — Mirror Bank-Shots knock it loose in 1 hit!',
+    accent: '#ffbe2e',
+  },
+};
+
 const DEFAULT_VIEW_STATE: MultiplayerModalViewState = {
   status: 'offline',
   configured: false,
@@ -507,6 +539,7 @@ export class MultiplayerModal {
   private joinBtnEl: HTMLButtonElement | null = null;
   private refreshBtnEl: HTMLButtonElement | null = null;
   private applyMatchBtnEl: HTMLButtonElement | null = null;
+  private modeBlurbEl: HTMLDivElement | null = null;
   private contextFreeRoamEl: HTMLDivElement | null = null;
   private contextLightRunEl: HTMLDivElement | null = null;
   private contextFactionWarEl: HTMLDivElement | null = null;
@@ -661,6 +694,8 @@ export class MultiplayerModal {
                 </div>
               </div>
             </div>
+
+            <div class="gvec-mp-mode-blurb" data-ref="modeBlurb"></div>
 
             <div class="gvec-mp-context-row">
               <div class="gvec-mp-field-row gvec-mp-context-slot" data-ref="contextFreeRoam">
@@ -818,6 +853,7 @@ export class MultiplayerModal {
     this.joinBtnEl = root.querySelector('[data-ref="joinBtn"]');
     this.refreshBtnEl = root.querySelector('[data-ref="refreshBtn"]');
     this.applyMatchBtnEl = root.querySelector('[data-ref="applyMatchBtn"]');
+    this.modeBlurbEl = root.querySelector('[data-ref="modeBlurb"]');
     this.contextFreeRoamEl = root.querySelector('[data-ref="contextFreeRoam"]');
     this.contextLightRunEl = root.querySelector('[data-ref="contextLightRun"]');
     this.contextFactionWarEl = root.querySelector('[data-ref="contextFactionWar"]');
@@ -1067,6 +1103,12 @@ export class MultiplayerModal {
     this.contextLightRunEl?.classList.toggle('hidden', this.selectedMatchMode !== 'light_run');
     this.contextFactionWarEl?.classList.toggle('hidden', this.selectedMatchMode !== 'faction_war');
     this.contextPrismCrownEl?.classList.toggle('hidden', this.selectedMatchMode !== 'prism_crown');
+
+    if (this.modeBlurbEl) {
+      const blurb = MATCH_MODE_BLURBS[this.selectedMatchMode];
+      this.modeBlurbEl.textContent = blurb.text;
+      this.modeBlurbEl.style.setProperty('--blurb-accent', blurb.accent);
+    }
   }
 
   private renderState(): void {

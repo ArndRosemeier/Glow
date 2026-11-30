@@ -964,6 +964,30 @@ def main() -> int:
                 }
             )
 
+            # Shot 41: Live Prism Crown Mode Start — Instant Open-Sightline Staging, Bold Mode Briefing + 3-2-1 Countdown,
+            # Live 3D Projected Golden Waypoint Diamond (◆ PRISM CROWN · XXM), 140m Sky-Beacon Ahead & Cleanly Staged AIs
+            page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.setFieldGuideOpen(false);
+                    d.setTelemetryVisible(false);
+                    d.startMode('sandbox');
+                    d.setZoom(0.8);
+                    d.setMatchMode('prism_crown', { aiPilotCount: 4 });
+                }"""
+            )
+            wait_frames(page, 2)
+            s41_path = OUT_DIR / "41_mode_briefing_and_waypoint.png"
+            page.screenshot(path=str(s41_path))
+            s41_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "41_mode_briefing_and_waypoint",
+                    "png": inspect_png(s41_path),
+                    "stats": s41_stats,
+                }
+            )
+
             # Verify Return to Title cleanly exits active run, restores Boot overlay, and selects Ares Pulse
             page.evaluate("() => window.__GLOW_DEBUG__.returnToTitle()")
             wait_frames(page, 1)
@@ -983,8 +1007,8 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.014", (
-            f"Expected version === '0.014', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.015", (
+            f"Expected version === '0.015', got {final_stats.get('version')}"
         )
         assert s1_stats.get("activeMusicTrack") == "ares_pulse", (
             f"Expected Title Screen music track 'ares_pulse' in Shot 1, got {s1_stats.get('activeMusicTrack')}"
@@ -1151,12 +1175,17 @@ def main() -> int:
             and s34_demo.get("checkpoints") == 9
             and s34_stats.get("matchMode") == "light_run"
             and s34_stats.get("lightRunCheckpoint") is not None
-        ), f"Expected Light-Run 9-CP 3D Morph Circuit active in Shot 34: {s34_demo} / {s34_stats}"
+            and isinstance(s34_stats.get("objectiveWaypointLabel"), str)
+            and "CP 1/9" in s34_stats.get("objectiveWaypointLabel", "")
+            and s34_stats.get("objectiveWaypointOffScreen") is False
+        ), f"Expected Light-Run 9-CP 3D Morph Circuit + live 3D CP waypoint in Shot 34: {s34_demo} / {s34_stats}"
         assert (
             s35_demo.get("matchMode") == "prism_crown"
             and s35_stats.get("matchMode") == "prism_crown"
             and s35_stats.get("aiPilotCount") == 4
-        ), f"Expected Prism Crown Chase active with 4 AI pilots in Shot 35: {s35_demo} / {s35_stats}"
+            and isinstance(s35_stats.get("objectiveWaypointLabel"), str)
+            and "PRISM CROWN" in s35_stats.get("objectiveWaypointLabel", "")
+        ), f"Expected Prism Crown Chase active with 4 AI pilots & 3D Crown waypoint in Shot 35: {s35_demo} / {s35_stats}"
         assert (
             s36_demo.get("upgradeModalOpen") is True
             and s36_demo.get("quantaBalance", 0) > 0
@@ -1183,11 +1212,20 @@ def main() -> int:
             s39_stats.get("fieldGuideOpen") is True
             and s40_stats.get("fieldGuideOpen") is True
         ), f"Expected Animated Field Manual open in Shots 39-40: {s39_stats} / {s40_stats}"
-        assert len(shot_reports) == 40, f"Expected 40 screenshots, got {len(shot_reports)}"
+        assert (
+            s41_stats.get("matchMode") == "prism_crown"
+            and s41_stats.get("matchBriefingActive") is True
+            and s41_stats.get("matchBriefingCountdown") in ("3", "2", "1", "GO!")
+            and isinstance(s41_stats.get("objectiveWaypointLabel"), str)
+            and "PRISM CROWN" in s41_stats.get("objectiveWaypointLabel", "")
+            and s41_stats.get("objectiveWaypointOffScreen") is False
+            and s41_stats.get("aiPilotCount") == 4
+        ), f"Expected Live Prism Crown Mode Briefing + Countdown + 3D Golden Waypoint in Shot 41: {s41_stats}"
+        assert len(shot_reports) == 41, f"Expected 41 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 40/40 screenshots captured, 0 errors, v0.014, 4 shaders, "
-            "0 runtime compiles, Animated Field Manual, 5-Track Adaptive Lyria Soundtrack, Return to Title & Title Screen Overhaul verified."
+            "\nVISUAL VERIFICATION PASSED: 41/41 screenshots captured, 0 errors, v0.015, 4 shaders, "
+            "0 runtime compiles, Mode Briefings & 3-2-1-GO! Countdown, Open-Sightline Staging, 3D Waypoints & AI Tunnel Exit Fix verified."
         )
         return 0
     finally:

@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.014';
+export const APP_VERSION = '0.015';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,17 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.015',
+    title: 'Mode Briefings & 3·2·1·GO! Countdown, Instant Open-Sightline Staging, 3D Projected Waypoints & AI Tunnel Fix',
+    date: '2026-11-30',
+    highlights: [
+      'Mode Intro Briefings, `3 · 2 · 1 · GO!` Countdown & Lobby Mode Blurbs: selecting any mode in `[P]` now displays a crisp 1-line objective explanation beneath the mode pills, and launching Light Run, Prism Crown, or Faction War triggers a chamfered non-blocking Mode Briefing Banner with a live `3 · 2 · 1 · GO!` pulse and real computed Crown distance (`UNCLAIMED · XXM` / `CROWN · AI-VEX · XXM`).',
+      'Live 3D Projected World Objective Waypoint Diamonds & Faction War Target Beacon: active match objectives now project directly onto the 3D viewport (with smooth screen-edge clamping and directional arrow chevrons when off-screen) — pulsing golden `◆ PRISM CROWN · XXM` / `★ CARRIER` markers, cyan `◆ CP X/9 · [FORM]` gate diamonds, and faction-colored `◆ RIVAL GATE · XXM · +60 PTS` waypoints paired with a pre-warmed 116m 3D target sky-beacon + base ring (`tronRibbonEffect`, exact 4 canonical shaders, 0 runtime compiles).',
+      'Instant Open-Sightline Arena Staging & Verified Crown Spawns: switching into Light Run, Prism Crown, or Faction War immediately stages you on an open vantage directly facing the opening checkpoint, Golden Prism Crown (`85–120m` ahead on a verified tunnel-free, chasm-free sightline), or nearest rival Relay Gate, while cleanly restaging all AI pilots onto open starting-grid slots and enforcing tunnel/chasm-free knock-loose scatter drops.',
+      'AI Tunnel Merry-Go-Round & Stretched Ribbon Trail Fix: replaced the oversized 2D tunnel prop footprint check with a true 3D bore check (`isPointInsideTunnelBore`) so high-flying `delta_wing` AIs never snap down onto tunnel floors; added committed one-way tunnel exit portal locking (`tunnelExitDir`), strict `±9.8m` lateral bore clamping, sharp-turn speed damping, a rolling `2.5s` anti-circle breakout watchdog, and tightened `14m` / `6m`-vertical light-ribbon auto-reset guards eliminating horizontal ribbon bars.',
+    ],
+  },
   {
     version: '0.014',
     title: 'Interactive Animated Field Manual, 5-Track Adaptive Lyria Soundtrack, Return to Title & Title Screen Overhaul',

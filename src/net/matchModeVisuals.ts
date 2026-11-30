@@ -17,10 +17,21 @@ export const PRISM_CROWN_BEACON_HEIGHT = 140;
 /** Height of the golden next-checkpoint Light-Run guide spire in meters. */
 export const LIGHT_RUN_GUIDE_SPIRE_HEIGHT = 86;
 
+/** Height of the Faction War nearest rival Relay Gate target sky-beacon in meters. */
+export const FACTION_WAR_BEACON_HEIGHT = 116;
+
 const GOLD_HEX = 0xffbe2e;
 const CYAN_HEX = 0x2cf6ff;
 const TEAL_PREVIEW_HEX = 0x22d3ee;
 const DIM_SLATE_HEX = 0x475569;
+const RIVAL_DEFAULT_HEX = 0xff3ea5;
+
+export interface FactionWarBeaconTarget {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly colorHex: number;
+}
 
 export interface MatchModeVisualsOptions {
   readonly scene: THREE.Scene;
@@ -181,8 +192,9 @@ function setRibbonUniforms(
 
 /**
  * Pre-allocated 3D world visuals for **Light-Run** (10 chamfered checkpoint rings +
- * directional chevrons + 1 golden next-CP guide spire) and **Prism Crown** (floating
- * faceted golden Crown + equatorial halo + 140m vertical golden carrier sky-beacon).
+ * directional chevrons + 1 golden next-CP guide spire), **Prism Crown** (floating
+ * faceted golden Crown + equatorial halo + 140m vertical golden carrier sky-beacon),
+ * and **Faction War** (116m rival Relay Gate target beacon cylinder + pulsing base ring).
  *
  * Uses strictly canonical `tronVectorSurface` (shared) and `tronRibbonEffect` materials
  * registered via `onMaterialCreated` before `pipeline.prewarm()` — **0 new shaders, 0 runtime compiles**.
@@ -207,6 +219,14 @@ export class MatchModeVisuals {
   private readonly crownBeaconGeom: THREE.BufferGeometry;
   private readonly crownBeaconMat: THREE.ShaderMaterial;
   private readonly crownBeaconMesh: THREE.Mesh;
+
+  private readonly rivalGateGroup = new THREE.Group();
+  private readonly rivalGateBeaconGeom: THREE.BufferGeometry;
+  private readonly rivalGateBeaconMat: THREE.ShaderMaterial;
+  private readonly rivalGateBeaconMesh: THREE.Mesh;
+  private readonly rivalGateRingGeom: THREE.BufferGeometry;
+  private readonly rivalGateRingMat: THREE.ShaderMaterial;
+  private readonly rivalGateRingMesh: THREE.Mesh;
 
   private readonly trackedMaterials: THREE.ShaderMaterial[] = [];
 
@@ -349,6 +369,55 @@ export class MatchModeVisuals {
     this.crownGroup.add(this.crownMesh, this.crownHaloMesh, this.crownBeaconMesh);
     this.root.add(this.crownGroup);
 
+    // 4. Faction War 3D Target Beacon (116m vertical cylinder + pulsing base ring around nearest rival Relay Gate)
+    this.rivalGateGroup.name = 'FactionWarRivalGateBeaconGroup';
+    this.rivalGateGroup.visible = false;
+
+    this.rivalGateBeaconGeom = new THREE.CylinderGeometry(
+      1.1,
+      2.65,
+      FACTION_WAR_BEACON_HEIGHT,
+      12,
+      1,
+      true,
+    );
+    this.rivalGateBeaconMat = registerMat(
+      createRibbonEffectMaterial({
+        mode: 'ribbon',
+        color: RIVAL_DEFAULT_HEX,
+        coreColor: 0xffffff,
+        intensity: 3.4,
+        opacity: 0.44,
+        pulseSpeed: 3.2,
+        additive: true,
+      }),
+    );
+    this.rivalGateBeaconMesh = new THREE.Mesh(this.rivalGateBeaconGeom, this.rivalGateBeaconMat);
+    this.rivalGateBeaconMesh.name = 'FactionWarRivalGateSkyBeacon';
+    this.rivalGateBeaconMesh.position.set(0, FACTION_WAR_BEACON_HEIGHT * 0.5, 0);
+    this.rivalGateBeaconMesh.frustumCulled = false;
+
+    this.rivalGateRingGeom = new THREE.RingGeometry(4.4, 5.6, 16);
+    this.rivalGateRingGeom.rotateX(-Math.PI * 0.5);
+    this.rivalGateRingMat = registerMat(
+      createRibbonEffectMaterial({
+        mode: 'mote',
+        color: RIVAL_DEFAULT_HEX,
+        coreColor: 0xffffff,
+        intensity: 3.8,
+        opacity: 0.84,
+        pulseSpeed: 3.8,
+        additive: true,
+      }),
+    );
+    this.rivalGateRingMesh = new THREE.Mesh(this.rivalGateRingGeom, this.rivalGateRingMat);
+    this.rivalGateRingMesh.name = 'FactionWarRivalGateBaseRing';
+    this.rivalGateRingMesh.position.set(0, 0.55, 0);
+    this.rivalGateRingMesh.frustumCulled = false;
+
+    this.rivalGateGroup.add(this.rivalGateBeaconMesh, this.rivalGateRingMesh);
+    this.root.add(this.rivalGateGroup);
+
     options.scene.add(this.root);
   }
 
@@ -364,19 +433,25 @@ export class MatchModeVisuals {
     return this.checkpointSlots.length;
   }
 
+  isRivalGateBeaconVisible(): boolean {
+    return this.rivalGateGroup.visible;
+  }
+
   setVisible(visible: boolean): void {
     this.root.visible = visible;
   }
 
-  /** Synchronizes Light-Run checkpoint gates & Prism Crown beacon transforms/uniforms with zero allocations. */
+  /** Synchronizes Light-Run checkpoint gates, Prism Crown & Faction War rival gate beacon with zero allocations. */
   update(
     _dt: number,
     elapsedSec: number,
     snapshot: MatchModeSnapshot | null,
     localPilotId: number | null = null,
+    rivalGateTarget: FactionWarBeaconTarget | null = null,
   ): void {
     const isLightRun = snapshot?.mode === 'light_run' && Boolean(snapshot.lightRun);
     const isPrismCrown = snapshot?.mode === 'prism_crown' && Boolean(snapshot.prismCrown);
+    const isFactionWar = snapshot?.mode === 'faction_war' && snapshot.phase === 'active';
 
     if (isLightRun && snapshot?.lightRun) {
       const checkpoints = snapshot.lightRun.checkpoints;
@@ -461,6 +536,19 @@ export class MatchModeVisuals {
     } else {
       this.crownGroup.visible = false;
     }
+
+    if (isFactionWar && rivalGateTarget) {
+      this.rivalGateGroup.visible = true;
+      this.rivalGateGroup.position.set(rivalGateTarget.x, rivalGateTarget.y, rivalGateTarget.z);
+      this.rivalGateRingMesh.rotation.y = elapsedSec * 1.45;
+      const ringPulse = 1.0 + 0.11 * Math.sin(elapsedSec * 4.2);
+      this.rivalGateRingMesh.scale.setScalar(ringPulse);
+      const beaconOpacity = 0.38 + 0.14 * Math.sin(elapsedSec * 3.5);
+      setRibbonUniforms(this.rivalGateBeaconMat, rivalGateTarget.colorHex, beaconOpacity, elapsedSec);
+      setRibbonUniforms(this.rivalGateRingMat, rivalGateTarget.colorHex, 0.86, elapsedSec);
+    } else {
+      this.rivalGateGroup.visible = false;
+    }
   }
 
   dispose(): void {
@@ -471,6 +559,8 @@ export class MatchModeVisuals {
     this.crownGeometry.dispose();
     this.crownHaloGeom.dispose();
     this.crownBeaconGeom.dispose();
+    this.rivalGateBeaconGeom.dispose();
+    this.rivalGateRingGeom.dispose();
     for (const mat of this.trackedMaterials) {
       mat.dispose();
     }

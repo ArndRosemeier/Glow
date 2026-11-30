@@ -17,10 +17,12 @@ import {
   ABYSS_Y,
   evalBaseTerrainHeight,
   evaluateEWHighway,
+  evaluateHighwayLateral,
   evaluateNSHighway,
   getMountainTunnelsForSector,
   isChasmAt,
   isPointInMountainTunnel,
+  isPointInsideTunnelBore,
   worldToSectorCoord,
   type ElasticBumperMeta,
   type MegastructureMeta,
@@ -213,6 +215,8 @@ export interface AiPilotState {
   integrityPct: number;
   hasCrown: boolean;
   inTunnel: boolean;
+  activeTunnelId: string | null;
+  tunnelExitDir: -1 | 0 | 1;
   morphCooldownSec: number;
   bumperSlingshotSec: number;
   bumperCooldownSec: number;
@@ -223,6 +227,12 @@ export interface AiPilotState {
   wingmanRemainingSec: number;
   patrolPhase: number;
   goalKind: AiGoalKind;
+  watchdogAnchorX: number;
+  watchdogAnchorZ: number;
+  watchdogElapsedSec: number;
+  watchdogBreakoutSec: number;
+  watchdogTargetX: number;
+  watchdogTargetZ: number;
 }
 
 const FORM_SPEEDS: Readonly<Record<PlayerFormId, { cruise: number; boost: number; turnRate: number }>> = {
@@ -233,6 +243,19 @@ const FORM_SPEEDS: Readonly<Record<PlayerFormId, { cruise: number; boost: number
 };
 
 const BUMPER_COS_THRESHOLD = Math.cos(AI_BUMPER_SEEK_HALF_ANGLE_RAD);
+const WATCHDOG_WINDOW_SEC = 2.5;
+const WATCHDOG_MIN_NET_PROGRESS_M = 10.0;
+const WATCHDOG_BREAKOUT_DURATION_SEC = 2.0;
+
+/** Open starting-grid offsets (rightOffset, forwardOffset) relative to staging anchor & heading. */
+const RESTAGE_GRID_OFFSETS: ReadonlyArray<readonly [number, number]> = [
+  [-8.5, 16],
+  [8.5, 16],
+  [-13.5, 28],
+  [13.5, 28],
+  [-7.0, 40],
+  [7.0, 40],
+];
 
 /** Free-roam arterial patrol loop threading spawn highways & curated Origami Mountain Bore Tunnels. */
 const FREE_ROAM_PATROL_ANCHORS: ReadonlyArray<readonly [number, number]> = [
@@ -268,17 +291,44 @@ function resolveTunnelsNear(
 
 function findContainingTunnel(
   x: number,
+  y: number,
   z: number,
   tunnels: readonly MountainTunnelSpec[],
   seed: number,
 ): MountainTunnelSpec | null {
-  for (let i = 0; i < tunnels.length; i++) {
-    const t = tunnels[i]!;
-    if (isPointInMountainTunnel(x, z, [t], seed, 0)) {
-      return t;
-    }
+  return isPointInsideTunnelBore(x, y, z, tunnels, seed);
+}
+
+function isOpenAiSpawnPoint(x: number, z: number, seed: number): boolean {
+  if (isChasmAt(x, z, seed)) return false;
+  const localTunnels = getMountainTunnelsForSector(
+    worldToSectorCoord(x),
+    worldToSectorCoord(z),
+    seed,
+  );
+  return !isPointInMountainTunnel(x, z, localTunnels, seed, 6);
+}
+
+function chooseTunnelExitDir(
+  tunnel: MountainTunnelSpec,
+  goal: AiGoal,
+  pilotYaw: number,
+): -1 | 1 {
+  const distStart = Math.hypot(goal.x - tunnel.portalStart.x, goal.z - tunnel.portalStart.z);
+  const distEnd = Math.hypot(goal.x - tunnel.portalEnd.x, goal.z - tunnel.portalEnd.z);
+  if (Math.abs(distEnd - distStart) > 4.0) {
+    return distEnd < distStart ? 1 : -1;
   }
-  return null;
+  const fwdX = -Math.sin(pilotYaw);
+  const fwdZ = -Math.cos(pilotYaw);
+  const axisDot = tunnel.axis === 'ew' ? fwdX : fwdZ;
+  return axisDot >= 0 ? 1 : -1;
+}
+
+function tunnelAlongBounds(tunnel: MountainTunnelSpec): { minAlong: number; maxAlong: number } {
+  const a = tunnel.axis === 'ew' ? tunnel.startX : tunnel.startZ;
+  const b = tunnel.axis === 'ew' ? tunnel.endX : tunnel.endZ;
+  return { minAlong: Math.min(a, b), maxAlong: Math.max(a, b) };
 }
 
 function isInsideAnyMegastructure(
@@ -350,41 +400,26 @@ export class AiPilotSystem {
             ? spawnAnchor.y
             : groundYAt(sx, sz, this.seed) + 1.1;
 
-        this.pilots.set(entry.pilotId, {
-          pilotId: entry.pilotId,
-          rosterIndex: i,
-          name: entry.name,
-          factionId: entry.factionId,
-          preferredFormId: entry.preferredFormId,
-          activeFormId: entry.preferredFormId,
-          x: sx,
-          y: sy,
-          z: sz,
-          vx: 0,
-          vy: 0,
-          vz: 0,
-          yaw: 0,
-          aimYaw: 0,
-          pitchAngle: 0,
-          bankAngle: 0,
-          grounded: entry.preferredFormId !== 'delta_wing',
-          boosting: false,
-          firingBeam: false,
-          abyssSlingshotActive: false,
-          integrityPct: 100,
-          hasCrown: false,
-          inTunnel: false,
-          morphCooldownSec: 0,
-          bumperSlingshotSec: 0,
-          bumperCooldownSec: 0,
-          underFireTimer: 0,
-          lastAttackerId: null,
-          fireCooldownSec: 0.4 + i * 0.15,
-          wingmanOwnerId: null,
-          wingmanRemainingSec: 0,
-          patrolPhase: i,
-          goalKind: 'patrol',
-        });
+        this.pilots.set(
+          entry.pilotId,
+          this.createPilotRuntimeState({
+            pilotId: entry.pilotId,
+            rosterIndex: i,
+            name: entry.name,
+            factionId: entry.factionId,
+            preferredFormId: entry.preferredFormId,
+            activeFormId: entry.preferredFormId,
+            x: sx,
+            y: sy,
+            z: sz,
+            yaw: 0,
+            boosting: false,
+            hasCrown: false,
+            fireCooldownSec: 0.4 + i * 0.15,
+            wingmanOwnerId: null,
+            wingmanRemainingSec: 0,
+          }),
+        );
       }
     }
 
@@ -395,6 +430,80 @@ export class AiPilotSystem {
     }
 
     return this.getActivePilots();
+  }
+
+  /**
+   * Repositions ALL active AI pilots onto clean, open highway/plaza starting-grid slots
+   * around `anchor` facing `yaw` — explicitly verified outside Mountain Bore Tunnels and chasms.
+   */
+  restagePilots(
+    anchor: { readonly x: number; readonly z: number },
+    yaw: number,
+    seed = this.seed,
+    sampleGroundY?: (x: number, z: number) => number,
+  ): void {
+    this.seed = seed;
+    const fwdX = -Math.sin(yaw);
+    const fwdZ = -Math.cos(yaw);
+    const rightX = Math.cos(yaw);
+    const rightZ = -Math.sin(yaw);
+
+    const active = this.getActivePilots();
+    for (let i = 0; i < active.length; i++) {
+      const pilot = active[i]!;
+      const gridOff = RESTAGE_GRID_OFFSETS[i % RESTAGE_GRID_OFFSETS.length]!;
+      let px = anchor.x + rightX * gridOff[0] + fwdX * gridOff[1];
+      let pz = anchor.z + rightZ * gridOff[0] + fwdZ * gridOff[1];
+
+      if (!isOpenAiSpawnPoint(px, pz, seed)) {
+        // Search clean radial fallbacks around the anchor until clear of tunnels & chasms
+        let found = false;
+        for (let step = 0; step < 12 && !found; step++) {
+          const ang = yaw + (step * Math.PI) / 6;
+          const dist = 16 + (i % 3) * 10 + Math.floor(step / 6) * 14;
+          const cx = anchor.x - Math.sin(ang) * dist;
+          const cz = anchor.z - Math.cos(ang) * dist;
+          if (isOpenAiSpawnPoint(cx, cz, seed)) {
+            px = cx;
+            pz = cz;
+            found = true;
+          }
+        }
+      }
+
+      const gy = groundYAt(px, pz, seed, sampleGroundY);
+      const formId = pilot.preferredFormId;
+      const altOffset = formId === 'delta_wing' ? 11.5 : formId === 'hover_prism' ? 3.2 : 1.05;
+
+      pilot.activeFormId = formId;
+      pilot.x = px;
+      pilot.y = gy + altOffset;
+      pilot.z = pz;
+      pilot.vx = 0;
+      pilot.vy = 0;
+      pilot.vz = 0;
+      pilot.yaw = yaw;
+      pilot.aimYaw = yaw;
+      pilot.pitchAngle = 0;
+      pilot.bankAngle = 0;
+      pilot.grounded = formId === 'cycle' || formId === 'siege_monolith';
+      pilot.boosting = false;
+      pilot.firingBeam = false;
+      pilot.abyssSlingshotActive = false;
+      pilot.inTunnel = false;
+      pilot.activeTunnelId = null;
+      pilot.tunnelExitDir = 0;
+      pilot.bumperSlingshotSec = 0;
+      pilot.morphCooldownSec = 0;
+      pilot.wingmanOwnerId = null;
+      pilot.wingmanRemainingSec = 0;
+      pilot.watchdogAnchorX = px;
+      pilot.watchdogAnchorZ = pz;
+      pilot.watchdogElapsedSec = 0;
+      pilot.watchdogBreakoutSec = 0;
+      pilot.watchdogTargetX = px;
+      pilot.watchdogTargetZ = pz;
+    }
   }
 
   /** Assigns an AI pilot to escort `ownerId` in rear-flank echelon formation for `durationSec` (default 45s). */
@@ -514,45 +623,92 @@ export class AiPilotSystem {
       const activeFormId = slotState ? slotState.formId : meta.activeFormId;
       const hasCrown = slotState ? slotState.hasCrown : Boolean(meta.hasCrown);
 
-      this.pilots.set(meta.pilotId, {
-        pilotId: meta.pilotId,
-        rosterIndex: rosterIdx,
-        name: meta.name,
-        factionId: meta.factionId,
-        preferredFormId: meta.preferredFormId,
-        activeFormId,
-        x: px,
-        y: py,
-        z: pz,
-        vx: 0,
-        vy: 0,
-        vz: 0,
-        yaw,
-        aimYaw: yaw,
-        pitchAngle: 0,
-        bankAngle: 0,
-        grounded: activeFormId !== 'delta_wing',
-        boosting: slotState ? slotState.boosting : false,
-        firingBeam: false,
-        abyssSlingshotActive: false,
-        integrityPct: 100,
-        hasCrown,
-        inTunnel: false,
-        morphCooldownSec: 0,
-        bumperSlingshotSec: 0,
-        bumperCooldownSec: 0,
-        underFireTimer: 0,
-        lastAttackerId: null,
-        fireCooldownSec: 0.5,
-        wingmanOwnerId: meta.wingmanOwnerId,
-        wingmanRemainingSec: Math.max(0, meta.wingmanRemainingSec),
-        patrolPhase: rosterIdx,
-        goalKind: 'patrol',
-      });
+      this.pilots.set(
+        meta.pilotId,
+        this.createPilotRuntimeState({
+          pilotId: meta.pilotId,
+          rosterIndex: rosterIdx,
+          name: meta.name,
+          factionId: meta.factionId,
+          preferredFormId: meta.preferredFormId,
+          activeFormId,
+          x: px,
+          y: py,
+          z: pz,
+          yaw,
+          boosting: slotState ? slotState.boosting : false,
+          hasCrown,
+          fireCooldownSec: 0.5,
+          wingmanOwnerId: meta.wingmanOwnerId,
+          wingmanRemainingSec: Math.max(0, meta.wingmanRemainingSec),
+        }),
+      );
       hydrated++;
     }
 
     return hydrated;
+  }
+
+  private createPilotRuntimeState(init: {
+    pilotId: number;
+    rosterIndex: number;
+    name: string;
+    factionId: FactionId;
+    preferredFormId: PlayerFormId;
+    activeFormId: PlayerFormId;
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
+    boosting: boolean;
+    hasCrown: boolean;
+    fireCooldownSec: number;
+    wingmanOwnerId: number | null;
+    wingmanRemainingSec: number;
+  }): AiPilotState {
+    return {
+      pilotId: init.pilotId,
+      rosterIndex: init.rosterIndex,
+      name: init.name,
+      factionId: init.factionId,
+      preferredFormId: init.preferredFormId,
+      activeFormId: init.activeFormId,
+      x: init.x,
+      y: init.y,
+      z: init.z,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      yaw: init.yaw,
+      aimYaw: init.yaw,
+      pitchAngle: 0,
+      bankAngle: 0,
+      grounded: init.activeFormId !== 'delta_wing',
+      boosting: init.boosting,
+      firingBeam: false,
+      abyssSlingshotActive: false,
+      integrityPct: 100,
+      hasCrown: init.hasCrown,
+      inTunnel: false,
+      activeTunnelId: null,
+      tunnelExitDir: 0,
+      morphCooldownSec: 0,
+      bumperSlingshotSec: 0,
+      bumperCooldownSec: 0,
+      underFireTimer: 0,
+      lastAttackerId: null,
+      fireCooldownSec: init.fireCooldownSec,
+      wingmanOwnerId: init.wingmanOwnerId,
+      wingmanRemainingSec: init.wingmanRemainingSec,
+      patrolPhase: init.rosterIndex,
+      goalKind: 'patrol',
+      watchdogAnchorX: init.x,
+      watchdogAnchorZ: init.z,
+      watchdogElapsedSec: 0,
+      watchdogBreakoutSec: 0,
+      watchdogTargetX: init.x,
+      watchdogTargetZ: init.z,
+    };
   }
 
   /** Steps all active AI pilots: goals, dynamic 4-form morphing, tunnel safety, bumper slingshots, and combat. */
@@ -619,8 +775,27 @@ export class AiPilotSystem {
       }
 
       const tunnels = resolveTunnelsNear(pilot.x, pilot.z, ctx.seed, ctx.tunnels);
-      const activeTunnel = findContainingTunnel(pilot.x, pilot.z, tunnels, ctx.seed);
+      const activeTunnel = findContainingTunnel(pilot.x, pilot.y, pilot.z, tunnels, ctx.seed);
       pilot.inTunnel = activeTunnel !== null;
+
+      // Release locked tunnel exit direction only after cleanly clearing past the exit portal (>10m)
+      let lockedTunnel: MountainTunnelSpec | null = activeTunnel;
+      if (!activeTunnel && pilot.activeTunnelId !== null) {
+        const prevTunnel = tunnels.find((t) => t.id === pilot.activeTunnelId) ?? null;
+        if (!prevTunnel) {
+          pilot.activeTunnelId = null;
+          pilot.tunnelExitDir = 0;
+        } else {
+          const along = prevTunnel.axis === 'ew' ? pilot.x : pilot.z;
+          const { minAlong, maxAlong } = tunnelAlongBounds(prevTunnel);
+          if (along < minAlong - 10 || along > maxAlong + 10) {
+            pilot.activeTunnelId = null;
+            pilot.tunnelExitDir = 0;
+          } else {
+            lockedTunnel = prevTunnel;
+          }
+        }
+      }
 
       const overAbyss =
         isChasmAt(pilot.x, pilot.z, ctx.seed) || pilot.y < ABYSS_Y + 26;
@@ -633,6 +808,12 @@ export class AiPilotSystem {
       // 1. Select mode-aware / wingman / bumper-seeking goal
       const goal = this.selectGoal(pilot, ctx, allPilots, wingmanOwner);
       pilot.goalKind = goal.kind;
+
+      // Lock committed tunnel exit portal once upon entering a tunnel (NEVER flip 180° mid-bore!)
+      if (activeTunnel && (pilot.activeTunnelId !== activeTunnel.id || pilot.tunnelExitDir === 0)) {
+        pilot.activeTunnelId = activeTunnel.id;
+        pilot.tunnelExitDir = chooseTunnelExitDir(activeTunnel, goal, pilot.yaw);
+      }
 
       // 2. Dynamic 4-Form morph decision with strict 2.4s hysteresis (except emergency abyss recovery)
       const desiredForm = this.selectDesiredForm(
@@ -664,8 +845,8 @@ export class AiPilotSystem {
         pilot.abyssSlingshotActive = overAbyss && pilot.activeFormId === 'delta_wing';
       }
 
-      // 3. Kinematic integration & tunnel/terrain safety
-      this.stepKinematics(pilot, goal, safeDt, ctx, activeTunnel, events);
+      // 3. Kinematic integration, tunnel bore locking/clamping, turn damping & anti-circle watchdog
+      this.stepKinematics(pilot, goal, safeDt, ctx, activeTunnel, lockedTunnel, events);
 
       // 4. Combat & wingman firing (strictly never harms wingmanOwnerId!)
       this.stepCombat(pilot, goal, ctx, allPilots, wingmanOwner, events);
@@ -965,49 +1146,94 @@ export class AiPilotSystem {
     dt: number,
     ctx: AiUpdateContext,
     activeTunnel: MountainTunnelSpec | null,
+    lockedTunnel: MountainTunnelSpec | null,
     events: AiPilotFrameEvents,
   ): void {
     const spec = FORM_SPEEDS[pilot.activeFormId];
     let dx = goal.x - pilot.x;
     let dz = goal.z - pilot.z;
 
-    // Inside a Mountain Bore Tunnel, steer cleanly along the curved bore centerline!
-    if (activeTunnel) {
-      const along = activeTunnel.axis === 'ew' ? pilot.x : pilot.z;
-      const dirSign =
-        activeTunnel.axis === 'ew'
-          ? dx >= 0
-            ? 1
-            : -1
-          : dz >= 0
-            ? 1
-            : -1;
-      const lookAlong = along + dirSign * 28;
+    // Anti-circle watchdog: track net displacement over rolling 2.5s window while trying to move
+    const goalDistBeforeSteer = Math.hypot(dx, dz);
+    const tryingToMove = !(goal.kind === 'wingman_escort' && goalDistBeforeSteer < 10);
+    if (pilot.watchdogBreakoutSec > 0) {
+      pilot.watchdogBreakoutSec = Math.max(0, pilot.watchdogBreakoutSec - dt);
+    }
+    if (tryingToMove) {
+      pilot.watchdogElapsedSec += dt;
+      if (pilot.watchdogElapsedSec >= WATCHDOG_WINDOW_SEC) {
+        const netProgress = Math.hypot(
+          pilot.x - pilot.watchdogAnchorX,
+          pilot.z - pilot.watchdogAnchorZ,
+        );
+        pilot.watchdogAnchorX = pilot.x;
+        pilot.watchdogAnchorZ = pilot.z;
+        pilot.watchdogElapsedSec = 0;
+        if (netProgress < WATCHDOG_MIN_NET_PROGRESS_M) {
+          pilot.watchdogBreakoutSec = WATCHDOG_BREAKOUT_DURATION_SEC;
+          if (lockedTunnel && pilot.tunnelExitDir !== 0) {
+            const portal =
+              pilot.tunnelExitDir > 0 ? lockedTunnel.portalEnd : lockedTunnel.portalStart;
+            const alongAxisX = lockedTunnel.axis === 'ew' ? pilot.tunnelExitDir : 0;
+            const alongAxisZ = lockedTunnel.axis === 'ns' ? pilot.tunnelExitDir : 0;
+            pilot.watchdogTargetX = portal.x + alongAxisX * 36;
+            pilot.watchdogTargetZ = portal.z + alongAxisZ * 36;
+          } else {
+            // Break out cleanly toward nearest open arterial highway centerline
+            const ew = evaluateEWHighway(pilot.x, 0, ctx.seed);
+            const ns = evaluateNSHighway(pilot.z, 0, ctx.seed);
+            const distToEw = Math.abs(pilot.z - ew.offset);
+            const distToNs = Math.abs(pilot.x - ns.offset);
+            if (distToNs <= distToEw) {
+              pilot.watchdogTargetX = ns.offset;
+              pilot.watchdogTargetZ = pilot.z + (pilot.z >= 0 ? -90 : 90);
+            } else {
+              pilot.watchdogTargetX = pilot.x + (pilot.x >= 0 ? -90 : 90);
+              pilot.watchdogTargetZ = ew.offset;
+            }
+          }
+        }
+      }
+    } else {
+      pilot.watchdogAnchorX = pilot.x;
+      pilot.watchdogAnchorZ = pilot.z;
+      pilot.watchdogElapsedSec = 0;
+    }
+
+    // Inside a Mountain Bore Tunnel (or clearing its 10m portal lip), steer strictly along locked tunnelExitDir!
+    if (lockedTunnel && pilot.tunnelExitDir !== 0) {
+      const along = lockedTunnel.axis === 'ew' ? pilot.x : pilot.z;
+      const lookAlong = along + pilot.tunnelExitDir * 28;
       const ev =
-        activeTunnel.axis === 'ew'
-          ? evaluateEWHighway(lookAlong, activeTunnel.gridIndex, ctx.seed)
-          : evaluateNSHighway(lookAlong, activeTunnel.gridIndex, ctx.seed);
-      const tx = activeTunnel.axis === 'ew' ? lookAlong : ev.offset;
-      const tz = activeTunnel.axis === 'ew' ? ev.offset : lookAlong;
+        lockedTunnel.axis === 'ew'
+          ? evaluateEWHighway(lookAlong, lockedTunnel.gridIndex, ctx.seed)
+          : evaluateNSHighway(lookAlong, lockedTunnel.gridIndex, ctx.seed);
+      const tx = lockedTunnel.axis === 'ew' ? lookAlong : ev.offset;
+      const tz = lockedTunnel.axis === 'ew' ? ev.offset : lookAlong;
       dx = tx - pilot.x;
       dz = tz - pilot.z;
+    } else if (pilot.watchdogBreakoutSec > 0) {
+      dx = pilot.watchdogTargetX - pilot.x;
+      dz = pilot.watchdogTargetZ - pilot.z;
     }
 
     const horizDist = Math.hypot(dx, dz);
     const desiredYaw = horizDist > 0.25 ? Math.atan2(-dx, -dz) : pilot.yaw;
     const yawDiff = wrapSignedAngle(desiredYaw - pilot.yaw);
+    const absYawDiff = Math.abs(yawDiff);
     const maxTurn = spec.turnRate * dt;
     pilot.yaw = wrapSignedAngle(pilot.yaw + clampScalar(yawDiff, -maxTurn, maxTurn));
     pilot.aimYaw = desiredYaw;
     pilot.bankAngle = clampScalar(-yawDiff * 0.45, -0.55, 0.55);
 
-    const wantsBoost =
+    const rawBoost =
       pilot.bumperSlingshotSec > 0 ||
       goal.kind === 'checkpoint' ||
       goal.kind === 'crown_evade' ||
       goal.kind === 'crown_pickup' ||
       goal.kind === 'bumper_slingshot' ||
       horizDist > 45;
+    const wantsBoost = rawBoost && absYawDiff <= 0.85;
     pilot.boosting = wantsBoost;
 
     let targetSpeed = wantsBoost ? spec.boost : spec.cruise;
@@ -1018,6 +1244,11 @@ export class AiPilotSystem {
       targetSpeed = Math.max(targetSpeed, 46);
     } else if (goal.kind === 'wingman_escort' && horizDist < 8) {
       targetSpeed = Math.min(targetSpeed, horizDist * 3.5);
+    }
+
+    // Damp speed cleanly during sharp turns so turning radius never exceeds the tunnel width
+    if (absYawDiff > 0.6) {
+      targetSpeed = Math.max(16, targetSpeed * Math.max(0.32, Math.cos(yawDiff)));
     }
 
     const fwdX = -Math.sin(pilot.yaw);
@@ -1031,6 +1262,42 @@ export class AiPilotSystem {
 
     pilot.x += pilot.vx * dt;
     pilot.z += pilot.vz * dt;
+
+    // Strictly clamp lateral offset inside active tunnel bore walls (±(width*0.5 - 2.2) = ±9.8m)
+    if (activeTunnel) {
+      const along = activeTunnel.axis === 'ew' ? pilot.x : pilot.z;
+      const latCenter = evaluateHighwayLateral(
+        along,
+        activeTunnel.gridIndex,
+        activeTunnel.axis === 'ns',
+        ctx.seed,
+      ).offset;
+      const maxLat = Math.max(2.0, activeTunnel.width * 0.5 - 2.2);
+      if (activeTunnel.axis === 'ew') {
+        const clampedZ = clampScalar(pilot.z, latCenter - maxLat, latCenter + maxLat);
+        if (clampedZ !== pilot.z) {
+          pilot.z = clampedZ;
+          pilot.vz *= 0.25;
+        }
+      } else {
+        const clampedX = clampScalar(pilot.x, latCenter - maxLat, latCenter + maxLat);
+        if (clampedX !== pilot.x) {
+          pilot.x = clampedX;
+          pilot.vx *= 0.25;
+        }
+      }
+    }
+
+    // Release locked tunnel exit direction immediately once post-step position clears >10m past portal
+    if (lockedTunnel && pilot.activeTunnelId === lockedTunnel.id) {
+      const postAlong = lockedTunnel.axis === 'ew' ? pilot.x : pilot.z;
+      const { minAlong, maxAlong } = tunnelAlongBounds(lockedTunnel);
+      if (postAlong < minAlong - 10 || postAlong > maxAlong + 10) {
+        pilot.activeTunnelId = null;
+        pilot.tunnelExitDir = 0;
+        pilot.inTunnel = false;
+      }
+    }
 
     // Vertical flight / hover / ground tracking with strict tunnel ceiling clamp
     const groundY = groundYAt(pilot.x, pilot.z, ctx.seed, ctx.sampleGroundY);

@@ -484,8 +484,9 @@ export class LightRibbonTrail {
       this.lastAnchor.copy(tailBottomWorld);
     } else {
       const distSq = this.lastAnchor.distanceToSquared(tailBottomWorld);
-      if (distSq > 25 * 25) {
-        // Large teleport (respawn): reset cleanly instead of stretching across the map
+      const deltaY = Math.abs(tailBottomWorld.y - this.lastAnchor.y);
+      if (distSq > 14 * 14 || deltaY > 6.0) {
+        // Large teleport or sudden vertical snap: reset cleanly instead of stretching horizontal bars
         this.reset();
         this.pushSample(tailBottomWorld, upWorld, this.smoothHeight);
         this.lastAnchor.copy(tailBottomWorld);

@@ -298,6 +298,41 @@ export function isPointInMountainTunnel(
   return false;
 }
 
+/**
+ * True 3D tunnel bore check used by AI pilots & kinematic safety:
+ * - Along-axis strictly within `[startAlong - 6, endAlong + 6]`
+ * - Lateral distance to curved highway centerline `< tunnel.width * 0.5 + 1.5` (`13.5m`)
+ * - Altitude `y <= tunnel.floorY + tunnel.height + 2.0` so high-flying `delta_wing`
+ *   pilots cruising over the mountain ridge never trigger `inTunnel` or snap down to the floor.
+ */
+export function isPointInsideTunnelBore(
+  x: number,
+  y: number,
+  z: number,
+  tunnels: readonly MountainTunnelSpec[],
+  seed: number,
+): MountainTunnelSpec | null {
+  for (let i = 0; i < tunnels.length; i++) {
+    const t = tunnels[i]!;
+    if (y > t.floorY + t.height + 2.0) continue;
+
+    const along = t.axis === 'ew' ? x : z;
+    const rawStart = t.axis === 'ew' ? t.startX : t.startZ;
+    const rawEnd = t.axis === 'ew' ? t.endX : t.endZ;
+    const minAlong = Math.min(rawStart, rawEnd) - 6;
+    const maxAlong = Math.max(rawStart, rawEnd) + 6;
+    if (along < minAlong || along > maxAlong) continue;
+
+    const latCenter = evaluateHighwayLateral(along, t.gridIndex, t.axis === 'ns', seed).offset;
+    const lateral = Math.abs((t.axis === 'ew' ? z : x) - latCenter);
+    if (lateral < t.width * 0.5 + 1.5) {
+      return t;
+    }
+  }
+  return null;
+}
+
+
 interface TunnelStyles {
   readonly mountain: SurfaceStyle;
   readonly mountainCrest: SurfaceStyle;

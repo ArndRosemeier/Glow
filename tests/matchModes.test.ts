@@ -27,10 +27,14 @@ import {
   createVectorSurfaceMaterial,
   defaultShaderRegistry,
 } from '../src/render/index.ts';
+import { MatchHud, projectMatchObjectiveWaypoint } from '../src/ui/index.ts';
 import {
   evalBaseTerrainHeight,
   getMountainTunnelsForSector,
   getRegionalCenterpieceForSector,
+  isChasmAt,
+  isPointInMountainTunnel,
+  worldToSectorCoord,
   type MegastructureMeta,
   type RelayGateSnapshot,
 } from '../src/world/index.ts';
@@ -426,8 +430,8 @@ describe('MatchModeVisuals geometry audit & 0 new canonical shaders', () => {
 
     expect(visuals.getCheckpointSlotCount()).toBe(MAX_CHECKPOINT_VISUALS);
     expect(tracked.length).toBe(visuals.getTrackedMaterialCount());
-    // 10 * 2 checkpoint mats + 1 guide spire + 1 crown halo + 1 140m sky beacon = 23 tracked mats
-    expect(tracked.length).toBe(MAX_CHECKPOINT_VISUALS * 2 + 3);
+    // 10 * 2 checkpoint mats + 1 guide spire + 1 crown halo + 1 140m sky beacon + 2 Faction War rival gate beacon mats = 25
+    expect(tracked.length).toBe(MAX_CHECKPOINT_VISUALS * 2 + 5);
     expect(defaultShaderRegistry.count).toBe(4);
 
     // Updating across all 4 match modes allocates ZERO new shader materials
@@ -436,14 +440,172 @@ describe('MatchModeVisuals geometry audit & 0 new canonical shaders', () => {
     ctrl.startMode({ mode: 'prism_crown', seed: 1337 });
     visuals.update(0.016, 2.0, ctrl.exportSnapshot(), 1);
     ctrl.startMode({ mode: 'faction_war', seed: 1337 });
-    visuals.update(0.016, 3.0, ctrl.exportSnapshot(), 1);
+    visuals.update(0.016, 3.0, ctrl.exportSnapshot(), 1, {
+      x: 40,
+      y: 8,
+      z: -120,
+      colorHex: 0xff3ea5,
+    });
+    expect(visuals.isRivalGateBeaconVisible()).toBe(true);
     ctrl.startMode({ mode: 'free_roam', seed: 1337 });
     visuals.update(0.016, 4.0, ctrl.exportSnapshot(), 1);
+    expect(visuals.isRivalGateBeaconVisible()).toBe(false);
 
-    expect(tracked.length).toBe(MAX_CHECKPOINT_VISUALS * 2 + 3);
+    expect(tracked.length).toBe(MAX_CHECKPOINT_VISUALS * 2 + 5);
     expect(defaultShaderRegistry.count).toBe(4);
 
     visuals.dispose();
     surfaceMaterial.dispose();
+  });
+});
+
+describe('Open-sightline Prism Crown spawns, tunnel-free scatters, MatchHud briefings & 3D waypoints', () => {
+  it('places Prism Crown in clear open sight 70..145m ahead of preferredOrigin and never scatters drops into tunnels', () => {
+    const seed = 42019;
+    const origin = { x: 0, z: 8 };
+    const forward = { x: 0, z: -1 };
+    const ctrl = new MatchModeController(
+      seed,
+      { mode: 'prism_crown', seed },
+      { preferredOrigin: origin, preferredForward: forward },
+    );
+
+    const pos = ctrl.getCrownPosition();
+    const dist = Math.hypot(pos[0] - origin.x, pos[2] - origin.z);
+    expect(dist).toBeGreaterThanOrEqual(70);
+    expect(dist).toBeLessThanOrEqual(145);
+    expect(pos[2]).toBeLessThan(origin.z); // Straight ahead along -Z!
+
+    const localTunnels = getMountainTunnelsForSector(
+      worldToSectorCoord(pos[0]),
+      worldToSectorCoord(pos[2]),
+      seed,
+    );
+    expect(isPointInMountainTunnel(pos[0], pos[2], localTunnels, seed, 0)).toBe(false);
+    expect(isChasmAt(pos[0], pos[2], seed)).toBe(false);
+
+    // Move carrier right into the middle of the West Bore Tunnel and knock Crown loose -> scatter MUST exit tunnel!
+    const westTunnels = getMountainTunnelsForSector(-1, 0, seed);
+    const westTunnel = westTunnels[0]!;
+    const midX = (westTunnel.startX + westTunnel.endX) * 0.5;
+    const midZ = (westTunnel.startZ + westTunnel.endZ) * 0.5;
+    ctrl.applySnapshot({
+      ...ctrl.exportSnapshot(),
+      prismCrown: {
+        ...ctrl.exportSnapshot().prismCrown!,
+        x: midX,
+        y: westTunnel.floorY + 3,
+        z: midZ,
+        carrierId: 1,
+        carrierName: 'FLYNN',
+        carrierIsAi: false,
+      },
+    });
+
+    const knock = ctrl.applyPilotHit({
+      targetPilotId: 1,
+      attackerPilotId: 2,
+      weapon: 'bolt',
+      damage: 25,
+      bankShot: true,
+      dir: [1, 0, 0],
+    });
+    expect(knock.knockedCrown).toBe(true);
+    const dropped = ctrl.getCrownPosition();
+    const dropTunnels = getMountainTunnelsForSector(
+      worldToSectorCoord(dropped[0]),
+      worldToSectorCoord(dropped[2]),
+      seed,
+    );
+    expect(isPointInMountainTunnel(dropped[0], dropped[2], dropTunnels, seed, 0)).toBe(false);
+    expect(isChasmAt(dropped[0], dropped[2], seed)).toBe(false);
+  });
+
+  it('runs MatchHud briefings, 3-2-1-GO countdown, live Crown distance (never hardcoded 140M), and 3D waypoint projection cleanly in headless Node', () => {
+    const hud = new MatchHud(null);
+    const ctrl = new MatchModeController(
+      42019,
+      { mode: 'prism_crown', seed: 42019 },
+      { preferredOrigin: { x: 0, z: 8 }, preferredForward: { x: 0, z: -1 } },
+    );
+    const snap = ctrl.exportSnapshot();
+    const crown = snap.prismCrown!;
+
+    hud.triggerBriefing('prism_crown');
+    expect(hud.getActiveBriefing()?.countdownLabel).toBe('3');
+
+    const camera = new THREE.PerspectiveCamera(62, 1280 / 720, 0.5, 1000);
+    camera.position.set(0, 12, 8);
+    camera.lookAt(0, 10, -100);
+    camera.updateMatrixWorld(true);
+    camera.updateProjectionMatrix();
+
+    const realDist = Math.round(Math.hypot(crown.x - 0, crown.y - 12, crown.z - 8));
+    expect(realDist).not.toBe(140);
+
+    hud.update({
+      visible: true,
+      telemetryOpen: false,
+      snapshot: snap,
+      localPilotId: 1,
+      dt: 0,
+      playerPos: { x: 0, y: 12, z: 8 },
+      objectiveWaypoint: {
+        id: 'prism_crown_unclaimed',
+        label: `PRISM CROWN · ${realDist}M`,
+        accent: '#ffbe2e',
+        worldX: crown.x,
+        worldY: crown.y + 2.4,
+        worldZ: crown.z,
+        distanceM: realDist,
+        icon: 'diamond',
+      },
+      camera,
+      viewportW: 1280,
+      viewportH: 720,
+    });
+
+    // Live computed distance shown — never hardcoded 140M!
+    const html = hud.getLastRenderedPanelHtml();
+    expect(html).toContain(`UNCLAIMED · ${realDist}M`);
+    expect(html).not.toContain('UNCLAIMED · 140M');
+
+    // On-screen 3D projection lands near horizontal center of 1280x720 viewport
+    const wp = hud.getLastProjectedWaypoint();
+    expect(wp).not.toBeNull();
+    expect(wp!.offScreen).toBe(false);
+    expect(wp!.screenX).toBeGreaterThan(500);
+    expect(wp!.screenX).toBeLessThan(780);
+
+    // Behind-camera target clamps cleanly to padded screen edge with offScreen = true
+    const behindWp = projectMatchObjectiveWaypoint(
+      {
+        id: 'behind_test',
+        label: 'BEHIND · 80M',
+        accent: '#ffbe2e',
+        worldX: 0,
+        worldY: 12,
+        worldZ: 90,
+        distanceM: 80,
+      },
+      camera,
+      1280,
+      720,
+    );
+    expect(behindWp.offScreen).toBe(true);
+    expect(behindWp.screenX).toBeGreaterThanOrEqual(60);
+    expect(behindWp.screenX).toBeLessThanOrEqual(1220);
+
+    // Advance countdown through 2 -> 1 -> GO! -> auto-dismiss
+    for (let i = 0; i < 6; i++) hud.update({ visible: true, telemetryOpen: false, snapshot: snap, localPilotId: 1, dt: 0.2 });
+    expect(hud.getActiveBriefing()?.countdownLabel).toBe('2');
+    for (let i = 0; i < 6; i++) hud.update({ visible: true, telemetryOpen: false, snapshot: snap, localPilotId: 1, dt: 0.2 });
+    expect(hud.getActiveBriefing()?.countdownLabel).toBe('1');
+    for (let i = 0; i < 6; i++) hud.update({ visible: true, telemetryOpen: false, snapshot: snap, localPilotId: 1, dt: 0.2 });
+    expect(hud.getActiveBriefing()?.countdownLabel).toBe('GO!');
+    for (let i = 0; i < 6; i++) hud.update({ visible: true, telemetryOpen: false, snapshot: snap, localPilotId: 1, dt: 0.2 });
+    expect(hud.getActiveBriefing()).toBeNull();
+
+    hud.dispose();
   });
 });

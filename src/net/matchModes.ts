@@ -9,6 +9,9 @@ import {
   evaluateNSHighway,
   getMountainTunnelsForSector,
   getRegionalCenterpieceForSector,
+  isChasmAt,
+  isPointInMountainTunnel,
+  worldToSectorCoord,
   type MegastructureMeta,
   type RegionalCenterpieceMeta,
   type RelayGateSnapshot,
@@ -66,6 +69,9 @@ export interface MatchPilotInput {
 export interface CrownSpawnContext {
   readonly centerpieces?: ReadonlyArray<RegionalCenterpieceMeta>;
   readonly megastructures?: ReadonlyArray<MegastructureMeta>;
+  readonly preferredOrigin?: { readonly x: number; readonly y?: number; readonly z: number };
+  readonly preferredForward?: { readonly x: number; readonly z: number };
+  readonly sampleGroundY?: (x: number, z: number) => number;
 }
 
 export interface MatchStartContext extends CrownSpawnContext {
@@ -163,6 +169,18 @@ function cloneIdRecord<T>(src: Readonly<Record<number, T>>): Record<number, T> {
 function normalizeLaps(laps?: number): 1 | 2 | 3 {
   if (laps === 1 || laps === 2 || laps === 3) return laps;
   return LIGHT_RUN_DEFAULT_LAPS;
+}
+
+/**
+ * Returns true iff `(x, z)` is clear of both Fault Rift chasms and Mountain Bore Tunnel
+ * footprints (with 4m safety padding) so the Prism Crown never spawns or scatters inside a tunnel.
+ */
+export function isClearCrownPosition(x: number, z: number, seed: number): boolean {
+  if (isChasmAt(x, z, seed)) return false;
+  const sx = worldToSectorCoord(x);
+  const sz = worldToSectorCoord(z);
+  const tunnels = getMountainTunnelsForSector(sx, sz, seed);
+  return !isPointInMountainTunnel(x, z, tunnels, seed, 4);
 }
 
 /**
@@ -471,9 +489,56 @@ export class MatchModeController {
     return this.exportSnapshot();
   }
 
-  /** Spawns or respawns the Prism Crown inside a Regional Centerpiece court or Enterable Megastructure vault (`y + 4.5m`). */
+  /**
+   * Spawns or respawns the Prism Crown on a verified open, tunnel-free, chasm-free sightline
+   * (`85..120m` ahead of `preferredOrigin` when provided), falling back to clear active
+   * Regional Centerpieces or Enterable Megastructures (`y + 4.5m`).
+   */
   spawnPrismCrown(context: CrownSpawnContext = {}): [number, number, number] {
-    const centerpieces = context.centerpieces ?? [];
+    const sampleGround = (x: number, z: number): number => {
+      if (context.sampleGroundY) {
+        const sampled = context.sampleGroundY(x, z);
+        if (Number.isFinite(sampled)) return sampled;
+      }
+      const base = evalBaseTerrainHeight(x, z, this.seed);
+      if (Math.abs(x) < 16) {
+        return Math.max(base, evaluateNSHighway(z, 0, this.seed).height);
+      }
+      return base;
+    };
+
+    if (context.preferredOrigin) {
+      const origin = context.preferredOrigin;
+      let fx = context.preferredForward ? context.preferredForward.x : 0;
+      let fz = context.preferredForward ? context.preferredForward.z : -1;
+      const fLen = Math.hypot(fx, fz);
+      if (fLen < 1e-4) {
+        fx = 0;
+        fz = -1;
+      } else {
+        fx /= fLen;
+        fz /= fLen;
+      }
+      const rx = -fz;
+      const rz = fx;
+
+      for (const dist of [108, 96, 118, 88] as const) {
+        for (const lat of [0, 12, -12, 24, -24] as const) {
+          const cx = origin.x + fx * dist + rx * lat;
+          const cz = origin.z + fz * dist + rz * lat;
+          if (isClearCrownPosition(cx, cz, this.seed)) {
+            const gy = sampleGround(cx, cz);
+            this.crownPos = [cx, gy + PRISM_CROWN_SPAWN_HEIGHT_OFFSET, cz];
+            this.dirty = true;
+            return [...this.crownPos];
+          }
+        }
+      }
+    }
+
+    const centerpieces = (context.centerpieces ?? []).filter((c) =>
+      isClearCrownPosition(c.center[0], c.center[2], this.seed),
+    );
     if (centerpieces.length > 0) {
       const picked = centerpieces[Math.abs(this.matchSeq + this.seed) % centerpieces.length]!;
       this.crownPos = [
@@ -485,7 +550,9 @@ export class MatchModeController {
       return [...this.crownPos];
     }
 
-    const megas = context.megastructures ?? [];
+    const megas = (context.megastructures ?? []).filter((m) =>
+      isClearCrownPosition(m.center[0], m.center[2], this.seed),
+    );
     if (megas.length > 0) {
       const picked = megas[Math.abs(this.matchSeq + this.seed) % megas.length]!;
       this.crownPos = [
@@ -497,17 +564,18 @@ export class MatchModeController {
       return [...this.crownPos];
     }
 
-    // Deterministic fallback inside curated hero centerpiece court (1, -2)
+    // Deterministic fallback inside curated hero centerpiece court (1, -2) or open Spawn Arterial
     const heroHalo = getRegionalCenterpieceForSector(1, -2, 'origamiReach', this.seed);
-    if (heroHalo) {
+    if (heroHalo && isClearCrownPosition(heroHalo.center[0], heroHalo.center[2], this.seed)) {
       this.crownPos = [
         heroHalo.center[0],
         heroHalo.center[1] + PRISM_CROWN_SPAWN_HEIGHT_OFFSET,
         heroHalo.center[2],
       ];
     } else {
-      const groundY = evalBaseTerrainHeight(0, -160, this.seed);
-      this.crownPos = [0, groundY + PRISM_CROWN_SPAWN_HEIGHT_OFFSET, -160];
+      const fallbackZ = -108;
+      const groundY = sampleGround(0, fallbackZ);
+      this.crownPos = [0, groundY + PRISM_CROWN_SPAWN_HEIGHT_OFFSET, fallbackZ];
     }
     this.dirty = true;
     return [...this.crownPos];
@@ -691,8 +759,30 @@ export class MatchModeController {
           dx /= horizLen;
           dz /= horizLen;
         }
-        const nextX = this.crownPos[0] + dx * PRISM_CROWN_SCATTER_DIST;
-        const nextZ = this.crownPos[2] + dz * PRISM_CROWN_SCATTER_DIST;
+        let nextX = this.crownPos[0] + dx * PRISM_CROWN_SCATTER_DIST;
+        let nextZ = this.crownPos[2] + dz * PRISM_CROWN_SCATTER_DIST;
+        if (!isClearCrownPosition(nextX, nextZ, this.seed)) {
+          const baseAng = Math.atan2(dz, dx);
+          let foundClear = false;
+          for (const dist of [PRISM_CROWN_SCATTER_DIST, 38, 56, 86, 112] as const) {
+            for (let k = 0; k < 12 && !foundClear; k++) {
+              const offsetAng = (k % 2 === 0 ? 1 : -1) * Math.ceil(k / 2) * (Math.PI / 6);
+              const ang = baseAng + offsetAng;
+              const cx = this.crownPos[0] + Math.cos(ang) * dist;
+              const cz = this.crownPos[2] + Math.sin(ang) * dist;
+              if (isClearCrownPosition(cx, cz, this.seed)) {
+                nextX = cx;
+                nextZ = cz;
+                foundClear = true;
+              }
+            }
+            if (foundClear) break;
+          }
+          if (!foundClear) {
+            nextX = 0;
+            nextZ = -108;
+          }
+        }
         const groundY = evalBaseTerrainHeight(nextX, nextZ, this.seed);
         const nextY = Math.max(groundY + PRISM_CROWN_SPAWN_HEIGHT_OFFSET, this.crownPos[1] + 2.0);
         this.crownPos = [nextX, nextY, nextZ];

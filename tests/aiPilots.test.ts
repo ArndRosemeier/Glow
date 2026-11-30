@@ -18,8 +18,12 @@ import { createVectorSurfaceMaterial } from '../src/render/index.ts';
 import {
   ABYSS_Y,
   evalBaseTerrainHeight,
+  evaluateHighwayLateral,
   getMountainTunnelsForSector,
+  isChasmAt,
   isPointInMountainTunnel,
+  isPointInsideTunnelBore,
+  worldToSectorCoord,
   type ElasticBumperMeta,
   type MegastructureMeta,
   type RelayGateSnapshot,
@@ -413,5 +417,115 @@ describe('AiPilotSystem tunnel safety, elastic bumper slingshot, wingman escort 
 
     remoteManager.dispose();
     surfaceMaterial.dispose();
+  });
+
+  it('commits to one tunnelExitDir inside West Bore Tunnel chasing an outside Prism Crown, stays within ±9.8m laterally, never flips 180°, and exits cleanly past the portal', () => {
+    const seed = 1337;
+    const tunnels = getMountainTunnelsForSector(-1, 0, seed);
+    expect(tunnels.length).toBeGreaterThan(0);
+    const westTunnel = tunnels[0]!;
+
+    const ai = new AiPilotSystem(seed);
+    ai.setPilotCount(1, { x: 0, z: 0 }, seed);
+    const vex = ai.getPilot(10000)!;
+    const startZ = evaluateHighwayLateral(-160, westTunnel.gridIndex, false, seed).offset;
+    vex.activeFormId = 'cycle';
+    vex.x = -160;
+    vex.y = westTunnel.floorY + 1.0;
+    vex.z = startZ;
+    vex.yaw = Math.PI * 0.5; // Facing -X initially to force a clean turn inside the bore!
+
+    const crownCtrl = new MatchModeController(seed, { mode: 'prism_crown', seed });
+    const baseSnap = crownCtrl.exportSnapshot();
+    const crownOutsideSnap = {
+      ...baseSnap,
+      prismCrown: {
+        ...baseSnap.prismCrown!,
+        x: -150,
+        y: 20,
+        z: 65,
+        carrierId: null,
+        carrierName: null,
+        carrierIsAi: false,
+      },
+    };
+
+    let lockedDir: -1 | 0 | 1 = 0;
+    let exitedPortal = false;
+    const maxLateralAllowed = westTunnel.width * 0.5 - 2.2 + 0.05; // 9.8m + float eps
+    const minAlong = Math.min(westTunnel.startX, westTunnel.endX);
+    const maxAlong = Math.max(westTunnel.startX, westTunnel.endX);
+
+    for (let i = 0; i < 160; i++) {
+      ai.update(0.05, { seed, matchState: crownOutsideSnap, tunnels });
+
+      if (vex.inTunnel) {
+        expect(vex.tunnelExitDir).not.toBe(0);
+        if (lockedDir === 0) {
+          lockedDir = vex.tunnelExitDir;
+        } else {
+          // NEVER flip 180° mid-tunnel!
+          expect(vex.tunnelExitDir).toBe(lockedDir);
+        }
+        const latCenter = evaluateHighwayLateral(vex.x, westTunnel.gridIndex, false, seed).offset;
+        expect(Math.abs(vex.z - latCenter)).toBeLessThanOrEqual(maxLateralAllowed);
+      }
+
+      if (vex.x > maxAlong + 10 || vex.x < minAlong - 10) {
+        exitedPortal = true;
+        break;
+      }
+    }
+
+    expect(lockedDir).toBe(1); // portalEnd (-84, 0) is closer to (-150, 65) than portalStart (-236, 0)
+    expect(exitedPortal).toBe(true);
+    expect(vex.inTunnel).toBe(false);
+    expect(vex.tunnelExitDir).toBe(0);
+  });
+
+  it('does NOT trigger isPointInsideTunnelBore or snap a high-flying delta_wing AI at y = floorY + 35m down to the tunnel floor', () => {
+    const seed = 1337;
+    const tunnels = getMountainTunnelsForSector(-1, 0, seed);
+    const westTunnel = tunnels[0]!;
+    const midX = (westTunnel.startX + westTunnel.endX) * 0.5;
+    const midZ = evaluateHighwayLateral(midX, westTunnel.gridIndex, false, seed).offset;
+    const highY = westTunnel.floorY + 35.0;
+
+    // 2D prop-exclusion footprint covers this XZ, but true 3D bore check excludes high altitude!
+    expect(isPointInMountainTunnel(midX, midZ, tunnels, seed)).toBe(true);
+    expect(isPointInsideTunnelBore(midX, highY, midZ, tunnels, seed)).toBeNull();
+
+    const ai = new AiPilotSystem(seed);
+    ai.setPilotCount(1, { x: 0, z: 0 }, seed);
+    const vex = ai.getPilot(10000)!;
+    vex.activeFormId = 'delta_wing';
+    vex.x = midX;
+    vex.y = highY;
+    vex.z = midZ;
+    vex.morphCooldownSec = 2.0;
+
+    ai.update(0.05, { seed, tunnels });
+    expect(vex.inTunnel).toBe(false);
+    expect(vex.activeFormId).toBe('delta_wing');
+    expect(vex.y).toBeGreaterThan(westTunnel.floorY + westTunnel.height + 10);
+  });
+
+  it('restagePilots places all active AI pilots onto open highway/plaza grid slots outside tunnels and chasms', () => {
+    const seed = 42019;
+    const ai = new AiPilotSystem(seed);
+    ai.setPilotCount(6, { x: -160, z: 0 }, seed);
+    ai.restagePilots({ x: 0, z: 8 }, 0, seed);
+
+    for (const p of ai.getActivePilots()) {
+      const localTunnels = getMountainTunnelsForSector(
+        worldToSectorCoord(p.x),
+        worldToSectorCoord(p.z),
+        seed,
+      );
+      expect(isPointInMountainTunnel(p.x, p.z, localTunnels, seed, 0)).toBe(false);
+      expect(isChasmAt(p.x, p.z, seed)).toBe(false);
+      expect(p.inTunnel).toBe(false);
+      expect(p.tunnelExitDir).toBe(0);
+    }
   });
 });

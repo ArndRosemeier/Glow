@@ -349,6 +349,15 @@ export class RemotePlayerManager {
     }
 
     const hadPose = slot.hasPose;
+    const prevX = slot.position.x;
+    const prevY = slot.position.y;
+    const prevZ = slot.position.z;
+    const dx = pose.x - prevX;
+    const dy = pose.y - prevY;
+    const dz = pose.z - prevZ;
+    const distSq = dx * dx + dy * dy + dz * dz;
+    const shouldResetTrail = !hadPose || distSq > 14 * 14 || Math.abs(dy) > 6.0;
+
     slot.directLocal = true;
     slot.hasPose = true;
     slot.samples.length = 0;
@@ -366,7 +375,19 @@ export class RemotePlayerManager {
     } else if (pose.formId !== slot.activeFormId) {
       this.activateForm(slot, pose.formId, true);
     }
+    if (shouldResetTrail) {
+      slot.visuals[slot.activeFormId].resetTrail();
+    }
     return true;
+  }
+
+  /** Clears all recorded light-ribbon wake trails across every pre-allocated remote/AI slot. */
+  resetAllTrails(): void {
+    for (const slot of this.slots) {
+      for (const formId of ALL_PLAYER_FORM_IDS) {
+        slot.visuals[formId].resetTrail();
+      }
+    }
   }
 
   onPoseReceived(playerId: number, pose: PosePacket, receivedAtMs = this.now()): void {

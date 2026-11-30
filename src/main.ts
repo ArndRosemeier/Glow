@@ -82,6 +82,7 @@ import {
   parseGlowRoomMeta,
   parseRoomCodeFromSearch,
   serializeDeltaLog,
+  type FactionWarBeaconTarget,
   type GlowClientMsg,
   type GlowWorldDelta,
   type GlowWorldSnapshot,
@@ -118,6 +119,7 @@ import {
   type GlowSettings,
   type HudMultiplayerRoomState,
   type MatchHudWingmanInfo,
+  type MatchObjectiveWaypointInput,
   type MatchSelectionConfig,
   type TargetingMode,
   type TouchControlsMode,
@@ -232,6 +234,10 @@ export interface GlowDebugStats {
   reassemblyProgress: number;
   activeMusicTrack: MusicTrackId;
   musicThemeMode: MusicThemeMode;
+  matchBriefingActive: boolean;
+  matchBriefingCountdown: string | null;
+  objectiveWaypointLabel: string | null;
+  objectiveWaypointOffScreen: boolean;
 }
 
 export interface DebugDestructibleTarget {
@@ -2462,13 +2468,163 @@ function bootstrap(): void {
     }
   };
 
-  const buildMatchStartContext = () => {
+  const findNearestRivalRelayGate = (x: number, z: number) => {
+    let bestGate: ReturnType<typeof sectorManager.getRelayGatesInActiveSectors>[number] | null = null;
+    let bestDistSq = Infinity;
+    for (const gate of sectorManager.getRelayGatesInActiveSectors()) {
+      if (!gate.live || gate.factionId === pledgedFactionId) continue;
+      const dx = gate.position[0] - x;
+      const dz = gate.position[2] - z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < bestDistSq) {
+        bestDistSq = d2;
+        bestGate = gate;
+      }
+    }
+    return bestGate;
+  };
+
+  const resolveActiveMatchObjective = (
+    matchSnap: ReturnType<typeof matchModeController.exportSnapshot>,
+    state: CycleMotionState,
+  ): {
+    waypoint: MatchObjectiveWaypointInput | null;
+    rivalGateBeacon: FactionWarBeaconTarget | null;
+  } => {
+    if (matchSnap.phase !== 'active') {
+      return { waypoint: null, rivalGateBeacon: null };
+    }
+
+    if (matchSnap.mode === 'prism_crown' && matchSnap.prismCrown) {
+      const pc = matchSnap.prismCrown;
+      const localId = getLocalPilotId();
+      const distM = Math.round(
+        Math.hypot(pc.x - state.position.x, pc.y - state.position.y, pc.z - state.position.z),
+      );
+      if (pc.carrierId === localId) {
+        return {
+          waypoint: {
+            id: 'prism_crown_evade',
+            label: 'EVADE · +6/S',
+            accent: '#ffbe2e',
+            worldX: state.position.x,
+            worldY: state.position.y + 4.4,
+            worldZ: state.position.z,
+            distanceM: 0,
+            icon: 'diamond',
+            subtle: true,
+          },
+          rivalGateBeacon: null,
+        };
+      }
+      if (pc.carrierId !== null) {
+        const carrierName = (pc.carrierName ?? `PILOT-${pc.carrierId}`).toUpperCase();
+        return {
+          waypoint: {
+            id: `prism_crown_carrier_${pc.carrierId}`,
+            label: `CARRIER: ${carrierName} · ${distM}M`,
+            accent: '#ffbe2e',
+            worldX: pc.x,
+            worldY: pc.y + 2.4,
+            worldZ: pc.z,
+            distanceM: distM,
+            icon: 'star',
+          },
+          rivalGateBeacon: null,
+        };
+      }
+      return {
+        waypoint: {
+          id: 'prism_crown_unclaimed',
+          label: `PRISM CROWN · ${distM}M`,
+          accent: '#ffbe2e',
+          worldX: pc.x,
+          worldY: pc.y + 2.4,
+          worldZ: pc.z,
+          distanceM: distM,
+          icon: 'diamond',
+        },
+        rivalGateBeacon: null,
+      };
+    }
+
+    if (matchSnap.mode === 'light_run' && matchSnap.lightRun) {
+      const cps = matchSnap.lightRun.checkpoints;
+      const nextCp = matchModeController.getLightRunNextCheckpoint(getLocalPilotId()) ?? cps[0];
+      if (!nextCp) return { waypoint: null, rivalGateBeacon: null };
+      const distM = Math.round(
+        Math.hypot(nextCp.x - state.position.x, nextCp.y - state.position.y, nextCp.z - state.position.z),
+      );
+      const shortForm: Record<PlayerFormId, string> = {
+        cycle: 'CYCLE',
+        hover_prism: 'HOVER-PRISM',
+        delta_wing: 'DELTA WING',
+        siege_monolith: 'SIEGE',
+      };
+      return {
+        waypoint: {
+          id: `light_run_cp_${nextCp.index}`,
+          label: `CP ${nextCp.index + 1}/${cps.length} · ${nextCp.label} · ${distM}M`,
+          sublabel: `[${shortForm[nextCp.recommendedForm]}]`,
+          accent: '#2cf6ff',
+          worldX: nextCp.x,
+          worldY: nextCp.y + 1.5,
+          worldZ: nextCp.z,
+          distanceM: distM,
+          icon: 'diamond',
+        },
+        rivalGateBeacon: null,
+      };
+    }
+
+    if (matchSnap.mode === 'faction_war') {
+      const rivalGate = findNearestRivalRelayGate(state.position.x, state.position.z);
+      if (!rivalGate) return { waypoint: null, rivalGateBeacon: null };
+      const def = FACTION_DEFINITIONS[rivalGate.factionId];
+      const distM = Math.round(
+        Math.hypot(
+          rivalGate.position[0] - state.position.x,
+          rivalGate.position[1] - state.position.y,
+          rivalGate.position[2] - state.position.z,
+        ),
+      );
+      return {
+        waypoint: {
+          id: rivalGate.gateId,
+          label: `RIVAL GATE · ${distM}M · +60 PTS`,
+          sublabel: def.shortCode,
+          accent: def.cssColor,
+          worldX: rivalGate.position[0],
+          worldY: rivalGate.position[1] + 10.0,
+          worldZ: rivalGate.position[2],
+          distanceM: distM,
+          icon: 'diamond',
+        },
+        rivalGateBeacon: {
+          x: rivalGate.position[0],
+          y: rivalGate.position[1],
+          z: rivalGate.position[2],
+          colorHex: def.glowHex,
+        },
+      };
+    }
+
+    return { waypoint: null, rivalGateBeacon: null };
+  };
+
+  const buildMatchStartContext = (
+    preferredOrigin?: { readonly x: number; readonly y?: number; readonly z: number },
+    preferredForward?: { readonly x: number; readonly z: number },
+  ) => {
     const bumpers = sectorManager.getElasticBumpersInActiveSectors();
     const heroBumper = bumpers.find((b) => b.meta.sx === 0 && b.meta.sz === 0) ?? bumpers[0];
     return {
       bumperPos: heroBumper ? heroBumper.meta.center : undefined,
       centerpieces: sectorManager.getCenterpiecesInActiveSectors(),
       megastructures: sectorManager.getMegastructuresInActiveSectors(),
+      preferredOrigin,
+      preferredForward,
+      sampleGroundY: (x: number, z: number) => sectorManager.sampleSurface(x, z).height,
     };
   };
 
@@ -2552,13 +2708,63 @@ function bootstrap(): void {
       return;
     }
 
-    const pos = controller.getState().position;
-    matchModeController.startMode(currentMatchConfig, buildMatchStartContext());
-    aiPilotSystem.setPilotCount(desiredAiPilotCount, { x: pos.x, z: pos.z }, WORLD_SEED);
-    syncAiSlotsToRemoteManager();
+    const isCompetitive = cfg.matchMode !== 'free_roam';
+    if (isCompetitive) {
+      let stageX = 0;
+      let stageZ = cfg.matchMode === 'prism_crown' ? 8 : cfg.matchMode === 'light_run' ? 16 : 14;
+      let stageYaw = 0;
+
+      sectorManager.warmupAround(stageX, stageZ, 2);
+      if (cfg.matchMode === 'faction_war') {
+        const rivalGate = findNearestRivalRelayGate(stageX, stageZ);
+        if (rivalGate) {
+          stageYaw = Math.atan2(-(rivalGate.position[0] - stageX), -(rivalGate.position[2] - stageZ));
+        }
+      }
+
+      const stageFwd = { x: -Math.sin(stageYaw), z: -Math.cos(stageYaw) };
+      matchModeController.startMode(
+        currentMatchConfig,
+        buildMatchStartContext({ x: stageX, z: stageZ }, stageFwd),
+      );
+
+      const { pos: stagedPos, surface: stagedSurf } = resolveSafeSurfacePose(
+        sectorManager,
+        stageX,
+        stageZ,
+        WORLD_SEED,
+      );
+      controller.teleport(stagedPos, stageYaw, stagedSurf);
+      getActiveFormVisual().resetTrail();
+
+      aiPilotSystem.setPilotCount(desiredAiPilotCount, { x: stagedPos.x, z: stagedPos.z }, WORLD_SEED);
+      aiPilotSystem.restagePilots(
+        { x: stagedPos.x, z: stagedPos.z },
+        stageYaw,
+        WORLD_SEED,
+        (x, z) => sectorManager.sampleSurface(x, z).height,
+      );
+      remotePlayerManager.resetAllTrails();
+      syncAiSlotsToRemoteManager();
+
+      const stagedState = controller.getState();
+      cameraRig.reset();
+      const activeVis = getActiveFormVisual();
+      activeVis.update(0, stagedState, elapsedSec);
+      cameraRig.update(0, stagedState, sectorManager, activeVis, getActiveFormDef());
+      camera.updateMatrixWorld(true);
+    } else {
+      const pos = controller.getState().position;
+      matchModeController.startMode(currentMatchConfig, buildMatchStartContext());
+      aiPilotSystem.setPilotCount(desiredAiPilotCount, { x: pos.x, z: pos.z }, WORLD_SEED);
+      remotePlayerManager.resetAllTrails();
+      syncAiSlotsToRemoteManager();
+    }
 
     const snap = matchModeController.exportSnapshot();
-    matchModeVisuals.update(0, elapsedSec, snap, getLocalPilotId());
+    const curState = controller.getState();
+    const { rivalGateBeacon } = resolveActiveMatchObjective(snap, curState);
+    matchModeVisuals.update(0, elapsedSec, snap, getLocalPilotId(), rivalGateBeacon);
 
     if (netSessionRef?.isHost()) {
       netSessionRef.enqueueHostDelta({
@@ -2569,13 +2775,17 @@ function bootstrap(): void {
     }
 
     if (opts.notify !== false) {
+      matchHud.triggerBriefing(cfg.matchMode, { pledgedFactionId });
       const modeTitle = cfg.matchMode.replace(/_/g, ' ').toUpperCase();
       hud.notifyWorldEvent(
         `MATCH MODE · ${modeTitle} · ${desiredAiPilotCount} AI PILOTS`,
         cfg.matchMode === 'prism_crown' ? '#ffbe2e' : '#2cf6ff',
       );
+    } else {
+      matchHud.dismissBriefing();
     }
     syncMultiplayerModalRef?.();
+    updateHudState(curState, 0);
   };
   applyMatchConfigRef = applyMatchConfig;
 
@@ -2590,6 +2800,7 @@ function bootstrap(): void {
       }
       syncLoadedSectorsWithDeltaLog(false);
       if (snapshot.matchState) {
+        const prevSeq = matchModeController.getMatchSeq();
         matchModeController.applySnapshot(snapshot.matchState);
         currentMatchConfig = {
           mode: snapshot.matchState.mode,
@@ -2598,6 +2809,9 @@ function bootstrap(): void {
           aiPilotCount: snapshot.aiPilots?.length ?? desiredAiPilotCount,
           seed: WORLD_SEED,
         };
+        if (playing && snapshot.matchState.matchSeq !== prevSeq) {
+          matchHud.triggerBriefing(snapshot.matchState.mode, { pledgedFactionId });
+        }
       }
       if (snapshot.aiPilots) {
         desiredAiPilotCount = snapshot.aiPilots.length;
@@ -2651,7 +2865,11 @@ function bootstrap(): void {
         sectorManager.mountGrandPlanAddition(sx, sz, graft, false);
       }
       if (delta.matchDelta) {
+        const prevSeq = matchModeController.getMatchSeq();
         matchModeController.applyDelta(delta.matchDelta);
+        if (playing && delta.matchDelta.snapshot.matchSeq !== prevSeq) {
+          matchHud.triggerBriefing(delta.matchDelta.snapshot.mode, { pledgedFactionId });
+        }
       }
       if (delta.aiPilots) {
         desiredAiPilotCount = delta.aiPilots.length;
@@ -3140,13 +3358,14 @@ function bootstrap(): void {
     return demoRoomPillState;
   };
 
-  const updateHudState = (state: CycleMotionState): void => {
+  const updateHudState = (state: CycleMotionState, hudDt = 0): void => {
     const m = sampleEngineMetrics(state);
     const remoteLabels =
       playing && !isAnyModalOpen()
         ? remotePlayerManager.getProjectedLabels(camera, window.innerWidth, window.innerHeight)
         : [];
     const matchSnap = matchModeController.exportSnapshot();
+    const { waypoint: objectiveWaypoint } = resolveActiveMatchObjective(matchSnap, state);
     const reactorLoad = upgradeStore.getReactorLoad(state.mode);
     hud.update({
       speed: state.speed,
@@ -3224,8 +3443,14 @@ function bootstrap(): void {
       telemetryOpen: hud.isTelemetryVisible,
       snapshot: matchSnap,
       localPilotId: getLocalPilotId(),
+      dt: hudDt,
       pledgedFactionId,
       activeWingmen: getActiveLocalWingmen(),
+      playerPos: state.position,
+      objectiveWaypoint,
+      camera,
+      viewportW: window.innerWidth,
+      viewportH: window.innerHeight,
     });
     renderTacticalMaps(state);
   };
@@ -3280,6 +3505,7 @@ function bootstrap(): void {
     debugForcedSpeed = null;
     lastCombatEventAt = -999;
     playing = false;
+    matchHud.dismissBriefing();
     settingsModal.setInActiveRun(false);
     onboardingGuide.setVisible(false);
     hud.showBootOverlay(upgradeStore.hasSavedRogueRun());
@@ -5302,6 +5528,7 @@ function bootstrap(): void {
         cp0.y,
       );
       controller.teleport(localPos, aimYaw, localSurf);
+      getActiveFormVisual().resetTrail();
       cameraRig.reset();
       cameraRig.setZoomImmediate(0.8);
 
@@ -5329,6 +5556,7 @@ function bootstrap(): void {
         p.boosting = true;
         p.grounded = form === 'cycle';
       }
+      remotePlayerManager.resetAllTrails();
       syncAiSlotsToRemoteManager();
 
       // Register local + AI racers in Light-Run scoreboard immediately
@@ -5421,19 +5649,7 @@ function bootstrap(): void {
       playing = true;
 
       requestFormMorph('cycle', { free: true });
-      sectorManager.warmupAround(spawnPos.x, spawnPos.z, 2);
-      const { pos: localPos, surface: localSurf } = resolveSafeSurfacePose(
-        sectorManager,
-        spawnPos.x,
-        spawnPos.z,
-        WORLD_SEED,
-        spawnPos.y,
-      );
-      controller.teleport(localPos, spawnYaw, localSurf);
-      cameraRig.reset();
-      cameraRig.setZoomImmediate(0.82);
       remotePlayerManager.clearAll();
-
       applyMatchConfig(
         {
           matchMode: 'prism_crown',
@@ -5444,6 +5660,19 @@ function bootstrap(): void {
         },
         { notify: false },
       );
+
+      sectorManager.warmupAround(spawnPos.x, spawnPos.z, 2);
+      const { pos: localPos, surface: localSurf } = resolveSafeSurfacePose(
+        sectorManager,
+        spawnPos.x,
+        spawnPos.z,
+        WORLD_SEED,
+        spawnPos.y,
+      );
+      controller.teleport(localPos, spawnYaw, localSurf);
+      getActiveFormVisual().resetTrail();
+      cameraRig.reset();
+      cameraRig.setZoomImmediate(0.82);
 
       // Stage the blazing golden Prism Crown + 140m vertical sky-beacon 24m ahead of the player
       // with rival AI hunters converging from left & right in varied forms!
@@ -5502,6 +5731,7 @@ function bootstrap(): void {
         p.boosting = form === 'cycle' || form === 'delta_wing';
         p.grounded = form === 'cycle' || form === 'siege_monolith';
       }
+      remotePlayerManager.resetAllTrails();
       syncAiSlotsToRemoteManager();
 
       const snap = matchModeController.exportSnapshot();
@@ -5636,6 +5866,10 @@ function bootstrap(): void {
         reassemblyProgress: state.reassemblyProgress ?? 0,
         activeMusicTrack: audio.getActiveMusicTrack(),
         musicThemeMode: audio.getMusicThemeMode(),
+        matchBriefingActive: matchHud.getActiveBriefing() !== null,
+        matchBriefingCountdown: matchHud.getActiveBriefing()?.countdownLabel ?? null,
+        objectiveWaypointLabel: matchHud.getLastProjectedWaypoint()?.label ?? null,
+        objectiveWaypointOffScreen: matchHud.getLastProjectedWaypoint()?.offScreen ?? false,
       };
     },
   };
@@ -6086,7 +6320,9 @@ function bootstrap(): void {
       }
     }
 
-    matchModeVisuals.update(dt, elapsedSec, matchModeController.exportSnapshot(), getLocalPilotId());
+    const frameMatchSnap = matchModeController.exportSnapshot();
+    const { rivalGateBeacon: frameRivalBeacon } = resolveActiveMatchObjective(frameMatchSnap, state);
+    matchModeVisuals.update(dt, elapsedSec, frameMatchSnap, getLocalPilotId(), frameRivalBeacon);
 
     if (netSession.isInRoom()) {
       const integrityPct =
@@ -6247,7 +6483,7 @@ function bootstrap(): void {
     );
 
     pipeline.render(rawDtMs, elapsedSec);
-    updateHudState(state);
+    updateHudState(state, dt);
 
     requestAnimationFrame(frame);
   };
