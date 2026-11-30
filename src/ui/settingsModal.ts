@@ -19,6 +19,7 @@ import type { TouchControlsMode } from './touchControls.ts';
 
 export interface SettingsModalCallbacks {
   onClose?: () => void;
+  onOpenSaves?: () => void;
   onReplayOnboarding?: () => void;
   onReturnToTitle?: () => void;
   onCycleMusicTheme?: () => void;
@@ -384,12 +385,13 @@ export class SettingsModal {
         </div>
         </div>
 
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;padding-top:10px;border-top:1px solid rgba(44,246,255,0.16);gap:10px;flex-shrink:0;">
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:nowrap;">
-            <button type="button" class="gvec-btn gvec-btn-ghost" data-action="reset" style="padding:9px 14px;">Reset Defaults</button>
-            <button type="button" class="gvec-btn gvec-btn-danger" data-action="return-title" data-ref="returnTitleBtn" style="display:none;padding:9px 14px;">Return to Title</button>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;padding-top:10px;border-top:1px solid rgba(44,246,255,0.16);gap:8px;flex-shrink:0;">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:nowrap;">
+            <button type="button" class="gvec-btn gvec-btn-ghost" data-action="reset" style="padding:9px 11px;">Reset Defaults</button>
+            <button type="button" class="gvec-btn gvec-btn-ghost" data-action="open-saves" data-ref="openSavesBtn" style="padding:9px 11px;border-color:rgba(44,246,255,0.48);color:#aef9ff;">Save / Load</button>
+            <button type="button" class="gvec-btn gvec-btn-danger" data-action="return-title" data-ref="returnTitleBtn" style="display:none;padding:9px 11px;">Return to Title</button>
           </div>
-          <button type="button" class="gvec-btn" data-action="close" style="min-width:154px;padding:9px 16px;">Resume [ESC]</button>
+          <button type="button" class="gvec-btn" data-action="close" style="min-width:138px;padding:9px 14px;">Resume [ESC]</button>
         </div>
       </div>
     `;
@@ -434,6 +436,13 @@ export class SettingsModal {
       this.callbacks.onUiInteract?.();
       this.store.resetDefaults();
     });
+
+    root
+      .querySelector<HTMLButtonElement>('[data-action="open-saves"]')
+      ?.addEventListener('click', () => {
+        this.callbacks.onUiInteract?.();
+        this.callbacks.onOpenSaves?.();
+      });
 
     root
       .querySelector<HTMLButtonElement>('[data-action="return-title"]')

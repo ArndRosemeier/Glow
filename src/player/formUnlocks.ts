@@ -154,6 +154,57 @@ export class FormUnlockStore {
     }
   }
 
+  /** Exports unlocked morph forms & claimed sites for `mode` in deterministic sorted order. */
+  exportModeState(mode: GameMode): { unlockedForms: PlayerFormId[]; claimedSites: string[] } {
+    return {
+      unlockedForms: this.getUnlockedList(mode),
+      claimedSites: Array.from(this.getClaimedSet(mode)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
+    };
+  }
+
+  /**
+   * Restores unlocked morph forms & claimed sites for `mode` from a save snapshot.
+   * Always guarantees `'cycle'` is unlocked, persists if `mode === 'normal'`, and notifies listeners.
+   */
+  restoreModeState(
+    mode: GameMode,
+    unlockedForms: readonly PlayerFormId[],
+    claimedSites: readonly string[],
+  ): void {
+    if (mode !== 'sandbox') {
+      const targetSet = this.getUnlockedSet(mode);
+      targetSet.clear();
+      targetSet.add('cycle');
+      for (const formId of unlockedForms) {
+        if (isValidFormId(formId)) {
+          targetSet.add(formId);
+        }
+      }
+    }
+
+    const claimedSet = this.getClaimedSet(mode);
+    claimedSet.clear();
+    for (const siteId of claimedSites) {
+      if (typeof siteId === 'string' && siteId.length > 0) {
+        claimedSet.add(siteId);
+      }
+    }
+
+    if (mode === 'normal') {
+      this.saveToStorage();
+    }
+
+    const event: FormUnlockEvent = {
+      formId: 'cycle',
+      mode,
+      source: 'starter',
+      newlyUnlocked: false,
+    };
+    for (const listener of this.listeners) {
+      listener(event);
+    }
+  }
+
   /** Clears Normal Mode progression back to starter Vector Cycle only (useful for tests/reset). */
   resetNormalProgress(): void {
     this.normalUnlocked.clear();

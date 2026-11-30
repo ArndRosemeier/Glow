@@ -14,9 +14,11 @@ import {
   TOPOLOGY_LABELS,
   VAULT_STYLE_LABELS,
   centerpieceAccentCss,
+  evaluateDistrictZone,
   evaluateEWHighway,
   evaluateNSHighway,
   formatMegastructureLabel,
+  getDominantBiome,
   sectorKey,
   type BiomeId,
   type DistrictZoneKind,
@@ -552,6 +554,52 @@ export class WorldMapStore {
     filtered.push(marker);
     this.sectors.set(key, { ...existing, markers: filtered });
     return true;
+  }
+
+  /** Exports deterministic code-unit sorted explored sector keys (`"sx,sz"`). */
+  exportExploredKeys(): string[] {
+    return Array.from(this.sectors.keys()).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  }
+
+  /**
+   * Clears existing explored map data and repopulates explored sector footprints
+   * deterministically from persisted `"sx,sz"` keys.
+   */
+  restoreExploredKeys(keys: readonly string[], worldSeed = 42019): void {
+    this.clear();
+    for (const rawKey of keys) {
+      if (typeof rawKey !== 'string') continue;
+      const parts = rawKey.split(',');
+      if (parts.length !== 2) continue;
+      const sx = Number(parts[0]);
+      const sz = Number(parts[1]);
+      if (!Number.isInteger(sx) || !Number.isInteger(sz)) continue;
+      const key = sectorKey(sx, sz);
+      if (this.sectors.has(key)) continue;
+
+      const originX = sx * SECTOR_SIZE;
+      const originZ = sz * SECTOR_SIZE;
+      const biomeId = getDominantBiome(originX, originZ, worldSeed);
+      const zoneKind = evaluateDistrictZone(sx, sz, worldSeed).kind;
+      const riftCells = scanSectorRiftCells(sx, sz, worldSeed);
+      const topo = computeSectorTopography(sx, sz, worldSeed);
+      this.riftCache.set(key, riftCells);
+      this.topoCache.set(key, topo);
+      this.sectors.set(key, {
+        key,
+        sx,
+        sz,
+        biomeId,
+        zoneKind,
+        ownerFaction: biomeToOwnerFaction(biomeId),
+        riftCells,
+        elevationGrid: topo.elevationGrid,
+        contourSegments: topo.contourSegments,
+        minElevation: topo.minElevation,
+        peakElevation: topo.peakElevation,
+        markers: [],
+      });
+    }
   }
 
   clear(): void {

@@ -2923,7 +2923,11 @@ export class SectorManager {
     return blendBiomeAtmosphere(x, z, this.seed);
   }
 
-  dispose(): void {
+  /**
+   * Unloads and disposes every active sector and clears queued builds/caches without touching
+   * prewarmed shared shaders/materials so reloading a save or fresh run rebuilds 1:1 from `deltaLog`.
+   */
+  unloadAll(): void {
     for (const record of this.activeSectors.values()) {
       this.disposeSectorRecord(record);
     }
@@ -2931,6 +2935,12 @@ export class SectorManager {
     this.elasticBumperById.clear();
     this.buildQueue.length = 0;
     this.queuedKeys.clear();
+    this.lastCenterSX = null;
+    this.lastCenterSZ = null;
+  }
+
+  dispose(): void {
+    this.unloadAll();
 
     if (this.horizonMesh) {
       this.worldRoot.remove(this.horizonMesh);

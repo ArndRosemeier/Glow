@@ -146,6 +146,13 @@ export class EnergyPool {
     return this.restore(amount);
   }
 
+  /** Directly sets current energy (clamped `0..maxEnergy`) and clears active regeneration lockout. */
+  setEnergy(value: number): void {
+    if (!Number.isFinite(value)) return;
+    this._energy = clampScalar(value, 0, this._maxEnergy);
+    this._lockoutRemaining = 0;
+  }
+
   /** Restores full energy and clears any active regeneration lockout. */
   reset(): void {
     this._energy = this._maxEnergy;

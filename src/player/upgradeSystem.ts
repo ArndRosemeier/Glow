@@ -938,6 +938,72 @@ export class UpgradeStore {
     };
   }
 
+  /** Exports full Quanta, Core Subroutine tiers, and Form Overclocks map for persistent saves. */
+  exportModeState(mode: GameMode): {
+    quanta: number;
+    totalQuantaEarned: number;
+    coreTiers: Record<CoreSubroutineId, number>;
+    overclocks: Record<FormOverclockId, boolean>;
+  } {
+    const s = this.getStateRef(mode);
+    const overclocks: Record<FormOverclockId, boolean> = {
+      cycle_twin_bolt: false,
+      cycle_hardlight_wake: false,
+      prism_refraction_split: false,
+      delta_storm_salvo: false,
+      siege_seismic_aftershock: false,
+      siege_repulsor_nova: false,
+    };
+    for (const id of s.overclocks) {
+      overclocks[id] = true;
+    }
+    return {
+      quanta: s.quanta,
+      totalQuantaEarned: s.totalEarned,
+      coreTiers: { ...s.coreTiers },
+      overclocks,
+    };
+  }
+
+  /**
+   * Restores Quanta, Core Subroutine tiers, and Form Overclocks for `mode` from a save snapshot.
+   * Sanitizes values, persists when `mode === 'normal'`, and notifies listeners (Standby auto-resolves).
+   */
+  restoreModeState(
+    mode: GameMode,
+    state: {
+      quanta: number;
+      totalQuantaEarned: number;
+      coreTiers: Readonly<Record<CoreSubroutineId, number>>;
+      overclocks: Readonly<Record<FormOverclockId, boolean>> | readonly FormOverclockId[];
+    },
+  ): void {
+    const quanta = sanitizeNonNegativeFloat(state.quanta);
+    const totalEarned = Math.max(quanta, sanitizeNonNegativeFloat(state.totalQuantaEarned));
+    const coreTiers = sanitizeCoreTiers(state.coreTiers);
+    const overclocks = Array.isArray(state.overclocks)
+      ? sanitizeOverclocks(state.overclocks)
+      : ALL_FORM_OVERCLOCK_IDS.filter((id) =>
+          Boolean((state.overclocks as Readonly<Record<FormOverclockId, boolean>>)[id]),
+        );
+
+    const next: UpgradeModeState = {
+      quanta,
+      totalEarned,
+      coreTiers,
+      overclocks,
+    };
+    if (mode === 'sandbox') {
+      this.sandboxState = next;
+    } else if (mode === 'rogue') {
+      this.rogueState = next;
+    } else {
+      this.normalState = next;
+      this.saveNormalToStorage();
+    }
+    this.notify(mode);
+  }
+
   resetRogueRuntime(): void {
     this.rogueState = createEmptyModeState();
     this.notify('rogue');

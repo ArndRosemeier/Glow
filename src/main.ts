@@ -73,7 +73,6 @@ import {
   type PlayerFormId,
   type PlayerFormVisual,
   type PlayerInputState,
-  type RogueIronmanSnapshot,
   type SurfaceSample,
   type TargetableEntity,
   type TargetingHudSnapshot,
@@ -81,6 +80,14 @@ import {
   type WorldHit,
   type WorldQuery,
 } from './player/index.ts';
+import {
+  SaveSlotStore,
+  type GameSaveSnapshot,
+  type SaveSlotSummary,
+  type SaveSnapshotPayload,
+  type SaveWriteResult,
+  type SaveableGameMode,
+} from './persistence/saveStore.ts';
 import {
   GLOW_PROTOCOL_VERSION,
   GlowNetSession,
@@ -120,6 +127,7 @@ import {
   OnboardingGuideOverlay,
   OnboardingStore,
   PoiHudMarkerOverlay,
+  SaveLoadModal,
   SettingsModal,
   SettingsStore,
   SignalModal,
@@ -147,6 +155,7 @@ import {
   type PoiHudCandidate,
   type PoiHudCategory,
   type PoiHudSettings,
+  type SaveLoadModalState,
   type TargetingMode,
   type TouchControlsMode,
 } from './ui/index.ts';
@@ -169,6 +178,8 @@ const SPAWN_Z = 36;
 const MAX_FRAME_DT = 0.05;
 const MOUSE_STEER_YAW_SENS = 0.0042;
 const MOUSE_STEER_PITCH_SENS = 0.0036;
+const NORMAL_AUTOSAVE_INTERVAL_SEC = 45;
+const ROGUE_AUTOSAVE_INTERVAL_SEC = 30;
 
 export interface GlowDebugStats {
   version: string;
@@ -274,6 +285,7 @@ export interface GlowDebugStats {
   celebrationFxActive: boolean;
   visiblePoiHudMarkers: number;
   boostDockVisible: boolean;
+  saveLoadModalOpen: boolean;
 }
 
 export interface DebugDestructibleTarget {
@@ -299,7 +311,7 @@ export interface DebugMegastructureSummary {
 }
 
 export interface GlowDebugHook {
-  startMode(mode: GameMode): void;
+  startMode(mode: GameMode, opts?: { fresh?: boolean }): void;
   returnToTitle(): void;
   morphForm(formId: PlayerFormId, free?: boolean): MorphResult;
   teleportTo(x: number, z: number, yaw?: number, referenceY?: number): void;
@@ -502,6 +514,20 @@ export interface GlowDebugHook {
     drainPerSec: number;
     heatLevel: string;
   };
+  openSaveLoadModal(initialTab?: SaveableGameMode): void;
+  closeSaveLoadModal(): void;
+  saveNamedGame(name: string, overwriteSlotId?: string): SaveWriteResult;
+  triggerAutosave(): SaveWriteResult;
+  loadSaveSlot(slotId: string): boolean;
+  getSaveState(): {
+    normalSlots: SaveSlotSummary[];
+    rogueSlot: SaveSlotSummary | null;
+    hasRogueAutosave: boolean;
+    activeRunName: string;
+    lastAutosaveMs: number | null;
+    modalOpen: boolean;
+  };
+  clearAllSaves(): void;
   getActorStats(): ActorSystemStats;
   getFactionStandings(): FactionStandingEntry[];
   getStats(): GlowDebugStats;
@@ -737,9 +763,22 @@ function bootstrap(): void {
   let reassemblyScanTimer = 0;
   let lastBuilderOverchargeAt = -999;
   let lastCombatEventAt = -999;
-  let returnToTitleScreenRef: (() => void) | null = null;
+  let returnToTitleScreenRef: ((opts?: { skipAutosave?: boolean }) => void) | null = null;
   let syncUpgradeModifiersRef: ((opts?: { silent?: boolean }) => void) | null = null;
   let syncUpgradeModalRef: (() => void) | null = null;
+
+  // v0.021 Named Save Slots, Periodic Autosave & Single-Slot Rogue Ironman runtime state
+  const saveSlotStore = new SaveSlotStore();
+  let activeRunName = 'ORIGAMI RUN';
+  let autosaveCountdownSec = NORMAL_AUTOSAVE_INTERVAL_SEC;
+  let lastAutosaveMs: number | null = null;
+  let rogueDirtySinceManualSave = false;
+  let saveCurrentRunManualRef: ((rawName: string, overwriteSlotId?: string) => SaveWriteResult) | null = null;
+  let performAutosaveRef: ((reason: 'periodic' | 'milestone' | 'exit') => SaveWriteResult) | null = null;
+  let loadSaveSlotRef: ((slotId: string) => boolean) | null = null;
+  let syncSaveUiStateRef: (() => void) | null = null;
+  let buildSaveModalStateRef: ((initialTab?: SaveableGameMode) => SaveLoadModalState) | null = null;
+  let openSaveLoadModalRef: ((initialTab?: SaveableGameMode) => void) | null = null;
 
   // Multiplayer & Match Mode runtime state
   const SOLO_LOCAL_PILOT_ID = 0;
@@ -871,6 +910,9 @@ function bootstrap(): void {
 
   const settingsModal = new SettingsModal(appContainer, settingsStore, {
     onUiInteract: () => playUiChime(0.45, 1.18),
+    onOpenSaves: () => {
+      openSaveLoadModalRef?.();
+    },
     onReplayOnboarding: () => {
       replayOnboardingHints();
       settingsModal.close();
@@ -1033,6 +1075,40 @@ function bootstrap(): void {
     },
   });
 
+  const saveLoadModal = new SaveLoadModal(appContainer, {
+    onUiInteract: () => playUiChime(0.45, 1.18),
+    onSaveManual: (name, overwriteSlotId) =>
+      saveCurrentRunManualRef?.(name, overwriteSlotId) ?? {
+        ok: false,
+        error: 'invalid_input',
+      },
+    onSaveAndReturnToTitle: (name) => {
+      const res = saveCurrentRunManualRef?.(name) ?? {
+        ok: false,
+        error: 'invalid_input',
+      };
+      if (res.ok) {
+        saveLoadModal.close();
+        returnToTitleScreenRef?.({ skipAutosave: true });
+      }
+      return res;
+    },
+    onLoadSlot: (slotId) => {
+      loadSaveSlotRef?.(slotId);
+    },
+    onDeleteSlot: (slotId) => {
+      saveSlotStore.deleteSlot(slotId);
+      syncSaveUiStateRef?.();
+    },
+    onStartNewRun: (mode) => {
+      saveLoadModal.close();
+      startMode(mode, { fresh: true });
+    },
+    onClose: () => {
+      resetInputs();
+    },
+  });
+
   const closeOtherModals = (
     keep?:
       | 'settings'
@@ -1041,7 +1117,8 @@ function bootstrap(): void {
       | 'fieldGuide'
       | 'signals'
       | 'multiplayer'
-      | 'upgrades',
+      | 'upgrades'
+      | 'saveLoad',
   ): void => {
     if (keep !== 'settings') settingsModal.close();
     if (keep !== 'changelog') changelogModal.close();
@@ -1050,6 +1127,7 @@ function bootstrap(): void {
     if (keep !== 'signals') signalModal.close();
     if (keep !== 'multiplayer') multiplayerModal.close();
     if (keep !== 'upgrades') upgradeModal.close();
+    if (keep !== 'saveLoad') saveLoadModal.close();
   };
 
   const isAnyModalOpen = (): boolean =>
@@ -1059,7 +1137,23 @@ function bootstrap(): void {
     fieldGuideModal.isOpen ||
     signalModal.isOpen ||
     multiplayerModal.isOpen ||
-    upgradeModal.isOpen;
+    upgradeModal.isOpen ||
+    saveLoadModal.isOpen();
+
+  const openSaveLoadModal = (initialTab?: SaveableGameMode): void => {
+    playUiChime(0.5, 1.2);
+    resetInputs();
+    if (saveLoadModal.isOpen()) {
+      saveLoadModal.close();
+      return;
+    }
+    closeOtherModals('saveLoad');
+    const modalState = buildSaveModalStateRef?.(initialTab);
+    if (modalState) {
+      saveLoadModal.open(modalState);
+    }
+  };
+  openSaveLoadModalRef = openSaveLoadModal;
 
   const openUpgradeModal = (): void => {
     playUiChime(0.5, 1.24);
@@ -1260,9 +1354,10 @@ function bootstrap(): void {
       audio.unlock();
       requestFormMorphRef?.(formId);
     },
-    onRebootRogue: () => startMode('rogue', { freshRogue: true }),
+    onRebootRogue: () => startMode('rogue', { fresh: true }),
     onSwitchToSandbox: () => startMode('sandbox'),
     onOpenUpgrades: () => openUpgradeModal(),
+    onOpenSaves: () => openSaveLoadModal(),
     onOpenSettings: () => {
       playUiChime(0.5, 1.1);
       resetInputs();
@@ -1477,9 +1572,11 @@ function bootstrap(): void {
           settingsModal.setInActiveRun(false);
           resetInputs();
           debugForcedSpeed = null;
+          saveSlotStore.wipeRogueSave();
+          rogueDirtySinceManualSave = false;
           upgradeStore.wipeRogueRun();
           upgradeStore.resetRogueRuntime();
-          hud.setRogueResumeAvailable(false);
+          syncSaveUiStateRef?.();
           audio.playSfx('bolt_impact', { volume: 0.85, playbackRate: 0.72 });
         }
       },
@@ -1497,9 +1594,11 @@ function bootstrap(): void {
         );
       },
       onRogueGameOver: (summary) => {
+        saveSlotStore.wipeRogueSave();
+        rogueDirtySinceManualSave = false;
         upgradeStore.wipeRogueRun();
         upgradeStore.resetRogueRuntime();
-        hud.setRogueResumeAvailable(false);
+        syncSaveUiStateRef?.();
         hud.showGameOver(summary);
       },
     },
@@ -1628,6 +1727,7 @@ function bootstrap(): void {
             accentColor: def.cssColor,
             icon: 'allied',
           });
+          performAutosaveRef?.('milestone');
           return;
         }
         triggerMilestoneCelebration(
@@ -1713,6 +1813,7 @@ function bootstrap(): void {
           controller.getState().position,
         );
       }
+      performAutosaveRef?.('milestone');
     },
   });
 
@@ -1802,6 +1903,7 @@ function bootstrap(): void {
           0xff3ea5,
           controller.getState().position,
         );
+        performAutosaveRef?.('milestone');
       } else if (event.kind === 'blueprint_vault') {
         const vault = sectorManager
           .getBlueprintVaultsInActiveSectors()
@@ -3920,28 +4022,132 @@ function bootstrap(): void {
     renderTacticalMaps(state);
   };
 
-  const saveActiveRogueRunIfAlive = (): void => {
-    if (!playing || controller.mode !== 'rogue' || controller.isGameOver || controller.integrity <= 0) {
-      return;
-    }
-    const st = controller.getState();
-    const upgSnap = upgradeStore.getModeSnapshot('rogue');
-    const snapshot: RogueIronmanSnapshot = {
-      version: 1,
-      savedAt: Date.now(),
-      quanta: upgSnap.quanta,
-      coreTiers: { ...upgSnap.coreTiers },
-      overclocks: [...upgSnap.overclocks],
-      unlockedForms: formUnlockStore.getUnlockedList('rogue'),
-      integrity: controller.integrity,
-      position: [st.position.x, st.position.y, st.position.z],
-      yaw: st.yaw,
-      activeFormId: controller.activeFormId,
-      factionStandings: factionSystem.exportStandingsMap(),
+  const stripAutoSuffix = (name: string): string =>
+    name.replace(/\s*\[auto\]$/i, '').trim();
+
+  const defaultRunNameForMode = (mode: GameMode): string =>
+    mode === 'rogue' ? 'IRONMAN RUN' : 'ORIGAMI RUN';
+
+  const autosaveIntervalForMode = (mode: GameMode): number =>
+    mode === 'rogue' ? ROGUE_AUTOSAVE_INTERVAL_SEC : NORMAL_AUTOSAVE_INTERVAL_SEC;
+
+  const buildSaveModalState = (initialTab?: SaveableGameMode): SaveLoadModalState => {
+    const inActiveRun = playing && !controller.isGameOver;
+    const isSaveableMode = controller.mode === 'normal' || controller.mode === 'rogue';
+    return {
+      inActiveRun,
+      activeMode: controller.mode,
+      activeRunName,
+      canSaveCurrentRun: inActiveRun && controller.integrity > 0 && isSaveableMode,
+      lastAutosaveMs,
+      nextAutosaveSec: inActiveRun && isSaveableMode ? autosaveCountdownSec : null,
+      normalSlots: saveSlotStore.listSlots('normal'),
+      rogueSlot: saveSlotStore.getRogueSaveSummary(),
+      initialTab,
     };
-    upgradeStore.saveRogueRun(snapshot);
-    hud.setRogueResumeAvailable(true);
   };
+  buildSaveModalStateRef = buildSaveModalState;
+
+  const syncSaveUiState = (): void => {
+    const normalSlots = saveSlotStore.listSlots('normal');
+    const rogueSlot = saveSlotStore.getRogueSaveSummary();
+    const totalCount = normalSlots.length + (rogueSlot ? 1 : 0);
+    hud.setSaveSlotsSummary(normalSlots[0] ?? null, rogueSlot, totalCount);
+    if (saveLoadModal.isOpen()) {
+      saveLoadModal.updateState(buildSaveModalState());
+    }
+  };
+  syncSaveUiStateRef = syncSaveUiState;
+
+  const buildCurrentSavePayload = (): SaveSnapshotPayload => {
+    worldMapStore.syncFromSectorManager(sectorManager, (siteId) =>
+      formUnlockStore.isSiteClaimed(siteId, controller.mode),
+    );
+    const st = controller.getState();
+    const biomeInfo = sectorManager.getBiomeInfoAt(st.position.x, st.position.z);
+    const upg = upgradeStore.exportModeState(controller.mode);
+    const forms = formUnlockStore.exportModeState(controller.mode);
+    const rawStandings = factionSystem.exportStandingsMap();
+    return {
+      biomeLabel: biomeInfo.displayName,
+      player: {
+        position: [st.position.x, st.position.y, st.position.z],
+        yaw: st.yaw,
+        activeFormId: controller.activeFormId,
+        integrity: controller.integrity,
+        energy: energyPool.energy,
+      },
+      progression: {
+        quanta: upg.quanta,
+        totalQuantaEarned: upg.totalQuantaEarned,
+        coreTiers: upg.coreTiers,
+        overclocks: upg.overclocks,
+        unlockedForms: forms.unlockedForms,
+        claimedSites: forms.claimedSites,
+      },
+      factionStandings: {
+        architects: rawStandings['architects'] ?? 0,
+        reclaimers: rawStandings['reclaimers'] ?? 0,
+        weavers: rawStandings['weavers'] ?? 0,
+        archivists: rawStandings['archivists'] ?? 0,
+      },
+      world: {
+        worldSeed: WORLD_SEED,
+        deltaLog: serializeDeltaLog(deltaLog, Array.from(silencedRelayGateIds)),
+        exploredSectors: worldMapStore.exportExploredKeys(),
+      },
+      telemetry: controller.exportTelemetry(),
+    };
+  };
+
+  const performAutosave = (reason: 'periodic' | 'milestone' | 'exit'): SaveWriteResult => {
+    if (!playing || controller.isGameOver || controller.integrity <= 0) {
+      return { ok: false, error: 'invalid_input' };
+    }
+    const mode = controller.mode;
+    if (mode !== 'normal' && mode !== 'rogue') {
+      return { ok: false, error: 'invalid_input' };
+    }
+    if (mode === 'rogue' && reason === 'exit' && !rogueDirtySinceManualSave && saveSlotStore.hasRogueSave()) {
+      return { ok: true, slot: saveSlotStore.getRogueSaveSummary() ?? undefined };
+    }
+
+    const res = saveSlotStore.saveAutosave(mode, buildCurrentSavePayload(), activeRunName);
+    if (res.ok) {
+      lastAutosaveMs = res.slot?.savedAtMs ?? Date.now();
+      autosaveCountdownSec = autosaveIntervalForMode(mode);
+      if (reason !== 'exit') {
+        hud.flashAutosavePulse(
+          mode === 'rogue' ? 'IRONMAN AUTOSAVED' : 'AUTOSAVED',
+          mode === 'rogue' ? 'amber' : 'cyan',
+        );
+      }
+      syncSaveUiState();
+    }
+    return res;
+  };
+  performAutosaveRef = performAutosave;
+
+  const saveCurrentRunManual = (rawName: string, overwriteSlotId?: string): SaveWriteResult => {
+    if (!playing || controller.isGameOver || controller.integrity <= 0) {
+      return { ok: false, error: 'invalid_input' };
+    }
+    const mode = controller.mode;
+    if (mode !== 'normal' && mode !== 'rogue') {
+      return { ok: false, error: 'invalid_input' };
+    }
+    const res = saveSlotStore.saveManual(mode, rawName, buildCurrentSavePayload(), overwriteSlotId);
+    if (res.ok && res.slot) {
+      activeRunName = stripAutoSuffix(res.slot.name) || defaultRunNameForMode(mode);
+      autosaveCountdownSec = autosaveIntervalForMode(mode);
+      if (mode === 'rogue') {
+        rogueDirtySinceManualSave = false;
+      }
+      syncSaveUiState();
+    }
+    return res;
+  };
+  saveCurrentRunManualRef = saveCurrentRunManual;
 
   const syncAdaptiveMusic = (dt: number, posX: number, posZ: number): void => {
     const curSec = sectorManager.getSector(worldToSectorCoord(posX), worldToSectorCoord(posZ));
@@ -3987,9 +4193,9 @@ function bootstrap(): void {
     syncBiomeAndBackdrop(controller.getState(), frame.focusAnchor);
   };
 
-  const returnToTitleScreen = (): void => {
-    if (playing && controller.mode === 'rogue' && !controller.isGameOver) {
-      saveActiveRogueRunIfAlive();
+  const returnToTitleScreen = (opts?: { skipAutosave?: boolean }): void => {
+    if (playing && !controller.isGameOver && !opts?.skipAutosave) {
+      performAutosave('exit');
     }
     if (netSession.isInRoom() || demoRoomPillState !== null) {
       demoRoomPillState = null;
@@ -4010,7 +4216,8 @@ function bootstrap(): void {
     hud.clearFormSlotHighlights();
     settingsModal.setInActiveRun(false);
     onboardingGuide.setVisible(false);
-    hud.showBootOverlay(upgradeStore.hasSavedRogueRun());
+    hud.showBootOverlay();
+    syncSaveUiState();
     titleCameraDirector.reset();
     const st = controller.getState();
     const titleFrame = applyTitleCameraFrame(0, { warmupFocus: true });
@@ -4020,17 +4227,15 @@ function bootstrap(): void {
   };
   returnToTitleScreenRef = returnToTitleScreen;
 
-  const startMode = (
+  const applyWorldAndRunState = (
     mode: GameMode,
-    options?: { preserveNetSession?: boolean; freshRogue?: boolean },
+    snapshot: GameSaveSnapshot | null,
+    options?: { preserveNetSession?: boolean },
   ): void => {
-    if (playing && controller.mode === 'rogue' && mode !== 'rogue') {
-      saveActiveRogueRunIfAlive();
-    }
     audio.unlock();
     audio.playSfx('ui_chime', { volume: 0.72 });
     debugForcedSpeed = null;
-    elapsedPlaySec = 0;
+    elapsedPlaySec = snapshot ? snapshot.telemetry.elapsedSeconds : 0;
     cameraZoomChanged = false;
     latestSyncCandidate = null;
     prevFiringBeam = false;
@@ -4058,52 +4263,73 @@ function bootstrap(): void {
       matchModeController.startMode(currentMatchConfig, buildMatchStartContext());
     }
 
-    let resumedRogue: RogueIronmanSnapshot | null = null;
-    if (mode === 'rogue') {
-      if (options?.freshRogue) {
-        upgradeStore.wipeRogueRun();
-        upgradeStore.resetRogueRuntime();
-        formUnlockStore.resetRogueRun();
-      } else {
-        resumedRogue = upgradeStore.consumeRogueRun();
-        if (resumedRogue) {
-          upgradeStore.applyRogueResume(resumedRogue);
-          formUnlockStore.restoreRogueForms(resumedRogue.unlockedForms);
-        } else {
-          upgradeStore.resetRogueRuntime();
-          formUnlockStore.resetRogueRun();
-        }
-      }
-      hud.setRogueResumeAvailable(false);
-    }
+    const hadWorldMutations =
+      deltaLog.listMutatedSectors().length > 0 ||
+      deltaLog.grandPlanStage.size > 0 ||
+      deltaLog.graftedAdditions.size > 0 ||
+      silencedRelayGateIds.size > 0;
 
     vaultAlarmCount.clear();
     factionWarPilotHp.clear();
+    deltaLog.clear();
+    silencedRelayGateIds.clear();
+    worldMapStore.clear();
 
-    const targetPos = resumedRogue
+    if (snapshot) {
+      upgradeStore.restoreModeState(mode, snapshot.progression);
+      formUnlockStore.restoreModeState(
+        mode,
+        snapshot.progression.unlockedForms,
+        snapshot.progression.claimedSites,
+      );
+      applySerializedDeltaLog(deltaLog, snapshot.world.deltaLog, { clearFirst: true });
+      for (const gateId of snapshot.world.deltaLog.relayGatesSilenced ?? []) {
+        silencedRelayGateIds.add(gateId);
+      }
+      worldMapStore.restoreExploredKeys(snapshot.world.exploredSectors, WORLD_SEED);
+    }
+
+    const targetPos = snapshot
       ? new THREE.Vector3(
-          resumedRogue.position[0],
-          resumedRogue.position[1],
-          resumedRogue.position[2],
+          snapshot.player.position[0],
+          snapshot.player.position[1],
+          snapshot.player.position[2],
         )
       : spawnPos;
-    const targetYaw = resumedRogue ? resumedRogue.yaw : spawnYaw;
+    const targetYaw = snapshot ? snapshot.player.yaw : spawnYaw;
 
+    const snapshotHasMutations =
+      snapshot !== null &&
+      (snapshot.world.deltaLog.sectors.length > 0 ||
+        snapshot.world.deltaLog.grandPlans.length > 0 ||
+        (snapshot.world.deltaLog.relayGatesSilenced?.length ?? 0) > 0);
+
+    // Cleanly unload and rebuild active sectors 1:1 from deltaLog whenever outgoing or incoming world has mutations (0 shader compiles)
+    if (hadWorldMutations || snapshotHasMutations) {
+      sectorManager.unloadAll();
+    }
     sectorManager.warmupAround(targetPos.x, targetPos.z, 2);
     sectorManager.syncRelicShrineClaimStates((siteId) =>
       formUnlockStore.isSiteClaimed(siteId, mode),
     );
+    worldMapStore.syncFromSectorManager(sectorManager, (siteId) =>
+      formUnlockStore.isSiteClaimed(siteId, mode),
+    );
+
     const spawnSurface = sectorManager.sampleSurface(targetPos.x, targetPos.z, targetPos.y);
     controller.setMode(mode);
     syncUpgradeModifiers({ silent: true });
     controller.resetRun(targetPos, targetYaw);
-    if (resumedRogue && resumedRogue.activeFormId !== 'cycle') {
-      controller.tryMorph(resumedRogue.activeFormId, combatWorldQuery, { free: true });
+    if (snapshot && snapshot.player.activeFormId !== 'cycle') {
+      controller.tryMorph(snapshot.player.activeFormId, combatWorldQuery, { free: true });
     }
     controller.teleport(targetPos, targetYaw, spawnSurface);
-    if (resumedRogue) {
-      controller.setIntegrity(resumedRogue.integrity);
+    if (snapshot) {
+      controller.setIntegrity(snapshot.player.integrity);
+      energyPool.setEnergy(snapshot.player.energy);
+      controller.restoreTelemetry(snapshot.telemetry);
     }
+
     for (const vis of formVisuals.values()) {
       vis.group.scale.setScalar(1);
       vis.resetTrail();
@@ -4123,8 +4349,8 @@ function bootstrap(): void {
     actorSystem.reset(true);
     quantaSystem.reset();
     factionSystem.reset();
-    if (resumedRogue) {
-      factionSystem.restoreStandings(resumedRogue.factionStandings);
+    if (snapshot) {
+      factionSystem.restoreStandings(snapshot.factionStandings);
     }
     factionSignalSystem.reset(worldMapStore);
     syncInteractionState.reset();
@@ -4141,6 +4367,12 @@ function bootstrap(): void {
       syncAiSlotsToRemoteManager();
     }
 
+    activeRunName = snapshot
+      ? stripAutoSuffix(snapshot.name) || defaultRunNameForMode(mode)
+      : defaultRunNameForMode(mode);
+    autosaveCountdownSec = autosaveIntervalForMode(mode);
+    rogueDirtySinceManualSave = false;
+
     hud.hideModeSelect();
     hud.hideGameOver();
     playing = true;
@@ -4149,10 +4381,7 @@ function bootstrap(): void {
     settingsModal.setInActiveRun(true);
     syncUpgradeModifiers({ silent: true });
     syncUpgradeModal();
-
-    if (resumedRogue) {
-      hud.notifyWorldEvent('IRONMAN RUN RESUMED · SAVE CONSUMED ON LOAD', '#ffbe2e');
-    }
+    syncSaveUiState();
 
     const state = controller.getState();
     const activeVis = getActiveFormVisual();
@@ -4162,6 +4391,62 @@ function bootstrap(): void {
     syncBiomeAndBackdrop(state);
     syncAdaptiveMusic(0, state.position.x, state.position.z);
     updateHudState(state);
+  };
+
+  const loadSaveSlot = (slotId: string): boolean => {
+    const summary = saveSlotStore.getSlotSummary(slotId);
+    if (!summary) return false;
+    if (playing && controller.mode === 'rogue' && summary.mode !== 'rogue') {
+      performAutosave('exit');
+    }
+    const snapshot = saveSlotStore.loadSlot(slotId);
+    if (!snapshot) return false;
+    applyWorldAndRunState(snapshot.mode, snapshot);
+    if (snapshot.mode === 'rogue') {
+      hud.notifyWorldEvent(`IRONMAN RESUMED · "${snapshot.name}" · SAVE CONSUMED ON LOAD`, '#ffbe2e');
+    } else {
+      hud.notifyWorldEvent(`ARCHIVE LOADED · "${snapshot.name}"`, '#2cf6ff');
+    }
+    return true;
+  };
+  loadSaveSlotRef = loadSaveSlot;
+
+  const startMode = (
+    mode: GameMode,
+    options?: { preserveNetSession?: boolean; fresh?: boolean; freshRogue?: boolean },
+  ): void => {
+    const forceFresh = Boolean(options?.fresh || options?.freshRogue);
+    if (playing && !forceFresh && controller.mode !== mode) {
+      performAutosave('exit');
+    }
+
+    if (!forceFresh && !options?.preserveNetSession) {
+      if (mode === 'normal') {
+        const latestNormal = saveSlotStore.getLatestSlot('normal');
+        if (latestNormal) {
+          loadSaveSlot(latestNormal.id);
+          return;
+        }
+      } else if (mode === 'rogue') {
+        const rogueSummary = saveSlotStore.getRogueSaveSummary();
+        if (rogueSummary) {
+          loadSaveSlot(rogueSummary.id);
+          return;
+        }
+      }
+    }
+
+    if (mode === 'rogue') {
+      saveSlotStore.wipeRogueSave();
+      upgradeStore.wipeRogueRun();
+      upgradeStore.resetRogueRuntime();
+      formUnlockStore.resetRogueRun();
+    } else if (mode === 'normal' && forceFresh) {
+      upgradeStore.resetNormalProgress();
+      formUnlockStore.resetNormalProgress();
+    }
+
+    applyWorldAndRunState(mode, null, { preserveNetSession: options?.preserveNetSession });
   };
 
   // 6. Boot pre-warm sequence: load 5x5 spawn vista & compile all 4 canonical shaders upfront
@@ -4191,15 +4476,18 @@ function bootstrap(): void {
     true,
     `GRID READY · ${pipeline.registry.count} SHADERS PRE-WARMED (${prewarmStats.prewarmTotalMs.toFixed(1)} MS) · ${sectorManager.getActiveSectorCount()} SECTORS`,
   );
-  hud.setRogueResumeAvailable(upgradeStore.hasSavedRogueRun());
+  syncSaveUiState();
   updateHudState(bootState);
 
   window.addEventListener('pagehide', () => {
-    saveActiveRogueRunIfAlive();
+    performAutosave('exit');
+  });
+  window.addEventListener('beforeunload', () => {
+    performAutosave('exit');
   });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
-      saveActiveRogueRunIfAlive();
+      performAutosave('exit');
     }
   });
 
@@ -4269,7 +4557,9 @@ function bootstrap(): void {
       e.preventDefault();
       if (!e.repeat) {
         resetInputs();
-        if (upgradeModal.isOpen) {
+        if (saveLoadModal.isOpen()) {
+          saveLoadModal.close();
+        } else if (upgradeModal.isOpen) {
           upgradeModal.close();
         } else if (multiplayerModal.isOpen) {
           multiplayerModal.close();
@@ -4284,6 +4574,16 @@ function bootstrap(): void {
         } else {
           settingsModal.toggle();
         }
+      }
+      return;
+    }
+    if (isEditableTextTarget(e.target)) {
+      return;
+    }
+    if (e.code === 'KeyK') {
+      e.preventDefault();
+      if (!e.repeat) {
+        openSaveLoadModal();
       }
       return;
     }
@@ -4504,7 +4804,8 @@ function bootstrap(): void {
       | 'fieldGuide'
       | 'signals'
       | 'multiplayer'
-      | 'upgrades',
+      | 'upgrades'
+      | 'saveLoad',
     open: boolean,
     modal: { open(): void; close(): void },
     beforeOpen?: () => void,
@@ -4525,8 +4826,8 @@ function bootstrap(): void {
 
   // 8. Debug / Visual Verification Hook (window.__GLOW_DEBUG__)
   window.__GLOW_DEBUG__ = {
-    startMode: (mode: GameMode) => {
-      startMode(mode);
+    startMode: (mode: GameMode, opts?: { fresh?: boolean }) => {
+      startMode(mode, opts);
     },
     returnToTitle: () => {
       returnToTitleScreen();
@@ -6431,6 +6732,40 @@ function bootstrap(): void {
         heatLevel: load.heatLevel,
       };
     },
+    openSaveLoadModal: (initialTab?: SaveableGameMode) => {
+      closeOtherModals('saveLoad');
+      saveLoadModal.open(buildSaveModalState(initialTab));
+      onboardingGuide.setVisible(!isAnyModalOpen());
+      boostDock.setVisible(false);
+      updatePoiHudMarkers(controller.getState());
+    },
+    closeSaveLoadModal: () => {
+      saveLoadModal.close();
+      onboardingGuide.setVisible(!isAnyModalOpen());
+      boostDock.setVisible(
+        playing && !controller.isGameOver && !isAnyModalOpen() && !controller.isReassembling,
+      );
+      updatePoiHudMarkers(controller.getState());
+    },
+    saveNamedGame: (name: string, overwriteSlotId?: string) =>
+      saveCurrentRunManual(name, overwriteSlotId),
+    triggerAutosave: () => performAutosave('periodic'),
+    loadSaveSlot: (slotId: string) => loadSaveSlot(slotId),
+    getSaveState: () => ({
+      normalSlots: saveSlotStore.listSlots('normal'),
+      rogueSlot: saveSlotStore.getRogueSaveSummary(),
+      hasRogueAutosave: saveSlotStore.hasRogueAutosave(),
+      activeRunName,
+      lastAutosaveMs,
+      modalOpen: saveLoadModal.isOpen(),
+    }),
+    clearAllSaves: () => {
+      saveSlotStore.clearAll();
+      upgradeStore.wipeRogueRun();
+      rogueDirtySinceManualSave = false;
+      lastAutosaveMs = null;
+      syncSaveUiState();
+    },
     getActorStats: () => actorSystem.getStats(),
     getFactionStandings: () => factionSystem.getAllStandings(),
     getStats: (): GlowDebugStats => {
@@ -6555,6 +6890,7 @@ function bootstrap(): void {
         celebrationFxActive: celebrationFx.isActive(),
         visiblePoiHudMarkers: poiHudOverlay.getActiveCount(),
         boostDockVisible: boostDock.isVisible(),
+        saveLoadModalOpen: saveLoadModal.isOpen(),
       };
     },
   };
@@ -6601,6 +6937,19 @@ function bootstrap(): void {
     let state: CycleMotionState;
     if (activePlay) {
       elapsedPlaySec += dt;
+      if (
+        !controller.isReassembling &&
+        controller.integrity > 0 &&
+        (controller.mode === 'normal' || controller.mode === 'rogue')
+      ) {
+        if (controller.mode === 'rogue') {
+          rogueDirtySinceManualSave = true;
+        }
+        autosaveCountdownSec -= dt;
+        if (autosaveCountdownSec <= 0) {
+          performAutosave('periodic');
+        }
+      }
       if (!controller.isReassembling) {
         upgradeStore.tickUpkeep(dt, controller.mode);
         syncUpgradeModifiers();
@@ -6778,6 +7127,7 @@ function bootstrap(): void {
               shrine.spec.accentCss,
             );
           }
+          performAutosave('milestone');
         }
       }
     }

@@ -1319,8 +1319,7 @@ def main() -> int:
                     return cap ? (cap.textContent || '').trim() : '';
                 }"""
             )
-            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
-            s44_stats = final_stats
+            s44_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
                     "shot": "44_title_cinematic_halo",
@@ -1328,6 +1327,150 @@ def main() -> int:
                     "stats": s44_stats,
                     "shotId": s44_shot_id,
                     "feedCaption": s44_feed,
+                }
+            )
+
+            # Shot 46: Grid Archives Save & Load Modal (Normal mode: autosave + 2 named saves,
+            # typing & right-click contextmenu verification, unclipped 1280x720 bounds & 1:1 snapshot restore)
+            s46_setup = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.clearAllSaves();
+                    d.startMode('normal', { fresh: true });
+                    d.teleportTo(44, -64, 0.72);
+                    const autoRes = d.triggerAutosave();
+                    const posBefore = d.getStats().playerPos;
+                    const save1 = d.saveNamedGame('ORIGAMI EXPEDITION');
+                    d.teleportTo(-52, 18, -0.8);
+                    const save2 = d.saveNamedGame('HALO SCOUT');
+                    d.openSaveLoadModal('normal');
+                    return {
+                        autoRes,
+                        save1,
+                        save2,
+                        posBefore,
+                        saveState: d.getSaveState(),
+                    };
+                }"""
+            )
+            s46_path = OUT_DIR / "46_save_load_normal.png"
+            page.screenshot(path=str(s46_path), animations="disabled")
+            s46_check = page.evaluate(
+                """() => {
+                    const panel = document.querySelector('[data-ref="saveLoadModal"] .gvec-sl-panel');
+                    const r = panel ? panel.getBoundingClientRect() : null;
+                    const inputEl = document.querySelector('[data-ref="saveNameInput"]');
+                    const btnEl = document.querySelector('[data-ref="saveNowBtn"]');
+                    let inputCtxPrevented = null;
+                    let btnCtxPrevented = null;
+                    if (inputEl) {
+                        const ctxIn = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 });
+                        inputEl.dispatchEvent(ctxIn);
+                        inputCtxPrevented = ctxIn.defaultPrevented;
+                    }
+                    if (btnEl) {
+                        const ctxBtn = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 });
+                        btnEl.dispatchEvent(ctxBtn);
+                        btnCtxPrevented = ctxBtn.defaultPrevented;
+                    }
+                    return {
+                        vw: window.innerWidth,
+                        vh: window.innerHeight,
+                        panel: r ? { left: r.left, right: r.right, top: r.top, bottom: r.bottom } : null,
+                        inputFound: Boolean(inputEl),
+                        btnFound: Boolean(btnEl),
+                        inputCtxPrevented,
+                        btnCtxPrevented,
+                    };
+                }"""
+            )
+            # Verify typing into saveNameInput works without closing modal or triggering hotkeys
+            page.locator('[data-ref="saveNameInput"]').click()
+            page.locator('[data-ref="saveNameInput"]').fill("SECTOR ARCHIVE")
+            s46_typed_value = page.locator('[data-ref="saveNameInput"]').input_value()
+            s46_modal_still_open = page.evaluate("() => window.__GLOW_DEBUG__.getStats().saveLoadModalOpen")
+
+            # Verify loading "ORIGAMI EXPEDITION" restores player position cleanly
+            s46_slot1_id = s46_setup["save1"]["slot"]["id"]
+            s46_restore = page.evaluate(
+                """(slotId) => {
+                    const d = window.__GLOW_DEBUG__;
+                    const ok = d.loadSaveSlot(slotId);
+                    const st = d.getStats();
+                    return { ok, playerPos: st.playerPos, integrity: st.integrity, quanta: st.quantaBalance };
+                }""",
+                s46_slot1_id,
+            )
+            s46_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "46_save_load_normal",
+                    "png": inspect_png(s46_path),
+                    "stats": s46_stats,
+                    "setup": s46_setup,
+                    "check": s46_check,
+                    "typedValue": s46_typed_value,
+                    "modalStillOpenAfterTyping": s46_modal_still_open,
+                    "restore": s46_restore,
+                }
+            )
+
+            # Shot 47: Rogue Ironman Single-Slot Rule & Tablet 1024x768 Save/Load Modal Verification
+            page.set_viewport_size({"width": 1024, "height": 768})
+            s47_flow = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.startMode('rogue', { fresh: true });
+                    d.teleportTo(18, -32, 0.25);
+                    const autoRes = d.triggerAutosave();
+                    const afterAuto = d.getSaveState();
+                    const manualRes = d.saveNamedGame('IRONMAN CITADEL');
+                    const afterManual = d.getSaveState();
+                    d.openSaveLoadModal('rogue');
+                    return { autoRes, afterAuto, manualRes, afterManual };
+                }"""
+            )
+            s47_path = OUT_DIR / "47_save_load_rogue_ironman.png"
+            page.screenshot(path=str(s47_path), animations="disabled")
+            s47_tablet_layout = page.evaluate(
+                """() => {
+                    const panel = document.querySelector('[data-ref="saveLoadModal"] .gvec-sl-panel');
+                    const r = panel ? panel.getBoundingClientRect() : null;
+                    return {
+                        vw: window.innerWidth,
+                        vh: window.innerHeight,
+                        panel: r ? { left: r.left, right: r.right, top: r.top, bottom: r.bottom } : null,
+                    };
+                }"""
+            )
+            # Return to Title without resuming play -> Rogue manual save MUST stay intact (not overwritten by autosave!)
+            s47_title_check = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.closeSaveLoadModal();
+                    d.returnToTitle();
+                    const badge = document.querySelector('[data-ref="rogueResumeBadge"]');
+                    const countEl = document.querySelector('[data-ref="modeSavesCount"]');
+                    const saveState = d.getSaveState();
+                    return {
+                        rogueBadgeText: badge ? (badge.textContent || '').trim() : '',
+                        savesCountText: countEl ? (countEl.textContent || '').trim() : '',
+                        rogueSlot: saveState.rogueSlot,
+                        hasRogueAutosave: saveState.hasRogueAutosave,
+                    };
+                }"""
+            )
+            page.set_viewport_size({"width": 1280, "height": 720})
+            page.evaluate("() => window.__GLOW_DEBUG__.clearAllSaves()")
+            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "47_save_load_rogue_ironman",
+                    "png": inspect_png(s47_path, expected_size=(1024, 768)),
+                    "stats": final_stats,
+                    "flow": s47_flow,
+                    "tabletLayout": s47_tablet_layout,
+                    "titleCheck": s47_title_check,
                 }
             )
 
@@ -1345,8 +1488,8 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.020", (
-            f"Expected version === '0.020', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.021", (
+            f"Expected version === '0.021', got {final_stats.get('version')}"
         )
         assert (
             s1_stats.get("activeMusicTrack") == "ares_pulse"
@@ -1689,11 +1832,49 @@ def main() -> int:
         assert (
             abs(rmb_capture_check.get("yawAfter", 0.0) - rmb_capture_check.get("yawBefore", 0.0)) > 0.05
         ), f"Expected RMB drag started over Boost Dock HUD button to steer vehicle yaw cleanly: {rmb_capture_check}"
-        assert len(shot_reports) == 45, f"Expected 45 screenshots, got {len(shot_reports)}"
+        assert (
+            s46_setup.get("autoRes", {}).get("ok") is True
+            and s46_setup.get("save1", {}).get("ok") is True
+            and s46_setup.get("save2", {}).get("ok") is True
+            and len(s46_setup.get("saveState", {}).get("normalSlots", [])) == 3
+            and s46_check.get("panel") is not None
+            and s46_check["panel"]["top"] >= 0
+            and s46_check["panel"]["left"] >= 0
+            and s46_check["panel"]["bottom"] <= s46_check["vh"]
+            and s46_check["panel"]["right"] <= s46_check["vw"]
+            and s46_check.get("inputFound") is True
+            and s46_check.get("btnFound") is True
+            and s46_check.get("inputCtxPrevented") is False
+            and s46_check.get("btnCtxPrevented") is True
+            and s46_typed_value == "SECTOR ARCHIVE"
+            and s46_modal_still_open is True
+            and s46_restore.get("ok") is True
+            and abs(s46_restore["playerPos"]["x"] - s46_setup["posBefore"]["x"]) < 1.5
+            and abs(s46_restore["playerPos"]["z"] - s46_setup["posBefore"]["z"]) < 1.5
+        ), f"Expected Normal Save/Load modal (3 slots, unclipped, text input/ctx, 1:1 restore) in Shot 46: {s46_setup} / {s46_check} / {s46_restore}"
+        assert (
+            s47_flow.get("autoRes", {}).get("ok") is True
+            and s47_flow.get("afterAuto", {}).get("hasRogueAutosave") is True
+            and s47_flow.get("afterAuto", {}).get("rogueSlot", {}).get("kind") == "autosave"
+            and s47_flow.get("manualRes", {}).get("ok") is True
+            and s47_flow.get("afterManual", {}).get("hasRogueAutosave") is False
+            and s47_flow.get("afterManual", {}).get("rogueSlot", {}).get("kind") == "manual"
+            and s47_flow.get("afterManual", {}).get("rogueSlot", {}).get("name") == "IRONMAN CITADEL"
+            and s47_tablet_layout.get("panel") is not None
+            and s47_tablet_layout["panel"]["top"] >= 0
+            and s47_tablet_layout["panel"]["left"] >= 0
+            and s47_tablet_layout["panel"]["bottom"] <= s47_tablet_layout["vh"]
+            and s47_tablet_layout["panel"]["right"] <= s47_tablet_layout["vw"]
+            and "IRONMAN CITADEL" in s47_title_check.get("rogueBadgeText", "")
+            and "[MANUAL]" in s47_title_check.get("rogueBadgeText", "")
+            and s47_title_check.get("hasRogueAutosave") is False
+            and s47_title_check.get("rogueSlot", {}).get("kind") == "manual"
+        ), f"Expected Rogue Ironman 1-slot rule (manual prunes autosave, preserved on Return to Title, unclipped at 1024x768) in Shot 47: {s47_flow} / {s47_tablet_layout} / {s47_title_check}"
+        assert len(shot_reports) == 47, f"Expected 47 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 45/45 screenshots captured, 0 errors, v0.020, 4 shaders, "
-            "0 runtime compiles, Full Global Right-Click Capture, Seamless RMB Steering Over HUD & Centered Bottom-Center Player Integrity Bar verified."
+            "\nVISUAL VERIFICATION PASSED: 47/47 screenshots captured, 0 errors, v0.021, 4 shaders, "
+            "0 runtime compiles, Named Save Slots, Periodic/Milestone Autosave & Single-Slot Rogue Ironman Persistence verified."
         )
         return 0
     finally:

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { SaveTelemetryData } from '../persistence/saveStore.ts';
 import { EnergyPool } from './energyPool.ts';
 import {
   DEREZZ_Y,
@@ -2137,6 +2138,44 @@ export class CycleController {
       biomesVisited: Array.from(this.telemetry.biomesVisited),
       currentBiomeId: this.telemetry.currentBiomeId,
     };
+  }
+
+  /** Exports run telemetry for persistent save snapshots. */
+  exportTelemetry(): SaveTelemetryData {
+    return {
+      elapsedSeconds: this.telemetry.elapsedSeconds,
+      distanceTravelled: this.telemetry.distanceTravelled,
+      boltsFired: this.telemetry.boltsFired,
+      topSpeed: this.telemetry.topSpeed,
+      biomesVisited: Array.from(this.telemetry.biomesVisited).sort((a, b) =>
+        a < b ? -1 : a > b ? 1 : 0,
+      ),
+      derezzCount: this._derezzCount,
+    };
+  }
+
+  /** Restores run telemetry cleanly from a saved snapshot. */
+  restoreTelemetry(data: SaveTelemetryData): void {
+    this.telemetry.elapsedSeconds =
+      Number.isFinite(data.elapsedSeconds) && data.elapsedSeconds > 0 ? data.elapsedSeconds : 0;
+    this.telemetry.distanceTravelled =
+      Number.isFinite(data.distanceTravelled) && data.distanceTravelled > 0
+        ? data.distanceTravelled
+        : 0;
+    this.telemetry.boltsFired =
+      Number.isFinite(data.boltsFired) && data.boltsFired > 0 ? Math.floor(data.boltsFired) : 0;
+    this.telemetry.topSpeed =
+      Number.isFinite(data.topSpeed) && data.topSpeed > 0 ? data.topSpeed : 0;
+    this.telemetry.biomesVisited.clear();
+    if (Array.isArray(data.biomesVisited)) {
+      for (const biome of data.biomesVisited) {
+        if (typeof biome === 'string' && biome.length > 0) {
+          this.telemetry.biomesVisited.add(biome);
+        }
+      }
+    }
+    this._derezzCount =
+      Number.isFinite(data.derezzCount) && data.derezzCount > 0 ? Math.floor(data.derezzCount) : 0;
   }
 
   getState(): CycleMotionState {

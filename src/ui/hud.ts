@@ -17,6 +17,7 @@ import {
   MAX_TOTAL_REMOTE_SLOTS,
   type ProjectedRemoteLabel,
 } from '../net/remotePlayers.ts';
+import type { SaveSlotSummary } from '../persistence/saveStore.ts';
 import { GLOW_DESIGN_SYSTEM_CSS, GLOW_DESIGN_SYSTEM_STYLE_ID } from './designTokens.ts';
 import { APP_VERSION } from '../version.ts';
 
@@ -117,6 +118,7 @@ export interface GlowHudCallbacks {
   onRebootRogue?: () => void;
   onSwitchToSandbox?: () => void;
   onOpenUpgrades?: () => void;
+  onOpenSaves?: () => void;
   onOpenSettings?: () => void;
   onOpenChangelog?: () => void;
   onOpenWorldMap?: () => void;
@@ -1604,22 +1606,91 @@ const HUD_CSS = /* css */ `
   display: none;
   margin: 0 auto 6px;
   padding: 2px 8px;
+  max-width: 100%;
   width: fit-content;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   clip-path: var(--gvec-chamfer-sm);
   border: 1px solid rgba(255, 190, 46, 0.85);
   background: rgba(255, 190, 46, 0.2);
   color: #ffe28a;
   font-size: 8.5px;
   font-weight: 700;
-  letter-spacing: 0.15em;
+  letter-spacing: 0.13em;
   text-shadow: 0 0 8px rgba(255, 190, 46, 0.65);
+}
+.glow-hud-resume-badge.normal-resume {
+  border-color: rgba(44, 246, 255, 0.82);
+  background: rgba(44, 246, 255, 0.18);
+  color: #b8fbff;
+  text-shadow: 0 0 8px rgba(44, 246, 255, 0.62);
+}
+.glow-hud-btn.has-resume {
+  border-color: rgba(44, 246, 255, 0.9);
+  box-shadow: 0 0 18px rgba(44, 246, 255, 0.28), inset 0 0 12px rgba(44, 246, 255, 0.12);
+}
+.glow-hud-btn.has-resume .glow-hud-resume-badge {
+  display: inline-block;
 }
 .glow-hud-btn.rogue.has-resume {
   border-color: rgba(255, 190, 46, 0.88);
   box-shadow: 0 0 20px rgba(255, 46, 151, 0.35), inset 0 0 14px rgba(255, 190, 46, 0.14);
 }
-.glow-hud-btn.rogue.has-resume .glow-hud-resume-badge {
-  display: inline-block;
+.glow-hud-save-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 16px;
+  padding: 0 5px;
+  margin-left: 6px;
+  clip-path: var(--gvec-chamfer-sm);
+  border: 1px solid rgba(44, 246, 255, 0.56);
+  background: rgba(44, 246, 255, 0.16);
+  color: #aef9ff;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+.glow-hud-autosave-pulse {
+  position: absolute;
+  top: 48px;
+  right: 18px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid rgba(44, 246, 255, 0.52);
+  border-left: 3px solid #2cf6ff;
+  background: rgba(3, 10, 22, 0.82);
+  clip-path: var(--gvec-chamfer-sm);
+  backdrop-filter: blur(6px);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #b8fbff;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45), 0 0 14px rgba(44, 246, 255, 0.22);
+  opacity: 0;
+  transform: translateY(-4px);
+  pointer-events: none;
+  z-index: 26;
+  transition: opacity 0.28s ease, transform 0.28s ease;
+}
+.glow-hud-autosave-pulse.visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+.glow-hud-autosave-pulse.tone-amber {
+  border-color: rgba(255, 190, 46, 0.62);
+  border-left-color: #ffbe2e;
+  color: #ffe28a;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.48), 0 0 14px rgba(255, 190, 46, 0.26);
+}
+.glow-hud-root.title-active .glow-hud-autosave-pulse {
+  display: none;
 }
 
 @media (max-width: 1160px) {
@@ -1631,6 +1702,11 @@ const HUD_CSS = /* css */ `
     padding: 4px 6px;
     font-size: 8.5px;
     letter-spacing: 0.06em;
+  }
+  .glow-hud-autosave-pulse {
+    top: 44px;
+    right: 12px;
+    font-size: 8.5px;
   }
   .glow-hud-status-wrap {
     left: 12px;
@@ -1682,7 +1758,12 @@ export class GlowHud {
   private reassemblyTitleEl: HTMLDivElement | null = null;
   private reassemblyFillEl: HTMLDivElement | null = null;
   private reassemblySubEl: HTMLDivElement | null = null;
+  private normalResumeBadgeEl: HTMLSpanElement | null = null;
+  private normalDescEl: HTMLSpanElement | null = null;
+  private rogueResumeBadgeEl: HTMLSpanElement | null = null;
   private rogueDescEl: HTMLSpanElement | null = null;
+  private modeSavesCountEl: HTMLSpanElement | null = null;
+  private autosavePulseEl: HTMLDivElement | null = null;
 
   private mpPillEl: HTMLDivElement | null = null;
   private mpCodeBtnEl: HTMLButtonElement | null = null;
@@ -1812,8 +1893,11 @@ export class GlowHud {
         <button type="button" class="gvec-icon-btn" data-ref="upgradesBtn" title="Core Subroutines &amp; Overclocks (B)">&#9672; MODS [B]</button>
         <button type="button" class="gvec-icon-btn" data-ref="worldMapBtn" title="Tactical World Map (M)">&#9672; MAP [M]</button>
         <button type="button" class="gvec-icon-btn" data-ref="whatsNewBtn" title="Release Changelog — What's New">&#10022; NEW</button>
+        <button type="button" class="gvec-icon-btn" data-ref="hudSavesBtn" title="Grid Archives — Save &amp; Load (K)">&#9672; SAVES [K]</button>
         <button type="button" class="gvec-icon-btn" data-ref="settingsBtn" title="System Settings (ESC)" aria-label="System Settings">&#9881;</button>
       </div>
+
+      <div class="glow-hud-autosave-pulse" data-ref="autosavePulse" aria-live="polite">&#9672; AUTOSAVED</div>
 
       <div class="glow-hud-left-stack">
         <div class="glow-hud-mp-pill" data-ref="mpPill">
@@ -1962,8 +2046,9 @@ export class GlowHud {
           <div class="glow-hud-prewarm" data-ref="prewarmStatus">PRE-WARMING CANONICAL SHADERS...</div>
           <div class="glow-hud-actions three-col">
             <button type="button" class="glow-hud-btn" data-ref="normalBtn" data-mode="normal">
+              <span class="glow-hud-resume-badge normal-resume" data-ref="normalResumeBadge">CONTINUE RUN</span>
               NORMAL
-              <span class="glow-hud-btn-desc">Earned morphs &middot; live Quanta reactor &middot; base reassembly</span>
+              <span class="glow-hud-btn-desc" data-ref="normalDesc">Earned morphs &middot; live Quanta reactor &middot; base reassembly</span>
             </button>
             <button type="button" class="glow-hud-btn sandbox" data-ref="sandboxBtn" data-mode="sandbox">
               SANDBOX
@@ -1986,8 +2071,9 @@ export class GlowHud {
             </button>
           </div>
           <div style="margin-top:10px;display:flex;justify-content:center;gap:10px;flex-wrap:wrap;">
-            <button type="button" class="gvec-btn gvec-btn-ghost" data-ref="modeWhatsNewBtn" style="min-width:154px;padding:7px 14px;">&#10022; WHAT&apos;S NEW</button>
-            <button type="button" class="gvec-btn gvec-btn-ghost" data-ref="modeSettingsBtn" style="min-width:154px;padding:7px 14px;">&#9881; SETTINGS</button>
+            <button type="button" class="gvec-btn gvec-btn-ghost" data-ref="modeSavesBtn" style="display:inline-flex;flex-direction:row;align-items:center;justify-content:center;gap:0;white-space:nowrap;min-width:176px;padding:7px 14px;border-color:rgba(44,246,255,0.52);color:#cefaff;">&#9672; SAVES &amp; LOAD<span class="glow-hud-save-count" data-ref="modeSavesCount">0</span></button>
+            <button type="button" class="gvec-btn gvec-btn-ghost" data-ref="modeWhatsNewBtn" style="min-width:148px;padding:7px 14px;">&#10022; WHAT&apos;S NEW</button>
+            <button type="button" class="gvec-btn gvec-btn-ghost" data-ref="modeSettingsBtn" style="min-width:142px;padding:7px 14px;">&#9881; SETTINGS</button>
           </div>
         </div>
         <div class="glow-title-feed-bar" data-ref="titleFeedBar">
@@ -2099,9 +2185,14 @@ export class GlowHud {
     this.titleFeedCaptionEl = q<HTMLSpanElement>('titleFeedCaption');
     this.prewarmStatusEl = q<HTMLDivElement>('prewarmStatus');
     this.normalBtnEl = q<HTMLButtonElement>('normalBtn');
+    this.normalResumeBadgeEl = q<HTMLSpanElement>('normalResumeBadge');
+    this.normalDescEl = q<HTMLSpanElement>('normalDesc');
     this.sandboxBtnEl = q<HTMLButtonElement>('sandboxBtn');
     this.rogueBtnEl = q<HTMLButtonElement>('rogueBtn');
+    this.rogueResumeBadgeEl = q<HTMLSpanElement>('rogueResumeBadge');
     this.rogueDescEl = q<HTMLSpanElement>('rogueDesc');
+    this.modeSavesCountEl = q<HTMLSpanElement>('modeSavesCount');
+    this.autosavePulseEl = q<HTMLDivElement>('autosavePulse');
 
     this.gameOverModalEl = q<HTMLDivElement>('gameOverModal');
     this.gameOverStatsEl = q<HTMLDivElement>('gameOverStats');
@@ -2182,6 +2273,14 @@ export class GlowHud {
       e.stopPropagation();
       this.callbacks.onToggleMute?.();
     });
+    q<HTMLButtonElement>('hudSavesBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onOpenSaves?.();
+    });
+    q<HTMLButtonElement>('modeSavesBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onOpenSaves?.();
+    });
     q<HTMLButtonElement>('settingsBtn')?.addEventListener('click', (e) => {
       e.stopPropagation();
       this.callbacks.onOpenSettings?.();
@@ -2224,11 +2323,57 @@ export class GlowHud {
 
   setRogueResumeAvailable(available: boolean): void {
     this.rogueBtnEl?.classList.toggle('has-resume', available);
+    if (this.rogueResumeBadgeEl && !available) {
+      this.rogueResumeBadgeEl.textContent = 'RESUME IRONMAN RUN';
+    }
     if (this.rogueDescEl) {
       this.rogueDescEl.textContent = available
         ? 'Resume saved Ironman run · save deleted on load'
         : 'Fresh earned unlocks · permadeath at 0 HP';
     }
+  }
+
+  /** Updates Title Screen Normal/Rogue resume badges and the SAVES & LOAD counter pill. */
+  setSaveSlotsSummary(
+    normalLatest: SaveSlotSummary | null,
+    rogueSlot: SaveSlotSummary | null,
+    totalCount: number,
+  ): void {
+    this.normalBtnEl?.classList.toggle('has-resume', normalLatest !== null);
+    if (this.normalResumeBadgeEl) {
+      this.normalResumeBadgeEl.textContent = normalLatest
+        ? `CONTINUE: ${normalLatest.name}`
+        : 'CONTINUE RUN';
+    }
+    if (this.normalDescEl) {
+      this.normalDescEl.textContent = normalLatest
+        ? `Resume ${normalLatest.kind === 'autosave' ? 'autosave' : 'save'} · ${normalLatest.unlockedCount}/4 forms · ${Math.floor(normalLatest.quanta)} Q`
+        : 'Earned morphs · live Quanta reactor · base reassembly';
+    }
+
+    this.rogueBtnEl?.classList.toggle('has-resume', rogueSlot !== null);
+    if (this.rogueResumeBadgeEl) {
+      this.rogueResumeBadgeEl.textContent = rogueSlot
+        ? `RESUME: ${rogueSlot.name} [${rogueSlot.kind === 'manual' ? 'MANUAL' : 'AUTO'}]`
+        : 'RESUME IRONMAN RUN';
+    }
+    if (this.rogueDescEl) {
+      this.rogueDescEl.textContent = rogueSlot
+        ? 'Single Ironman save · deleted on load · permadeath at 0 HP'
+        : 'Fresh earned unlocks · permadeath at 0 HP';
+    }
+
+    if (this.modeSavesCountEl) {
+      this.modeSavesCountEl.textContent = String(Math.max(0, Math.floor(totalCount)));
+    }
+  }
+
+  /** Softly pulses the translucent top-right autosave indicator for ~2.0s. */
+  flashAutosavePulse(label: string, tone: 'cyan' | 'amber' = 'cyan'): void {
+    if (!this.autosavePulseEl) return;
+    this.autosavePulseEl.textContent = `\u25c8 ${label.toUpperCase()}`;
+    this.autosavePulseEl.classList.toggle('tone-amber', tone === 'amber');
+    this.pulseClass('autosave', this.autosavePulseEl, 'visible', 2000);
   }
 
   showBootOverlay(hasSavedRogueRun?: boolean): void {

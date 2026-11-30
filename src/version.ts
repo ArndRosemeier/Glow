@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.020';
+export const APP_VERSION = '0.021';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,17 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.021',
+    title: 'Named Save Slots, Periodic & Milestone Autosave, Single-Slot Rogue Ironman Persistence & Full World Snapshot Restore',
+    date: '2026-11-30',
+    highlights: [
+      'Grid Archives Save & Load Vault (`SaveSlotStore` & `SaveLoadModal`, `[K]`): create up to 12 custom-named Normal saves alongside a dedicated live Normal autosave with instant overwrite, 2-click inline delete confirmation, and `+ NEW RUN` launch — accessible from the Title Screen (`◈ SAVES & LOAD`), top-right HUD (`◈ SAVES [K]`), System Settings footer (`SAVE / LOAD`), or `[K]` hotkey.',
+      'Periodic, Milestone & Exit Autosave with Subtle HUD Pulse: automatically saves Normal runs every `45s` and Rogue Ironman runs every `30s`, immediately autosaves upon unlocking a Morph Form, claiming a Relic Shrine/Blueprint Vault, or silencing a Relay Gate, and persists cleanly on tab-hide, page unload, or Return to Title with a non-intrusive top-right `◈ AUTOSAVED` / `◈ IRONMAN AUTOSAVED` pulse.',
+      'Strict Single-Slot Rogue Ironman Stakes: Rogue mode permits at most 1 active save at any time — performing a named manual Rogue save immediately removes any prior Rogue autosave, returning to Title right after a manual Rogue save preserves it untouched, loading a Rogue save consumes it immediately (delete-on-load), and derezzing wipes it permanently.',
+      'Full 1:1 World & Progression Snapshot Restore (`SectorManager.unloadAll`): saving and loading captures and cleanly reconstructs player position, heading, active Morph Form, Integrity, Energy, Quanta balance & Core Subroutines/Overclocks, unlocked forms & claimed sites, 4-faction standings, explored Tactical Map sectors, run telemetry, and full `SectorDeltaLog` world mutations with zero ghost wreckage, exact 4 canonical shaders, and 0 runtime compiles.',
+    ],
+  },
   {
     version: '0.020',
     title: 'Full Global Right-Click Capture, Seamless RMB Steering Across HUD & Centered Bottom-Center Player Integrity Bar',
