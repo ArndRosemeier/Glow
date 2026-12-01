@@ -5,6 +5,7 @@ import {
   FORM_REWARD_META,
   formatMegastructureLabel,
   type SectorManager,
+  type SovereignCoreMapSnapshot,
 } from '../world/index.ts';
 
 /**
@@ -19,6 +20,7 @@ export function collectPoiHudCandidates(
   playerZ: number,
   poiCfg: Readonly<PoiHudSettings>,
   out: PoiHudCandidate[],
+  sovereignCores?: readonly SovereignCoreMapSnapshot[],
 ): void {
   out.length = 0;
 
@@ -56,14 +58,31 @@ export function collectPoiHudCandidates(
 
   if (poiCfg.regional_centerpiece) {
     for (const cp of sectorManager.getCenterpiecesInActiveSectors()) {
-      out.push({
-        id: cp.id,
-        category: 'regional_centerpiece',
-        label: cp.label,
-        x: cp.center[0],
-        y: cp.center[1] + Math.min(48, cp.peakHeight * 0.35),
-        z: cp.center[2],
-      });
+      const matchedCore = sovereignCores?.find(
+        (core) => core.sx === cp.sx && core.sz === cp.sz && core.centerpieceKind === cp.kind,
+      );
+      if (matchedCore) {
+        out.push({
+          id: cp.id,
+          category: 'regional_centerpiece',
+          label: matchedCore.liberated
+            ? `${matchedCore.name} · LIBERATED`
+            : `${matchedCore.name} · SOVEREIGN CORE`,
+          x: matchedCore.x,
+          y: matchedCore.y + 12,
+          z: matchedCore.z,
+          accentCss: matchedCore.liberated ? '#2cf6ff' : matchedCore.accentCss,
+        });
+      } else {
+        out.push({
+          id: cp.id,
+          category: 'regional_centerpiece',
+          label: cp.label,
+          x: cp.center[0],
+          y: cp.center[1] + Math.min(48, cp.peakHeight * 0.35),
+          z: cp.center[2],
+        });
+      }
     }
   }
 

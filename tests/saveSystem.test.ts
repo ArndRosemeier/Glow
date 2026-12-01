@@ -960,4 +960,60 @@ describe('SaveLoadModal — Formatting Helpers & Headless Lifecycle', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     modal.dispose();
   });
+
+  it('persists v0.027 unlockedCoreTiers, unlockedOverclocks, and liberatedCoreIds 1:1 while preserving legacy save compatibility', () => {
+    const storage = new MemoryStorage();
+    let clock = 200_000;
+    const store = new SaveSlotStore({ storage, now: () => (clock += 1000) });
+
+    const basePayload = makePayload();
+    const v27Payload: SaveSnapshotPayload = {
+      ...basePayload,
+      progression: {
+        ...basePayload.progression,
+        unlockedCoreTiers: {
+          flux_capacitor: 3,
+          prism_resonance: 2,
+          kinetic_overdrive: 1,
+          aegis_lattice: 2,
+        },
+        unlockedOverclocks: ['cycle_twin_bolt', 'delta_storm_salvo'],
+      },
+      world: {
+        ...basePayload.world,
+        liberatedCoreIds: ['halo_sovereign', 'citadel_sovereign'],
+      },
+    };
+
+    const saved = store.saveManual('normal', 'Sovereign Raid', v27Payload);
+    expect(saved.ok).toBe(true);
+    const reloaded = new SaveSlotStore({ storage, now: () => clock });
+    const loaded = reloaded.loadSlot(saved.slot!.id);
+    expect(loaded).not.toBeNull();
+    expect(loaded?.progression.unlockedCoreTiers).toEqual({
+      flux_capacitor: 3,
+      prism_resonance: 2,
+      kinetic_overdrive: 1,
+      aegis_lattice: 2,
+    });
+    expect(loaded?.progression.unlockedOverclocks).toEqual([
+      'cycle_twin_bolt',
+      'delta_storm_salvo',
+    ]);
+    expect(loaded?.world.liberatedCoreIds).toEqual([
+      'halo_sovereign',
+      'citadel_sovereign',
+    ]);
+
+    // Legacy payload omitting optional v0.027 fields still loads cleanly
+    const legacyRes = store.saveManual('normal', 'Legacy Save', makePayload());
+    expect(legacyRes.ok).toBe(true);
+    const reloaded2 = new SaveSlotStore({ storage, now: () => clock });
+    const legacyLoaded = reloaded2.loadSlot(legacyRes.slot!.id);
+    expect(legacyLoaded).not.toBeNull();
+    expect(legacyLoaded?.progression.unlockedCoreTiers).toBeUndefined();
+    expect(legacyLoaded?.progression.unlockedOverclocks).toBeUndefined();
+    expect(legacyLoaded?.world.liberatedCoreIds).toBeUndefined();
+  });
 });
+

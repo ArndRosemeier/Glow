@@ -36,7 +36,10 @@ export interface InputBindingsContext {
   onClearTargetLock: () => void;
   onExecuteSync: () => void;
   onToggleOverclockSlot: (slotIndex: 0 | 1) => void;
-  onToggleCoreBoost: () => void;
+  onTriggerOverdrive?: () => void;
+  onTriggerFieldRepair?: () => void;
+  /** Legacy fallback for KeyV when `onTriggerOverdrive` is not provided. */
+  onToggleCoreBoost?: () => void;
   onMorphForm: (formId: PlayerFormId) => void;
   onRecompileSafeAnchor: () => void;
   onFireWeapon: () => void;
@@ -211,7 +214,17 @@ export function installInputBindings(ctx: InputBindingsContext): InputBindingHan
     if (e.code === 'KeyV' && playing) {
       e.preventDefault();
       ctx.unlockAudio();
-      ctx.onToggleCoreBoost();
+      if (ctx.onTriggerOverdrive) {
+        ctx.onTriggerOverdrive();
+      } else {
+        ctx.onToggleCoreBoost?.();
+      }
+      return;
+    }
+    if (e.code === 'KeyG' && playing) {
+      e.preventDefault();
+      ctx.unlockAudio();
+      ctx.onTriggerFieldRepair?.();
       return;
     }
 

@@ -6,7 +6,11 @@ import {
 import { FACTION_DEFINITIONS } from '../factions/index.ts';
 import type { MatchModeSnapshot } from '../net/protocol.ts';
 import type { RemoteMapPilot } from '../net/remotePlayers.ts';
-import { SECTOR_SIZE, worldToSectorCoord } from '../world/index.ts';
+import {
+  SECTOR_SIZE,
+  worldToSectorCoord,
+  type SovereignCoreMapSnapshot,
+} from '../world/index.ts';
 import { TERRAIN_CELL_SIZE } from '../world/terrainBase.ts';
 import { injectStyleOnce } from './designTokens.ts';
 import type { MinimapOrientation } from './settingsStore.ts';
@@ -24,6 +28,7 @@ import {
   drawRelicShrineSymbol,
   drawRemotePilotSymbol,
   drawSectorTopography,
+  drawSovereignCoreSymbol,
   indexRelayGateStates,
   type WorldMapStore,
 } from './worldMapData.ts';
@@ -41,6 +46,7 @@ export interface MinimapUpdateState {
   readonly remotePilots?: readonly RemoteMapPilot[];
   readonly matchState?: MatchModeSnapshot | null;
   readonly localPilotId?: number;
+  readonly sovereignCores?: readonly SovereignCoreMapSnapshot[];
 }
 
 export interface MinimapCallbacks {
@@ -352,6 +358,15 @@ export class VectorMinimap {
             isLocked,
           );
         }
+      }
+    }
+
+    // 4b. Sovereign Cores (Grid Convergence raid objectives)
+    if (state.sovereignCores && state.sovereignCores.length > 0) {
+      for (const core of state.sovereignCores) {
+        const [sx, sy] = worldToScreen(core.x, core.z);
+        if (sx < -16 || sx > size + 16 || sy < -16 || sy > size + 16) continue;
+        drawSovereignCoreSymbol(ctx, sx, sy, core, state.elapsedSec, 0.9);
       }
     }
 

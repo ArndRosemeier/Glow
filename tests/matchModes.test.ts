@@ -10,6 +10,9 @@ import {
   FACTION_WAR_SCORE_LIMIT,
   FACTION_WAR_STRUCTURE_DESTROYED_PTS,
   LIGHT_RUN_CHECKPOINT_COUNT,
+  MATCH_REWARD_FIRST_QUANTA,
+  MATCH_REWARD_PARTICIPATION_QUANTA,
+  MATCH_REWARD_SECOND_QUANTA,
   MAX_CHECKPOINT_VISUALS,
   MatchModeController,
   MatchModeVisuals,
@@ -22,6 +25,7 @@ import {
   PRISM_CROWN_SPAWN_HEIGHT_OFFSET,
   buildLightRunCircuit,
   buildPrismCrownGeometry,
+  computeMatchQuantaReward,
 } from '../src/net/index.ts';
 import {
   createVectorSurfaceMaterial,
@@ -607,5 +611,32 @@ describe('Open-sightline Prism Crown spawns, tunnel-free scatters, MatchHud brie
     expect(hud.getActiveBriefing()).toBeNull();
 
     hud.dispose();
+  });
+});
+
+describe('Match Mode Victory Quanta Rewards', () => {
+  it('awards +180 Q for 1st, +90 Q for 2nd, +45 Q for 3rd+/finished, and 0 Q when incomplete', () => {
+    expect(MATCH_REWARD_FIRST_QUANTA).toBe(180);
+    expect(MATCH_REWARD_SECOND_QUANTA).toBe(90);
+    expect(MATCH_REWARD_PARTICIPATION_QUANTA).toBe(45);
+
+    const first = computeMatchQuantaReward(1, true);
+    expect(first.quanta).toBe(180);
+    expect(first.label).toContain('180 Q');
+
+    const second = computeMatchQuantaReward(2, true);
+    expect(second.quanta).toBe(90);
+    expect(second.label).toContain('90 Q');
+
+    const third = computeMatchQuantaReward(3, true);
+    expect(third.quanta).toBe(45);
+    expect(third.label).toContain('45 Q');
+
+    const fourth = computeMatchQuantaReward(4, true);
+    expect(fourth.quanta).toBe(45);
+
+    const incomplete = computeMatchQuantaReward(1, false);
+    expect(incomplete.quanta).toBe(0);
+    expect(incomplete.label).toContain('0 Q');
   });
 });

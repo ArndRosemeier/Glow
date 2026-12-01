@@ -1834,6 +1834,94 @@ export function drawPrismCrownSymbol(
   ctx.restore();
 }
 
+/**
+ * Shared vector renderer for Grid Convergence **Sovereign Cores**:
+ * - Shielded / Exposed: pulsing hexagonal diamond crest in biome accent with orbiting pylon dots
+ * - Liberated: radiant cyan-gold 4-point beacon star
+ */
+export function drawSovereignCoreSymbol(
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  core: {
+    readonly phase: 'shielded' | 'exposed' | 'liberated';
+    readonly activePylons: number;
+    readonly accentCss: string;
+  },
+  elapsedSec: number,
+  scale = 1,
+  clampBounds?: RimClampBounds,
+): void {
+  if (clampBounds) {
+    const dist = Math.hypot(sx - clampBounds.cx, sy - clampBounds.cy);
+    if (dist > clampBounds.maxEdge) {
+      return;
+    }
+  }
+
+  const liberated = core.phase === 'liberated';
+  const exposed = core.phase === 'exposed';
+  const color = liberated ? '#2cf6ff' : exposed ? '#ff3a5c' : core.accentCss;
+  const r = (liberated ? 7.2 : 8.6) * scale;
+  const pulse = 0.5 + 0.5 * Math.sin(elapsedSec * (exposed ? 6.2 : 2.8));
+
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  // Outer pulsing aura ring
+  ctx.beginPath();
+  ctx.arc(0, 0, r * (1.28 + pulse * 0.28), 0, Math.PI * 2);
+  ctx.strokeStyle = liberated ? '#ffd978' : color;
+  ctx.globalAlpha = 0.34 + (1 - pulse) * 0.45;
+  ctx.lineWidth = (exposed ? 1.8 : 1.25) * scale;
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+
+  // Hexagonal sovereign emblem frame
+  ctx.beginPath();
+  for (let i = 0; i < 6; i++) {
+    const a = (i * Math.PI) / 3 - Math.PI / 2;
+    const px = Math.cos(a) * r;
+    const py = Math.sin(a) * r;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fillStyle = liberated ? 'rgba(6, 26, 36, 0.94)' : 'rgba(18, 5, 16, 0.94)';
+  ctx.fill();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.9 * scale;
+  ctx.stroke();
+
+  // Inner octahedral diamond heart (or cyan-gold beacon star when liberated)
+  const inner = r * 0.56;
+  ctx.beginPath();
+  ctx.moveTo(0, -inner);
+  ctx.lineTo(inner, 0);
+  ctx.lineTo(0, inner);
+  ctx.lineTo(-inner, 0);
+  ctx.closePath();
+  ctx.fillStyle = liberated ? '#ffd978' : '#ffffff';
+  ctx.fill();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.0 * scale;
+  ctx.stroke();
+
+  // Orbiting Resonance Pylon pips while shielded
+  if (!liberated && core.activePylons > 0) {
+    const orbitR = r * 1.38;
+    ctx.fillStyle = '#ffd25a';
+    for (let i = 0; i < core.activePylons; i++) {
+      const a = elapsedSec * 1.1 + (i * Math.PI * 2) / 3;
+      ctx.beginPath();
+      ctx.arc(Math.cos(a) * orbitR, Math.sin(a) * orbitR, 1.9 * scale, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  ctx.restore();
+}
+
 /** Builds a fast lookup map from gateId -> live runtime RelayGateRuntimeState. */
 export function indexRelayGateStates(
   states: readonly RelayGateRuntimeState[],

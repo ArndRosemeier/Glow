@@ -9,7 +9,9 @@ export type TargetKind =
   | 'blueprint_vault'
   | 'structure'
   | 'ai_pilot'
-  | 'remote_pilot';
+  | 'remote_pilot'
+  | 'sovereign_core'
+  | 'sovereign_pylon';
 
 export interface TargetableEntity {
   readonly id: string;

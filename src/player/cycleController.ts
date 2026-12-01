@@ -80,6 +80,8 @@ export interface CycleUpgradeModifierInput {
   readonly boostSpeedMultiplier?: number;
   readonly boostDrainMultiplier?: number;
   readonly elasticLaunchMultiplier?: number;
+  /** Optional all-form top cruise speed multiplier (e.g. Overdrive Surge +20%). */
+  readonly topSpeedMultiplier?: number;
   /** Optional Vector Cycle-only top speed multiplier (e.g. Entropy Allied perk). */
   readonly cycleTopSpeedMultiplier?: number;
 }
@@ -302,6 +304,7 @@ export class CycleController {
   private _boostSpeedMultiplier = 1.0;
   private _boostDrainMultiplier = 1.0;
   private _elasticLaunchMultiplier = 1.0;
+  private _topSpeedMultiplier = 1.0;
   private _cycleTopSpeedMultiplier = 1.0;
   private _deltaClimbExhausted = false;
   private _reassemblyRemainingSec = 0;
@@ -410,13 +413,13 @@ export class CycleController {
   get maxCruiseSpeed(): number {
     switch (this._activeFormId) {
       case 'hover_prism':
-        return HOVER_CRUISE_SPEED;
+        return HOVER_CRUISE_SPEED * this._topSpeedMultiplier;
       case 'delta_wing':
-        return DELTA_CRUISE_SPEED;
+        return DELTA_CRUISE_SPEED * this._topSpeedMultiplier;
       case 'siege_monolith':
-        return SIEGE_GROUND_TUNING.cruiseMax;
+        return SIEGE_GROUND_TUNING.cruiseMax * this._topSpeedMultiplier;
       default:
-        return CRUISE_MAX_SPEED * this._cycleTopSpeedMultiplier;
+        return CRUISE_MAX_SPEED * this._cycleTopSpeedMultiplier * this._topSpeedMultiplier;
     }
   }
 
@@ -517,13 +520,16 @@ export class CycleController {
       this._boostSpeedMultiplier = clampScalar(mods.boostSpeedMultiplier, 0.5, 2.0);
     }
     if (mods.boostDrainMultiplier !== undefined && Number.isFinite(mods.boostDrainMultiplier)) {
-      this._boostDrainMultiplier = clampScalar(mods.boostDrainMultiplier, 0.25, 2.0);
+      this._boostDrainMultiplier = clampScalar(mods.boostDrainMultiplier, 0.0, 2.0);
     }
     if (
       mods.elasticLaunchMultiplier !== undefined &&
       Number.isFinite(mods.elasticLaunchMultiplier)
     ) {
       this._elasticLaunchMultiplier = clampScalar(mods.elasticLaunchMultiplier, 0.5, 2.0);
+    }
+    if (mods.topSpeedMultiplier !== undefined && Number.isFinite(mods.topSpeedMultiplier)) {
+      this._topSpeedMultiplier = clampScalar(mods.topSpeedMultiplier, 0.5, 2.0);
     }
     if (
       mods.cycleTopSpeedMultiplier !== undefined &&
@@ -1233,7 +1239,7 @@ export class CycleController {
     // 2. Non-inverted steering: A always turns left (CCW), D always turns right (CW), plus optional RMB mouse steering
     const cycleSpeedMult =
       this._activeFormId === 'cycle' ? this._cycleTopSpeedMultiplier : 1.0;
-    const effectiveCruiseMax = t.cruiseMax * cycleSpeedMult;
+    const effectiveCruiseMax = t.cruiseMax * cycleSpeedMult * this._topSpeedMultiplier;
     const effectiveBoostMax = t.boostMax * this._boostSpeedMultiplier * cycleSpeedMult;
     const speedRatio = clampScalar(Math.abs(this._forwardSpeed) / effectiveBoostMax, 0, 1);
     const turnRate =
@@ -1761,7 +1767,9 @@ export class CycleController {
     this._yaw += steer * turnRate * safeDt + mouseYaw;
     this.forward.set(-Math.sin(this._yaw), 0, -Math.cos(this._yaw));
 
-    const maxFwd = this.resolveOverspeedCap(this._boosting ? hoverBoostCap : HOVER_CRUISE_SPEED);
+    const maxFwd = this.resolveOverspeedCap(
+      this._boosting ? hoverBoostCap : HOVER_CRUISE_SPEED * this._topSpeedMultiplier,
+    );
     const targetSpeed =
       throttle > 0 ? maxFwd : throttle < 0 ? -HOVER_REVERSE_SPEED : 0;
     const accelLambda =
@@ -1941,7 +1949,7 @@ export class CycleController {
     const baseTargetSpeed = this._boosting
       ? deltaBoostCap
       : throttle > 0
-        ? DELTA_CRUISE_SPEED
+        ? DELTA_CRUISE_SPEED * this._topSpeedMultiplier
         : airbraking
           ? DELTA_AIRBRAKE_SPEED
           : DELTA_GLIDE_SPEED;

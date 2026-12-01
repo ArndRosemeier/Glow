@@ -13,3 +13,4 @@ export * from './biomes/overclockForge.ts';
 export * from './architecture/index.ts';
 export * from './formUnlockSites.ts';
 export * from './sectorManager.ts';
+export * from './sovereignCoreSystem.ts';

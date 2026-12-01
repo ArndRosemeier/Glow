@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.026';
+export const APP_VERSION = '0.027';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,17 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.027',
+    title: '4 Sovereign Citadel Core Raids, Quanta Overdrive Surge, Permanent Unlocks, Field Repair & Match Quanta Rewards',
+    date: '2026-12-01',
+    highlights: [
+      '4 Multi-Phase Sovereign Core Raids & Grid Convergence Campaign (`SovereignCoreSystem`): anchored 4 colossal rotating Sovereign Cores (`Halo Ring Sovereign`, `Mirror Crater Sovereign`, `Hollow Citadel Sovereign`, `Forge Crucible Sovereign`) to Glow’s 4 Regional Centerpieces — each defended by 3 Resonance Shield Pylons with energy tethers (`+75 Q` & defender wave per destroyed pylon), shield-piercing mirror-bounced Beam Cutter bypass, telegraphed horizontal Sovereign Pulse Sweep attacks, a live top-center Sovereign Raid Boss Bar, compact `CORES 0/4` tracker, Tactical Map & Minimap icons, and `+250 Q` radiant Liberation Beacons culminating in Grid Convergence (exact 4 canonical shaders, 0 runtime compiles).',
+      'Reworked Quanta Power Fantasy — Zero Passive Travel Drain & Permanent Unlocks: replaced passive `Q/s` reactor upkeep with permanent Quanta unlocks (`T1` free, `T2` `140 Q`, `T3` `300 Q`, Form Overclocks `180 Q` each, `0 Q` in Sandbox) that stay active forever across exploration and base reassembly, while Normal derezzing still clears carried unspent Quanta and triggers `4.5s` Base Reassembly.',
+      'On-Demand `[V]` Overdrive Surge & `[G]` Field Repair: spend `80 Q` (or `0 Q` in Sandbox) to ignite `18s` of Overdrive Surge (`0` boost energy drain, `+35%` weapon damage, `+20%` top speed, instant energy refill, and a subtle golden-cyan edge aura), or press `[G]` / click `REPAIR` (`60 Q`, `8s` CD) for an instant `+45` Integrity surge — both clickable directly on the upgraded Boost Dock alongside `[Z]`/`[X]` Overclocks.',
+      'Competitive Match Quanta Rewards & Full v2 Save Persistence: completing `Light-Run`, `Prism Crown`, or `Faction War` matches now awards bonus Quanta based on placement (`1st +180 Q`, `2nd +120 Q`, `3rd +80 Q`, `4th +50 Q`), and `SaveSlotStore` persists permanent Core Subroutine tiers, unlocked Overclocks, and liberated Sovereign Core IDs 1:1 with full backwards compatibility for existing saves.',
+    ],
+  },
   {
     version: '0.026',
     title: 'Multi-Archetype Combat Escalation, Grid Heat 0–4, Allied Faction Perks, Balanced Morph Forms & Light-Ribbon Trap',

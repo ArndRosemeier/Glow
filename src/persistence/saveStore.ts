@@ -11,6 +11,10 @@ import {
   type CoreSubroutineId,
   type FormOverclockId,
 } from '../player/upgradeSystem.ts';
+import {
+  ALL_SOVEREIGN_CORE_IDS,
+  type SovereignCoreId,
+} from '../world/sovereignCoreSystem.ts';
 
 /** Legacy monolithic v1 storage key retained for automatic one-time migration. */
 export const SAVE_SLOTS_STORAGE_KEY = 'glow.saves.v1';
@@ -74,6 +78,8 @@ export interface SaveProgressionState {
   totalQuantaEarned: number;
   coreTiers: Record<CoreSubroutineId, number>;
   overclocks: Record<FormOverclockId, boolean>;
+  unlockedCoreTiers?: Record<CoreSubroutineId, number>;
+  unlockedOverclocks?: FormOverclockId[];
   unlockedForms: MorphFormId[];
   claimedSites: string[];
 }
@@ -82,6 +88,7 @@ export interface SaveWorldState {
   worldSeed: number;
   deltaLog: SerializedSectorDeltaLog;
   exploredSectors: string[];
+  liberatedCoreIds?: SovereignCoreId[];
 }
 
 export interface SaveSnapshotPayload {
@@ -522,6 +529,34 @@ function sanitizePayload(raw: unknown): SaveSnapshotPayload | null {
     DEFAULT_BIOME_LABEL,
   );
 
+  const progression: SaveProgressionState = {
+    quanta,
+    totalQuantaEarned,
+    coreTiers: sanitizeCoreTierRecord(progRaw['coreTiers']),
+    overclocks: sanitizeOverclockRecord(progRaw['overclocks']),
+    unlockedForms,
+    claimedSites: sanitizeStringSetSorted(progRaw['claimedSites']),
+  };
+  if (progRaw['unlockedCoreTiers'] !== undefined) {
+    progression.unlockedCoreTiers = sanitizeCoreTierRecord(progRaw['unlockedCoreTiers']);
+  }
+  if (progRaw['unlockedOverclocks'] !== undefined) {
+    const ocRec = sanitizeOverclockRecord(progRaw['unlockedOverclocks']);
+    progression.unlockedOverclocks = ALL_FORM_OVERCLOCK_IDS.filter((id) => ocRec[id]);
+  }
+
+  const world: SaveWorldState = {
+    worldSeed,
+    deltaLog: sanitizeDeltaLog(worldRaw['deltaLog']),
+    exploredSectors: sanitizeStringSetSorted(worldRaw['exploredSectors']),
+  };
+  if (Array.isArray(worldRaw['liberatedCoreIds'])) {
+    const libSet = new Set<string>(
+      worldRaw['liberatedCoreIds'].filter((item): item is string => typeof item === 'string'),
+    );
+    world.liberatedCoreIds = ALL_SOVEREIGN_CORE_IDS.filter((id) => libSet.has(id));
+  }
+
   return {
     biomeLabel,
     player: {
@@ -531,20 +566,9 @@ function sanitizePayload(raw: unknown): SaveSnapshotPayload | null {
       integrity,
       energy,
     },
-    progression: {
-      quanta,
-      totalQuantaEarned,
-      coreTiers: sanitizeCoreTierRecord(progRaw['coreTiers']),
-      overclocks: sanitizeOverclockRecord(progRaw['overclocks']),
-      unlockedForms,
-      claimedSites: sanitizeStringSetSorted(progRaw['claimedSites']),
-    },
+    progression,
     factionStandings: sanitizeFactionStandings(raw['factionStandings']),
-    world: {
-      worldSeed,
-      deltaLog: sanitizeDeltaLog(worldRaw['deltaLog']),
-      exploredSectors: sanitizeStringSetSorted(worldRaw['exploredSectors']),
-    },
+    world,
     telemetry: {
       elapsedSeconds: nonNegativeNumber(telRaw['elapsedSeconds'], 0),
       distanceTravelled: nonNegativeNumber(telRaw['distanceTravelled'], 0),
@@ -622,6 +646,30 @@ function cloneSnapshot(snapshot: GameSaveSnapshot): GameSaveSnapshot {
     deltaLog.relayGatesSilenced = [...snapshot.world.deltaLog.relayGatesSilenced];
   }
 
+  const progression: SaveProgressionState = {
+    quanta: snapshot.progression.quanta,
+    totalQuantaEarned: snapshot.progression.totalQuantaEarned,
+    coreTiers: { ...snapshot.progression.coreTiers },
+    overclocks: { ...snapshot.progression.overclocks },
+    unlockedForms: [...snapshot.progression.unlockedForms],
+    claimedSites: [...snapshot.progression.claimedSites],
+  };
+  if (snapshot.progression.unlockedCoreTiers) {
+    progression.unlockedCoreTiers = { ...snapshot.progression.unlockedCoreTiers };
+  }
+  if (snapshot.progression.unlockedOverclocks) {
+    progression.unlockedOverclocks = [...snapshot.progression.unlockedOverclocks];
+  }
+
+  const world: SaveWorldState = {
+    worldSeed: snapshot.world.worldSeed,
+    deltaLog,
+    exploredSectors: [...snapshot.world.exploredSectors],
+  };
+  if (snapshot.world.liberatedCoreIds) {
+    world.liberatedCoreIds = [...snapshot.world.liberatedCoreIds];
+  }
+
   return {
     schemaVersion: 1,
     id: snapshot.id,
@@ -637,20 +685,9 @@ function cloneSnapshot(snapshot: GameSaveSnapshot): GameSaveSnapshot {
       integrity: snapshot.player.integrity,
       energy: snapshot.player.energy,
     },
-    progression: {
-      quanta: snapshot.progression.quanta,
-      totalQuantaEarned: snapshot.progression.totalQuantaEarned,
-      coreTiers: { ...snapshot.progression.coreTiers },
-      overclocks: { ...snapshot.progression.overclocks },
-      unlockedForms: [...snapshot.progression.unlockedForms],
-      claimedSites: [...snapshot.progression.claimedSites],
-    },
+    progression,
     factionStandings: { ...snapshot.factionStandings },
-    world: {
-      worldSeed: snapshot.world.worldSeed,
-      deltaLog,
-      exploredSectors: [...snapshot.world.exploredSectors],
-    },
+    world,
     telemetry: {
       elapsedSeconds: snapshot.telemetry.elapsedSeconds,
       distanceTravelled: snapshot.telemetry.distanceTravelled,

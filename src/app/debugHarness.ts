@@ -58,11 +58,13 @@ import {
   type CycleMotionState,
   type EnergyBoltSystem,
   type EnergyPool,
+  type FieldRepairResult,
   type FormOverclockId,
   type FormUnlockStore,
   type GameMode,
   type MorphFlashEffect,
   type MorphResult,
+  type OverdriveTriggerResult,
   type PlayerFormDefinition,
   type PlayerFormId,
   type PlayerFormVisual,
@@ -113,6 +115,12 @@ import {
   evaluateNSHighway,
   isChasmAt,
   type SectorManager,
+  type SovereignCampaignProgress,
+  type SovereignCoreId,
+  type SovereignCoreMapSnapshot,
+  type SovereignCoreSystem,
+  type SovereignDamageResult,
+  type SovereignRaidHudSnapshot,
 } from '../world/index.ts';
 import type { SaveController } from './saveController.ts';
 
@@ -239,6 +247,11 @@ export interface GlowDebugStats {
   visiblePoiHudMarkers: number;
   boostDockVisible: boolean;
   saveLoadModalOpen: boolean;
+  overdriveActive: boolean;
+  overdriveRemainingSec: number;
+  liberatedCoreCount: number;
+  totalSovereignCores: number;
+  activeSovereignCoreId: SovereignCoreId | null;
 }
 
 export interface DebugDestructibleTarget {
@@ -462,8 +475,10 @@ export interface GlowDebugHook {
     boostDockVisible: boolean;
     boosting: boolean;
     activeOverclocks: FormOverclockId[];
+    overdriveActive: boolean;
     coreLabel: string;
     quanta: number;
+    integrity: number;
     drainPerSec: number;
     heatLevel: string;
   };
@@ -495,6 +510,26 @@ export interface GlowDebugHook {
     activeSegmentCount: number;
     cooldownActors: number;
   };
+  getSovereignState(): {
+    progress: SovereignCampaignProgress;
+    activeRaid: SovereignRaidHudSnapshot | null;
+    cores: SovereignCoreMapSnapshot[];
+  };
+  stageSovereignRaid(coreId?: SovereignCoreId): {
+    coreId: SovereignCoreId;
+    activeRaid: SovereignRaidHudSnapshot | null;
+    overdriveActive: boolean;
+    quantaBefore: number;
+    quantaAfter: number;
+    pylonIds: string[];
+  };
+  damageSovereignTarget(
+    targetId: string,
+    dmg: number,
+    shieldPiercing?: boolean,
+  ): SovereignDamageResult;
+  triggerOverdrive(): OverdriveTriggerResult;
+  triggerFieldRepair(): FieldRepairResult;
   getActorStats(): ActorSystemStats;
   getFactionStandings(): FactionStandingEntry[];
   getStats(): GlowDebugStats;
@@ -529,6 +564,7 @@ export interface GlowDebugContext {
   pipeline: RendererPipeline;
   skyDomeMesh: THREE.Mesh;
   sectorManager: SectorManager;
+  sovereignCoreSystem: SovereignCoreSystem;
   controller: CycleController;
   cameraRig: CameraRig;
   titleCameraDirector: TitleCameraDirector;
@@ -602,6 +638,8 @@ export interface GlowDebugContext {
   getLatestSyncCandidate: () => SyncCandidate | null;
   setLatestSyncCandidate: (v: SyncCandidate | null) => void;
   setLatestTargetingHud: (v: TargetingHudSnapshot) => void;
+  getLatestSovereignRaidHud: () => SovereignRaidHudSnapshot | null;
+  setLatestSovereignRaidHud: (v: SovereignRaidHudSnapshot | null) => void;
   getDesiredAiPilotCount: () => number;
   setDesiredAiPilotCount: (v: number) => void;
   getPledgedFactionId: () => FactionId;
@@ -627,6 +665,8 @@ export interface GlowDebugContext {
   tryFireActiveWeapon: () => boolean;
   tryFireShatterSalvo: () => boolean;
   tryExecuteSync: () => { ok: boolean; kind?: string } | null;
+  triggerOverdrive: () => OverdriveTriggerResult;
+  triggerFieldRepair: () => FieldRepairResult;
   triggerMirrorResonancePulse: (
     point: THREE.Vector3,
     weapon: PilotHitWeaponKind,
@@ -690,6 +730,7 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
     pipeline,
     skyDomeMesh,
     sectorManager,
+    sovereignCoreSystem,
     controller,
     cameraRig,
     titleCameraDirector,
@@ -868,13 +909,14 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
         ctx.setPlaying(true);
       }
 
-      // Ensure rich live reactor load with unlocked forms and powered Core Subroutines + Overclocks
+      // Ensure rich permanent unlocks + live Quanta reserve with unlocked forms
       formUnlockStore.unlock('hover_prism', 'normal', 'relic_shrine', 'demo_shrine_prism');
       formUnlockStore.unlock('delta_wing', 'normal', 'blueprint_vault', 'demo_vault_delta');
       formUnlockStore.unlock('siege_monolith', 'normal', 'faction_gift', 'demo_gift_siege');
-      upgradeStore.stripQuantaOnDeath('normal');
-      upgradeStore.addQuanta(365, 'normal');
+      upgradeStore.resetNormalProgress();
+      upgradeStore.addQuanta(1625, 'normal');
       upgradeStore.setCoreTier('flux_capacitor', 2, 'normal');
+      upgradeStore.setCoreTier('prism_resonance', 2, 'normal');
       upgradeStore.setCoreTier('prism_resonance', 3, 'normal');
       upgradeStore.setCoreTier('kinetic_overdrive', 2, 'normal');
       upgradeStore.setCoreTier('aegis_lattice', 1, 'normal');
@@ -906,7 +948,8 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
       ctx.setPlaying(true);
 
       ctx.requestFormMorph('cycle', { free: true });
-      upgradeStore.addQuanta(280, controller.mode);
+      upgradeStore.addQuanta(520, controller.mode);
+      upgradeStore.setCoreTier('prism_resonance', 2, controller.mode);
       upgradeStore.setCoreTier('prism_resonance', 3, controller.mode);
       ctx.syncUpgradeModifiers({ silent: true });
 
@@ -2662,14 +2705,13 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
       ctx.setPlaying(true);
 
       ctx.requestFormMorph('cycle', { free: true });
-      upgradeStore.disableAllModules('normal');
-      upgradeStore.stripQuantaOnDeath('normal');
-      upgradeStore.addQuanta(265, 'normal');
+      upgradeStore.resetNormalProgress();
+      upgradeStore.addQuanta(2400, 'normal');
       for (const id of ALL_CORE_SUBROUTINE_IDS) {
-        upgradeStore.setCoreTier(id, 2, 'normal');
+        upgradeStore.unlockCoreTier('normal', id, 2);
       }
-      upgradeStore.setOverclock('cycle_twin_bolt', true, 'normal');
-      upgradeStore.setOverclock('cycle_hardlight_wake', true, 'normal');
+      upgradeStore.unlockOrToggleOverclock('normal', 'cycle_twin_bolt');
+      upgradeStore.unlockOrToggleOverclock('normal', 'cycle_hardlight_wake');
       ctx.syncUpgradeModifiers({ silent: true });
       ctx.syncUpgradeModal();
 
@@ -2678,6 +2720,8 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
         hook.teleportTo(spawnPos.x, spawnPos.z, ctx.getSpawnYaw());
       }
       cameraRig.setZoomImmediate(0.76);
+      controller.setIntegrity(Math.max(40, controller.maxIntegrity - 30));
+      ctx.triggerOverdrive();
       energyPool.reset();
 
       input.forward = true;
@@ -2712,12 +2756,15 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
       const activeCoreCount = ALL_CORE_SUBROUTINE_IDS.filter(
         (id) => snap.coreTiers[id] > 0,
       ).length;
+      const overdriveState = upgradeStore.getOverdriveState('normal');
       return {
         boostDockVisible: boostDock.isVisible(),
         boosting: st.boosting,
         activeOverclocks: [...snap.overclocks],
+        overdriveActive: overdriveState.active,
         coreLabel: formatBoostDockCoreLabel(activeCoreCount, load.activeCoreTiers),
         quanta: snap.quanta,
+        integrity: controller.integrity,
         drainPerSec: load.drainPerSec,
         heatLevel: load.heatLevel,
       };
@@ -2784,6 +2831,110 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
       activeSegmentCount: lightRibbonTrap.activeSegmentCount,
       cooldownActors: ribbonTrapActorCooldowns.size,
     }),
+    getSovereignState: () => ({
+      progress: sovereignCoreSystem.getCampaignProgress(),
+      activeRaid: ctx.getLatestSovereignRaidHud(),
+      cores: sovereignCoreSystem.getCoreSnapshots(),
+    }),
+    stageSovereignRaid: (coreId: SovereignCoreId = 'halo_sovereign') => {
+      ctx.setDebugForcedSpeed(null);
+      ctx.resetInputs();
+      ctx.closeOtherModals();
+      ctx.setDemoRoomPillState(null);
+      settingsStore.update({ showTelemetry: false, touchControls: 'off' });
+      touchControls.setMode('off');
+      if (!ctx.isPlaying() || controller.mode !== 'normal') {
+        ctx.startMode('normal');
+      }
+      hud.hideModeSelect();
+      hud.hideGameOver();
+      matchHud.dismissBriefing();
+      celebrationBanner.clear();
+      celebrationFx.reset();
+      hud.clearFormSlotHighlights();
+      hook.setAiPilotCount(0);
+      remotePlayerManager.clearAll();
+      actorSystem.setGridHeat(0);
+      sovereignCoreSystem.reset();
+      ctx.setPlaying(true);
+
+      ctx.requestFormMorph('cycle', { free: true });
+      const snap = sovereignCoreSystem.getCoreSnapshot(coreId);
+      sectorManager.warmupAround(snap.x, snap.z, 2);
+
+      // Find a clean solid vantage point ~56m from the Sovereign Core looking straight at the core + 3 pylons
+      const vantageDist = 56;
+      let bestX = snap.x;
+      let bestZ = snap.z + vantageDist;
+      let bestScore = -Infinity;
+      for (let i = 0; i < 12; i += 1) {
+        const angle = (i / 12) * Math.PI * 2 + 0.35;
+        const cx = snap.x + Math.cos(angle) * vantageDist;
+        const cz = snap.z + Math.sin(angle) * vantageDist;
+        const surf = sectorManager.sampleSurface(cx, cz);
+        if (surf.surfaceType === 'abyss') continue;
+        const heightDiff = Math.abs(surf.height - snap.deckY);
+        const score =
+          (surf.surfaceType === 'plate' || surf.surfaceType === 'highway' ? 20 : 8) - heightDiff;
+        if (score > bestScore) {
+          bestScore = score;
+          bestX = cx;
+          bestZ = cz;
+        }
+      }
+
+      const yawToCore = Math.atan2(snap.x - bestX, snap.z - bestZ);
+      hook.teleportTo(bestX, bestZ, yawToCore);
+      cameraRig.setZoomImmediate(0.74);
+
+      upgradeStore.resetNormalProgress();
+      upgradeStore.addQuanta(360, 'normal');
+      const quantaBefore = upgradeStore.getQuanta('normal');
+      controller.setIntegrity(Math.max(45, controller.maxIntegrity - 25));
+      ctx.triggerOverdrive();
+      energyPool.reset();
+
+      const elapsedSec = ctx.getElapsedSec();
+      const st = controller.getState();
+      const activeRaid = sovereignCoreSystem.update(0.05, elapsedSec, st.position, true);
+      ctx.setLatestSovereignRaidHud(activeRaid);
+      onboardingGuide.setVisible(false);
+
+      const activeVis = ctx.getActiveFormVisual();
+      activeVis.update(0.05, st, elapsedSec);
+      cameraRig.update(0.05, st, sectorManager, activeVis, ctx.getActiveFormDef());
+      ctx.syncBiomeAndBackdrop(st);
+      ctx.updateHudState(st, 0.05);
+      pipeline.render(16.67, elapsedSec);
+
+      const overdriveState = upgradeStore.getOverdriveState(controller.mode);
+      return {
+        coreId,
+        activeRaid,
+        overdriveActive: overdriveState.active,
+        quantaBefore,
+        quantaAfter: upgradeStore.getQuanta(controller.mode),
+        pylonIds: snap.pylons.map((p) => p.id),
+      };
+    },
+    damageSovereignTarget: (targetId: string, dmg: number, shieldPiercing = false) => {
+      const res = sovereignCoreSystem.damageTarget(targetId, dmg, { shieldPiercing });
+      const st = controller.getState();
+      const activeRaid = sovereignCoreSystem.update(0, ctx.getElapsedSec(), st.position, true);
+      ctx.setLatestSovereignRaidHud(activeRaid);
+      ctx.updateHudState(st);
+      return res;
+    },
+    triggerOverdrive: () => {
+      const res = ctx.triggerOverdrive();
+      ctx.updateHudState(controller.getState());
+      return res;
+    },
+    triggerFieldRepair: () => {
+      const res = ctx.triggerFieldRepair();
+      ctx.updateHudState(controller.getState());
+      return res;
+    },
     getActorStats: () => actorSystem.getStats(),
     getFactionStandings: () => factionSystem.getAllStandings(),
     getStats: (): GlowDebugStats => {
@@ -2795,6 +2946,9 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
         .filter((mg) => mg.currentStage < 4).length;
       const nextCp = matchModeController.getLightRunNextCheckpoint(ctx.getLocalPilotId());
       const reactorLoad = upgradeStore.getReactorLoad(state.mode);
+      const overdriveState = upgradeStore.getOverdriveState(state.mode);
+      const sovereignProgress = sovereignCoreSystem.getCampaignProgress();
+      const activeSovereignRaid = ctx.getLatestSovereignRaidHud();
       return {
         version: APP_VERSION,
         worldSeed: ctx.getActiveWorldSeed(),
@@ -2917,6 +3071,11 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
         visiblePoiHudMarkers: poiHudOverlay.getActiveCount(),
         boostDockVisible: boostDock.isVisible(),
         saveLoadModalOpen: saveController.isModalOpen(),
+        overdriveActive: overdriveState.active,
+        overdriveRemainingSec: overdriveState.remainingSec,
+        liberatedCoreCount: sovereignProgress.liberatedCount,
+        totalSovereignCores: sovereignProgress.totalCores,
+        activeSovereignCoreId: activeSovereignRaid?.coreId ?? null,
       };
     },
   };

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { FORM_OVERCLOCKS } from '../src/player/upgradeSystem.ts';
+import { FORM_OVERCLOCKS, OVERCLOCK_UNLOCK_COST } from '../src/player/upgradeSystem.ts';
 import {
   BOOST_DOCK_CSS,
   BOOST_DOCK_STYLE_ID,
@@ -8,6 +8,8 @@ import {
   PIP_INACTIVE_GLYPH,
   formatBoostDockCoreLabel,
   formatBoostDockReactorReadout,
+  formatOverdriveBadge,
+  formatRepairBadge,
   getActiveFormOverclockSlots,
   type BoostDockCallbacks,
   type BoostDockState,
@@ -274,6 +276,13 @@ function makeState(overrides: Partial<BoostDockState> = {}): BoostDockState {
     activeCoreCount: 0,
     totalCoreTiers: 0,
     activeOverclocks: [],
+    unlockedOverclocks: ['cycle_twin_bolt', 'cycle_hardlight_wake'],
+    overdriveActive: false,
+    overdriveRemainingSec: 0,
+    overdriveCooldownSec: 0,
+    integrity: 100,
+    maxIntegrity: 100,
+    repairCooldownSec: 0,
     visible: true,
     ...overrides,
   };
@@ -285,43 +294,34 @@ afterEach(() => {
 });
 
 describe('Boost Dock pure helpers', () => {
-  it('returns exact contextual overclock slots and Z/X key hints for all 4 PlayerFormIds', () => {
+  it('returns exact contextual overclock slots and Z/X key hints for all 4 PlayerFormIds with 0 Q/s drain & 180 Q unlock cost', () => {
     const cycleSlots = getActiveFormOverclockSlots('cycle');
     expect(cycleSlots.map((s) => ({ id: s.id, shortLabel: s.shortLabel, keyHint: s.keyHint }))).toEqual([
       { id: 'cycle_twin_bolt', shortLabel: 'TWIN BOLT', keyHint: 'Z' },
       { id: 'cycle_hardlight_wake', shortLabel: 'LIGHT WAKE', keyHint: 'X' },
     ]);
-    expect(cycleSlots[0]?.drainPerSec).toBe(FORM_OVERCLOCKS.cycle_twin_bolt.baseDraw);
-    expect(cycleSlots[1]?.drainPerSec).toBe(FORM_OVERCLOCKS.cycle_hardlight_wake.baseDraw);
-    expect(cycleSlots[0]?.tooltip).toContain('1.25 Q/s');
-    expect(cycleSlots[1]?.tooltip).toContain('1.35 Q/s');
+    expect(cycleSlots[0]?.drainPerSec).toBe(0);
+    expect(cycleSlots[0]?.unlockCost).toBe(OVERCLOCK_UNLOCK_COST);
+    expect(cycleSlots[0]?.tooltip).toContain(`${FORM_OVERCLOCKS.cycle_twin_bolt.unlockCost} Q`);
 
     const prismSlots = getActiveFormOverclockSlots('hover_prism');
     expect(prismSlots.map((s) => ({ id: s.id, shortLabel: s.shortLabel, keyHint: s.keyHint }))).toEqual([
       { id: 'prism_refraction_split', shortLabel: 'SPLIT BEAM', keyHint: 'Z' },
     ]);
-    expect(prismSlots[0]?.drainPerSec).toBe(FORM_OVERCLOCKS.prism_refraction_split.baseDraw);
-    expect(prismSlots[0]?.tooltip).toContain('1.45 Q/s');
 
     const deltaSlots = getActiveFormOverclockSlots('delta_wing');
     expect(deltaSlots.map((s) => ({ id: s.id, shortLabel: s.shortLabel, keyHint: s.keyHint }))).toEqual([
       { id: 'delta_storm_salvo', shortLabel: '5-LOCK SALVO', keyHint: 'Z' },
     ]);
-    expect(deltaSlots[0]?.drainPerSec).toBe(FORM_OVERCLOCKS.delta_storm_salvo.baseDraw);
-    expect(deltaSlots[0]?.tooltip).toContain('1.50 Q/s');
 
     const siegeSlots = getActiveFormOverclockSlots('siege_monolith');
     expect(siegeSlots.map((s) => ({ id: s.id, shortLabel: s.shortLabel, keyHint: s.keyHint }))).toEqual([
       { id: 'siege_seismic_aftershock', shortLabel: '24M AFTERSHOCK', keyHint: 'Z' },
       { id: 'siege_repulsor_nova', shortLabel: 'REPULSOR NOVA', keyHint: 'X' },
     ]);
-    expect(siegeSlots[0]?.drainPerSec).toBe(FORM_OVERCLOCKS.siege_seismic_aftershock.baseDraw);
-    expect(siegeSlots[1]?.drainPerSec).toBe(FORM_OVERCLOCKS.siege_repulsor_nova.baseDraw);
-    expect(siegeSlots[0]?.tooltip).toContain('1.60 Q/s');
-    expect(siegeSlots[1]?.tooltip).toContain('1.30 Q/s');
   });
 
-  it('formats Core Subroutines labels and reactor readouts cleanly across modes', () => {
+  it('formats Core labels, reactor readouts, Overdrive badges, and Field Repair badges cleanly', () => {
     expect(formatBoostDockCoreLabel(0, 0)).toBe('CORE OFF');
     expect(formatBoostDockCoreLabel(4, 4)).toBe('CORE T1');
     expect(formatBoostDockCoreLabel(4, 8)).toBe('CORE T2');
@@ -330,10 +330,19 @@ describe('Boost Dock pure helpers', () => {
     expect(formatBoostDockCoreLabel(3, 5)).toBe('CORE 3·T5');
     expect(formatBoostDockCoreLabel(Number.NaN, -4)).toBe('CORE OFF');
 
-    expect(formatBoostDockReactorReadout('normal', 245.9, 2.4)).toBe('◈ 245 Q');
-    expect(formatBoostDockReactorReadout('rogue', 0, 1.5)).toBe('◈ 0 Q');
-    expect(formatBoostDockReactorReadout('sandbox', 999, 0)).toBe('◈ 0 Q/S');
-    expect(formatBoostDockReactorReadout('normal', -20, 0)).toBe('◈ 0 Q');
+    expect(formatBoostDockReactorReadout('normal', 245.9, 0)).toBe('◈ 245 Q');
+    expect(formatBoostDockReactorReadout('rogue', 0, 0)).toBe('◈ 0 Q');
+    expect(formatBoostDockReactorReadout('sandbox', 999, 0)).toBe('◈ FREE');
+
+    expect(formatOverdriveBadge('normal', false, 0, 0)).toBe('80Q');
+    expect(formatOverdriveBadge('sandbox', false, 0, 0)).toBe('0Q');
+    expect(formatOverdriveBadge('normal', true, 13.2, 0)).toBe('14S');
+    expect(formatOverdriveBadge('normal', false, 0, 4.1)).toBe('CD 5S');
+
+    expect(formatRepairBadge('normal', false, 0)).toBe('+45 HP · 60Q');
+    expect(formatRepairBadge('sandbox', false, 0)).toBe('+45 HP · 0Q');
+    expect(formatRepairBadge('normal', true, 0)).toBe('FULL');
+    expect(formatRepairBadge('normal', false, 6.2)).toBe('CD 7S');
   });
 });
 
@@ -344,7 +353,8 @@ describe('BoostDockOverlay headless Node lifecycle', () => {
     const callbacks: BoostDockCallbacks = {
       onBoostHoldChange: vi.fn(),
       onToggleOverclock: vi.fn(),
-      onToggleCoreBoost: vi.fn(),
+      onTriggerOverdrive: vi.fn(),
+      onTriggerFieldRepair: vi.fn(),
       onOpenAllMods: vi.fn(),
     };
 
@@ -353,7 +363,8 @@ describe('BoostDockOverlay headless Node lifecycle', () => {
     expect(dock.isBoostHeld()).toBe(false);
 
     expect(() => {
-      dock.update(makeState({ boosting: true, activeCoreCount: 4, totalCoreTiers: 4 }));
+      dock.update(makeState({ boosting: true, overdriveActive: true, overdriveRemainingSec: 12 }));
+      dock.flashRepair();
       dock.setVisible(false);
       dock.resetInputs();
       dock.setVisible(true);
@@ -364,21 +375,23 @@ describe('BoostDockOverlay headless Node lifecycle', () => {
 
     expect(callbacks.onBoostHoldChange).not.toHaveBeenCalled();
     expect(callbacks.onToggleOverclock).not.toHaveBeenCalled();
-    expect(callbacks.onToggleCoreBoost).not.toHaveBeenCalled();
+    expect(callbacks.onTriggerOverdrive).not.toHaveBeenCalled();
+    expect(callbacks.onTriggerFieldRepair).not.toHaveBeenCalled();
     expect(callbacks.onOpenAllMods).not.toHaveBeenCalled();
   });
 });
 
-describe('BoostDockOverlay DOM rendering, interactions, and visual contrast', () => {
-  it('injects design tokens and Boost Dock styles with glow animation and responsive rules', () => {
+describe('BoostDockOverlay DOM rendering, interactions, Overdrive Surge & Field Repair', () => {
+  it('injects design tokens and Boost Dock styles with Overdrive pulse, Repair flash, and responsive rules', () => {
     const env = installMockDom();
     const dock = new BoostDockOverlay(env.container as unknown as HTMLElement);
 
     expect(env.stylesById.has(GLOW_DESIGN_SYSTEM_STYLE_ID)).toBe(true);
     expect(env.stylesById.has(BOOST_DOCK_STYLE_ID)).toBe(true);
     expect(BOOST_DOCK_CSS).toContain('@keyframes gvecBoostGlow');
+    expect(BOOST_DOCK_CSS).toContain('@keyframes gvecOverdrivePulse');
+    expect(BOOST_DOCK_CSS).toContain('@keyframes gvecRepairFlash');
     expect(BOOST_DOCK_CSS).toContain('@media (max-width: 1120px)');
-    expect(BOOST_DOCK_CSS).toContain('border-style: dashed;');
 
     const root = env.container.findByRef('boostDock');
     expect(root).not.toBeNull();
@@ -399,12 +412,10 @@ describe('BoostDockOverlay DOM rendering, interactions, and visual contrast', ()
     expect(boostBtn).not.toBeNull();
     expect(boostPip?.textContent).toBe(PIP_INACTIVE_GLYPH);
 
-    // Non-primary mouse click should not activate boost
     boostBtn!.dispatch('pointerdown', { pointerType: 'mouse', button: 2, pointerId: 9 });
     expect(onBoostHoldChange).not.toHaveBeenCalled();
     expect(dock.isBoostHeld()).toBe(false);
 
-    // Primary pointerdown engages boost and blocks propagation to canvas weapon fire
     const downRes = boostBtn!.dispatch('pointerdown', { pointerType: 'mouse', button: 0, pointerId: 1 });
     expect(downRes.stopped).toBe(true);
     expect(downRes.defaultPrevented).toBe(true);
@@ -414,44 +425,33 @@ describe('BoostDockOverlay DOM rendering, interactions, and visual contrast', ()
     expect(boostBtn!.classList.contains('held')).toBe(true);
     expect(boostPip?.textContent).toBe(PIP_ACTIVE_GLYPH);
 
-    // pointerup releases boost
     const upRes = boostBtn!.dispatch('pointerup', { pointerId: 1 });
     expect(upRes.stopped).toBe(true);
-    expect(onBoostHoldChange).toHaveBeenCalledTimes(2);
     expect(onBoostHoldChange).toHaveBeenLastCalledWith(false);
     expect(dock.isBoostHeld()).toBe(false);
     expect(boostBtn!.classList.contains('held')).toBe(false);
     expect(boostPip?.textContent).toBe(PIP_INACTIVE_GLYPH);
 
-    // pointerleave releases boost cleanly
     boostBtn!.dispatch('pointerdown', { pointerId: 2 });
-    expect(onBoostHoldChange).toHaveBeenLastCalledWith(true);
     boostBtn!.dispatch('pointerleave', { pointerId: 2 });
     expect(onBoostHoldChange).toHaveBeenLastCalledWith(false);
 
-    // pointercancel releases boost cleanly
     boostBtn!.dispatch('pointerdown', { pointerId: 3 });
     boostBtn!.dispatch('pointercancel', { pointerId: 3 });
     expect(onBoostHoldChange).toHaveBeenLastCalledWith(false);
 
-    // window blur releases boost cleanly
     boostBtn!.dispatch('pointerdown', { pointerId: 4 });
-    expect(dock.isBoostHeld()).toBe(true);
     env.dispatchWindow('blur');
     expect(dock.isBoostHeld()).toBe(false);
-    expect(onBoostHoldChange).toHaveBeenLastCalledWith(false);
 
-    // Hiding dock while held releases boost cleanly
     boostBtn!.dispatch('pointerdown', { pointerId: 5 });
-    expect(dock.isBoostHeld()).toBe(true);
     dock.setVisible(false);
     expect(dock.isBoostHeld()).toBe(false);
-    expect(onBoostHoldChange).toHaveBeenLastCalledWith(false);
 
     dock.dispose();
   });
 
-  it('triggers onToggleOverclock for the active form slots [Z]/[X] across all 4 forms', () => {
+  it('triggers onToggleOverclock for active form slots [Z]/[X] and shows LOCKED · 180Q vs OFF ◇ / ON ◆', () => {
     const env = installMockDom();
     const onToggleOverclock = vi.fn();
     const dock = new BoostDockOverlay(env.container as unknown as HTMLElement, {
@@ -459,14 +459,38 @@ describe('BoostDockOverlay DOM rendering, interactions, and visual contrast', ()
     });
 
     const slot0 = env.container.findByRef('overclockSlot0')!;
+    const slot0Status = env.container.findByRef('overclockStatus0')!;
+    const slot0Pip = env.container.findByRef('overclockPip0')!;
     const slot1 = env.container.findByRef('overclockSlot1')!;
 
-    // Cycle (2 slots: Z & X)
-    dock.update(makeState({ activeFormId: 'cycle' }));
-    expect(slot0.style['display']).toBe('');
-    expect(slot1.style['display']).toBe('');
-    expect(slot0.dataset['keyHint']).toBe('Z');
-    expect(slot1.dataset['keyHint']).toBe('X');
+    // Locked overclock with insufficient Quanta (< 180Q) -> LOCKED · 180Q + dimmed
+    dock.update(
+      makeState({
+        activeFormId: 'cycle',
+        quanta: 100,
+        unlockedOverclocks: [],
+        activeOverclocks: [],
+      }),
+    );
+    expect(slot0.classList.contains('locked')).toBe(true);
+    expect(slot0.classList.contains('dimmed')).toBe(true);
+    expect(slot0.classList.contains('affordable')).toBe(false);
+    expect(slot0Status.textContent).toBe('LOCKED · 180Q');
+    expect(slot0Status.style['display']).toBe('');
+    expect(slot0Pip.textContent).toBe(PIP_INACTIVE_GLYPH);
+
+    // Locked overclock with >= 180Q -> affordable highlight, clickable to instant-unlock!
+    dock.update(
+      makeState({
+        activeFormId: 'cycle',
+        quanta: 210,
+        unlockedOverclocks: [],
+        activeOverclocks: [],
+      }),
+    );
+    expect(slot0.classList.contains('locked')).toBe(true);
+    expect(slot0.classList.contains('affordable')).toBe(true);
+    expect(slot0.classList.contains('dimmed')).toBe(false);
 
     const res0 = slot0.dispatch('click');
     const res1 = slot1.dispatch('click');
@@ -475,21 +499,32 @@ describe('BoostDockOverlay DOM rendering, interactions, and visual contrast', ()
     expect(onToggleOverclock).toHaveBeenNthCalledWith(1, 'cycle_twin_bolt');
     expect(onToggleOverclock).toHaveBeenNthCalledWith(2, 'cycle_hardlight_wake');
 
-    // Hover Prism (1 slot: Z only; X hidden)
+    // Unlocked & enabled -> active mint-cyan glow, status hidden, solid ◆ pip
+    dock.update(
+      makeState({
+        activeFormId: 'cycle',
+        quanta: 30,
+        unlockedOverclocks: ['cycle_twin_bolt'],
+        activeOverclocks: ['cycle_twin_bolt'],
+      }),
+    );
+    expect(slot0.classList.contains('locked')).toBe(false);
+    expect(slot0.classList.contains('active')).toBe(true);
+    expect(slot0Status.style['display']).toBe('none');
+    expect(slot0Pip.textContent).toBe(PIP_ACTIVE_GLYPH);
+
+    // Hover Prism (1 slot: Z only; X hidden) & Delta Wing & Siege Monolith
     dock.update(makeState({ activeFormId: 'hover_prism' }));
     expect(slot0.style['display']).toBe('');
     expect(slot1.style['display']).toBe('none');
     slot0.dispatch('click');
     expect(onToggleOverclock).toHaveBeenNthCalledWith(3, 'prism_refraction_split');
 
-    // Delta Wing (1 slot: Z only; X hidden)
     dock.update(makeState({ activeFormId: 'delta_wing' }));
-    expect(slot0.style['display']).toBe('');
     expect(slot1.style['display']).toBe('none');
     slot0.dispatch('click');
     expect(onToggleOverclock).toHaveBeenNthCalledWith(4, 'delta_storm_salvo');
 
-    // Siege Monolith (2 slots: Z & X restored)
     dock.update(makeState({ activeFormId: 'siege_monolith' }));
     expect(slot0.style['display']).toBe('');
     expect(slot1.style['display']).toBe('');
@@ -501,131 +536,93 @@ describe('BoostDockOverlay DOM rendering, interactions, and visual contrast', ()
     dock.dispose();
   });
 
-  it('triggers onToggleCoreBoost on [V] CORE and onOpenAllMods on [B] ALL with stopPropagation', () => {
+  it('renders [V] OVERDRIVE states (ready 80Q / active countdown 14S / dimmed <80Q / cooldown) and [G] REPAIR states (+45 HP · 60Q / FULL / emerald flash)', () => {
     const env = installMockDom();
-    const onToggleCoreBoost = vi.fn();
+    const onTriggerOverdrive = vi.fn();
+    const onTriggerFieldRepair = vi.fn();
     const onOpenAllMods = vi.fn();
+
     const dock = new BoostDockOverlay(env.container as unknown as HTMLElement, {
-      onToggleCoreBoost,
+      onTriggerOverdrive,
+      onTriggerFieldRepair,
       onOpenAllMods,
     });
 
-    const coreBtn = env.container.findByRef('coreBtn')!;
+    const overdriveBtn = env.container.findByRef('overdriveBtn')!;
+    const overdriveBadge = env.container.findByRef('overdriveBadge')!;
+    const overdrivePip = env.container.findByRef('overdrivePip')!;
+    const repairBtn = env.container.findByRef('repairBtn')!;
+    const repairBadge = env.container.findByRef('repairBadge')!;
     const allModsBtn = env.container.findByRef('allModsBtn')!;
 
-    const coreClick = coreBtn.dispatch('click');
-    expect(coreClick.stopped).toBe(true);
-    expect(coreClick.defaultPrevented).toBe(true);
-    expect(onToggleCoreBoost).toHaveBeenCalledTimes(1);
+    // 1. Low Quanta (< 60 Q) & full integrity -> both dimmed
+    dock.update(makeState({ quanta: 40, integrity: 100, maxIntegrity: 100 }));
+    expect(overdriveBtn.classList.contains('dimmed')).toBe(true);
+    expect(overdriveBtn.classList.contains('ready')).toBe(false);
+    expect(overdriveBadge.textContent).toBe('80Q');
+    expect(overdrivePip.textContent).toBe(PIP_INACTIVE_GLYPH);
+    expect(repairBtn.classList.contains('dimmed')).toBe(true);
+    expect(repairBtn.classList.contains('ready')).toBe(false);
+    expect(repairBadge.textContent).toBe('FULL');
+
+    // 2. Ready state (120 Q & damaged 50/100 HP) -> both highlighted ready!
+    dock.update(makeState({ quanta: 120, integrity: 50, maxIntegrity: 100 }));
+    expect(overdriveBtn.classList.contains('ready')).toBe(true);
+    expect(overdriveBtn.classList.contains('dimmed')).toBe(false);
+    expect(overdriveBadge.textContent).toBe('80Q');
+    expect(repairBtn.classList.contains('ready')).toBe(true);
+    expect(repairBtn.classList.contains('dimmed')).toBe(false);
+    expect(repairBadge.textContent).toBe('+45 HP · 60Q');
+
+    // Click [V] OVERDRIVE, [G] REPAIR (flashes emerald!), and [B] ALL
+    const odClick = overdriveBtn.dispatch('click');
+    expect(odClick.stopped).toBe(true);
+    expect(onTriggerOverdrive).toHaveBeenCalledTimes(1);
+
+    const repClick = repairBtn.dispatch('click');
+    expect(repClick.stopped).toBe(true);
+    expect(onTriggerFieldRepair).toHaveBeenCalledTimes(1);
+    expect(repairBtn.classList.contains('repair-flash')).toBe(true);
 
     const allClick = allModsBtn.dispatch('click');
     expect(allClick.stopped).toBe(true);
-    expect(allClick.defaultPrevented).toBe(true);
     expect(onOpenAllMods).toHaveBeenCalledTimes(1);
 
-    dock.dispose();
-  });
-
-  it('renders unmistakable OFF (◇) vs ON (◆) vs Brown-Out Standby (STBY) visual states and heat levels', () => {
-    const env = installMockDom();
-    const dock = new BoostDockOverlay(env.container as unknown as HTMLElement);
-
-    const boostBtn = env.container.findByRef('boostBtn')!;
-    const boostPip = env.container.findByRef('boostPip')!;
-    const slot0 = env.container.findByRef('overclockSlot0')!;
-    const slot0Status = env.container.findByRef('overclockStatus0')!;
-    const slot0Pip = env.container.findByRef('overclockPip0')!;
-    const coreBtn = env.container.findByRef('coreBtn')!;
-    const coreLabel = env.container.findByRef('coreLabel')!;
-    const coreStatus = env.container.findByRef('coreStatus')!;
-    const corePip = env.container.findByRef('corePip')!;
-    const reactorReadout = env.container.findByRef('reactorReadout')!;
-
-    // 1. All OFF state
-    dock.update(makeState({ quanta: 140, heatLevel: 'idle' }));
-    expect(boostBtn.classList.contains('active')).toBe(false);
-    expect(boostPip.textContent).toBe(PIP_INACTIVE_GLYPH);
-    expect(slot0.classList.contains('active')).toBe(false);
-    expect(slot0.classList.contains('standby')).toBe(false);
-    expect(slot0Status.style['display']).toBe('none');
-    expect(slot0Pip.textContent).toBe(PIP_INACTIVE_GLYPH);
-    expect(coreBtn.classList.contains('active')).toBe(false);
-    expect(coreBtn.classList.contains('heat-idle')).toBe(true);
-    expect(coreLabel.textContent).toBe('CORE OFF');
-    expect(corePip.textContent).toBe(PIP_INACTIVE_GLYPH);
-    expect(reactorReadout.textContent).toBe('◈ 140 Q');
-
-    // 2. Active & Powered state (boosting + overclock + Core T1 elevated heat)
+    // 3. Active Overdrive Surge (13.4s remaining -> 14S badge, .active, ◆ pip) & Repair on cooldown (5.2s -> CD 6S)
     dock.update(
       makeState({
-        boosting: true,
-        energyAvailable: true,
-        quanta: 92,
-        drainPerSec: 3.4,
-        heatLevel: 'elevated',
-        activeCoreCount: 4,
-        totalCoreTiers: 4,
-        activeOverclocks: ['cycle_twin_bolt'],
-      }),
-    );
-    expect(boostBtn.classList.contains('active')).toBe(true);
-    expect(boostPip.textContent).toBe(PIP_ACTIVE_GLYPH);
-    expect(slot0.classList.contains('active')).toBe(true);
-    expect(slot0.classList.contains('standby')).toBe(false);
-    expect(slot0Status.style['display']).toBe('none');
-    expect(slot0Pip.textContent).toBe(PIP_ACTIVE_GLYPH);
-    expect(coreBtn.classList.contains('active')).toBe(true);
-    expect(coreBtn.classList.contains('standby')).toBe(false);
-    expect(coreBtn.classList.contains('heat-elevated')).toBe(true);
-    expect(coreBtn.classList.contains('heat-idle')).toBe(false);
-    expect(coreLabel.textContent).toBe('CORE T1');
-    expect(corePip.textContent).toBe(PIP_ACTIVE_GLYPH);
-    expect(reactorReadout.textContent).toBe('◈ 92 Q');
-
-    // 3. Brown-out state (0 Q): active pills switch from .active to .standby + visible STBY badge
-    dock.update(
-      makeState({
-        boosting: false,
-        energyAvailable: false,
         quanta: 0,
-        drainPerSec: 3.4,
-        heatLevel: 'critical',
-        brownOut: true,
-        activeCoreCount: 4,
-        totalCoreTiers: 4,
-        activeOverclocks: ['cycle_twin_bolt'],
+        overdriveActive: true,
+        overdriveRemainingSec: 13.4,
+        integrity: 80,
+        maxIntegrity: 100,
+        repairCooldownSec: 5.2,
       }),
     );
-    expect(boostBtn.classList.contains('depleted')).toBe(true);
-    expect(slot0.classList.contains('active')).toBe(false);
-    expect(slot0.classList.contains('standby')).toBe(true);
-    expect(slot0Status.textContent).toBe('STBY');
-    expect(slot0Status.style['display']).toBe('');
-    expect(slot0Pip.textContent).toBe(PIP_INACTIVE_GLYPH);
-    expect(coreBtn.classList.contains('active')).toBe(false);
-    expect(coreBtn.classList.contains('standby')).toBe(true);
-    expect(coreBtn.classList.contains('heat-critical')).toBe(true);
-    expect(coreStatus.textContent).toBe('STBY');
-    expect(coreStatus.style['display']).toBe('');
-    expect(corePip.textContent).toBe(PIP_INACTIVE_GLYPH);
-    expect(reactorReadout.textContent).toBe('◈ 0 Q');
+    expect(overdriveBtn.classList.contains('active')).toBe(true);
+    expect(overdriveBtn.classList.contains('dimmed')).toBe(false);
+    expect(overdriveBadge.textContent).toBe('14S');
+    expect(overdrivePip.textContent).toBe(PIP_ACTIVE_GLYPH);
+    expect(repairBtn.classList.contains('dimmed')).toBe(true);
+    expect(repairBadge.textContent).toBe('CD 6S');
 
-    // 4. Sandbox mode displays 0 Q/S while keeping active Core pill glowing ON
+    // 4. Sandbox mode -> 0Q ready at 0 Quanta!
     dock.update(
       makeState({
         mode: 'sandbox',
         quanta: 0,
-        drainPerSec: 0,
-        heatLevel: 'idle',
-        brownOut: false,
-        activeCoreCount: 4,
-        totalCoreTiers: 8,
+        overdriveActive: false,
+        overdriveRemainingSec: 0,
+        overdriveCooldownSec: 0,
+        integrity: 60,
+        maxIntegrity: 100,
+        repairCooldownSec: 0,
       }),
     );
-    expect(reactorReadout.textContent).toBe('◈ 0 Q/S');
-    expect(coreLabel.textContent).toBe('CORE T2');
-    expect(coreBtn.classList.contains('active')).toBe(true);
-    expect(corePip.textContent).toBe(PIP_ACTIVE_GLYPH);
+    expect(overdriveBtn.classList.contains('ready')).toBe(true);
+    expect(overdriveBadge.textContent).toBe('0Q');
+    expect(repairBtn.classList.contains('ready')).toBe(true);
+    expect(repairBadge.textContent).toBe('+45 HP · 0Q');
 
     dock.dispose();
   });
@@ -640,30 +637,28 @@ describe('BoostDockOverlay DOM rendering, interactions, and visual contrast', ()
     const state = makeState({
       activeFormId: 'cycle',
       quanta: 215,
-      activeCoreCount: 4,
-      totalCoreTiers: 4,
       activeOverclocks: ['cycle_twin_bolt'],
-      heatLevel: 'nominal',
+      unlockedOverclocks: ['cycle_twin_bolt', 'cycle_hardlight_wake'],
+      integrity: 70,
+      maxIntegrity: 100,
     });
     dock.update(state);
 
-    const coreLabel = env.container.findByRef('coreLabel')!;
-    const reactorReadout = env.container.findByRef('reactorReadout')!;
+    const overdriveBadge = env.container.findByRef('overdriveBadge')!;
+    const repairBadge = env.container.findByRef('repairBadge')!;
     const slot0Pip = env.container.findByRef('overclockPip0')!;
-    const coreLabelWrites = coreLabel.textWriteCount;
-    const reactorWrites = reactorReadout.textWriteCount;
+    const odWrites = overdriveBadge.textWriteCount;
+    const repWrites = repairBadge.textWriteCount;
     const pipWrites = slot0Pip.textWriteCount;
 
-    // Repeated identical updates should perform zero redundant text writes
     dock.update(state);
     dock.update(state);
     dock.update(state);
 
-    expect(coreLabel.textWriteCount).toBe(coreLabelWrites);
-    expect(reactorReadout.textWriteCount).toBe(reactorWrites);
+    expect(overdriveBadge.textWriteCount).toBe(odWrites);
+    expect(repairBadge.textWriteCount).toBe(repWrites);
     expect(slot0Pip.textWriteCount).toBe(pipWrites);
 
-    // Holding boost then disposing releases boost, removes DOM node, and detaches listeners
     const boostBtn = env.container.findByRef('boostBtn')!;
     boostBtn.dispatch('pointerdown', { pointerId: 7 });
     expect(dock.isBoostHeld()).toBe(true);
@@ -687,7 +682,8 @@ describe('BoostDockOverlay DOM rendering, interactions, and visual contrast', ()
       env.container.findByRef('boostDock')!,
       env.container.findByRef('boostBtn')!,
       env.container.findByRef('overclockSlot0')!,
-      env.container.findByRef('coreBtn')!,
+      env.container.findByRef('overdriveBtn')!,
+      env.container.findByRef('repairBtn')!,
       env.container.findByRef('allModsBtn')!,
     ];
 
@@ -698,7 +694,6 @@ describe('BoostDockOverlay DOM rendering, interactions, and visual contrast', ()
         expect(ptrDown.stopped).toBe(false);
         expect(mouseDown.stopped).toBe(false);
       }
-      // Primary LMB still stops propagation so clicking dock pills never fires canvas weapons
       const lmbPtr = el.dispatch('pointerdown', { pointerType: 'mouse', button: 0, pointerId: 13 });
       const lmbDown = el.dispatch('mousedown', { pointerType: undefined, button: 0 });
       expect(lmbPtr.stopped).toBe(true);

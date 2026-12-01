@@ -52,10 +52,12 @@ import {
   ALL_CORE_SUBROUTINE_IDS,
   ALL_PLAYER_FORM_IDS,
   BeamCutterSystem,
+  CORE_SUBROUTINES,
   CameraRig,
   CycleController,
   EnergyBoltSystem,
   EnergyPool,
+  FIELD_REPAIR_QUANTA_COST,
   FORM_ACCENT_CSS,
   FORM_ACCENT_HEX,
   FORM_OVERCLOCKS,
@@ -63,6 +65,7 @@ import {
   FormRegistry,
   FormUnlockStore,
   MorphFlashEffect,
+  OVERDRIVE_QUANTA_COST,
   SeismicCannonSystem,
   SiegeMonolithForm,
   TargetingSystem,
@@ -76,11 +79,12 @@ import {
   createSiegeMonolithFormDefinition,
   createVectorCycleFormDefinition,
   type BeamDamageMeta,
-  type CoreSubroutineId,
   type CycleMotionState,
+  type FieldRepairResult,
   type FormOverclockId,
   type GameMode,
   type MorphResult,
+  type OverdriveTriggerResult,
   type PlayerFormDefinition,
   type PlayerFormId,
   type PlayerFormVisual,
@@ -101,6 +105,7 @@ import {
   applySerializedDeltaLog,
   applyWorldDeltaToLog,
   buildInviteUrl,
+  computeMatchQuantaReward,
   isAiPilotId,
   parseGlowRoomMeta,
   parseRoomCodeFromSearch,
@@ -140,7 +145,6 @@ import {
   WorldMapStore,
   applyCanvasTouchLock,
   createUpgradeModalViewState,
-  formatBoostDockCoreLabel,
   getActiveFormOverclockSlots,
   projectPoiHudMarkers,
   resolveMarkerRectCollisions,
@@ -160,9 +164,11 @@ import {
   FORM_REWARD_META,
   RELIC_SHRINE_ABSORB_RADIUS,
   SectorManager,
+  SovereignCoreSystem,
   evalBaseTerrainHeight,
   evaluateNSHighway,
   worldToSectorCoord,
+  type SovereignRaidHudSnapshot,
 } from './world/index.ts';
 
 export type {
@@ -315,6 +321,10 @@ function bootstrap(): void {
   const cameraRig = new CameraRig(camera, { initialZoom: 0.76 });
   const titleCameraDirector = new TitleCameraDirector({ seed: activeWorldSeed, spawnPos });
 
+  let sovereignCoreSystemRef: SovereignCoreSystem | null = null;
+  let latestSovereignRaidHud: SovereignRaidHudSnapshot | null = null;
+  let lastSovereignShieldToastAt = -999;
+
   const setActiveWorldSeed = (nextSeed: number): boolean => {
     const normalized =
       Number.isFinite(nextSeed) && Math.trunc(nextSeed) > 0
@@ -323,6 +333,7 @@ function bootstrap(): void {
     if (normalized === activeWorldSeed) return false;
     activeWorldSeed = normalized;
     sectorManager.setSeed(activeWorldSeed);
+    sovereignCoreSystemRef?.setSeed(activeWorldSeed);
     const nextHw = evaluateNSHighway(SPAWN_Z, 0, activeWorldSeed);
     spawnPos.set(nextHw.offset, nextHw.height, SPAWN_Z);
     spawnYaw = Math.atan2(nextHw.dOffset, 1);
@@ -638,6 +649,28 @@ function bootstrap(): void {
     },
   });
 
+  const finalizeUpgradeUnlock = (
+    unlocked: boolean,
+    label: string,
+    cost: number,
+    accentColor: string,
+    insufficientMsg?: string,
+  ): void => {
+    if (unlocked) {
+      playUiChime(0.62, 1.36);
+      hudRef?.notifyWorldEvent(
+        `${label} UNLOCKED PERMANENTLY${cost > 0 ? ` (-${cost} Q)` : ''}`,
+        accentColor,
+      );
+      saveController.triggerMilestoneAutosave();
+    } else if (insufficientMsg) {
+      playUiChime(0.42, 0.72);
+      hudRef?.notifyWorldEvent(insufficientMsg, '#ff9f2e');
+    }
+    syncUpgradeModifiersRef?.();
+    syncUpgradeModalRef?.();
+  };
+
   const upgradeModal = new UpgradeModal(appContainer, {
     onUiInteract: () => playUiChime(0.45, 1.2),
     onSetCoreTier: (id, tier) => {
@@ -645,10 +678,39 @@ function bootstrap(): void {
       syncUpgradeModifiersRef?.();
       syncUpgradeModalRef?.();
     },
+    onUnlockCoreTier: (id, tier) => {
+      const res = upgradeStore.unlockCoreTier(controller.mode, id, tier);
+      const def = CORE_SUBROUTINES[id];
+      finalizeUpgradeUnlock(
+        res.ok,
+        `${def.name} T${tier}`,
+        res.cost,
+        def.accentColor,
+        res.reason === 'insufficient_quanta'
+          ? `REQUIRES ${res.cost} Q TO UNLOCK TIER ${tier}`
+          : undefined,
+      );
+    },
     onToggleOverclock: (id) => {
-      upgradeStore.toggleOverclock(id, controller.mode);
-      syncUpgradeModifiersRef?.();
-      syncUpgradeModalRef?.();
+      const res = upgradeStore.unlockOrToggleOverclock(controller.mode, id);
+      finalizeUpgradeUnlock(
+        res.action === 'unlocked',
+        FORM_OVERCLOCKS[id].name,
+        res.cost,
+        '#ffbe2e',
+      );
+    },
+    onUnlockOverclock: (id) => {
+      const res = upgradeStore.unlockOverclock(controller.mode, id);
+      finalizeUpgradeUnlock(
+        res.ok,
+        FORM_OVERCLOCKS[id].name,
+        res.cost,
+        '#ffbe2e',
+        res.reason === 'insufficient_quanta'
+          ? `REQUIRES ${res.cost} Q TO UNLOCK OVERCLOCK`
+          : undefined,
+      );
     },
     onDisableAll: () => {
       upgradeStore.disableAllModules(controller.mode);
@@ -680,6 +742,7 @@ function bootstrap(): void {
     getWorldMapStore: () => worldMapStore,
     getQuantaSystem: () => quantaSystem,
     getSilencedRelayGateIds: () => silencedRelayGateIds,
+    getLiberatedCoreIds: () => sovereignCoreSystemRef?.exportLiberatedCoreIds() ?? [],
     getMatchMode: () => matchModeController.getMode(),
     isInNetRoom: () => netSession.isInRoom(),
     getHud: () => hudRef,
@@ -781,67 +844,133 @@ function bootstrap(): void {
     onOpenWorldMap: () => openWorldMap(),
   });
 
-  const savedCoreLoadoutByMode: Partial<Record<GameMode, Record<CoreSubroutineId, number>>> = {};
-
   const toggleDockOverclock = (overclockId: FormOverclockId): void => {
     if (!playing || controller.isGameOver || controller.isReassembling) return;
     const mode = controller.mode;
-    const enabled = upgradeStore.toggleOverclock(overclockId, mode);
-    playUiChime(0.48, enabled ? 1.24 : 0.92);
-    syncUpgradeModifiersRef?.({ silent: true });
-    syncUpgradeModalRef?.();
+    const res = upgradeStore.unlockOrToggleOverclock(mode, overclockId);
     const def = FORM_OVERCLOCKS[overclockId];
     const label =
       getActiveFormOverclockSlots(def.formId).find((s) => s.id === overclockId)?.shortLabel ??
       def.name;
-    if (!enabled) {
-      hudRef?.notifyWorldEvent(`${label} DISENGAGED`, '#8ab4d0');
-    } else if (mode !== 'sandbox' && upgradeStore.getQuanta(mode) <= 0) {
-      hudRef?.notifyWorldEvent('STANDBY — HARVEST QUANTA TO POWER', '#ff9f2e');
-    } else {
+
+    if (res.action === 'unlocked') {
+      playUiChime(0.62, 1.36);
+      syncRingFx.trigger(controller.getState().position, 'handshake', 0xffbe2e);
+      hudRef?.notifyWorldEvent(
+        `${label} UNLOCKED PERMANENTLY${res.cost > 0 ? ` (-${res.cost} Q)` : ''}`,
+        '#ffbe2e',
+      );
+      saveController.triggerMilestoneAutosave();
+    } else if (res.action === 'enabled') {
+      playUiChime(0.48, 1.24);
       hudRef?.notifyWorldEvent(`${label} ENGAGED`, '#24ff9e');
+    } else if (res.action === 'disabled') {
+      playUiChime(0.48, 0.92);
+      hudRef?.notifyWorldEvent(`${label} DISENGAGED`, '#8ab4d0');
+    } else {
+      playUiChime(0.42, 0.72);
+      hudRef?.notifyWorldEvent(`${label} LOCKED — REQUIRES ${res.cost} Q`, '#ff9f2e');
+    }
+    syncUpgradeModifiersRef?.({ silent: true });
+    syncUpgradeModalRef?.();
+  };
+
+  const emitQuantaActionBlocked = (
+    reason: 'insufficient_quanta' | 'cooldown' | 'full_health' | 'already_active' | undefined,
+    actionLabel: string,
+    cost: number,
+    cooldownSec: number,
+  ): void => {
+    if (reason === 'full_health') {
+      playUiChime(0.38, 0.88);
+      hudRef?.notifyWorldEvent('INTEGRITY ALREADY AT MAXIMUM', '#8ab4d0');
+    } else if (reason === 'insufficient_quanta') {
+      playUiChime(0.42, 0.72);
+      hudRef?.notifyWorldEvent(`${actionLabel} REQUIRES ${cost} Q`, '#ff9f2e');
+    } else if (reason === 'cooldown') {
+      playUiChime(0.4, 0.76);
+      hudRef?.notifyWorldEvent(
+        `${actionLabel} RECHARGING (${Math.ceil(cooldownSec)}S)`,
+        '#ff9f2e',
+      );
     }
   };
 
-  const toggleDockCoreBoost = (): void => {
-    if (!playing || controller.isGameOver || controller.isReassembling) return;
-    const mode = controller.mode;
-    const snap = upgradeStore.getModeSnapshot(mode);
-    const hasActiveCore = ALL_CORE_SUBROUTINE_IDS.some((id) => snap.coreTiers[id] > 0);
-    if (hasActiveCore) {
-      savedCoreLoadoutByMode[mode] = { ...snap.coreTiers };
-      for (const id of ALL_CORE_SUBROUTINE_IDS) {
-        upgradeStore.setCoreTier(id, 0, mode);
-      }
-      playUiChime(0.48, 0.9);
-      syncUpgradeModifiersRef?.({ silent: true });
-      syncUpgradeModalRef?.();
-      hudRef?.notifyWorldEvent('CORE BOOST OFF', '#8ab4d0');
-      return;
-    }
-
-    const saved = savedCoreLoadoutByMode[mode];
-    const hasSaved =
-      saved !== undefined && ALL_CORE_SUBROUTINE_IDS.some((id) => (saved[id] ?? 0) > 0);
-    for (const id of ALL_CORE_SUBROUTINE_IDS) {
-      upgradeStore.setCoreTier(id, hasSaved ? (saved[id] ?? 0) : 1, mode);
-    }
-    playUiChime(0.48, 1.28);
-    syncUpgradeModifiersRef?.({ silent: true });
+  const emitQuantaActionSuccess = (
+    pulseKind: 'overcharge' | 'handshake',
+    ringKind: 'signal_complete' | 'handshake',
+    ringHex: number,
+    chimeVol: number,
+    chimeRate: number,
+    message: string,
+    color: string,
+  ): void => {
     syncUpgradeModalRef?.();
-    if (mode !== 'sandbox' && upgradeStore.getQuanta(mode) <= 0) {
-      hudRef?.notifyWorldEvent('STANDBY — HARVEST QUANTA TO POWER', '#ff9f2e');
-    } else {
-      const nextSnap = upgradeStore.getModeSnapshot(mode);
-      const load = upgradeStore.getReactorLoad(mode);
-      const activeCoreCount = ALL_CORE_SUBROUTINE_IDS.filter(
-        (id) => nextSnap.coreTiers[id] > 0,
-      ).length;
-      hudRef?.notifyWorldEvent(
-        `${formatBoostDockCoreLabel(activeCoreCount, load.activeCoreTiers)} ENGAGED`,
-        '#2cf6ff',
-      );
+    audio.playSyncPulse(pulseKind);
+    audio.playSfx('ui_chime', { volume: chimeVol, playbackRate: chimeRate });
+    syncRingFx.trigger(controller.getState().position, ringKind, ringHex);
+    hudRef?.notifyWorldEvent(message, color);
+  };
+
+  const triggerOverdrive = (): OverdriveTriggerResult => {
+    if (!playing || controller.isGameOver || controller.isReassembling) {
+      return { ok: false, reason: 'cooldown', remainingSec: 0 };
     }
+    const mode = controller.mode;
+    const res = upgradeStore.triggerOverdrive(mode);
+    if (res.ok) {
+      energyPool.reset();
+      syncUpgradeModifiersRef?.({ silent: true });
+      cameraRig.addTrauma(0.24);
+      emitQuantaActionSuccess(
+        'overcharge',
+        'signal_complete',
+        0xffbe2e,
+        0.66,
+        1.42,
+        'OVERDRIVE SURGE ACTIVE (18S) — 0 ENERGY DRAIN · +35% DMG · +20% SPD',
+        '#ffbe2e',
+      );
+      return res;
+    }
+    emitQuantaActionBlocked(
+      res.reason,
+      'OVERDRIVE',
+      OVERDRIVE_QUANTA_COST,
+      upgradeStore.getOverdriveState(mode).cooldownSec,
+    );
+    return res;
+  };
+
+  const triggerFieldRepair = (): FieldRepairResult => {
+    if (!playing || controller.isGameOver || controller.isReassembling) {
+      return { ok: false, healAmount: 0, reason: 'cooldown' };
+    }
+    const mode = controller.mode;
+    const curIntegrity = controller.integrity;
+    const maxIntegrity = controller.maxIntegrity;
+    const res = upgradeStore.triggerFieldRepair(mode, curIntegrity, maxIntegrity);
+    if (res.ok) {
+      controller.setIntegrity(Math.min(maxIntegrity, curIntegrity + res.healAmount));
+      boostDockRef?.flashRepair();
+      emitQuantaActionSuccess(
+        'handshake',
+        'handshake',
+        0x24ff9e,
+        0.62,
+        1.32,
+        `FIELD REPAIR +${Math.round(res.healAmount)} INTEGRITY`,
+        '#24ff9e',
+      );
+      return res;
+    }
+    emitQuantaActionBlocked(
+      res.reason,
+      'FIELD REPAIR',
+      FIELD_REPAIR_QUANTA_COST,
+      upgradeStore.getFieldRepairState(mode, curIntegrity, maxIntegrity).cooldownSec,
+    );
+    return res;
   };
 
   const boostDock = new BoostDockOverlay(appContainer, {
@@ -855,8 +984,11 @@ function bootstrap(): void {
     onToggleOverclock: (overclockId) => {
       toggleDockOverclock(overclockId);
     },
-    onToggleCoreBoost: () => {
-      toggleDockCoreBoost();
+    onTriggerOverdrive: () => {
+      triggerOverdrive();
+    },
+    onTriggerFieldRepair: () => {
+      triggerFieldRepair();
     },
     onOpenAllMods: () => {
       openUpgradeModal();
@@ -1715,33 +1847,214 @@ function bootstrap(): void {
 
   const ACTOR_HIT_PREFIX = 'actor:';
   const PILOT_HIT_PREFIX = 'pilot:';
+  const SOVEREIGN_HIT_PREFIX = 'sovereign:';
+
+  const sovereignCoreSystem = new SovereignCoreSystem(scene, {
+    worldSeed: activeWorldSeed,
+    surfaceMaterial: pipeline.vectorSurfaceMaterial,
+    sampleTerrainHeight: (x, z) => evalBaseTerrainHeight(x, z, activeWorldSeed),
+    trackMaterial: (mat) => pipeline.trackMaterial(mat),
+    onCoreSweepHit: (_coreId, damage, corePos) => {
+      const st = controller.getState();
+      const relAngle = computeRelativeDamageAngle(
+        st.yaw,
+        corePos.x - st.position.x,
+        corePos.z - st.position.z,
+      );
+      pendingIncomingDamageAngle = relAngle;
+      controller.applyDamage(damage, 'combat');
+      pendingIncomingDamageAngle = null;
+      hud.notifyIncomingDamage(relAngle);
+      cameraRig.addTrauma(0.55);
+      lastCombatEventAt = elapsedSec;
+    },
+    onPylonDestroyed: (ev) => {
+      upgradeStore.addQuanta(ev.quantaReward, controller.mode);
+      if (playing) {
+        hud.notifyHitConfirmed('kill');
+        audio.playHitConfirm('kill');
+        audio.playSfx('structure_collapse', { volume: 0.72, playbackRate: 1.18 });
+      }
+      syncRingFx.trigger(ev.position, 'signal_complete', 0xffd25a);
+      cameraRig.addTrauma(0.45);
+      escalateGridHeat(18, ev.position);
+      const st = controller.getState();
+      const spawnPos = ev.position.clone().add(new THREE.Vector3(6, 4, 6));
+      actorSystem.spawnHostileArchetype(ev.spawnDefenderRole, spawnPos, undefined, {
+        faceTargetPos: st.position,
+      });
+      hud.notifyWorldEvent(
+        ev.coreExposed
+          ? `ALL PYLONS SHATTERED · SOVEREIGN CORE EXPOSED! (+${ev.quantaReward} Q)`
+          : `SHIELD PYLON DESTROYED · +${ev.quantaReward} Q · ${ev.remainingPylons} REMAINING`,
+        ev.coreExposed ? '#2cf6ff' : '#ffd25a',
+      );
+      syncUpgradeModifiersRef?.({ silent: true });
+      syncUpgradeModalRef?.();
+    },
+    onCoreLiberated: (ev) => {
+      upgradeStore.addQuanta(ev.quantaReward, controller.mode);
+      actorSystem.coolHeat(60);
+      cameraRig.addTrauma(0.75);
+      const tier = ev.allLiberated ? 'grand' : 'major';
+      const accentHex = ev.allLiberated ? 0xffbe2e : 0x2cf6ff;
+      const accentCss = ev.allLiberated ? '#ffbe2e' : '#2cf6ff';
+      if (playing) {
+        audio.playCelebrationFanfare(tier);
+      }
+      celebrationFx.trigger(ev.position, accentHex, tier);
+      celebrationBanner.enqueue({
+        tier,
+        eyebrow: ev.allLiberated
+          ? 'GRID CONVERGENCE ACHIEVED'
+          : `SOVEREIGN CORE LIBERATED · ${ev.liberatedCount}/${ev.totalCores}`,
+        title: ev.allLiberated
+          ? 'ALL 4 SOVEREIGN CORES LIBERATED!'
+          : `${ev.name} LIBERATED · ${ev.liberatedCount}/${ev.totalCores}`,
+        actionChip: ev.allLiberated
+          ? `+${ev.quantaReward} ◈ QUANTA · HEAT -60 · GRID CONVERGED`
+          : `+${ev.quantaReward} ◈ QUANTA · HEAT -60 · ${ev.totalCores - ev.liberatedCount} REMAINING`,
+        accentColor: accentCss,
+        icon: 'star',
+      });
+      hud.notifyWorldEvent(
+        ev.allLiberated
+          ? 'GRID CONVERGENCE ACHIEVED — ALL 4 SOVEREIGN CORES LIBERATED!'
+          : `${ev.name} LIBERATED · ${ev.liberatedCount}/${ev.totalCores} (+${ev.quantaReward} Q)`,
+        accentCss,
+      );
+      saveController.triggerMilestoneAutosave();
+      syncUpgradeModifiersRef?.({ silent: true });
+      syncUpgradeModalRef?.();
+    },
+  });
+  sovereignCoreSystemRef = sovereignCoreSystem;
 
   const getAllTargetableEntities = (): TargetableEntity[] => {
     const base = actorSystem.getTargetableActors();
-    if (!isPilotCombatEnabled()) return base;
     const extras: TargetableEntity[] = [];
-    for (const pilot of remotePlayerManager.getRemoteMapPilots()) {
-      if (!isPilotHostileToLocal(pilot)) continue;
-      const aiState = aiPilotSystem.getPilot(pilot.playerId);
-      const hp = factionWarPilotHp.get(pilot.playerId) ?? 100;
+    const playerPos = controller.getState().position;
+    for (const st of sovereignCoreSystem.getInteractableTargets(playerPos, 240)) {
       extras.push({
-        id: `${PILOT_HIT_PREFIX}${pilot.playerId}`,
-        label: pilot.hasCrown
-          ? `★ ${pilot.name}`
-          : pilot.isAi
-            ? `${pilot.name} [AI]`
-            : pilot.name,
-        kind: pilot.isAi ? 'ai_pilot' : 'remote_pilot',
-        accentColor: pilot.hasCrown ? '#ffbe2e' : pilot.accentCss,
-        position: new THREE.Vector3(pilot.x, pilot.y + 1.4, pilot.z),
-        velocity: aiState ? new THREE.Vector3(aiState.vx, aiState.vy, aiState.vz) : new THREE.Vector3(),
-        hp,
-        maxHp: 100,
+        id: `${SOVEREIGN_HIT_PREFIX}${st.id}`,
+        label: st.targetKind === 'core' && st.shielded ? `[SHIELDED] ${st.label}` : st.label,
+        kind: st.targetKind === 'core' ? 'sovereign_core' : 'sovereign_pylon',
+        accentColor: st.accentColor,
+        position: st.position,
+        velocity: new THREE.Vector3(),
+        hp: st.hp,
+        maxHp: st.maxHp,
         hostile: true,
-        hitRadius: 3.4,
+        hitRadius: st.hitRadius,
       });
     }
+    if (isPilotCombatEnabled()) {
+      for (const pilot of remotePlayerManager.getRemoteMapPilots()) {
+        if (!isPilotHostileToLocal(pilot)) continue;
+        const aiState = aiPilotSystem.getPilot(pilot.playerId);
+        const hp = factionWarPilotHp.get(pilot.playerId) ?? 100;
+        extras.push({
+          id: `${PILOT_HIT_PREFIX}${pilot.playerId}`,
+          label: pilot.hasCrown
+            ? `★ ${pilot.name}`
+            : pilot.isAi
+              ? `${pilot.name} [AI]`
+              : pilot.name,
+          kind: pilot.isAi ? 'ai_pilot' : 'remote_pilot',
+          accentColor: pilot.hasCrown ? '#ffbe2e' : pilot.accentCss,
+          position: new THREE.Vector3(pilot.x, pilot.y + 1.4, pilot.z),
+          velocity: aiState ? new THREE.Vector3(aiState.vx, aiState.vy, aiState.vz) : new THREE.Vector3(),
+          hp,
+          maxHp: 100,
+          hostile: true,
+          hitRadius: 3.4,
+        });
+      }
+    }
     return extras.length > 0 ? [...base, ...extras] : base;
+  };
+
+  const intersectRaySphere = (
+    origin: THREE.Vector3,
+    direction: THREE.Vector3,
+    cx: number,
+    cy: number,
+    cz: number,
+    radius: number,
+    maxDist: number,
+  ): number | null => {
+    const ocx = origin.x - cx;
+    const ocy = origin.y - cy;
+    const ocz = origin.z - cz;
+    const b = ocx * direction.x + ocy * direction.y + ocz * direction.z;
+    const c = ocx * ocx + ocy * ocy + ocz * ocz - radius * radius;
+    const disc = b * b - c;
+    if (disc < 0) return null;
+    const sqrtD = Math.sqrt(disc);
+    let t = -b - sqrtD;
+    if (t < 0.25) t = -b + sqrtD;
+    return t >= 0.25 && t < maxDist ? t : null;
+  };
+
+  const buildSphereWorldHit = (
+    origin: THREE.Vector3,
+    direction: THREE.Vector3,
+    t: number,
+    cx: number,
+    cy: number,
+    cz: number,
+    structureId: string,
+  ): WorldHit => {
+    const point = new THREE.Vector3(
+      origin.x + direction.x * t,
+      origin.y + direction.y * t,
+      origin.z + direction.z * t,
+    );
+    const normal = new THREE.Vector3(point.x - cx, point.y - cy, point.z - cz);
+    if (normal.lengthSq() < 1e-5) normal.set(0, 1, 0);
+    else normal.normalize();
+    return {
+      point,
+      normal,
+      distance: t,
+      structureId,
+      surfaceClass: 'actor',
+    };
+  };
+
+  const raycastSovereignTargets = (
+    origin: THREE.Vector3,
+    direction: THREE.Vector3,
+    maxDistance: number,
+  ): WorldHit | null => {
+    const targets = sovereignCoreSystem.getInteractableTargets(origin, maxDistance + 16);
+    if (targets.length === 0) return null;
+    let bestDist = maxDistance;
+    let bestHit: WorldHit | null = null;
+    for (const target of targets) {
+      const t = intersectRaySphere(
+        origin,
+        direction,
+        target.position.x,
+        target.position.y,
+        target.position.z,
+        target.hitRadius,
+        bestDist,
+      );
+      if (t !== null) {
+        bestDist = t;
+        bestHit = buildSphereWorldHit(
+          origin,
+          direction,
+          t,
+          target.position.x,
+          target.position.y,
+          target.position.z,
+          `${SOVEREIGN_HIT_PREFIX}${target.id}`,
+        );
+      }
+    }
+    return bestHit;
   };
 
   const raycastRemotePilots = (
@@ -1752,52 +2065,25 @@ function bootstrap(): void {
     if (!isPilotCombatEnabled()) return null;
     const pilots = remotePlayerManager.getRemoteMapPilots();
     if (pilots.length === 0) return null;
-    const hitRadius = 3.2;
-    const rSq = hitRadius * hitRadius;
     let bestDist = maxDistance;
-    let bestPilot: RemoteMapPilot | null = null;
-    let bestPoint: THREE.Vector3 | null = null;
-
+    let bestHit: WorldHit | null = null;
     for (const pilot of pilots) {
       if (!isPilotHostileToLocal(pilot)) continue;
-      const cx = pilot.x;
-      const cy = pilot.y + 1.4;
-      const cz = pilot.z;
-      const ocx = origin.x - cx;
-      const ocy = origin.y - cy;
-      const ocz = origin.z - cz;
-      const b = ocx * direction.x + ocy * direction.y + ocz * direction.z;
-      const c = ocx * ocx + ocy * ocy + ocz * ocz - rSq;
-      const disc = b * b - c;
-      if (disc < 0) continue;
-      const sqrtD = Math.sqrt(disc);
-      let t = -b - sqrtD;
-      if (t < 0.25) t = -b + sqrtD;
-      if (t >= 0.25 && t < bestDist) {
+      const t = intersectRaySphere(origin, direction, pilot.x, pilot.y + 1.4, pilot.z, 3.2, bestDist);
+      if (t !== null) {
         bestDist = t;
-        bestPilot = pilot;
-        bestPoint = new THREE.Vector3(
-          origin.x + direction.x * t,
-          origin.y + direction.y * t,
-          origin.z + direction.z * t,
+        bestHit = buildSphereWorldHit(
+          origin,
+          direction,
+          t,
+          pilot.x,
+          pilot.y + 1.4,
+          pilot.z,
+          `${PILOT_HIT_PREFIX}${pilot.playerId}`,
         );
       }
     }
-
-    if (!bestPilot || !bestPoint) return null;
-    const normal = bestPoint
-      .clone()
-      .sub(new THREE.Vector3(bestPilot.x, bestPilot.y + 1.4, bestPilot.z));
-    if (normal.lengthSq() < 1e-5) normal.set(0, 1, 0);
-    else normal.normalize();
-
-    return {
-      point: bestPoint,
-      normal,
-      distance: bestDist,
-      structureId: `${PILOT_HIT_PREFIX}${bestPilot.playerId}`,
-      surfaceClass: 'actor',
-    };
+    return bestHit;
   };
 
   const triggerHitConfirm = (kind: HitConfirmKind, isBeamTick = false): void => {
@@ -2015,12 +2301,27 @@ function bootstrap(): void {
           surfaceClass: 'actor',
         };
       }
+      const sovereignHit = raycastSovereignTargets(origin, direction, bestDist);
+      if (sovereignHit && sovereignHit.distance < bestDist) {
+        bestDist = sovereignHit.distance;
+        bestHit = sovereignHit;
+      }
       const pilotHit = raycastRemotePilots(origin, direction, bestDist);
       if (pilotHit && pilotHit.distance < bestDist) {
         bestHit = pilotHit;
       }
       return bestHit;
     },
+  };
+
+  const notifySovereignShieldDeflected = (): void => {
+    if (elapsedSec - lastSovereignShieldToastAt >= 4.5) {
+      lastSovereignShieldToastAt = elapsedSec;
+      hud.notifyWorldEvent(
+        'SHIELD ACTIVE — BREAK 3 PYLONS OR PIERCE WITH MIRROR BEAM!',
+        '#ff3ea5',
+      );
+    }
   };
 
   const triggerVaultHeistAlarm = (vaultId: string, ownerFaction: ReturnType<typeof biomeToOwnerFaction>): void => {
@@ -2041,6 +2342,32 @@ function bootstrap(): void {
   ): void => {
     if (!hit.structureId) return;
     const isBeam = weapon === 'beam';
+
+    if (hit.structureId.startsWith(SOVEREIGN_HIT_PREFIX)) {
+      const targetId = hit.structureId.slice(SOVEREIGN_HIT_PREFIX.length);
+      const shieldPiercing = isBeam ? Boolean(beamMeta?.shieldPiercing) : false;
+      const sovRes = sovereignCoreSystem.damageTarget(targetId, damage, {
+        shieldPiercing,
+        hitPoint: hit.point,
+      });
+      if (sovRes.hit) {
+        lastCombatEventAt = elapsedSec;
+        if (sovRes.shieldDeflected) {
+          triggerHitConfirm('armor', isBeam);
+          notifySovereignShieldDeflected();
+        } else {
+          triggerHitConfirm(
+            sovRes.coreLiberated || sovRes.pylonDestroyed
+              ? 'kill'
+              : sovRes.shieldPierced || bounces > 0
+                ? 'crit'
+                : 'normal',
+            isBeam,
+          );
+        }
+      }
+      return;
+    }
 
     if (hit.structureId.startsWith(PILOT_HIT_PREFIX)) {
       const targetPilotId = Number(hit.structureId.slice(PILOT_HIT_PREFIX.length));
@@ -2203,6 +2530,29 @@ function bootstrap(): void {
       });
       if (actorRes.shieldDeflected) anyShieldDeflected = true;
       if (actorRes.destroyed) kills++;
+    }
+
+    const sovTargets = sovereignCoreSystem.getInteractableTargets(opts.origin, opts.radius + 8);
+    for (const st of sovTargets) {
+      const dist = Math.max(0, st.position.distanceTo(opts.origin) - st.hitRadius);
+      if (dist > opts.radius) continue;
+      const dmg = opts.computeDamage(dist);
+      if (dmg <= 0) continue;
+      const sovRes = sovereignCoreSystem.damageTarget(st.id, dmg, {
+        shieldPiercing: Boolean(opts.shieldPiercing),
+        hitPoint: st.position,
+      });
+      if (sovRes.hit) {
+        hits++;
+        lastCombatEventAt = elapsedSec;
+        if (sovRes.shieldDeflected) {
+          anyShieldDeflected = true;
+          notifySovereignShieldDeflected();
+        }
+        if (sovRes.pylonDestroyed || sovRes.coreLiberated) {
+          kills++;
+        }
+      }
     }
 
     const combatOn = isPilotCombatEnabled();
@@ -2432,6 +2782,9 @@ function bootstrap(): void {
     const modSig = [
       mode,
       mods.powered ? 1 : 0,
+      mods.overdriveActive ? 1 : 0,
+      mods.weaponDamageMultiplier,
+      mods.topSpeedMultiplier,
       mods.maxEnergy,
       mods.energyRegenMultiplier,
       mods.maxIntegrity,
@@ -2451,7 +2804,8 @@ function bootstrap(): void {
 
     if (modSig !== lastSyncedModifierSig) {
       lastSyncedModifierSig = modSig;
-      const weaponDamageMultiplier = 1 + perks.weaponDamageBonus;
+      const weaponDamageMultiplier =
+        (1 + perks.weaponDamageBonus) * mods.weaponDamageMultiplier;
       energyPool.setFluxModifiers(
         mods.maxEnergy,
         mods.energyRegenMultiplier * (1 + perks.boostEnergyRegenBonus),
@@ -3541,6 +3895,7 @@ function bootstrap(): void {
       remotePilots: remotePlayerManager.getRemoteMapPilots(),
       matchState: matchSnap,
       localPilotId: getLocalPilotId(),
+      sovereignCores: sovereignCoreSystem.getCoreSnapshots(),
     };
     minimap.update(mapPayload);
     if (worldMapModal.isOpen) {
@@ -3744,6 +4099,7 @@ function bootstrap(): void {
       state.position.z,
       activePoiHudSettings,
       poiHudCandidates,
+      sovereignCoreSystem.getCoreSnapshots(),
     );
 
     const projected = projectPoiHudMarkers(
@@ -3797,6 +4153,12 @@ function bootstrap(): void {
     latestPoiAvoidRects = avoidRects;
 
     const reactorLoad = upgradeStore.getReactorLoad(state.mode);
+    const odState = upgradeStore.getOverdriveState(state.mode);
+    const repairState = upgradeStore.getFieldRepairState(
+      state.mode,
+      state.integrity ?? controller.integrity,
+      state.maxIntegrity ?? controller.maxIntegrity,
+    );
     hud.update({
       dt: hudDt,
       speed: state.speed,
@@ -3816,6 +4178,9 @@ function bootstrap(): void {
       quantaBalance: upgradeStore.getQuanta(state.mode),
       reactorStandby: reactorLoad.brownOut,
       reactorDrainPerSec: reactorLoad.drainPerSec,
+      overdriveActive: odState.active,
+      sovereignRaid: dockVisible ? latestSovereignRaidHud : null,
+      sovereignCampaign: sovereignCoreSystem.getCampaignProgress(),
       reassembly: state.reassembling
         ? {
             active: true,
@@ -3891,6 +4256,13 @@ function bootstrap(): void {
       activeCoreCount,
       totalCoreTiers: reactorLoad.activeCoreTiers,
       activeOverclocks: upgSnap.overclocks,
+      unlockedOverclocks: upgSnap.unlockedOverclocks,
+      overdriveActive: odState.active,
+      overdriveRemainingSec: odState.remainingSec,
+      overdriveCooldownSec: odState.cooldownSec,
+      integrity: state.integrity,
+      maxIntegrity: state.maxIntegrity,
+      repairCooldownSec: repairState.cooldownSec,
     });
     updatePoiHudMarkers(state, avoidRects);
     renderTacticalMaps(state);
@@ -3998,6 +4370,8 @@ function bootstrap(): void {
     reassemblyScanTimer = 0;
     lastCombatEventAt = -999;
     lastStructureDamageHeatAt = -999;
+    lastSovereignShieldToastAt = -999;
+    latestSovereignRaidHud = null;
     lastSyncedModifierSig = '';
     lightRibbonTrap.reset();
     ribbonTrapActorCooldowns.clear();
@@ -4057,6 +4431,9 @@ function bootstrap(): void {
         silencedRelayGateIds.add(gateId);
       }
       worldMapStore.restoreExploredKeys(snapshot.world.exploredSectors, activeWorldSeed);
+      sovereignCoreSystem.restoreLiberatedCoreIds(snapshot.world.liberatedCoreIds ?? []);
+    } else {
+      sovereignCoreSystem.reset();
     }
 
     const targetPos = snapshot
@@ -4320,7 +4697,12 @@ function bootstrap(): void {
       const slot = getActiveFormOverclockSlots(controller.activeFormId)[slotIndex];
       if (slot) toggleDockOverclock(slot.id);
     },
-    onToggleCoreBoost: toggleDockCoreBoost,
+    onTriggerOverdrive: () => {
+      triggerOverdrive();
+    },
+    onTriggerFieldRepair: () => {
+      triggerFieldRepair();
+    },
     onMorphForm: (formId) => {
       requestFormMorph(formId);
     },
@@ -4367,6 +4749,7 @@ function bootstrap(): void {
       pipeline,
       skyDomeMesh,
       sectorManager,
+      sovereignCoreSystem,
       controller,
       cameraRig,
       titleCameraDirector,
@@ -4446,6 +4829,10 @@ function bootstrap(): void {
       setLatestTargetingHud: (v) => {
         latestTargetingHud = v;
       },
+      getLatestSovereignRaidHud: () => latestSovereignRaidHud,
+      setLatestSovereignRaidHud: (v) => {
+        latestSovereignRaidHud = v;
+      },
       getDesiredAiPilotCount: () => desiredAiPilotCount,
       setDesiredAiPilotCount: (v) => {
         desiredAiPilotCount = v;
@@ -4467,6 +4854,8 @@ function bootstrap(): void {
       tryFireActiveWeapon,
       tryFireShatterSalvo,
       tryExecuteSync,
+      triggerOverdrive,
+      triggerFieldRepair,
       triggerMirrorResonancePulse,
       triggerFormUnlockCelebration,
       applyMatchConfig,
@@ -5069,10 +5458,50 @@ function bootstrap(): void {
       if (matchTick.victoryTriggered) {
         const snapNow = matchModeController.exportSnapshot();
         audio.playSyncPulse('signal_complete');
-        hud.notifyWorldEvent(
-          `MATCH COMPLETE · WINNER: ${(snapNow.winnerLabel ?? 'DRAW').toUpperCase()}`,
-          '#ffbe2e',
-        );
+        let placement = 3;
+        if (snapNow.mode === 'light_run' && snapNow.lightRun) {
+          const idx = snapNow.lightRun.racers.findIndex((r) => r.pilotId === localId);
+          placement = idx >= 0 ? idx + 1 : 3;
+        } else if (snapNow.mode === 'prism_crown' && snapNow.prismCrown) {
+          if (snapNow.winnerId === localId) {
+            placement = 1;
+          } else {
+            const myScore = snapNow.prismCrown.scores[localId] ?? 0;
+            const higher = Object.entries(snapNow.prismCrown.scores).filter(
+              ([id, s]) => Number(id) !== localId && s > myScore,
+            ).length;
+            placement = higher + 1;
+          }
+        } else if (snapNow.mode === 'faction_war' && snapNow.factionWar) {
+          if (snapNow.winnerId === pledgedFactionId) {
+            placement = 1;
+          } else {
+            const myScore = snapNow.factionWar.scores[pledgedFactionId] ?? 0;
+            const higher = ALL_FACTION_IDS.filter(
+              (fid) => fid !== pledgedFactionId && snapNow.factionWar!.scores[fid] > myScore,
+            ).length;
+            placement = higher + 1;
+          }
+        }
+        const reward =
+          snapNow.mode !== 'free_roam' ? computeMatchQuantaReward(placement, true) : null;
+        if (reward && reward.quanta > 0) {
+          upgradeStore.addQuanta(reward.quanta, 'normal');
+          if (controller.mode === 'rogue') {
+            upgradeStore.addQuanta(reward.quanta, 'rogue');
+          }
+          syncUpgradeModifiers({ silent: true });
+          syncUpgradeModal();
+          hud.notifyWorldEvent(
+            `MATCH COMPLETE · ${(snapNow.winnerLabel ?? 'DRAW').toUpperCase()} · MATCH REWARD: +${reward.quanta} QUANTA`,
+            '#ffbe2e',
+          );
+        } else {
+          hud.notifyWorldEvent(
+            `MATCH COMPLETE · WINNER: ${(snapNow.winnerLabel ?? 'DRAW').toUpperCase()}`,
+            '#ffbe2e',
+          );
+        }
       }
 
       if (netSession.isHost()) {
@@ -5136,6 +5565,12 @@ function bootstrap(): void {
     actorSystem.update(dt, elapsedSec, state.position, activePlay, {
       playerVelocity: state.velocity,
     });
+    latestSovereignRaidHud = sovereignCoreSystem.update(
+      dt,
+      elapsedSec,
+      state.position,
+      activePlay && !controller.isReassembling,
+    );
 
     if (activePlay) {
       handleSignalCompletion(
@@ -5175,7 +5610,7 @@ function bootstrap(): void {
         )
       : null;
 
-    if (playing) {
+    if (playing && latestSovereignRaidHud === null) {
       onboardingGuide.setVisible(true);
       const px = state.position.x;
       const pz = state.position.z;

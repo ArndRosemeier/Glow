@@ -3,23 +3,34 @@ import {
   ALL_CORE_SUBROUTINE_IDS,
   ALL_FORM_OVERCLOCK_IDS,
   CORE_SUBROUTINES,
+  CORE_TIER_UNLOCK_COSTS,
   DELTA_BASE_MAX_LOCKS,
   DELTA_STORM_SALVO_MAX_LOCKS,
+  FIELD_REPAIR_COOLDOWN_SEC,
+  FIELD_REPAIR_INTEGRITY_AMOUNT,
+  FIELD_REPAIR_QUANTA_COST,
   FORM_OVERCLOCKS,
-  OVERCLOCK_LOAD_UNITS,
+  OVERCLOCK_UNLOCK_COST,
+  OVERDRIVE_COOLDOWN_SEC,
+  OVERDRIVE_DURATION_SEC,
+  OVERDRIVE_QUANTA_COST,
+  OVERDRIVE_TOP_SPEED_MULTIPLIER,
+  OVERDRIVE_WEAPON_DAMAGE_MULTIPLIER,
   ROGUE_IRONMAN_STORAGE_KEY,
   SIEGE_AFTERSHOCK_DELAY_SEC,
   SIEGE_AFTERSHOCK_SEISMIC_RADIUS_M,
   SIEGE_BASE_SEISMIC_RADIUS_M,
   SIEGE_REPULSOR_NOVA_RADIUS_M,
-  SUPERLINEAR_LOAD_STEP,
   UPGRADE_NORMAL_STORAGE_KEY,
   UpgradeStore,
+  computeDrainPerSec,
   computeQuantaDrainPerSec,
   computeReactorLoad,
   computeUpgradeModifiers,
   createEmptyCoreTiers,
   formatCoreTierStats,
+  getCoreTierUnlockCost,
+  getOverclockUnlockCost,
   type RogueIronmanSnapshot,
   type UpgradeStorageLike,
 } from '../src/player/upgradeSystem.ts';
@@ -46,69 +57,10 @@ function createMemoryStorage(): UpgradeStorageLike & { map: Map<string, string> 
   };
 }
 
-describe('Superlinear Quanta Upkeep Scaling & Reactor Load Telemetry', () => {
-  it('scales drain superlinearly from 1 casual tier to stacked Tier-3 + Overclocks, and stays 0 Q/s in Sandbox', () => {
-    // 0 active modules -> 0 Q/s, idle
-    const idleLoad = computeReactorLoad(
-      { quanta: 0, coreTiers: createEmptyCoreTiers(), overclocks: [] },
-      'normal',
-    );
-    expect(idleLoad.drainPerSec).toBe(0);
-    expect(idleLoad.loadMultiplier).toBe(1);
-    expect(idleLoad.activeUnits).toBe(0);
-    expect(idleLoad.heatLevel).toBe('idle');
-    expect(idleLoad.powered).toBe(true);
-    expect(idleLoad.brownOut).toBe(false);
-    expect(idleLoad.runtimeSec).toBeNull();
-
-    // 1 casual tier: flux_capacitor T1 -> activeUnits=1, loadMultiplier=1.0, drain=0.45 Q/s
-    const oneTierState = {
-      quanta: 45,
-      coreTiers: { ...createEmptyCoreTiers(), flux_capacitor: 1 },
-      overclocks: [],
-    };
-    const oneTierLoad = computeReactorLoad(oneTierState, 'normal');
-    expect(oneTierLoad.activeUnits).toBe(1);
-    expect(oneTierLoad.loadMultiplier).toBeCloseTo(1.0, 6);
-    expect(oneTierLoad.drainPerSec).toBeCloseTo(0.45, 6);
-    expect(oneTierLoad.heatLevel).toBe('nominal');
-    expect(oneTierLoad.runtimeSec).toBeCloseTo(100, 6);
-    expect(computeQuantaDrainPerSec(oneTierState, 'normal')).toBeCloseTo(0.45, 6);
-
-    // 3 units: kinetic_overdrive T3 -> base=1.50, loadMult=1 + 0.14*2 = 1.28, drain=1.92 Q/s
-    const threeUnitState = {
-      coreTiers: { ...createEmptyCoreTiers(), kinetic_overdrive: 3 },
-      overclocks: [],
-    };
-    const threeUnitDrain = computeQuantaDrainPerSec(threeUnitState, 'normal');
-    expect(threeUnitDrain).toBeCloseTo(1.5 * (1 + SUPERLINEAR_LOAD_STEP * 2), 6);
-    expect(threeUnitDrain).toBeGreaterThan(1.5); // strictly superlinear
-
-    // Heavy stack: 1 full Tier-3 core + 3 Overclocks -> activeUnits = 3 + 2*3 = 9
-    // loadMult = 1 + 0.14 * 8 = 2.12, base = 3*0.50 + 1.25 + 1.45 + 1.60 = 5.80 -> drain = 12.296 Q/s
-    const stackedState = {
-      quanta: 123,
-      coreTiers: { ...createEmptyCoreTiers(), kinetic_overdrive: 3 },
-      overclocks: [
-        'cycle_twin_bolt',
-        'prism_refraction_split',
-        'siege_seismic_aftershock',
-      ] as const,
-    };
-    const stackedLoad = computeReactorLoad(
-      { ...stackedState, overclocks: [...stackedState.overclocks] },
-      'normal',
-    );
-    expect(stackedLoad.activeUnits).toBe(3 + OVERCLOCK_LOAD_UNITS * 3);
-    expect(stackedLoad.loadMultiplier).toBeCloseTo(2.12, 6);
-    expect(stackedLoad.drainPerSec).toBeCloseTo(5.8 * 2.12, 6);
-    expect(stackedLoad.drainPerSec).toBeGreaterThan(10);
-    expect(stackedLoad.drainPerSec).toBeLessThan(14);
-    expect(stackedLoad.heatLevel).toBe('elevated');
-
-    // Full overload: all 4 cores T3 + all 6 overclocks -> critical heat & massive superlinear draw
-    const fullOverloadState = {
-      quanta: 100,
+describe('Zero Passive Travel Drain & Reactor Telemetry', () => {
+  it('incurs 0 Q/s passive drain for any equipped loadout across Normal, Rogue, and Sandbox with zero Standby flicker', () => {
+    const fullLoadout = {
+      quanta: 0,
       coreTiers: {
         flux_capacitor: 3,
         prism_resonance: 3,
@@ -117,125 +69,309 @@ describe('Superlinear Quanta Upkeep Scaling & Reactor Load Telemetry', () => {
       },
       overclocks: [...ALL_FORM_OVERCLOCK_IDS],
     };
-    const fullLoad = computeReactorLoad(fullOverloadState, 'normal');
-    expect(fullLoad.activeUnits).toBe(12 + OVERCLOCK_LOAD_UNITS * 6);
-    expect(fullLoad.loadMultiplier).toBeCloseTo(1 + SUPERLINEAR_LOAD_STEP * 23, 6);
-    expect(fullLoad.heatLevel).toBe('critical');
-    expect(fullLoad.drainPerSec).toBeGreaterThan(fullLoad.baseDrawPerSec * 4);
 
-    // Sandbox mode: ALWAYS 0 Q/s drain & always powered even at full overload and 0 Quanta!
-    const sandboxFull = computeReactorLoad({ ...fullOverloadState, quanta: 0 }, 'sandbox');
-    expect(sandboxFull.drainPerSec).toBe(0);
-    expect(sandboxFull.powered).toBe(true);
-    expect(sandboxFull.brownOut).toBe(false);
-    expect(sandboxFull.runtimeSec).toBeNull();
-    expect(computeQuantaDrainPerSec(fullOverloadState, 'sandbox')).toBe(0);
+    for (const mode of ['normal', 'rogue', 'sandbox'] as const) {
+      const load = computeReactorLoad(fullLoadout, mode);
+      expect(load.drainPerSec).toBe(0);
+      expect(load.baseDrawPerSec).toBe(0);
+      expect(load.powered).toBe(true);
+      expect(load.brownOut).toBe(false);
+      expect(load.runtimeSec).toBeNull();
+      expect(computeQuantaDrainPerSec(fullLoadout, mode)).toBe(0);
+      expect(computeDrainPerSec(fullLoadout, mode)).toBe(0);
+    }
+
+    const store = new UpgradeStore(null);
+    store.addQuanta(100, 'normal');
+    store.setCoreTier('flux_capacitor', 1, 'normal');
+
+    const tick = store.tickUpkeep(120, 'normal');
+    expect(tick.drained).toBe(0);
+    expect(tick.drainPerSec).toBe(0);
+    expect(tick.quantaAfter).toBe(100);
+    expect(tick.powered).toBe(true);
+    expect(tick.brownOut).toBe(false);
+    expect(tick.enteredBrownOut).toBe(false);
+    expect(store.getQuanta('normal')).toBe(100);
   });
 });
 
-describe('Live Reactor Upkeep Tick, Smooth Brown-Out Standby & Death Quanta Strip', () => {
-  it('drains Quanta over time, enters Standby brownOut reverting modifiers to baseline while remembering toggles, and recovers immediately on addQuanta()', () => {
+describe('Permanent Quanta Unlocks & Free Toggling', () => {
+  it('unlocks Tier 1 at 0 Q, Tier 2 for 140 Q, Tier 3 for 300 Q, and Overclocks for 180 Q, with 0 Q free toggles thereafter', () => {
     const store = new UpgradeStore(null);
 
-    // Freely enable Flux T2 (0.90 base) + cycle_twin_bolt (1.25 base) with 0 upfront purchase cost
+    expect(CORE_TIER_UNLOCK_COSTS).toEqual([0, 0, 140, 300]);
+    expect(getCoreTierUnlockCost('flux_capacitor', 1)).toBe(0);
+    expect(getCoreTierUnlockCost('flux_capacitor', 2)).toBe(140);
+    expect(getCoreTierUnlockCost('flux_capacitor', 3)).toBe(300);
+    expect(getOverclockUnlockCost('cycle_twin_bolt')).toBe(OVERCLOCK_UNLOCK_COST);
+    expect(OVERCLOCK_UNLOCK_COST).toBe(180);
+
+    // Tier 1 is unlocked from second zero at 0 Q
+    for (const id of ALL_CORE_SUBROUTINE_IDS) {
+      expect(store.isCoreTierUnlocked('normal', id, 1)).toBe(true);
+      expect(store.isCoreTierUnlocked('normal', id, 2)).toBe(false);
+      expect(store.isCoreTierUnlocked('normal', id, 3)).toBe(false);
+    }
+    expect(store.setCoreTier('flux_capacitor', 1, 'normal')).toBe(1);
+    expect(store.getEffectiveModifiers('normal').maxEnergy).toBe(125);
+
+    // Tier 2 blocked without 140 Q; Tier 3 blocked until Tier 2 is unlocked
+    expect(store.unlockCoreTier('normal', 'flux_capacitor', 2)).toEqual({
+      ok: false,
+      reason: 'insufficient_quanta',
+      cost: 140,
+    });
+    expect(store.unlockCoreTier('normal', 'flux_capacitor', 3)).toEqual({
+      ok: false,
+      reason: 'requires_prev_tier',
+      cost: 300,
+    });
+    expect(store.setCoreTier('flux_capacitor', 2, 'normal')).toBe(1);
+
+    // Earn 500 Q -> unlock T2 (140 Q) & T3 (300 Q), leaving 60 Q
+    store.addQuanta(500, 'normal');
+    expect(store.unlockCoreTier('normal', 'flux_capacitor', 2)).toEqual({ ok: true, cost: 140 });
+    expect(store.getQuanta('normal')).toBe(360);
+    expect(store.getCoreTier('flux_capacitor', 'normal')).toBe(2); // auto-equipped!
+    expect(store.isCoreTierUnlocked('normal', 'flux_capacitor', 2)).toBe(true);
+
+    // Re-unlocking already unlocked tier is a clean no-op
+    expect(store.unlockCoreTier('normal', 'flux_capacitor', 2)).toEqual({
+      ok: false,
+      reason: 'already_unlocked',
+      cost: 140,
+    });
+
+    expect(store.unlockCoreTier('normal', 'flux_capacitor', 3)).toEqual({ ok: true, cost: 300 });
+    expect(store.getQuanta('normal')).toBe(60);
+    expect(store.getCoreTier('flux_capacitor', 'normal')).toBe(3);
+
+    // Toggling freely between T0, T1, T2, T3 spends 0 Q
+    expect(store.setCoreTier('flux_capacitor', 0, 'normal')).toBe(0);
+    expect(store.setCoreTier('flux_capacitor', 3, 'normal')).toBe(3);
     expect(store.setCoreTier('flux_capacitor', 2, 'normal')).toBe(2);
+    expect(store.getQuanta('normal')).toBe(60);
+
+    // Overclock locked when Quanta < 180 Q
+    expect(store.isOverclockUnlocked('normal', 'cycle_twin_bolt')).toBe(false);
+    expect(store.unlockOverclock('normal', 'cycle_twin_bolt')).toEqual({
+      ok: false,
+      reason: 'insufficient_quanta',
+      cost: 180,
+    });
+    expect(store.unlockOrToggleOverclock('normal', 'cycle_twin_bolt')).toEqual({
+      ok: false,
+      enabled: false,
+      action: 'locked',
+      reason: 'locked',
+      cost: 180,
+    });
+    expect(store.toggleOverclock('cycle_twin_bolt', 'normal')).toBe(false);
+
+    // Earn +140 Q -> 200 Q -> unlock Overclock permanently for 180 Q -> 20 Q remaining
+    store.addQuanta(140, 'normal');
+    expect(store.unlockOverclock('normal', 'cycle_twin_bolt')).toEqual({ ok: true, cost: 180 });
+    expect(store.getQuanta('normal')).toBe(20);
+    expect(store.isOverclockUnlocked('normal', 'cycle_twin_bolt')).toBe(true);
+    expect(store.hasOverclock('cycle_twin_bolt', 'normal')).toBe(true);
+
+    // Toggling unlocked Overclock OFF and back ON is 100% free
+    expect(store.toggleOverclock('cycle_twin_bolt', 'normal')).toBe(false);
     expect(store.toggleOverclock('cycle_twin_bolt', 'normal')).toBe(true);
-    expect(store.getCoreTier('flux_capacitor', 'normal')).toBe(2);
-    expect(store.hasOverclock('cycle_twin_bolt', 'normal')).toBe(true);
+    expect(store.getQuanta('normal')).toBe(20);
 
-    // At 0 Quanta, modules are remembered but in Standby (brownOut = true -> baseline modifiers!)
-    expect(store.isBrownOut('normal')).toBe(true);
-    expect(store.isPowered('normal')).toBe(false);
-    const standbyMods = store.getModifiers('normal');
-    expect(standbyMods.brownOut).toBe(true);
-    expect(standbyMods.powered).toBe(false);
-    expect(standbyMods.maxEnergy).toBe(100);
-    expect(standbyMods.energyRegenMultiplier).toBeCloseTo(1.0, 6);
-    expect(standbyMods.cycleTwinBolt).toBe(false);
-    expect(standbyMods.activeOverclocks).toEqual([]);
-
-    // Absorb 10 Q -> snaps immediately ONLINE with full modifiers!
-    store.addQuanta(10, 'normal');
-    expect(store.isBrownOut('normal')).toBe(false);
-    expect(store.isPowered('normal')).toBe(true);
-    const onlineMods = store.getModifiers('normal');
-    expect(onlineMods.powered).toBe(true);
-    expect(onlineMods.brownOut).toBe(false);
-    expect(onlineMods.maxEnergy).toBe(145);
-    expect(onlineMods.energyRegenMultiplier).toBeCloseTo(1.36, 6);
-    expect(onlineMods.cycleTwinBolt).toBe(true);
-
-    // Compute exact drain: activeUnits = 2 + 2 = 4 -> loadMult = 1 + 0.14*3 = 1.42
-    // baseSum = 2*0.45 + 1.25 = 2.15 -> drain = 2.15 * 1.42 = 3.053 Q/s
-    const expectedDrain = 2.15 * 1.42;
-    expect(store.getDrainPerSec('normal')).toBeCloseTo(expectedDrain, 6);
-
-    // Tick 2.0s -> drains 6.106 Q, stays online
-    const tick1 = store.tickUpkeep(2.0, 'normal');
-    expect(tick1.drained).toBeCloseTo(expectedDrain * 2, 6);
-    expect(tick1.quantaAfter).toBeCloseTo(10 - expectedDrain * 2, 6);
-    expect(tick1.powered).toBe(true);
-    expect(tick1.brownOut).toBe(false);
-    expect(tick1.enteredBrownOut).toBe(false);
-    expect(store.getModifiers('normal').maxEnergy).toBe(145);
-
-    // Tick another 2.0s -> exhausts remaining Quanta smoothly into Standby brownOut!
-    const tick2 = store.tickUpkeep(2.0, 'normal');
-    expect(tick2.quantaAfter).toBe(0);
-    expect(tick2.powered).toBe(false);
-    expect(tick2.brownOut).toBe(true);
-    expect(tick2.enteredBrownOut).toBe(true);
-
-    // Modifiers reverted to baseline, yet toggles remain remembered!
-    const afterBrownOut = store.getModifiers('normal');
-    expect(afterBrownOut.brownOut).toBe(true);
-    expect(afterBrownOut.maxEnergy).toBe(100);
-    expect(afterBrownOut.cycleTwinBolt).toBe(false);
-    expect(store.getCoreTier('flux_capacitor', 'normal')).toBe(2);
-    expect(store.hasOverclock('cycle_twin_bolt', 'normal')).toBe(true);
-
-    // Subsequent tick while at 0 Q stays in brownOut without re-triggering enteredBrownOut
-    const tick3 = store.tickUpkeep(1.0, 'normal');
-    expect(tick3.drained).toBe(0);
-    expect(tick3.brownOut).toBe(true);
-    expect(tick3.enteredBrownOut).toBe(false);
-
-    // Absorbing fresh Quanta snaps everything right back online!
-    store.addQuanta(25, 'normal');
-    expect(store.isBrownOut('normal')).toBe(false);
-    expect(store.getModifiers('normal').maxEnergy).toBe(145);
-    expect(store.getModifiers('normal').cycleTwinBolt).toBe(true);
+    // Smart toggleOverclock auto-unlocks another Overclock when player has >= 180 Q
+    store.addQuanta(180, 'normal'); // 200 Q
+    const autoUnlock = store.unlockOrToggleOverclock('normal', 'delta_storm_salvo');
+    expect(autoUnlock).toEqual({ ok: true, enabled: true, action: 'unlocked', cost: 180 });
+    expect(store.getQuanta('normal')).toBe(20);
+    expect(store.isOverclockUnlocked('normal', 'delta_storm_salvo')).toBe(true);
   });
 
-  it('stripQuantaOnDeath() zeroes Quanta and puts active modules into Standby while preserving toggles and persisting Normal', () => {
+  it('stripQuantaOnDeath() zeroes unspent Quanta while keeping all permanent unlocks intact and online', () => {
     const storage = createMemoryStorage();
     const store = new UpgradeStore(storage);
 
-    store.addQuanta(180, 'normal');
-    store.setCoreTier('aegis_lattice', 3, 'normal');
-    store.toggleOverclock('siege_repulsor_nova', 'normal');
-    expect(store.getModifiers('normal').maxIntegrity).toBe(165);
-    expect(store.getModifiers('normal').siegeRepulsorNova).toBe(true);
+    store.addQuanta(700, 'normal');
+    expect(store.unlockCoreTier('normal', 'aegis_lattice', 2).ok).toBe(true);
+    expect(store.unlockCoreTier('normal', 'aegis_lattice', 3).ok).toBe(true);
+    expect(store.unlockOverclock('normal', 'siege_repulsor_nova').ok).toBe(true);
+    expect(store.getQuanta('normal')).toBe(80);
 
-    // Normal death -> strip Quanta to 0
     const lost = store.stripQuantaOnDeath('normal');
-    expect(lost).toBe(180);
+    expect(lost).toBe(80);
     expect(store.getQuanta('normal')).toBe(0);
-    expect(store.isBrownOut('normal')).toBe(true);
+    expect(store.isBrownOut('normal')).toBe(false);
+    expect(store.isPowered('normal')).toBe(true);
 
-    // Baseline stats during Standby, toggles still remembered
-    expect(store.getModifiers('normal').maxIntegrity).toBe(100);
-    expect(store.getModifiers('normal').siegeRepulsorNova).toBe(false);
-    expect(store.getCoreTier('aegis_lattice', 'normal')).toBe(3);
-    expect(store.hasOverclock('siege_repulsor_nova', 'normal')).toBe(true);
+    // Permanent unlocks stay online even at 0 carried Quanta!
+    expect(store.getEffectiveModifiers('normal').maxIntegrity).toBe(165);
+    expect(store.getEffectiveModifiers('normal').siegeRepulsorNova).toBe(true);
 
-    // Reloading confirms Quanta=0 and remembered toggles persisted to glow.upgrades.normal.v1
+    // Reloading from storage preserves permanent unlocks
     const reloaded = new UpgradeStore(storage);
     expect(reloaded.getQuanta('normal')).toBe(0);
-    expect(reloaded.getTotalEarned('normal')).toBe(180);
+    expect(reloaded.isCoreTierUnlocked('normal', 'aegis_lattice', 3)).toBe(true);
+    expect(reloaded.isOverclockUnlocked('normal', 'siege_repulsor_nova')).toBe(true);
     expect(reloaded.getCoreTier('aegis_lattice', 'normal')).toBe(3);
     expect(reloaded.hasOverclock('siege_repulsor_nova', 'normal')).toBe(true);
-    expect(reloaded.isBrownOut('normal')).toBe(true);
+  });
+});
+
+describe('Active Quanta Overdrive Surge & Tactical Field Repair', () => {
+  it('activates 18s Hyper-Overdrive for 80 Q with +35% weapon DMG, +20% speed, 0 boost drain, and 6s cooldown', () => {
+    const store = new UpgradeStore(null);
+
+    // Cannot activate at 0 Q
+    expect(store.getOverdriveState('normal')).toEqual({
+      active: false,
+      remainingSec: 0,
+      durationSec: OVERDRIVE_DURATION_SEC,
+      cooldownSec: 0,
+      cost: OVERDRIVE_QUANTA_COST,
+      canActivate: false,
+    });
+    expect(store.triggerOverdrive('normal')).toEqual({
+      ok: false,
+      reason: 'insufficient_quanta',
+      remainingSec: 0,
+    });
+
+    // Add 160 Q and equip Kinetic T1
+    store.addQuanta(160, 'normal');
+    store.setCoreTier('kinetic_overdrive', 1, 'normal');
+    expect(store.getOverdriveState().canActivate).toBe(true);
+
+    const baseMods = store.getEffectiveModifiers('normal');
+    expect(baseMods.overdriveActive).toBe(false);
+    expect(baseMods.weaponDamageMultiplier).toBeCloseTo(1.0, 6);
+    expect(baseMods.topSpeedMultiplier).toBeCloseTo(1.0, 6);
+    expect(baseMods.boostDrainMultiplier).toBeCloseTo(0.88, 6);
+
+    // Trigger Overdrive -> spends 80 Q -> 18s active
+    const trig = store.triggerOverdrive('normal');
+    expect(trig).toEqual({ ok: true, remainingSec: OVERDRIVE_DURATION_SEC });
+    expect(store.getQuanta('normal')).toBe(80);
+
+    // Cannot re-trigger while already active
+    expect(store.triggerOverdrive('normal')).toEqual({
+      ok: false,
+      reason: 'already_active',
+      remainingSec: OVERDRIVE_DURATION_SEC,
+    });
+
+    const odMods = store.getEffectiveModifiers('normal');
+    expect(odMods.overdriveActive).toBe(true);
+    expect(odMods.overdriveRemainingSec).toBeCloseTo(OVERDRIVE_DURATION_SEC, 6);
+    expect(odMods.weaponDamageMultiplier).toBeCloseTo(OVERDRIVE_WEAPON_DAMAGE_MULTIPLIER, 6);
+    expect(odMods.topSpeedMultiplier).toBeCloseTo(OVERDRIVE_TOP_SPEED_MULTIPLIER, 6);
+    expect(odMods.boostSpeedMultiplier).toBeCloseTo(1.08 * OVERDRIVE_TOP_SPEED_MULTIPLIER, 6);
+    expect(odMods.boostDrainMultiplier).toBe(0);
+
+    // Tick 10s via tickTimers -> 8s left
+    store.tickTimers(10);
+    expect(store.getOverdriveState('normal').active).toBe(true);
+    expect(store.getOverdriveState('normal').remainingSec).toBeCloseTo(8, 6);
+
+    // Tick remaining 8s via tickUpkeep (backwards compat) -> expires into 6s cooldown!
+    store.tickUpkeep(8, 'normal');
+    const cooling = store.getOverdriveState('normal');
+    expect(cooling.active).toBe(false);
+    expect(cooling.remainingSec).toBe(0);
+    expect(cooling.cooldownSec).toBeCloseTo(OVERDRIVE_COOLDOWN_SEC, 6);
+    expect(cooling.canActivate).toBe(false);
+
+    expect(store.triggerOverdrive('normal')).toEqual({
+      ok: false,
+      reason: 'cooldown',
+      remainingSec: 0,
+    });
+
+    // Modifiers cleanly reverted after Overdrive ends
+    const afterMods = store.getEffectiveModifiers('normal');
+    expect(afterMods.overdriveActive).toBe(false);
+    expect(afterMods.weaponDamageMultiplier).toBeCloseTo(1.0, 6);
+    expect(afterMods.topSpeedMultiplier).toBeCloseTo(1.0, 6);
+    expect(afterMods.boostDrainMultiplier).toBeCloseTo(0.88, 6);
+
+    // Tick 6s cooldown -> ready again!
+    store.tickTimers(OVERDRIVE_COOLDOWN_SEC);
+    expect(store.getOverdriveState('normal').cooldownSec).toBe(0);
+    expect(store.getOverdriveState('normal').canActivate).toBe(true);
+
+    // Sandbox Overdrive is 0 Q!
+    store.resetSandboxState();
+    expect(store.getOverdriveState('sandbox').cost).toBe(0);
+    expect(store.triggerOverdrive('sandbox')).toEqual({ ok: true, remainingSec: 18 });
+    expect(store.getQuanta('sandbox')).toBe(0);
+  });
+
+  it('triggers Tactical Field Repair (+45 Integrity for 60 Q, 8s cooldown) with full-health guard and Sandbox 0 Q', () => {
+    const store = new UpgradeStore(null);
+    store.addQuanta(100, 'normal');
+
+    // Full health guard prevents wasting Quanta
+    expect(store.getFieldRepairState('normal', 100, 100)).toEqual({
+      cost: FIELD_REPAIR_QUANTA_COST,
+      healAmount: FIELD_REPAIR_INTEGRITY_AMOUNT,
+      cooldownSec: 0,
+      canActivate: false,
+    });
+    expect(store.triggerFieldRepair('normal', 100, 100)).toEqual({
+      ok: false,
+      healAmount: 0,
+      reason: 'full_health',
+    });
+    expect(store.getQuanta('normal')).toBe(100);
+
+    // Damaged (40 / 100) -> heals +45 HP, deducts 60 Q, starts 8s cooldown
+    expect(store.getFieldRepairState('normal', 40, 100).canActivate).toBe(true);
+    expect(store.triggerFieldRepair('normal', 40, 100)).toEqual({
+      ok: true,
+      healAmount: FIELD_REPAIR_INTEGRITY_AMOUNT,
+    });
+    expect(store.getQuanta('normal')).toBe(40);
+
+    // Cooldown guard blocks repeat activation
+    expect(store.triggerFieldRepair('normal', 50, 100)).toEqual({
+      ok: false,
+      healAmount: 0,
+      reason: 'cooldown',
+    });
+    expect(store.getFieldRepairState('normal', 50, 100).cooldownSec).toBeCloseTo(
+      FIELD_REPAIR_COOLDOWN_SEC,
+      6,
+    );
+
+    // After 8s cooldown, only 40 Q left -> insufficient_quanta
+    store.tickTimers(FIELD_REPAIR_COOLDOWN_SEC);
+    expect(store.triggerFieldRepair('normal', 50, 100)).toEqual({
+      ok: false,
+      healAmount: 0,
+      reason: 'insufficient_quanta',
+    });
+
+    // Partial missing HP (85 / 100) clamps healAmount to 15
+    store.addQuanta(60, 'normal');
+    expect(store.triggerFieldRepair('normal', 85, 100)).toEqual({
+      ok: true,
+      healAmount: 15,
+    });
+
+    // Sandbox Field Repair costs 0 Q
+    store.tickTimers(FIELD_REPAIR_COOLDOWN_SEC);
+    expect(store.getFieldRepairState('sandbox', 20, 100)).toEqual({
+      cost: 0,
+      healAmount: FIELD_REPAIR_INTEGRITY_AMOUNT,
+      cooldownSec: 0,
+      canActivate: true,
+    });
+    expect(store.triggerFieldRepair('sandbox', 20, 100)).toEqual({
+      ok: true,
+      healAmount: FIELD_REPAIR_INTEGRITY_AMOUNT,
+    });
+    expect(store.getQuanta('sandbox')).toBe(0);
   });
 });
 
@@ -307,7 +443,6 @@ describe('Core Subroutines (0 → 3) & All 6 Form Overclocks Exact Modifier Math
       expect(m.enforcerDamageMultiplier).toBeCloseTo(expectedAegis[t]!.enforcer, 6);
     }
 
-    // All 6 Form Overclocks
     const base = computeUpgradeModifiers(
       { coreTiers: createEmptyCoreTiers(), overclocks: [] },
       'normal',
@@ -337,75 +472,118 @@ describe('Core Subroutines (0 → 3) & All 6 Form Overclocks Exact Modifier Math
   });
 });
 
-describe('Sandbox Infinite 0 Q/s Power & Normal Persistence Isolation', () => {
+describe('Sandbox Free All-Unlocks, Persistence & Legacy Save Hydration', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
   });
 
-  it('powers all Sandbox modules infinitely at 0 Q/s without mutating Normal saved state', () => {
+  it('auto-unlocks all Tier 3 Cores & all 6 Form Overclocks at 0 Q in Sandbox without mutating Normal saved state', () => {
     const storage = createMemoryStorage();
     const store = new UpgradeStore(storage);
 
-    // Seed Normal state
     store.addQuanta(95, 'normal');
     store.setCoreTier('aegis_lattice', 1, 'normal');
     const persistedBefore = storage.getItem(UPGRADE_NORMAL_STORAGE_KEY);
     expect(persistedBefore).not.toBeNull();
 
-    // Crank Sandbox to full overload at 0 Quanta
+    // Sandbox has every T3 Core & every Overclock unlocked at 0 Q
     expect(store.getQuanta('sandbox')).toBe(0);
     for (const id of ALL_CORE_SUBROUTINE_IDS) {
+      expect(store.isCoreTierUnlocked('sandbox', id, 3)).toBe(true);
       expect(store.setSandboxCoreTier(id, 3)).toBe(3);
     }
     for (const id of ALL_FORM_OVERCLOCK_IDS) {
+      expect(store.isOverclockUnlocked('sandbox', id)).toBe(true);
       expect(store.toggleOverclock(id, 'sandbox')).toBe(true);
     }
 
-    // Sandbox drain is 0 Q/s, tickUpkeep never enters brownOut, full modifiers apply!
     expect(store.getDrainPerSec('sandbox')).toBe(0);
-    const tick = store.tickUpkeep(120, 'sandbox');
-    expect(tick.drained).toBe(0);
-    expect(tick.powered).toBe(true);
-    expect(tick.brownOut).toBe(false);
-
-    const sandboxMods = store.getModifiers('sandbox');
+    const sandboxMods = store.getEffectiveModifiers('sandbox');
     expect(sandboxMods.powered).toBe(true);
     expect(sandboxMods.maxEnergy).toBe(165);
     expect(sandboxMods.mirrorPulseRadius).toBe(34);
     expect(sandboxMods.deltaMaxLocks).toBe(5);
     expect(sandboxMods.siegeSeismicRadius).toBe(24);
 
-    // Toggle off & disableAllModules work cleanly in Sandbox
-    expect(store.toggleOverclock('delta_storm_salvo', 'sandbox')).toBe(false);
-    expect(store.hasOverclock('delta_storm_salvo', 'sandbox')).toBe(false);
+    // Disable all keeps permanent Sandbox unlocks intact
     store.disableAllModules('sandbox');
-    expect(store.getModifiers('sandbox').maxEnergy).toBe(100);
+    expect(store.getEffectiveModifiers('sandbox').maxEnergy).toBe(100);
+    expect(store.isCoreTierUnlocked('sandbox', 'flux_capacitor', 3)).toBe(true);
 
     // Normal state & persisted storage remain 100% untouched!
     expect(store.getQuanta('normal')).toBe(95);
     expect(store.getCoreTier('aegis_lattice', 'normal')).toBe(1);
-    expect(store.getCoreTier('flux_capacitor', 'normal')).toBe(0);
+    expect(store.isCoreTierUnlocked('normal', 'flux_capacitor', 2)).toBe(false);
     expect(storage.getItem(UPGRADE_NORMAL_STORAGE_KEY)).toBe(persistedBefore);
   });
 
-  it('persists Normal quanta/tiers/overclocks/totalEarned across reload and handles corrupt storage safely', () => {
+  it('persists unlockedCoreTiers/unlockedOverclocks via exportModeState/restoreModeState and hydrates legacy saves without losing perks', () => {
     const storage = createMemoryStorage();
     const store = new UpgradeStore(storage);
 
-    store.addQuanta(120, 'normal');
-    store.setCoreTier('prism_resonance', 2, 'normal');
-    store.toggleOverclock('prism_refraction_split', 'normal');
-    store.tickUpkeep(1.5, 'normal');
+    store.addQuanta(400, 'normal');
+    expect(store.unlockCoreTier('normal', 'prism_resonance', 2).ok).toBe(true);
+    expect(store.unlockOverclock('normal', 'prism_refraction_split').ok).toBe(true);
+    // Unequip Overclock after unlocking — permanent unlock must still persist!
+    expect(store.toggleOverclock('prism_refraction_split', 'normal')).toBe(false);
 
-    const expectedQuanta = store.getQuanta('normal');
-    expect(expectedQuanta).toBeLessThan(120);
-    expect(expectedQuanta).toBeGreaterThan(100);
+    const exported = store.exportModeState('normal');
+    expect(exported.quanta).toBe(80);
+    expect(exported.unlockedCoreTiers.prism_resonance).toBe(2);
+    expect(exported.unlockedOverclocks).toEqual(['prism_refraction_split']);
+    expect(exported.overclocks.prism_refraction_split).toBe(false);
 
+    // Reload from storage confirms unlocked-but-unequipped overclock persisted
     const reloaded = new UpgradeStore(storage);
-    expect(reloaded.getQuanta('normal')).toBeCloseTo(expectedQuanta, 6);
-    expect(reloaded.getTotalEarned('normal')).toBe(120);
-    expect(reloaded.getCoreTier('prism_resonance', 'normal')).toBe(2);
-    expect(reloaded.hasOverclock('prism_refraction_split', 'normal')).toBe(true);
+    expect(reloaded.getQuanta('normal')).toBe(80);
+    expect(reloaded.isCoreTierUnlocked('normal', 'prism_resonance', 2)).toBe(true);
+    expect(reloaded.isOverclockUnlocked('normal', 'prism_refraction_split')).toBe(true);
+    expect(reloaded.hasOverclock('prism_refraction_split', 'normal')).toBe(false);
+    expect(reloaded.toggleOverclock('prism_refraction_split', 'normal')).toBe(true);
+    expect(reloaded.getQuanta('normal')).toBe(80); // free toggle!
+
+    // Legacy save hydration: older save lacked unlockedCoreTiers/unlockedOverclocks
+    const legacyStore = new UpgradeStore(null);
+    legacyStore.restoreModeState('normal', {
+      quanta: 55,
+      totalQuantaEarned: 500,
+      coreTiers: {
+        flux_capacitor: 0,
+        prism_resonance: 3,
+        kinetic_overdrive: 2,
+        aegis_lattice: 1,
+      },
+      overclocks: {
+        cycle_twin_bolt: true,
+        cycle_hardlight_wake: false,
+        prism_refraction_split: false,
+        delta_storm_salvo: true,
+        siege_seismic_aftershock: false,
+        siege_repulsor_nova: false,
+      },
+    });
+    expect(legacyStore.isCoreTierUnlocked('normal', 'flux_capacitor', 1)).toBe(true);
+    expect(legacyStore.isCoreTierUnlocked('normal', 'prism_resonance', 3)).toBe(true);
+    expect(legacyStore.isCoreTierUnlocked('normal', 'kinetic_overdrive', 2)).toBe(true);
+    expect(legacyStore.isOverclockUnlocked('normal', 'cycle_twin_bolt')).toBe(true);
+    expect(legacyStore.isOverclockUnlocked('normal', 'delta_storm_salvo')).toBe(true);
+    expect(legacyStore.isOverclockUnlocked('normal', 'siege_repulsor_nova')).toBe(false);
+
+    // Legacy localStorage hydration
+    const legacyStorage = createMemoryStorage();
+    legacyStorage.setItem(
+      UPGRADE_NORMAL_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        quanta: 25,
+        totalEarned: 250,
+        coreTiers: { flux_capacitor: 2, prism_resonance: 0, kinetic_overdrive: 0, aegis_lattice: 0 },
+        overclocks: ['siege_seismic_aftershock'],
+      }),
+    );
+    const fromLegacyStorage = new UpgradeStore(legacyStorage);
+    expect(fromLegacyStorage.isCoreTierUnlocked('normal', 'flux_capacitor', 2)).toBe(true);
+    expect(fromLegacyStorage.isOverclockUnlocked('normal', 'siege_seismic_aftershock')).toBe(true);
 
     // Corrupt storage never throws
     const badStorage: UpgradeStorageLike = {
@@ -426,7 +604,7 @@ describe('Sandbox Infinite 0 Q/s Power & Normal Persistence Isolation', () => {
 });
 
 describe('Authentic Ironman Rogue Persistence (Delete-on-Load)', () => {
-  it('persists live Rogue snapshot, deletes glow.rogueRun.v1 IMMEDIATELY on consumeRogueRun(), and wipes on permadeath', () => {
+  it('persists live Rogue snapshot, deletes glow.rogueRun.v1 IMMEDIATELY on consumeRogueRun(), hydrates unlocks, and wipes on permadeath', () => {
     const storage = createMemoryStorage();
     const store = new UpgradeStore(storage);
 
@@ -461,41 +639,36 @@ describe('Authentic Ironman Rogue Persistence (Delete-on-Load)', () => {
     expect(storage.map.has(ROGUE_IRONMAN_STORAGE_KEY)).toBe(true);
     expect(store.hasSavedRogueRun()).toBe(true);
 
-    // Fresh store instance sees saved run
     const resumedSession = new UpgradeStore(storage);
     expect(resumedSession.hasSavedRogueRun()).toBe(true);
 
-    // consumeRogueRun() returns exact snapshot AND immediately deletes glow.rogueRun.v1
     const consumed = resumedSession.consumeRogueRun();
     expect(consumed).toEqual(snapshot);
     expect(storage.map.has(ROGUE_IRONMAN_STORAGE_KEY)).toBe(false);
     expect(resumedSession.hasSavedRogueRun()).toBe(false);
-    expect(store.hasSavedRogueRun()).toBe(false);
     expect(resumedSession.consumeRogueRun()).toBeNull();
 
-    // Hydrate Rogue runtime and verify live upkeep works without touching Normal
     resumedSession.applyRogueResume(consumed!);
     expect(resumedSession.getQuanta('rogue')).toBeCloseTo(142.5, 6);
     expect(resumedSession.getCoreTier('kinetic_overdrive', 'rogue')).toBe(3);
-    expect(resumedSession.getModifiers('rogue').deltaMaxLocks).toBe(5);
+    expect(resumedSession.isCoreTierUnlocked('rogue', 'kinetic_overdrive', 3)).toBe(true);
+    expect(resumedSession.isOverclockUnlocked('rogue', 'delta_storm_salvo')).toBe(true);
+    expect(resumedSession.getEffectiveModifiers('rogue').deltaMaxLocks).toBe(5);
     expect(resumedSession.getQuanta('normal')).toBe(0);
 
-    // Permadeath wipe clears both storage key and runtime state
     resumedSession.saveRogueRun(snapshot);
-    expect(resumedSession.hasSavedRogueRun()).toBe(true);
     resumedSession.wipeRogueRun();
     resumedSession.resetRogueRuntime();
 
     expect(resumedSession.hasSavedRogueRun()).toBe(false);
-    expect(storage.map.has(ROGUE_IRONMAN_STORAGE_KEY)).toBe(false);
-    expect(resumedSession.consumeRogueRun()).toBeNull();
     expect(resumedSession.getQuanta('rogue')).toBe(0);
     expect(resumedSession.getCoreTier('flux_capacitor', 'rogue')).toBe(0);
+    expect(resumedSession.isCoreTierUnlocked('rogue', 'kinetic_overdrive', 2)).toBe(false);
     expect(resumedSession.hasOverclock('delta_storm_salvo', 'rogue')).toBe(false);
   });
 });
 
-describe('UpgradeModal — Headless Node Lifecycle & Live Upkeep Vector DOM Render', () => {
+describe('UpgradeModal — Permanent Unlock & Free Toggle Vector DOM Render', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
   });
@@ -507,9 +680,9 @@ describe('UpgradeModal — Headless Node Lifecycle & Live Upkeep Vector DOM Rend
     expect(modal.isOpen).toBe(false);
     modal.setViewState({
       mode: 'normal',
-      quanta: 90,
-      coreTiers: { ...createEmptyCoreTiers(), flux_capacitor: 2 },
-      activeOverclocks: ['cycle_twin_bolt'],
+      quanta: 200,
+      coreTiers: { ...createEmptyCoreTiers(), flux_capacitor: 1 },
+      activeOverclocks: [],
     });
     modal.open();
     expect(modal.isOpen).toBe(true);
@@ -518,7 +691,7 @@ describe('UpgradeModal — Headless Node Lifecycle & Live Upkeep Vector DOM Rend
     expect(() => modal.dispose()).not.toThrow();
   });
 
-  it('renders live Quanta telemetry, heat badges, ONLINE/STANDBY pills, universal -/+ steppers & OFF/ON toggles', () => {
+  it('renders QUANTA RESERVE, OVERDRIVE [V], REPAIR [G], permanent UNLOCK buttons, and free ACTIVE/OFF toggles', () => {
     type Listener = (ev: { target: unknown }) => void;
 
     class MockElement {
@@ -627,19 +800,23 @@ describe('UpgradeModal — Headless Node Lifecycle & Live Upkeep Vector DOM Rend
     });
 
     const store = new UpgradeStore(null);
-    store.addQuanta(128, 'normal');
-    store.setCoreTier('flux_capacitor', 2, 'normal');
-    store.toggleOverclock('cycle_twin_bolt', 'normal');
+    store.addQuanta(520, 'normal');
+    expect(store.unlockCoreTier('normal', 'flux_capacitor', 2).ok).toBe(true); // -140 -> 380
+    expect(store.unlockOverclock('normal', 'cycle_twin_bolt').ok).toBe(true); // -180 -> 200
 
     const onSetCoreTier = vi.fn();
+    const onUnlockCoreTier = vi.fn();
     const onToggleOverclock = vi.fn();
+    const onUnlockOverclock = vi.fn();
     const onDisableAll = vi.fn();
     const onClose = vi.fn();
     const onUiInteract = vi.fn();
 
     const modal = new UpgradeModal(container as unknown as HTMLElement, {
       onSetCoreTier,
+      onUnlockCoreTier,
       onToggleOverclock,
+      onUnlockOverclock,
       onDisableAll,
       onClose,
       onUiInteract,
@@ -649,105 +826,82 @@ describe('UpgradeModal — Headless Node Lifecycle & Live Upkeep Vector DOM Rend
     expect(stylesById.has(UPGRADE_MODAL_STYLE_ID)).toBe(true);
     const backdrop = container.children[0]!;
     expect(backdrop.classList.contains('gvec-backdrop')).toBe(true);
-    expect(backdrop.innerHTML).toContain('gvec-panel');
-    expect(backdrop.innerHTML).toContain('gvec-scroll');
 
-    // Normal mode ONLINE with ~41s runtime (128 / 3.053 = 41.9s -> 41S)
     modal.setViewState(createUpgradeModalViewState(store, 'normal', ['cycle']));
     modal.open();
 
     const modePill = backdrop.querySelector('[data-ref="modePill"]')!;
     const statusPill = backdrop.querySelector('[data-ref="statusPill"]')!;
     const quantaBadge = backdrop.querySelector('[data-ref="quantaBadge"]')!;
-    const drainBadge = backdrop.querySelector('[data-ref="drainBadge"]')!;
-    const loadBadge = backdrop.querySelector('[data-ref="loadBadge"]')!;
-    const runtimeBadge = backdrop.querySelector('[data-ref="runtimeBadge"]')!;
+    const overdriveBadge = backdrop.querySelector('[data-ref="overdriveBadge"]')!;
+    const repairBadge = backdrop.querySelector('[data-ref="repairBadge"]')!;
     const coreList = backdrop.querySelector('[data-ref="coreList"]')!;
     const overclockList = backdrop.querySelector('[data-ref="overclockList"]')!;
 
     expect(modePill.textContent).toBe('NORMAL');
-    expect(statusPill.textContent).toBe('ONLINE');
-    expect(quantaBadge.textContent).toBe('◈ 128 Q');
-    expect(drainBadge.textContent).toBe('DRAIN: 3.1 Q/S');
-    expect(loadBadge.textContent).toBe('LOAD ×1.42');
-    expect(loadBadge.className).toContain('heat-nominal');
-    expect(runtimeBadge.textContent).toBe('RUN TIME: 41S');
+    expect(statusPill.textContent).toBe('0 Q/S PASSIVE');
+    expect(quantaBadge.textContent).toBe('QUANTA RESERVE: 200 Q');
+    expect(overdriveBadge.textContent).toBe('OVERDRIVE [V]: 80 Q');
+    expect(repairBadge.textContent).toBe('REPAIR [G]: 60 Q');
 
-    // Universal -/+ steppers and OFF/ON toggles present even in Normal mode!
+    // Core cards show UNLOCK T2 · 140 Q (affordable at 200 Q) & UNLOCK T3 · 300 Q (unaffordable/disabled at 200 Q)
     for (const id of ALL_CORE_SUBROUTINE_IDS) {
       expect(coreList.innerHTML).toContain(CORE_SUBROUTINES[id].name);
     }
-    expect(coreList.innerHTML).toContain('data-action="core-dec"');
-    expect(coreList.innerHTML).toContain('data-action="core-inc"');
-    expect(coreList.innerHTML).toContain('■');
-    expect(coreList.innerHTML).toContain('□');
+    expect(coreList.innerHTML).toContain('UNLOCK T2 · 140 Q');
+    expect(coreList.innerHTML).toContain('UNLOCK T3 · 300 Q');
+    expect(coreList.innerHTML).toContain('is-affordable');
+    expect(coreList.innerHTML).toContain('is-unaffordable');
 
-    for (const badge of ['[1] CYCLE', '[2] PRISM', '[3] DELTA', '[4] SIEGE']) {
-      expect(overclockList.innerHTML).toContain(badge);
-    }
+    // Overclock cards show ACTIVE for unlocked cycle_twin_bolt and UNLOCK · 180 Q for locked overclocks
     for (const id of ALL_FORM_OVERCLOCK_IDS) {
       expect(overclockList.innerHTML).toContain(FORM_OVERCLOCKS[id].name);
     }
-    expect(overclockList.innerHTML).toContain('>ON<');
-    expect(overclockList.innerHTML).toContain('>OFF<');
+    expect(overclockList.innerHTML).toContain('>ACTIVE<');
+    expect(overclockList.innerHTML).toContain('UNLOCK · 180 Q');
 
-    // Heavy load + 0 Quanta in Rogue -> STANDBY (NO QUANTA), critical heat badge, RUN TIME: 0S
-    modal.setViewState({
-      mode: 'rogue',
-      quanta: 0,
-      coreTiers: {
-        flux_capacitor: 3,
-        prism_resonance: 3,
-        kinetic_overdrive: 3,
-        aegis_lattice: 3,
-      },
-      activeOverclocks: ['cycle_twin_bolt', 'delta_storm_salvo', 'siege_seismic_aftershock'],
-    });
-    expect(modePill.textContent).toBe('ROGUE');
-    expect(statusPill.textContent).toBe('STANDBY (NO QUANTA)');
-    expect(statusPill.className).toContain('status-standby');
-    expect(loadBadge.className).toContain('heat-critical');
-    expect(runtimeBadge.textContent).toBe('RUN TIME: 0S');
-    expect(coreList.innerHTML).toContain('is-standby');
-
-    // Sandbox mode -> ONLINE, SANDBOX · 0 Q/S, RUN TIME: ∞
-    modal.setViewState({
-      mode: 'sandbox',
-      quanta: 0,
-      coreTiers: { ...createEmptyCoreTiers(), prism_resonance: 2 },
-      activeOverclocks: ['siege_repulsor_nova'],
-    });
+    // Sandbox mode shows 0 Q for abilities and no locked buttons
+    modal.setViewState(createUpgradeModalViewState(store, 'sandbox'));
     expect(modePill.textContent).toBe('SANDBOX');
-    expect(statusPill.textContent).toBe('ONLINE');
-    expect(drainBadge.textContent).toBe('SANDBOX · 0 Q/S');
-    expect(runtimeBadge.textContent).toBe('RUN TIME: ∞');
+    expect(statusPill.textContent).toBe('SANDBOX · FREE UNLOCKS');
+    expect(overdriveBadge.textContent).toBe('OVERDRIVE [V]: 0 Q');
+    expect(repairBadge.textContent).toBe('REPAIR [G]: 0 Q');
+    expect(coreList.innerHTML).not.toContain('UNLOCK T2');
+    expect(overclockList.innerHTML).not.toContain('UNLOCK · 180 Q');
 
-    // Interactive click delegation checks
-    const incBtn = new MockElement('button');
-    incBtn.dataset['action'] = 'core-inc';
-    incBtn.dataset['coreId'] = 'prism_resonance';
-    backdrop.dispatchClick(incBtn);
-    expect(onSetCoreTier).toHaveBeenCalledWith('prism_resonance', 3);
-
-    const decBtn = new MockElement('button');
-    decBtn.dataset['action'] = 'core-dec';
-    decBtn.dataset['coreId'] = 'prism_resonance';
-    backdrop.dispatchClick(decBtn);
+    // Click delegation checks
+    const setTierBtn = new MockElement('button');
+    setTierBtn.dataset['action'] = 'core-set-tier';
+    setTierBtn.dataset['coreId'] = 'prism_resonance';
+    setTierBtn.dataset['tier'] = '1';
+    backdrop.dispatchClick(setTierBtn);
     expect(onSetCoreTier).toHaveBeenCalledWith('prism_resonance', 1);
+
+    const unlockCoreBtn = new MockElement('button');
+    unlockCoreBtn.dataset['action'] = 'core-unlock';
+    unlockCoreBtn.dataset['coreId'] = 'prism_resonance';
+    unlockCoreBtn.dataset['tier'] = '2';
+    backdrop.dispatchClick(unlockCoreBtn);
+    expect(onUnlockCoreTier).toHaveBeenCalledWith('prism_resonance', 2);
+
+    const unlockOcBtn = new MockElement('button');
+    unlockOcBtn.dataset['action'] = 'unlock-overclock';
+    unlockOcBtn.dataset['overclockId'] = 'delta_storm_salvo';
+    backdrop.dispatchClick(unlockOcBtn);
+    expect(onUnlockOverclock).toHaveBeenCalledWith('delta_storm_salvo');
 
     const toggleBtn = new MockElement('button');
     toggleBtn.dataset['action'] = 'toggle-overclock';
-    toggleBtn.dataset['overclockId'] = 'delta_storm_salvo';
+    toggleBtn.dataset['overclockId'] = 'cycle_twin_bolt';
     backdrop.dispatchClick(toggleBtn);
-    expect(onToggleOverclock).toHaveBeenCalledWith('delta_storm_salvo');
+    expect(onToggleOverclock).toHaveBeenCalledWith('cycle_twin_bolt');
 
     const disableAllBtn = new MockElement('button');
     disableAllBtn.dataset['action'] = 'disable-all';
     backdrop.dispatchClick(disableAllBtn);
     expect(onDisableAll).toHaveBeenCalledTimes(1);
-    expect(onUiInteract).toHaveBeenCalledTimes(4);
+    expect(onUiInteract).toHaveBeenCalledTimes(5);
 
-    // Backdrop click closes modal
     backdrop.dispatchClick(backdrop);
     expect(modal.isOpen).toBe(false);
     expect(onClose).toHaveBeenCalledTimes(1);

@@ -2,7 +2,11 @@ import type { MapActorSnapshot, RelayGateRuntimeState } from '../actors/actorSys
 import { FACTION_DEFINITIONS } from '../factions/index.ts';
 import type { MatchModeSnapshot } from '../net/protocol.ts';
 import type { RemoteMapPilot } from '../net/remotePlayers.ts';
-import { SECTOR_SIZE, worldToSectorCoord } from '../world/index.ts';
+import {
+  SECTOR_SIZE,
+  worldToSectorCoord,
+  type SovereignCoreMapSnapshot,
+} from '../world/index.ts';
 import { TERRAIN_CELL_SIZE, evalBaseTerrainHeight } from '../world/terrainBase.ts';
 import { BaseModal } from './baseModal.ts';
 import {
@@ -25,6 +29,7 @@ import {
   drawRelicShrineSymbol,
   drawRemotePilotSymbol,
   drawSectorTopography,
+  drawSovereignCoreSymbol,
   indexRelayGateStates,
   type ExploredSectorSnapshot,
   type WorldMapStore,
@@ -43,6 +48,7 @@ export interface WorldMapRenderState {
   readonly remotePilots?: readonly RemoteMapPilot[];
   readonly matchState?: MatchModeSnapshot | null;
   readonly localPilotId?: number;
+  readonly sovereignCores?: readonly SovereignCoreMapSnapshot[];
 }
 
 export interface WorldMapModalCallbacks {
@@ -418,8 +424,13 @@ export class WorldMapModal extends BaseModal {
       }
     }
     if (this.statsEl) {
+      const coresTotal = state.sovereignCores?.length ?? 0;
+      const coresLib = state.sovereignCores
+        ? state.sovereignCores.filter((c) => c.liberated).length
+        : 0;
+      const coresText = coresTotal > 0 ? ` · CORES ${coresLib}/${coresTotal}` : '';
       this.statsEl.textContent =
-        `${explored.length} SECTORS · ${megaCount} HALLS · ${relicCount} RELICS · ${vaultCount} VAULTS · ${grandPlanCount} GRAND PLANS · ${liveGates} GATES · ${silencedGates} SILENCED · ${Math.round(this.zoomPxPerMeter * 100)}%`;
+        `${explored.length} SECTORS · ${megaCount} HALLS · ${relicCount} RELICS · ${vaultCount} VAULTS · ${grandPlanCount} GRAND PLANS · ${liveGates} GATES · ${silencedGates} SILENCED${coresText} · ${Math.round(this.zoomPxPerMeter * 100)}%`;
     }
 
     const ctx = this.ctx;
@@ -605,6 +616,15 @@ export class WorldMapModal extends BaseModal {
           ctx.stroke();
           ctx.restore();
         }
+      }
+    }
+
+    // 4b. Grid Convergence Sovereign Cores (always visible across the atlas as campaign anchors)
+    if (state.sovereignCores && state.sovereignCores.length > 0) {
+      for (const core of state.sovereignCores) {
+        const [cxCore, cyCore] = worldToScreen(core.x, core.z);
+        if (cxCore < -26 || cxCore > cssW + 26 || cyCore < -26 || cyCore > cssH + 26) continue;
+        drawSovereignCoreSymbol(ctx, cxCore, cyCore, core, state.elapsedSec, symbolScale * 1.15);
       }
     }
 
@@ -794,6 +814,30 @@ export class WorldMapModal extends BaseModal {
           `<div style="color:#ffbe2e;font-weight:700;">ACTIVE SIGNAL &middot; ${activeSig.title}</div>` +
           `<div>${activeSig.objectiveText}</div>` +
           `<div style="color:${def.cssColor};">${def.displayName.toUpperCase()} &middot; X:${Math.round(activeSig.x)} Z:${Math.round(activeSig.z)}</div>`;
+      }
+    }
+
+    // Check Grid Convergence Sovereign Cores next
+    if (!html && state.sovereignCores && state.sovereignCores.length > 0) {
+      for (const core of state.sovereignCores) {
+        const [gx, gy] = worldToScreen(core.x, core.z);
+        if (Math.hypot(gx - hx, gy - hy) <= 18) {
+          const status = core.liberated
+            ? 'LIBERATED BEACON'
+            : core.phase === 'exposed'
+              ? `EXPOSED · ${Math.ceil(core.hp)}/${core.maxHp} HP`
+              : `SHIELDED · ${core.activePylons}/${core.totalPylons} PYLONS`;
+          const statusColor = core.liberated
+            ? '#2cf6ff'
+            : core.phase === 'exposed'
+              ? '#ff3a5c'
+              : '#ffd25a';
+          html =
+            `<div style="color:${core.liberated ? '#2cf6ff' : core.accentCss};font-weight:700;">${core.name} &middot; ${core.liberated ? 'LIBERATED' : 'SOVEREIGN CORE'}</div>` +
+            `<div>STATUS: <span style="color:${statusColor};font-weight:700;">${status}</span></div>` +
+            `<div style="color:var(--gvec-text-dim);">${core.regionName.toUpperCase()} [${core.sx}, ${core.sz}] &middot; ${core.tacticalHint}</div>`;
+          break;
+        }
       }
     }
 

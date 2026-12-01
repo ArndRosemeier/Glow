@@ -1,6 +1,10 @@
 import type { GameMode, PlayerFormId } from '../player/types.ts';
 import {
+  FIELD_REPAIR_INTEGRITY_AMOUNT,
+  FIELD_REPAIR_QUANTA_COST,
   FORM_OVERCLOCKS,
+  OVERCLOCK_UNLOCK_COST,
+  OVERDRIVE_QUANTA_COST,
   type FormOverclockId,
   type ReactorHeatLevel,
 } from '../player/upgradeSystem.ts';
@@ -22,6 +26,7 @@ export interface FormOverclockSlotMeta {
   readonly shortLabel: string;
   readonly keyHint: 'Z' | 'X';
   readonly drainPerSec: number;
+  readonly unlockCost: number;
   readonly tooltip: string;
 }
 
@@ -31,18 +36,28 @@ export interface BoostDockState {
   readonly boosting: boolean;
   readonly energyAvailable: boolean;
   readonly quanta: number;
-  readonly drainPerSec: number;
-  readonly heatLevel: ReactorHeatLevel;
-  readonly brownOut: boolean;
-  readonly activeCoreCount: number;
-  readonly totalCoreTiers: number;
+  readonly drainPerSec?: number;
+  readonly heatLevel?: ReactorHeatLevel;
+  readonly brownOut?: boolean;
+  readonly activeCoreCount?: number;
+  readonly totalCoreTiers?: number;
   readonly activeOverclocks: readonly FormOverclockId[];
+  readonly unlockedOverclocks?: readonly FormOverclockId[];
+  readonly overdriveActive?: boolean;
+  readonly overdriveRemainingSec?: number;
+  readonly overdriveCooldownSec?: number;
+  readonly integrity?: number;
+  readonly maxIntegrity?: number;
+  readonly repairCooldownSec?: number;
   readonly visible: boolean;
 }
 
 export interface BoostDockCallbacks {
   onBoostHoldChange?: (held: boolean) => void;
   onToggleOverclock?: (id: FormOverclockId) => void;
+  onTriggerOverdrive?: () => void;
+  onTriggerFieldRepair?: () => void;
+  /** Legacy fallback invoked when `onTriggerOverdrive` is not provided. */
   onToggleCoreBoost?: () => void;
   onOpenAllMods?: () => void;
 }
@@ -57,8 +72,9 @@ function buildOverclockSlotMeta(
     id,
     shortLabel,
     keyHint,
-    drainPerSec: def.baseDraw,
-    tooltip: `${def.name} (${def.baseDraw.toFixed(2)} Q/s) — ${def.description} [Optional key: ${keyHint}]`,
+    drainPerSec: 0,
+    unlockCost: def.unlockCost,
+    tooltip: `${def.name} (Unlock ${def.unlockCost} Q · 0 Q/s) — ${def.description} [Key: ${keyHint}]`,
   });
 }
 
@@ -112,22 +128,56 @@ export function formatBoostDockCoreLabel(
 }
 
 /**
- * Formats the compact reactor readout (`◈ <Q> Q` in Normal/Rogue, or `◈ 0 Q/S` in Sandbox).
+ * Formats the compact reactor readout (`◈ <Q> Q` in Normal/Rogue, or `◈ 0 Q` in Sandbox).
  */
 export function formatBoostDockReactorReadout(
   mode: GameMode,
   quanta: number,
   drainPerSec: number,
 ): string {
+  void drainPerSec;
   if (mode === 'sandbox') {
-    return '◈ 0 Q/S';
+    return '◈ FREE';
   }
   const safeQ = Math.max(0, Math.floor(Number.isFinite(quanta) ? quanta : 0));
-  void drainPerSec;
   return `◈ ${safeQ} Q`;
 }
 
-const HEAT_CLASSES: readonly ReactorHeatLevel[] = ['idle', 'nominal', 'elevated', 'critical'];
+/**
+ * Formats the `[V] OVERDRIVE` status badge (`14S` when active, `CD 4S` on cooldown, `0Q` in Sandbox, `80Q` otherwise).
+ */
+export function formatOverdriveBadge(
+  mode: GameMode,
+  active: boolean,
+  remainingSec: number,
+  cooldownSec: number,
+): string {
+  if (active && remainingSec > 0) {
+    return `${Math.max(1, Math.ceil(remainingSec))}S`;
+  }
+  if (cooldownSec > 0) {
+    return `CD ${Math.max(1, Math.ceil(cooldownSec))}S`;
+  }
+  return mode === 'sandbox' ? '0Q' : `${OVERDRIVE_QUANTA_COST}Q`;
+}
+
+/**
+ * Formats the `[G] REPAIR` status badge (`CD 5S` on cooldown, `FULL` at max integrity, `+45 HP · 0Q` in Sandbox, `+45 HP · 60Q` when damaged).
+ */
+export function formatRepairBadge(
+  mode: GameMode,
+  isFullHealth: boolean,
+  cooldownSec: number,
+): string {
+  if (cooldownSec > 0) {
+    return `CD ${Math.max(1, Math.ceil(cooldownSec))}S`;
+  }
+  if (isFullHealth) {
+    return 'FULL';
+  }
+  const costText = mode === 'sandbox' ? '0Q' : `${FIELD_REPAIR_QUANTA_COST}Q`;
+  return `+${FIELD_REPAIR_INTEGRITY_AMOUNT} HP · ${costText}`;
+}
 
 export const BOOST_DOCK_CSS = /* css */ `
 .gvec-boost-dock {
@@ -135,14 +185,15 @@ export const BOOST_DOCK_CSS = /* css */ `
   bottom: 92px;
   left: 50%;
   transform: translateX(-50%);
+  box-sizing: border-box;
   pointer-events: auto;
   z-index: 22;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 5px;
   max-width: calc(100vw - 420px);
-  padding: 5px 8px;
+  padding: 5px 7px;
   background:
     linear-gradient(180deg, rgba(44, 246, 255, 0.05) 0%, transparent 45%),
     var(--gvec-bg-deep, rgba(3, 7, 15, 0.90));
@@ -187,7 +238,7 @@ export const BOOST_DOCK_CSS = /* css */ `
 .gvec-bdock-oc-group {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   min-width: 0;
 }
 
@@ -200,17 +251,17 @@ export const BOOST_DOCK_CSS = /* css */ `
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 4px;
   height: 29px;
-  padding: 0 9px;
+  padding: 0 8px;
   background: rgba(4, 10, 20, 0.74);
   border: 1px solid rgba(148, 200, 232, 0.2);
   clip-path: var(--gvec-chamfer-sm);
-  color: rgba(172, 206, 230, 0.58);
+  color: rgba(172, 206, 230, 0.64);
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 9.5px;
+  font-size: 9px;
   font-weight: 700;
-  letter-spacing: 0.11em;
+  letter-spacing: 0.09em;
   line-height: 1;
   text-transform: uppercase;
   white-space: nowrap;
@@ -221,6 +272,7 @@ export const BOOST_DOCK_CSS = /* css */ `
     border-color 0.15s ease,
     color 0.15s ease,
     box-shadow 0.15s ease,
+    opacity 0.15s ease,
     transform 0.08s ease;
 }
 
@@ -236,6 +288,12 @@ export const BOOST_DOCK_CSS = /* css */ `
   transform: translateY(1px);
 }
 
+.gvec-bdock-pill.dimmed {
+  opacity: 0.52;
+  border-color: rgba(148, 200, 232, 0.16);
+  color: rgba(154, 188, 212, 0.52);
+}
+
 .gvec-bdock-kbd {
   display: inline-flex;
   align-items: center;
@@ -244,11 +302,11 @@ export const BOOST_DOCK_CSS = /* css */ `
   background: rgba(3, 8, 16, 0.92);
   border: 1px solid rgba(148, 200, 232, 0.26);
   clip-path: polygon(3px 0, 100% 0, 100% calc(100% - 3px), calc(100% - 3px) 100%, 0 100%, 0 3px);
-  color: rgba(148, 214, 238, 0.72);
+  color: rgba(148, 214, 238, 0.78);
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 8px;
+  font-size: 7.5px;
   font-weight: 800;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.06em;
   line-height: 1;
   transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
 }
@@ -269,24 +327,36 @@ export const BOOST_DOCK_CSS = /* css */ `
   transition: color 0.15s ease, text-shadow 0.15s ease, transform 0.15s ease;
 }
 
+.gvec-bdock-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 4px;
+  background: rgba(255, 190, 46, 0.14);
+  border: 1px solid rgba(255, 190, 46, 0.56);
+  color: #ffd978;
+  font-size: 7.5px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  line-height: 1.1;
+}
+
 .gvec-bdock-status {
   display: none;
   padding: 1px 4px;
-  background: rgba(255, 159, 46, 0.26);
-  border: 1px solid rgba(255, 178, 64, 0.88);
-  color: #ffd98a;
+  background: rgba(255, 190, 46, 0.18);
+  border: 1px solid rgba(255, 190, 46, 0.62);
+  color: #ffe294;
   font-size: 7.5px;
   font-weight: 800;
-  letter-spacing: 0.12em;
+  letter-spacing: 0.08em;
   line-height: 1.1;
-  text-shadow: 0 0 6px rgba(255, 159, 46, 0.65);
 }
 
 /* 1. [SHIFT] BOOST Hold Pill — electric cyan #2cf6ff when active/held */
 .gvec-bdock-boost {
   --bdock-glow-rgb: 44, 246, 255;
   border-color: rgba(44, 246, 255, 0.3);
-  color: rgba(206, 238, 255, 0.76);
+  color: rgba(206, 238, 255, 0.78);
 }
 
 .gvec-bdock-boost .gvec-bdock-kbd {
@@ -324,7 +394,7 @@ export const BOOST_DOCK_CSS = /* css */ `
   opacity: 0.7;
 }
 
-/* 2. Contextual [Z] / [X] Form Overclock Pills — radiant mint/cyan (#24ff9e / #2cf6ff) when ON */
+/* 2. Contextual [Z] / [X] Form Overclock Pills — radiant mint/cyan when ON, gold unlock prompt when locked */
 .gvec-bdock-oc {
   --bdock-glow-rgb: 36, 255, 158;
 }
@@ -350,140 +420,106 @@ export const BOOST_DOCK_CSS = /* css */ `
   transform: scale(1.15);
 }
 
-/* 3. [V] CORE BOOST + Reactor Readout Pill — cyan -> gold -> magenta-crimson by heatLevel */
-.gvec-bdock-core {
-  --bdock-glow-rgb: 44, 246, 255;
-  gap: 6px;
-}
-
-.gvec-bdock-reactor {
-  padding-left: 6px;
-  border-left: 1px solid rgba(148, 200, 232, 0.2);
-  font-size: 9px;
-  font-weight: 800;
-  letter-spacing: 0.1em;
-  color: rgba(255, 204, 96, 0.78);
-  transition: color 0.15s ease, text-shadow 0.15s ease;
-}
-
-/* Core Active base (covers Sandbox 0 Q/s where heatLevel may stay idle) */
-.gvec-bdock-core.active {
-  --bdock-glow-rgb: 44, 246, 255;
-  background: linear-gradient(180deg, rgba(44, 246, 255, 0.3), rgba(44, 246, 255, 0.11));
-  border-color: var(--gvec-cyan, #2cf6ff);
-  color: #ffffff;
-  text-shadow: 0 0 8px rgba(44, 246, 255, 0.75);
-  animation: gvecBoostGlow 1.4s ease-in-out infinite;
-}
-
-.gvec-bdock-core.active .gvec-bdock-kbd {
-  background: rgba(44, 246, 255, 0.2);
-  border-color: var(--gvec-cyan, #2cf6ff);
-  color: #ffffff;
-  box-shadow: 0 0 7px rgba(44, 246, 255, 0.6);
-}
-
-.gvec-bdock-core.active .gvec-bdock-pip {
-  color: var(--gvec-cyan, #2cf6ff);
-  text-shadow: 0 0 10px var(--gvec-cyan, #2cf6ff);
-  transform: scale(1.15);
-}
-
-.gvec-bdock-core.heat-idle:not(.active):not(.standby) {
-  border-color: rgba(148, 200, 232, 0.2);
-}
-
-.gvec-bdock-core.active.heat-nominal {
-  --bdock-glow-rgb: 44, 246, 255;
-  border-color: rgba(44, 246, 255, 0.85);
-}
-
-.gvec-bdock-core.heat-nominal .gvec-bdock-reactor {
-  color: var(--gvec-cyan, #2cf6ff);
-  text-shadow: 0 0 8px rgba(44, 246, 255, 0.7);
-}
-
-.gvec-bdock-core.active.heat-elevated {
-  --bdock-glow-rgb: 255, 190, 46;
-  border-color: var(--gvec-gold, #ffbe2e);
-  background: linear-gradient(180deg, rgba(255, 190, 46, 0.34), rgba(255, 159, 46, 0.12));
-  color: #fff3d1;
-  text-shadow: 0 0 9px rgba(255, 190, 46, 0.8);
-}
-
-.gvec-bdock-core.active.heat-elevated .gvec-bdock-kbd {
-  background: rgba(255, 190, 46, 0.24);
-  border-color: var(--gvec-gold, #ffbe2e);
-  color: #fff6dc;
-  box-shadow: 0 0 8px rgba(255, 190, 46, 0.65);
-}
-
-.gvec-bdock-core.active.heat-elevated .gvec-bdock-pip {
-  color: var(--gvec-gold, #ffbe2e);
-  text-shadow: 0 0 10px var(--gvec-gold, #ffbe2e);
-}
-
-.gvec-bdock-core.heat-elevated .gvec-bdock-reactor {
-  color: var(--gvec-gold, #ffbe2e);
-  text-shadow: 0 0 8px rgba(255, 190, 46, 0.75);
-}
-
-.gvec-bdock-core.active.heat-critical {
-  --bdock-glow-rgb: 255, 58, 92;
-  border-color: var(--gvec-crimson, #ff3a5c);
-  background: linear-gradient(180deg, rgba(255, 62, 165, 0.36), rgba(255, 58, 92, 0.16));
-  color: #ffe0ea;
-  text-shadow: 0 0 10px rgba(255, 58, 92, 0.9);
-  animation: gvecBoostGlow 0.9s ease-in-out infinite;
-}
-
-.gvec-bdock-core.active.heat-critical .gvec-bdock-kbd {
-  background: rgba(255, 62, 165, 0.28);
-  border-color: var(--gvec-magenta, #ff3ea5);
-  color: #ffffff;
-  box-shadow: 0 0 8px rgba(255, 58, 92, 0.78);
-}
-
-.gvec-bdock-core.active.heat-critical .gvec-bdock-pip {
-  color: var(--gvec-magenta, #ff3ea5);
-  text-shadow: 0 0 10px var(--gvec-crimson, #ff3a5c);
-}
-
-.gvec-bdock-core.heat-critical .gvec-bdock-reactor {
-  color: #ff6b8b;
-  text-shadow: 0 0 9px rgba(255, 58, 92, 0.85);
-}
-
-/* Brown-out STBY state: pulsing amber dashed warning border + STBY badge */
-.gvec-bdock-pill.standby {
-  border-style: dashed;
-  border-color: rgba(255, 159, 46, 0.94);
-  background: linear-gradient(180deg, rgba(255, 159, 46, 0.24), rgba(255, 159, 46, 0.08));
-  color: #ffd899;
-  text-shadow: 0 0 7px rgba(255, 159, 46, 0.55);
-  animation: gvecBdockStbyPulse 1.05s ease-in-out infinite;
-}
-
-.gvec-bdock-pill.standby .gvec-bdock-kbd {
-  border-color: rgba(255, 178, 64, 0.82);
-  color: #ffd899;
-}
-
-.gvec-bdock-pill.standby .gvec-bdock-status {
+.gvec-bdock-oc.locked .gvec-bdock-status {
   display: inline-flex;
   align-items: center;
 }
 
-.gvec-bdock-pill.standby .gvec-bdock-pip {
-  color: var(--gvec-amber, #ff9f2e);
-  text-shadow: 0 0 9px rgba(255, 159, 46, 0.9);
+.gvec-bdock-oc.locked.affordable {
+  border-color: rgba(255, 190, 46, 0.78);
+  background: linear-gradient(180deg, rgba(255, 190, 46, 0.2), rgba(44, 246, 255, 0.08));
+  color: #fff2be;
 }
 
-/* 4. Tiny [B] ALL pill */
+.gvec-bdock-oc.locked.dimmed {
+  border-style: dashed;
+  border-color: rgba(255, 190, 46, 0.34);
+}
+
+/* 3. [V] OVERDRIVE Surge Pill — gold-cyan pulse when active, 80Q badge when ready, dimmed when < 80Q or cooling */
+.gvec-bdock-overdrive {
+  --bdock-glow-rgb: 255, 190, 46;
+  gap: 5px;
+}
+
+.gvec-bdock-overdrive.ready {
+  border-color: rgba(255, 190, 46, 0.78);
+  background: linear-gradient(180deg, rgba(255, 190, 46, 0.22), rgba(44, 246, 255, 0.1));
+  color: #fff3c4;
+  text-shadow: 0 0 8px rgba(255, 190, 46, 0.55);
+}
+
+.gvec-bdock-overdrive.ready .gvec-bdock-kbd {
+  border-color: rgba(255, 190, 46, 0.72);
+  color: #ffe38f;
+}
+
+.gvec-bdock-overdrive.active {
+  --bdock-glow-rgb: 255, 190, 46;
+  border-color: #ffd454;
+  background: linear-gradient(135deg, rgba(255, 190, 46, 0.44), rgba(44, 246, 255, 0.34));
+  color: #ffffff;
+  text-shadow: 0 0 11px rgba(255, 212, 84, 0.95);
+  animation: gvecOverdrivePulse 0.85s ease-in-out infinite;
+}
+
+.gvec-bdock-overdrive.active .gvec-bdock-kbd {
+  background: rgba(255, 190, 46, 0.3);
+  border-color: #ffffff;
+  color: #ffffff;
+  box-shadow: 0 0 8px rgba(255, 190, 46, 0.85);
+}
+
+.gvec-bdock-overdrive.active .gvec-bdock-badge {
+  background: rgba(44, 246, 255, 0.28);
+  border-color: #7bf8ff;
+  color: #ffffff;
+  text-shadow: 0 0 8px rgba(44, 246, 255, 0.9);
+}
+
+.gvec-bdock-overdrive.active .gvec-bdock-pip {
+  color: #ffd454;
+  text-shadow: 0 0 10px #ffd454, 0 0 18px rgba(44, 246, 255, 0.9);
+  transform: scale(1.18);
+}
+
+/* 4. [G] REPAIR Tactical Field Repair Pill — emerald when ready, flashes emerald on trigger, dimmed at full HP */
+.gvec-bdock-repair {
+  --bdock-glow-rgb: 36, 255, 158;
+  gap: 5px;
+}
+
+.gvec-bdock-repair.ready {
+  border-color: rgba(36, 255, 158, 0.78);
+  background: linear-gradient(180deg, rgba(36, 255, 158, 0.24), rgba(36, 255, 158, 0.08));
+  color: #d8ffef;
+  text-shadow: 0 0 8px rgba(36, 255, 158, 0.6);
+}
+
+.gvec-bdock-repair.ready .gvec-bdock-kbd {
+  border-color: rgba(36, 255, 158, 0.72);
+  color: #96ffd6;
+}
+
+.gvec-bdock-repair.ready .gvec-bdock-badge {
+  background: rgba(36, 255, 158, 0.2);
+  border-color: rgba(36, 255, 158, 0.72);
+  color: #a4ffdb;
+}
+
+.gvec-bdock-repair.repair-flash {
+  border-color: #24ff9e;
+  background: linear-gradient(180deg, rgba(36, 255, 158, 0.58), rgba(44, 246, 255, 0.24));
+  color: #ffffff;
+  box-shadow: 0 0 22px rgba(36, 255, 158, 0.9), inset 0 0 14px rgba(36, 255, 158, 0.6);
+  animation: gvecRepairFlash 0.55s ease-out;
+}
+
+/* 5. Tiny [B] ALL pill */
 .gvec-bdock-all {
-  padding: 0 8px;
+  padding: 0 7px;
   border-color: rgba(148, 200, 232, 0.22);
-  color: rgba(178, 214, 238, 0.68);
+  color: rgba(178, 214, 238, 0.72);
 }
 
 @keyframes gvecBoostGlow {
@@ -501,14 +537,29 @@ export const BOOST_DOCK_CSS = /* css */ `
   }
 }
 
-@keyframes gvecBdockStbyPulse {
+@keyframes gvecOverdrivePulse {
   0%, 100% {
-    box-shadow: 0 0 8px rgba(255, 159, 46, 0.26), inset 0 0 6px rgba(255, 159, 46, 0.14);
-    border-color: rgba(255, 159, 46, 0.64);
+    box-shadow:
+      0 0 14px rgba(255, 190, 46, 0.72),
+      0 0 26px rgba(44, 246, 255, 0.34),
+      inset 0 0 12px rgba(255, 190, 46, 0.36);
+    border-color: #ffbe2e;
   }
   50% {
-    box-shadow: 0 0 18px rgba(255, 159, 46, 0.68), inset 0 0 12px rgba(255, 159, 46, 0.32);
-    border-color: rgba(255, 196, 64, 0.98);
+    box-shadow:
+      0 0 22px rgba(44, 246, 255, 0.85),
+      0 0 34px rgba(255, 190, 46, 0.55),
+      inset 0 0 16px rgba(44, 246, 255, 0.48);
+    border-color: #2cf6ff;
+  }
+}
+
+@keyframes gvecRepairFlash {
+  0% {
+    box-shadow: 0 0 26px rgba(36, 255, 158, 0.95), inset 0 0 16px rgba(36, 255, 158, 0.75);
+  }
+  100% {
+    box-shadow: 0 0 8px rgba(36, 255, 158, 0.28), inset 0 0 4px rgba(36, 255, 158, 0.16);
   }
 }
 
@@ -516,42 +567,45 @@ export const BOOST_DOCK_CSS = /* css */ `
   .gvec-boost-dock {
     bottom: 90px;
     max-width: calc(100vw - 380px);
-    padding: 4px 6px;
-    gap: 4px;
+    padding: 4px 5px;
+    gap: 3px;
   }
 
   .gvec-bdock-oc-group {
-    gap: 4px;
+    gap: 3px;
   }
 
   .gvec-bdock-pill {
-    height: 25px;
-    padding: 0 6px;
-    gap: 4px;
-    font-size: 8.5px;
-    letter-spacing: 0.08em;
+    height: 24px;
+    padding: 0 5px;
+    gap: 3px;
+    font-size: 7.5px;
+    letter-spacing: 0.04em;
   }
 
   .gvec-bdock-kbd {
     padding: 1px 3px;
-    font-size: 7.5px;
+    font-size: 7px;
   }
 
-  .gvec-bdock-reactor {
-    padding-left: 4px;
-    font-size: 8px;
+  .gvec-bdock-badge,
+  .gvec-bdock-status {
+    padding: 1px 3px;
+    font-size: 6.5px;
+    letter-spacing: 0.04em;
   }
 
   .gvec-bdock-pip {
-    font-size: 9px;
+    font-size: 8.5px;
   }
 }
 
 body.glow-touch-active .gvec-boost-dock {
   bottom: 102px;
   max-width: calc(100vw - 548px);
-  padding: 4px 6px;
-  gap: 4px;
+  flex-wrap: wrap;
+  padding: 4px 5px;
+  gap: 3px;
 }
 
 body.glow-touch-active .gvec-boost-dock .gvec-bdock-kbd {
@@ -568,10 +622,10 @@ body.glow-touch-active .gvec-boost-dock .gvec-bdock-kbd {
   }
 
   .gvec-bdock-pill {
-    height: 24px;
-    padding: 0 5px;
-    font-size: 8px;
-    letter-spacing: 0.06em;
+    height: 23px;
+    padding: 0 4px;
+    font-size: 7.5px;
+    letter-spacing: 0.04em;
   }
 
   .gvec-bdock-divider {
@@ -592,7 +646,10 @@ interface OverclockSlotElements {
   renderedLabel: string;
   renderedTooltip: string;
   renderedActive: boolean | null;
-  renderedStandby: boolean | null;
+  renderedLocked: boolean | null;
+  renderedAffordable: boolean | null;
+  renderedDimmed: boolean | null;
+  renderedStatusText: string;
   renderedPipGlyph: string;
 }
 
@@ -608,6 +665,12 @@ const DEFAULT_BOOST_DOCK_STATE: BoostDockState = Object.freeze({
   activeCoreCount: 0,
   totalCoreTiers: 0,
   activeOverclocks: Object.freeze([]),
+  overdriveActive: false,
+  overdriveRemainingSec: 0,
+  overdriveCooldownSec: 0,
+  integrity: 100,
+  maxIntegrity: 100,
+  repairCooldownSec: 0,
   visible: true,
 });
 
@@ -629,10 +692,13 @@ function stopPrimaryEventPropagation(e: Event): void {
 }
 
 /**
- * Clickable On-Screen Boost & Overclock Dock anchored directly above the bottom-center Form Strip.
- * Gives one-click / press-and-hold access to Thruster Boost (`[SHIFT]`), contextual Form Overclocks
- * (`[Z]` / `[X]`), Core Subroutines (`[V]`), and the full Modulator modal (`[B]`), with unmistakable
- * peripheral-vision glow contrast between OFF (`◇`), ON (`◆`), and Brown-Out Standby (`STBY`).
+ * Clickable On-Screen Boost, Overclock & Active Quanta Ability Dock anchored directly above
+ * the bottom-center Form Strip.
+ * - `[SHIFT] BOOST`: press-and-hold thruster boost
+ * - `[Z]` / `[X]`: contextual Form Overclocks (`LOCKED · 180Q` click-to-unlock vs `OFF ◇` / `ON ◆`)
+ * - `[V] OVERDRIVE`: active `80 Q` -> `18s` Hyper-Overdrive Surge with live pulsing countdown
+ * - `[G] REPAIR`: active `60 Q` -> `+45 HP` Tactical Field Repair with emerald flash
+ * - `[B] ALL`: full Core Subroutines & Overclocks modal
  * Safe no-op in headless Node environments where `document` is undefined.
  */
 export class BoostDockOverlay {
@@ -641,11 +707,13 @@ export class BoostDockOverlay {
   private readonly boostBtn: HTMLButtonElement | null = null;
   private readonly boostPipEl: HTMLSpanElement | null = null;
   private readonly overclockSlots: OverclockSlotElements[] = [];
-  private readonly coreBtn: HTMLButtonElement | null = null;
-  private readonly coreLabelEl: HTMLSpanElement | null = null;
-  private readonly coreStatusEl: HTMLSpanElement | null = null;
-  private readonly corePipEl: HTMLSpanElement | null = null;
-  private readonly reactorEl: HTMLSpanElement | null = null;
+  private readonly overdriveBtn: HTMLButtonElement | null = null;
+  private readonly overdriveLabelEl: HTMLSpanElement | null = null;
+  private readonly overdriveBadgeEl: HTMLSpanElement | null = null;
+  private readonly overdrivePipEl: HTMLSpanElement | null = null;
+  private readonly repairBtn: HTMLButtonElement | null = null;
+  private readonly repairLabelEl: HTMLSpanElement | null = null;
+  private readonly repairBadgeEl: HTMLSpanElement | null = null;
   private readonly allModsBtn: HTMLButtonElement | null = null;
 
   private readonly boostPointerIds = new Set<number>();
@@ -654,6 +722,8 @@ export class BoostDockOverlay {
   private boostHeld = false;
   private visible = true;
   private disposed = false;
+  private repairCanActivate = false;
+  private repairFlashTimer: ReturnType<typeof setTimeout> | null = null;
 
   // Dirty-checking caches to prevent redundant per-frame DOM mutations
   private renderedVisible: boolean | null = null;
@@ -661,13 +731,16 @@ export class BoostDockOverlay {
   private renderedBoostPipGlyph = '';
   private renderedEnergyAvailable: boolean | null = null;
   private renderedBoostTitle = '';
-  private renderedHeatLevel: ReactorHeatLevel | null = null;
-  private renderedCoreActive: boolean | null = null;
-  private renderedCoreStandby: boolean | null = null;
-  private renderedCorePipGlyph = '';
-  private renderedCoreLabel = '';
-  private renderedReactorText = '';
-  private renderedCoreTitle = '';
+  private renderedOverdriveActive: boolean | null = null;
+  private renderedOverdriveReady: boolean | null = null;
+  private renderedOverdriveDimmed: boolean | null = null;
+  private renderedOverdriveBadge = '';
+  private renderedOverdrivePipGlyph = '';
+  private renderedOverdriveTitle = '';
+  private renderedRepairReady: boolean | null = null;
+  private renderedRepairDimmed: boolean | null = null;
+  private renderedRepairBadge = '';
+  private renderedRepairTitle = '';
 
   constructor(container?: HTMLElement | null, callbacks: BoostDockCallbacks = {}) {
     this.callbacks = callbacks;
@@ -688,7 +761,7 @@ export class BoostDockOverlay {
     root.className = 'gvec-boost-dock';
     root.dataset['ref'] = 'boostDock';
     root.setAttribute('role', 'toolbar');
-    root.setAttribute('aria-label', 'Boost and Overclock Dock');
+    root.setAttribute('aria-label', 'Boost, Overclock, Overdrive and Repair Dock');
 
     // Prevent primary clicks/pointerdowns on dock background from bubbling to canvas weapon fire,
     // while allowing RMB steering (button 2) and MMB free-look (button 1) to reach window cleanly.
@@ -779,7 +852,7 @@ export class BoostDockOverlay {
       const status = document.createElement('span');
       status.className = 'gvec-bdock-status';
       status.dataset['ref'] = `overclockStatus${i}`;
-      status.textContent = 'STBY';
+      status.textContent = `LOCKED · ${OVERCLOCK_UNLOCK_COST}Q`;
       status.style.display = 'none';
 
       const pip = document.createElement('span');
@@ -806,7 +879,10 @@ export class BoostDockOverlay {
         renderedLabel: '',
         renderedTooltip: '',
         renderedActive: null,
-        renderedStandby: null,
+        renderedLocked: null,
+        renderedAffordable: null,
+        renderedDimmed: null,
+        renderedStatusText: `LOCKED · ${OVERCLOCK_UNLOCK_COST}Q`,
         renderedPipGlyph: PIP_INACTIVE_GLYPH,
       };
       this.overclockSlots.push(slot);
@@ -824,64 +900,99 @@ export class BoostDockOverlay {
     }
     root.appendChild(ocGroup);
 
-    // Divider between Overclocks and Core Boost
+    // Divider between Overclocks and Active Quanta Abilities
     root.appendChild(this.createDivider());
 
-    // 3. Clickable [V] CORE BOOST + compact reactor readout pill
-    const coreBtn = document.createElement('button');
-    coreBtn.type = 'button';
-    coreBtn.className = 'gvec-bdock-pill gvec-bdock-core heat-idle';
-    coreBtn.dataset['ref'] = 'coreBtn';
-    coreBtn.setAttribute('aria-pressed', 'false');
+    // 3. Clickable [V] OVERDRIVE Surge pill
+    const overdriveBtn = document.createElement('button');
+    overdriveBtn.type = 'button';
+    overdriveBtn.className = 'gvec-bdock-pill gvec-bdock-overdrive';
+    overdriveBtn.dataset['ref'] = 'overdriveBtn';
+    overdriveBtn.setAttribute('aria-pressed', 'false');
 
-    const coreKbd = document.createElement('kbd');
-    coreKbd.className = 'gvec-bdock-kbd';
-    coreKbd.textContent = 'V';
+    const overdriveKbd = document.createElement('kbd');
+    overdriveKbd.className = 'gvec-bdock-kbd';
+    overdriveKbd.textContent = 'V';
 
-    const coreLabel = document.createElement('span');
-    coreLabel.className = 'gvec-bdock-label';
-    coreLabel.dataset['ref'] = 'coreLabel';
+    const overdriveLabel = document.createElement('span');
+    overdriveLabel.className = 'gvec-bdock-label';
+    overdriveLabel.dataset['ref'] = 'overdriveLabel';
+    overdriveLabel.textContent = 'OVERDRIVE';
 
-    const coreStatus = document.createElement('span');
-    coreStatus.className = 'gvec-bdock-status';
-    coreStatus.dataset['ref'] = 'coreStatus';
-    coreStatus.textContent = 'STBY';
-    coreStatus.style.display = 'none';
+    const overdriveBadge = document.createElement('span');
+    overdriveBadge.className = 'gvec-bdock-badge';
+    overdriveBadge.dataset['ref'] = 'overdriveBadge';
 
-    const corePip = document.createElement('span');
-    corePip.className = 'gvec-bdock-pip';
-    corePip.dataset['ref'] = 'corePip';
-    corePip.setAttribute('aria-hidden', 'true');
-    corePip.textContent = PIP_INACTIVE_GLYPH;
+    const overdrivePip = document.createElement('span');
+    overdrivePip.className = 'gvec-bdock-pip';
+    overdrivePip.dataset['ref'] = 'overdrivePip';
+    overdrivePip.setAttribute('aria-hidden', 'true');
+    overdrivePip.textContent = PIP_INACTIVE_GLYPH;
 
-    const reactor = document.createElement('span');
-    reactor.className = 'gvec-bdock-reactor';
-    reactor.dataset['ref'] = 'reactorReadout';
+    overdriveBtn.appendChild(overdriveKbd);
+    overdriveBtn.appendChild(overdriveLabel);
+    overdriveBtn.appendChild(overdriveBadge);
+    overdriveBtn.appendChild(overdrivePip);
+    root.appendChild(overdriveBtn);
 
-    coreBtn.appendChild(coreKbd);
-    coreBtn.appendChild(coreLabel);
-    coreBtn.appendChild(coreStatus);
-    coreBtn.appendChild(corePip);
-    coreBtn.appendChild(reactor);
-    root.appendChild(coreBtn);
-
-    this.listen(coreBtn, 'pointerdown', stopPrimaryEventPropagation);
-    this.listen(coreBtn, 'mousedown', stopPrimaryEventPropagation);
-    this.listen(coreBtn, 'click', (e) => {
+    this.listen(overdriveBtn, 'pointerdown', stopPrimaryEventPropagation);
+    this.listen(overdriveBtn, 'mousedown', stopPrimaryEventPropagation);
+    this.listen(overdriveBtn, 'click', (e) => {
       if (this.disposed) return;
       e.preventDefault();
       e.stopPropagation();
-      this.callbacks.onToggleCoreBoost?.();
+      if (this.callbacks.onTriggerOverdrive) {
+        this.callbacks.onTriggerOverdrive();
+      } else {
+        this.callbacks.onToggleCoreBoost?.();
+      }
     });
 
-    // 4. Tiny [B] ALL pill opening UpgradeModal
+    // 4. Compact clickable [G] REPAIR pill
+    const repairBtn = document.createElement('button');
+    repairBtn.type = 'button';
+    repairBtn.className = 'gvec-bdock-pill gvec-bdock-repair';
+    repairBtn.dataset['ref'] = 'repairBtn';
+    repairBtn.setAttribute('aria-pressed', 'false');
+
+    const repairKbd = document.createElement('kbd');
+    repairKbd.className = 'gvec-bdock-kbd';
+    repairKbd.textContent = 'G';
+
+    const repairLabel = document.createElement('span');
+    repairLabel.className = 'gvec-bdock-label';
+    repairLabel.dataset['ref'] = 'repairLabel';
+    repairLabel.textContent = 'REPAIR';
+
+    const repairBadge = document.createElement('span');
+    repairBadge.className = 'gvec-bdock-badge';
+    repairBadge.dataset['ref'] = 'repairBadge';
+
+    repairBtn.appendChild(repairKbd);
+    repairBtn.appendChild(repairLabel);
+    repairBtn.appendChild(repairBadge);
+    root.appendChild(repairBtn);
+
+    this.listen(repairBtn, 'pointerdown', stopPrimaryEventPropagation);
+    this.listen(repairBtn, 'mousedown', stopPrimaryEventPropagation);
+    this.listen(repairBtn, 'click', (e) => {
+      if (this.disposed) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (this.repairCanActivate) {
+        this.flashRepair();
+      }
+      this.callbacks.onTriggerFieldRepair?.();
+    });
+
+    // 5. Tiny [B] ALL pill opening UpgradeModal
     const allModsBtn = document.createElement('button');
     allModsBtn.type = 'button';
     allModsBtn.className = 'gvec-bdock-pill gvec-bdock-all';
     allModsBtn.dataset['ref'] = 'allModsBtn';
     allModsBtn.setAttribute(
       'title',
-      'Open full Reactor Modulator for tier 0–3 tuning [Optional key: B]',
+      'Open Core Subroutines & Overclocks Unlocks [Key: B]',
     );
 
     const allKbd = document.createElement('kbd');
@@ -920,16 +1031,35 @@ export class BoostDockOverlay {
     this.root = root;
     this.boostBtn = boostBtn;
     this.boostPipEl = boostPip;
-    this.coreBtn = coreBtn;
-    this.coreLabelEl = coreLabel;
-    this.coreStatusEl = coreStatus;
-    this.corePipEl = corePip;
-    this.reactorEl = reactor;
+    this.overdriveBtn = overdriveBtn;
+    this.overdriveLabelEl = overdriveLabel;
+    this.overdriveBadgeEl = overdriveBadge;
+    this.overdrivePipEl = overdrivePip;
+    this.repairBtn = repairBtn;
+    this.repairLabelEl = repairLabel;
+    this.repairBadgeEl = repairBadge;
     this.allModsBtn = allModsBtn;
     this.renderedBoostPipGlyph = PIP_INACTIVE_GLYPH;
-    this.renderedCorePipGlyph = PIP_INACTIVE_GLYPH;
+    this.renderedOverdrivePipGlyph = PIP_INACTIVE_GLYPH;
 
     this.update(DEFAULT_BOOST_DOCK_STATE);
+  }
+
+  /**
+   * Triggers a crisp emerald flash animation on the `[G] REPAIR` pill (e.g. when triggered via click or `[G]` key).
+   */
+  flashRepair(): void {
+    if (this.disposed || !this.repairBtn) return;
+    if (this.repairFlashTimer !== null) {
+      clearTimeout(this.repairFlashTimer);
+      this.repairFlashTimer = null;
+    }
+    this.repairBtn.classList.remove('repair-flash');
+    this.repairBtn.classList.add('repair-flash');
+    this.repairFlashTimer = setTimeout(() => {
+      this.repairFlashTimer = null;
+      this.repairBtn?.classList.remove('repair-flash');
+    }, 550);
   }
 
   /**
@@ -943,11 +1073,21 @@ export class BoostDockOverlay {
 
     this.setVisible(state.visible);
 
-    if (!this.root || !this.boostBtn || !this.coreBtn || !this.coreLabelEl || !this.reactorEl) {
+    if (
+      !this.root ||
+      !this.boostBtn ||
+      !this.overdriveBtn ||
+      !this.overdriveBadgeEl ||
+      !this.repairBtn ||
+      !this.repairBadgeEl
+    ) {
       return;
     }
 
-    // 1. Boost pill state
+    const isSandbox = state.mode === 'sandbox';
+    const quanta = Math.max(0, Number.isFinite(state.quanta) ? state.quanta : 0);
+
+    // 1. [SHIFT] BOOST pill state
     const boosting = Boolean(state.boosting);
     if (this.renderedBoosting !== boosting) {
       this.renderedBoosting = boosting;
@@ -963,8 +1103,8 @@ export class BoostDockOverlay {
     }
 
     const boostTitle = energyAvailable
-      ? 'Hold to engage thruster boost [Optional key: SHIFT]'
-      : 'Thruster boost recharging — wait for Energy reserve [Optional key: SHIFT]';
+      ? 'Hold to engage thruster boost [Key: SHIFT]'
+      : 'Thruster boost recharging — wait for Energy reserve [Key: SHIFT]';
     if (this.renderedBoostTitle !== boostTitle) {
       this.renderedBoostTitle = boostTitle;
       this.boostBtn.setAttribute('title', boostTitle);
@@ -973,7 +1113,7 @@ export class BoostDockOverlay {
     // 2. Contextual Form Overclock pills ([Z] / [X])
     const formSlots = getActiveFormOverclockSlots(state.activeFormId);
     const activeSet = state.activeOverclocks;
-    const brownOut = Boolean(state.brownOut);
+    const unlockedSet = state.unlockedOverclocks;
 
     for (let i = 0; i < this.overclockSlots.length; i += 1) {
       const slotEl = this.overclockSlots[i];
@@ -1009,27 +1149,55 @@ export class BoostDockOverlay {
         slotEl.btn.dataset['overclockId'] = meta.id;
       }
 
-      if (slotEl.renderedTooltip !== meta.tooltip) {
-        slotEl.renderedTooltip = meta.tooltip;
-        slotEl.btn.setAttribute('title', meta.tooltip);
-      }
-
       const isEnabled = activeSet.includes(meta.id);
-      const isPoweredActive = isEnabled && !brownOut;
-      const isStandby = isEnabled && brownOut;
+      const isUnlocked =
+        isSandbox ||
+        isEnabled ||
+        unlockedSet === undefined ||
+        unlockedSet.includes(meta.id);
+      const isLocked = !isUnlocked;
+      const canUnlock = isLocked && quanta >= meta.unlockCost;
+      const isDimmed = isLocked && !canUnlock;
 
-      if (slotEl.renderedActive !== isPoweredActive) {
-        slotEl.renderedActive = isPoweredActive;
-        slotEl.btn.classList.toggle('active', isPoweredActive);
+      const tooltip = isLocked
+        ? canUnlock
+          ? `${meta.shortLabel} — Click or press [${meta.keyHint}] to unlock permanently (${meta.unlockCost} Q)`
+          : `${meta.shortLabel} — Locked (Requires ${meta.unlockCost} Q to permanently unlock)`
+        : meta.tooltip;
+
+      if (slotEl.renderedTooltip !== tooltip) {
+        slotEl.renderedTooltip = tooltip;
+        slotEl.btn.setAttribute('title', tooltip);
       }
 
-      if (slotEl.renderedStandby !== isStandby) {
-        slotEl.renderedStandby = isStandby;
-        slotEl.btn.classList.toggle('standby', isStandby);
-        slotEl.status.style.display = isStandby ? '' : 'none';
+      if (slotEl.renderedActive !== isEnabled) {
+        slotEl.renderedActive = isEnabled;
+        slotEl.btn.classList.toggle('active', isEnabled);
       }
 
-      const nextSlotPip = isPoweredActive ? PIP_ACTIVE_GLYPH : PIP_INACTIVE_GLYPH;
+      if (slotEl.renderedLocked !== isLocked) {
+        slotEl.renderedLocked = isLocked;
+        slotEl.btn.classList.toggle('locked', isLocked);
+        slotEl.status.style.display = isLocked ? '' : 'none';
+      }
+
+      if (slotEl.renderedAffordable !== canUnlock) {
+        slotEl.renderedAffordable = canUnlock;
+        slotEl.btn.classList.toggle('affordable', canUnlock);
+      }
+
+      if (slotEl.renderedDimmed !== isDimmed) {
+        slotEl.renderedDimmed = isDimmed;
+        slotEl.btn.classList.toggle('dimmed', isDimmed);
+      }
+
+      const statusText = `LOCKED · ${meta.unlockCost}Q`;
+      if (isLocked && slotEl.renderedStatusText !== statusText) {
+        slotEl.renderedStatusText = statusText;
+        slotEl.status.textContent = statusText;
+      }
+
+      const nextSlotPip = isEnabled ? PIP_ACTIVE_GLYPH : PIP_INACTIVE_GLYPH;
       if (slotEl.renderedPipGlyph !== nextSlotPip) {
         slotEl.renderedPipGlyph = nextSlotPip;
         slotEl.pip.textContent = nextSlotPip;
@@ -1041,69 +1209,114 @@ export class BoostDockOverlay {
       }
     }
 
-    // 3. Core Boost pill + Reactor Readout + Heat Level
-    const coreLabel = formatBoostDockCoreLabel(state.activeCoreCount, state.totalCoreTiers);
-    if (this.renderedCoreLabel !== coreLabel) {
-      this.renderedCoreLabel = coreLabel;
-      this.coreLabelEl.textContent = coreLabel;
-    }
-
-    const reactorText = formatBoostDockReactorReadout(
-      state.mode,
-      state.quanta,
-      state.drainPerSec,
+    // 3. [V] OVERDRIVE Surge pill
+    const overdriveRemaining = Math.max(
+      0,
+      Number.isFinite(state.overdriveRemainingSec ?? 0) ? (state.overdriveRemainingSec ?? 0) : 0,
     );
-    if (this.renderedReactorText !== reactorText) {
-      this.renderedReactorText = reactorText;
-      this.reactorEl.textContent = reactorText;
+    const overdriveCooldown = Math.max(
+      0,
+      Number.isFinite(state.overdriveCooldownSec ?? 0) ? (state.overdriveCooldownSec ?? 0) : 0,
+    );
+    const overdriveActive = Boolean(state.overdriveActive) || overdriveRemaining > 0;
+    const overdriveAffordable = isSandbox || quanta >= OVERDRIVE_QUANTA_COST;
+    const overdriveReady = !overdriveActive && overdriveCooldown <= 0 && overdriveAffordable;
+    const overdriveDimmed = !overdriveActive && !overdriveReady;
+
+    const overdriveBadge = formatOverdriveBadge(
+      state.mode,
+      overdriveActive,
+      overdriveRemaining,
+      overdriveCooldown,
+    );
+    if (this.renderedOverdriveBadge !== overdriveBadge) {
+      this.renderedOverdriveBadge = overdriveBadge;
+      this.overdriveBadgeEl.textContent = overdriveBadge;
     }
 
-    const coreEnabled = state.activeCoreCount > 0 && state.totalCoreTiers > 0;
-    const coreActive = coreEnabled && !brownOut;
-    const coreStandby = coreEnabled && brownOut;
-
-    if (this.renderedCoreActive !== coreActive) {
-      this.renderedCoreActive = coreActive;
-      this.coreBtn.classList.toggle('active', coreActive);
+    if (this.renderedOverdriveActive !== overdriveActive) {
+      this.renderedOverdriveActive = overdriveActive;
+      this.overdriveBtn.classList.toggle('active', overdriveActive);
+      this.overdriveBtn.setAttribute('aria-pressed', overdriveActive ? 'true' : 'false');
     }
 
-    if (this.renderedCoreStandby !== coreStandby) {
-      this.renderedCoreStandby = coreStandby;
-      this.coreBtn.classList.toggle('standby', coreStandby);
-      if (this.coreStatusEl) {
-        this.coreStatusEl.style.display = coreStandby ? '' : 'none';
-      }
+    if (this.renderedOverdriveReady !== overdriveReady) {
+      this.renderedOverdriveReady = overdriveReady;
+      this.overdriveBtn.classList.toggle('ready', overdriveReady);
     }
 
-    const nextCorePip = coreActive ? PIP_ACTIVE_GLYPH : PIP_INACTIVE_GLYPH;
-    if (this.corePipEl && this.renderedCorePipGlyph !== nextCorePip) {
-      this.renderedCorePipGlyph = nextCorePip;
-      this.corePipEl.textContent = nextCorePip;
+    if (this.renderedOverdriveDimmed !== overdriveDimmed) {
+      this.renderedOverdriveDimmed = overdriveDimmed;
+      this.overdriveBtn.classList.toggle('dimmed', overdriveDimmed);
     }
 
-    const corePressed = coreEnabled ? 'true' : 'false';
-    if (this.coreBtn.getAttribute('aria-pressed') !== corePressed) {
-      this.coreBtn.setAttribute('aria-pressed', corePressed);
+    const nextOdPip = overdriveActive ? PIP_ACTIVE_GLYPH : PIP_INACTIVE_GLYPH;
+    if (this.overdrivePipEl && this.renderedOverdrivePipGlyph !== nextOdPip) {
+      this.renderedOverdrivePipGlyph = nextOdPip;
+      this.overdrivePipEl.textContent = nextOdPip;
     }
 
-    if (this.renderedHeatLevel !== state.heatLevel) {
-      this.renderedHeatLevel = state.heatLevel;
-      for (const level of HEAT_CLASSES) {
-        this.coreBtn.classList.toggle(`heat-${level}`, level === state.heatLevel);
-      }
+    const overdriveTitle = overdriveActive
+      ? `Overdrive Surge ACTIVE (${Math.ceil(overdriveRemaining)}s left) — +35% Weapon DMG, +20% Speed, 0 Boost Drain`
+      : overdriveCooldown > 0
+        ? `Overdrive cooling down (${Math.ceil(overdriveCooldown)}s) [Key: V]`
+        : isSandbox
+          ? 'Trigger Overdrive Surge (0 Q in Sandbox · 18s Hyper-Overdrive) [Key: V]'
+          : `Trigger Overdrive Surge (${OVERDRIVE_QUANTA_COST} Q · 18s +35% DMG, +20% Speed, 0 Boost Drain) [Key: V]`;
+    if (this.renderedOverdriveTitle !== overdriveTitle) {
+      this.renderedOverdriveTitle = overdriveTitle;
+      this.overdriveBtn.setAttribute('title', overdriveTitle);
     }
 
-    const safeDrain = Math.max(0, Number.isFinite(state.drainPerSec) ? state.drainPerSec : 0);
-    const drainSummary =
-      state.mode === 'sandbox'
-        ? 'Sandbox 0 Q/s'
-        : `${safeDrain.toFixed(1)} Q/s draw${brownOut ? ' (STBY — low Quanta)' : ''}`;
-    const coreTitle = `Toggle Core Subroutines boost (${coreLabel} · ${drainSummary}) [Optional key: V]`;
-    if (this.renderedCoreTitle !== coreTitle) {
-      this.renderedCoreTitle = coreTitle;
-      this.coreBtn.setAttribute('title', coreTitle);
+    // 4. [G] REPAIR Tactical Field Repair pill
+    const maxIntegrity = Math.max(
+      1,
+      Number.isFinite(state.maxIntegrity ?? 100) ? (state.maxIntegrity ?? 100) : 100,
+    );
+    const integrity = Math.min(
+      maxIntegrity,
+      Math.max(0, Number.isFinite(state.integrity ?? maxIntegrity) ? (state.integrity ?? maxIntegrity) : maxIntegrity),
+    );
+    const repairCooldown = Math.max(
+      0,
+      Number.isFinite(state.repairCooldownSec ?? 0) ? (state.repairCooldownSec ?? 0) : 0,
+    );
+    const isFullHealth = maxIntegrity - integrity <= 1e-6;
+    const repairAffordable = isSandbox || quanta >= FIELD_REPAIR_QUANTA_COST;
+    const repairReady = !isFullHealth && repairCooldown <= 0 && repairAffordable;
+    const repairDimmed = !repairReady;
+    this.repairCanActivate = repairReady;
+
+    const repairBadge = formatRepairBadge(state.mode, isFullHealth, repairCooldown);
+    if (this.renderedRepairBadge !== repairBadge) {
+      this.renderedRepairBadge = repairBadge;
+      this.repairBadgeEl.textContent = repairBadge;
     }
 
+    if (this.renderedRepairReady !== repairReady) {
+      this.renderedRepairReady = repairReady;
+      this.repairBtn.classList.toggle('ready', repairReady);
+    }
+
+    if (this.renderedRepairDimmed !== repairDimmed) {
+      this.renderedRepairDimmed = repairDimmed;
+      this.repairBtn.classList.toggle('dimmed', repairDimmed);
+    }
+
+    const repairTitle = isFullHealth
+      ? 'Field Repair — Integrity full [Key: G]'
+      : repairCooldown > 0
+        ? `Field Repair cooling down (${Math.ceil(repairCooldown)}s) [Key: G]`
+        : isSandbox
+          ? `Trigger Field Repair (+${FIELD_REPAIR_INTEGRITY_AMOUNT} Integrity · 0 Q in Sandbox) [Key: G]`
+          : `Trigger Field Repair (+${FIELD_REPAIR_INTEGRITY_AMOUNT} Integrity · ${FIELD_REPAIR_QUANTA_COST} Q) [Key: G]`;
+    if (this.renderedRepairTitle !== repairTitle) {
+      this.renderedRepairTitle = repairTitle;
+      this.repairBtn.setAttribute('title', repairTitle);
+    }
+
+    void this.overdriveLabelEl;
+    void this.repairLabelEl;
     void this.allModsBtn;
   }
 
@@ -1152,6 +1365,10 @@ export class BoostDockOverlay {
       return;
     }
     this.resetInputs();
+    if (this.repairFlashTimer !== null) {
+      clearTimeout(this.repairFlashTimer);
+      this.repairFlashTimer = null;
+    }
     this.disposed = true;
 
     for (const cleanup of this.cleanups) {

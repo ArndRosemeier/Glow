@@ -142,7 +142,7 @@ describe('v0.013 Tiered Quanta Crystals (T1 Cyan · T2 Gold/Amber · T3 Magenta-
 describe('v0.013 Mirror Resonance AoE Pulses & Form Overclock Hooks', () => {
   it('computes Mirror Resonance AoE falloff (1.0 -> 0.45) scaled by prism_resonance tiers (18..34m, 32..74 DMG)', () => {
     const store = new UpgradeStore({ storage: null });
-    store.addQuanta(200, 'normal');
+    store.addQuanta(500, 'normal');
 
     const t0 = store.getModifiers('normal');
     expect(t0.mirrorPulseRadius).toBe(18);
@@ -159,6 +159,7 @@ describe('v0.013 Mirror Resonance AoE Pulses & Form Overclock Hooks', () => {
       ),
     ).toBe(0);
 
+    store.setCoreTier('prism_resonance', 2, 'normal');
     store.setCoreTier('prism_resonance', 3, 'normal');
     const t3 = store.getModifiers('normal');
     expect(t3.mirrorPulseRadius).toBe(34);
@@ -330,10 +331,11 @@ describe('v0.013 Normal Mode Death Penalty (Quanta Strip + 4.5s Base Reassembly)
     controller.setUpgradeModifiers(mods);
     expect(controller.maxIntegrity).toBe(145);
 
-    // Inflict lethal damage in Normal Mode
+    // Inflict lethal damage in Normal Mode (strips carried Quanta, preserves permanent unlocks with 0 brown-out)
     controller.applyDamage(500);
     expect(store.getQuanta('normal')).toBe(0);
-    expect(store.isBrownOut('normal')).toBe(true);
+    expect(store.isBrownOut('normal')).toBe(false);
+    expect(store.getModifiers('normal').maxIntegrity).toBe(145);
     expect(controller.isGameOver).toBe(false);
     expect(controller.isReassembling).toBe(true);
     expect(controller.integrity).toBe(0);

@@ -18,6 +18,10 @@ import {
   type ProjectedRemoteLabel,
 } from '../net/remotePlayers.ts';
 import type { SaveSlotSummary } from '../persistence/saveStore.ts';
+import type {
+  SovereignCampaignProgress,
+  SovereignRaidHudSnapshot,
+} from '../world/index.ts';
 import { GLOW_DESIGN_SYSTEM_CSS, GLOW_DESIGN_SYSTEM_STYLE_ID } from './designTokens.ts';
 import { APP_VERSION } from '../version.ts';
 
@@ -97,6 +101,9 @@ export interface HudUpdateState {
   quantaBalance?: number;
   reactorStandby?: boolean;
   reactorDrainPerSec?: number;
+  overdriveActive?: boolean;
+  sovereignRaid?: SovereignRaidHudSnapshot | null;
+  sovereignCampaign?: SovereignCampaignProgress | null;
   reassembly?: {
     readonly active: boolean;
     readonly progress: number;
@@ -330,15 +337,16 @@ body.glow-touch-active .glow-hud-form-meta,
   left: 18px;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 5px 11px;
+  gap: 5px;
+  padding: 4px 8px;
   border: 1px solid rgba(44, 246, 255, 0.34);
   background: var(--glow-hud-backdrop, rgba(2, 6, 14, 0.72));
   backdrop-filter: blur(6px);
   font-family: var(--font-mono);
-  font-size: 11px;
-  letter-spacing: 0.12em;
+  font-size: 9.5px;
+  letter-spacing: 0.05em;
   text-transform: uppercase;
+  white-space: nowrap;
   box-shadow: 0 2px 14px rgba(0, 0, 0, 0.48), 0 0 12px rgba(44, 246, 255, 0.12);
 }
 .glow-hud-status .sep {
@@ -2093,13 +2101,201 @@ body.glow-touch-active .glow-hud-form-meta,
     left: 12px;
   }
   .glow-hud-status {
-    padding: 4px 8px;
-    font-size: 9.5px;
-    gap: 5px;
+    padding: 4px 7px;
+    font-size: 9px;
+    gap: 4px;
+    letter-spacing: 0.04em;
+  }
+  .glow-hud-status-extra {
+    display: none;
   }
   .glow-hud-toast {
     top: 86px;
   }
+}
+
+/* v0.027 Overdrive Surge Golden-Cyan Edge Aura */
+@keyframes glowOverdriveAuraPulse {
+  0%, 100% {
+    opacity: 0.72;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+.glow-hud-overdrive-aura {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 14;
+  opacity: 0;
+  background:
+    radial-gradient(ellipse at center, transparent 62%, rgba(44, 246, 255, 0.14) 86%, rgba(255, 190, 46, 0.28) 100%);
+  box-shadow:
+    inset 0 0 34px rgba(255, 190, 46, 0.22),
+    inset 0 0 72px rgba(44, 246, 255, 0.16);
+  transition: opacity 0.26s ease;
+}
+.glow-hud-overdrive-aura.active {
+  opacity: 1;
+  animation: glowOverdriveAuraPulse 1.4s ease-in-out infinite;
+}
+.glow-hud-root.title-active .glow-hud-overdrive-aura {
+  display: none;
+}
+
+/* v0.027 Top-Left Status Campaign Cores Counter */
+.glow-hud-cores-pill {
+  color: #ff6ec7;
+  font-weight: 700;
+  white-space: nowrap;
+  text-shadow: 0 0 8px rgba(255, 62, 165, 0.45);
+}
+.glow-hud-cores-pill.all-liberated {
+  color: #24ff9e;
+  text-shadow: 0 0 9px rgba(36, 255, 158, 0.7);
+}
+
+/* v0.027 Sovereign Raid Boss Bar (top-center, top: 52px, zero overlap with biome header or onboarding) */
+@keyframes glowSovereignSweepAlert {
+  0%, 100% {
+    border-color: rgba(255, 42, 84, 0.92);
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.62), 0 0 18px rgba(255, 42, 84, 0.55);
+  }
+  50% {
+    border-color: #ffbe2e;
+    box-shadow: 0 6px 26px rgba(0, 0, 0, 0.65), 0 0 28px rgba(255, 190, 46, 0.75);
+  }
+}
+.glow-hud-sovereign-bar {
+  position: absolute;
+  top: 52px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(468px, calc(100vw - 440px));
+  min-width: 280px;
+  box-sizing: border-box;
+  display: none;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 12px 6px;
+  background:
+    linear-gradient(180deg, rgba(255, 62, 165, 0.12) 0%, rgba(4, 8, 18, 0.90) 48%),
+    var(--gvec-bg-deep, rgba(3, 7, 15, 0.92));
+  border: 1px solid var(--sov-accent, #ff3ea5);
+  border-left: 3px solid var(--sov-accent, #ff3ea5);
+  clip-path: var(--gvec-chamfer-sm);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.06),
+    0 8px 26px rgba(0, 0, 0, 0.62),
+    0 0 20px rgba(255, 62, 165, 0.24);
+  font-family: var(--font-mono);
+  pointer-events: none;
+  z-index: 23;
+}
+.glow-hud-sovereign-bar.visible {
+  display: flex;
+}
+.glow-hud-sovereign-bar.sweep-alert {
+  animation: glowSovereignSweepAlert 0.65s ease-in-out infinite;
+}
+.glow-hud-root.title-active .glow-hud-sovereign-bar {
+  display: none;
+}
+.glow-hud-root.sovereign-bar-active .glow-hud-toast {
+  top: 132px;
+}
+.glow-hud-sovereign-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.glow-hud-sovereign-name {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  color: #f6fdff;
+  text-shadow: 0 0 10px var(--sov-accent, #ff3ea5);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.glow-hud-sovereign-phase {
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border: 1px solid rgba(255, 210, 90, 0.68);
+  background: rgba(255, 210, 90, 0.14);
+  color: #ffe28a;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.glow-hud-sovereign-phase.phase-exposed {
+  border-color: rgba(44, 246, 255, 0.78);
+  background: rgba(44, 246, 255, 0.18);
+  color: #b8fbff;
+}
+.glow-hud-sovereign-phase.phase-sweep {
+  border-color: #ff3a5c;
+  background: rgba(255, 34, 68, 0.32);
+  color: #ffffff;
+  text-shadow: 0 0 8px rgba(255, 58, 92, 0.9);
+}
+.glow-hud-sovereign-hp-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.glow-hud-sovereign-track {
+  position: relative;
+  flex: 1;
+  height: 7px;
+  background: rgba(12, 16, 30, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  overflow: hidden;
+}
+.glow-hud-sovereign-track::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(
+    90deg,
+    transparent 0px,
+    transparent 16px,
+    rgba(3, 7, 15, 0.62) 16px,
+    rgba(3, 7, 15, 0.62) 18px
+  );
+  pointer-events: none;
+}
+.glow-hud-sovereign-fill {
+  height: 100%;
+  width: 100%;
+  background: linear-gradient(90deg, var(--sov-accent, #ff3ea5), #ffd25a);
+  box-shadow: 0 0 12px var(--sov-accent, #ff3ea5);
+  transition: width 0.12s linear;
+}
+.glow-hud-sovereign-val {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #e8f8ff;
+  min-width: 62px;
+  text-align: right;
+  flex-shrink: 0;
+}
+.glow-hud-sovereign-hint {
+  font-size: 8.5px;
+  letter-spacing: 0.1em;
+  color: rgba(206, 232, 248, 0.8);
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 `;
 
@@ -2131,11 +2327,21 @@ export class GlowHud {
   private flashEl: HTMLDivElement | null = null;
   private damageFlashEl: HTMLDivElement | null = null;
   private lowHpVignetteEl: HTMLDivElement | null = null;
+  private overdriveAuraEl: HTMLDivElement | null = null;
   private statusModeEl: HTMLSpanElement | null = null;
   private statusCamEl: HTMLSpanElement | null = null;
   private statusAudioEl: HTMLSpanElement | null = null;
   private statusTargetEl: HTMLSpanElement | null = null;
   private statusQuantaEl: HTMLSpanElement | null = null;
+  private campaignCoresPillEl: HTMLSpanElement | null = null;
+  private sovereignBossBarEl: HTMLDivElement | null = null;
+  private sovereignNameEl: HTMLSpanElement | null = null;
+  private sovereignPhaseEl: HTMLSpanElement | null = null;
+  private sovereignHpFillEl: HTMLDivElement | null = null;
+  private sovereignHpValEl: HTMLSpanElement | null = null;
+  private sovereignHintEl: HTMLDivElement | null = null;
+  private lastCampaignCoresSig = '';
+  private lastSovereignBarSig = '';
   private reassemblyBoxEl: HTMLDivElement | null = null;
   private reassemblyTitleEl: HTMLDivElement | null = null;
   private reassemblyFillEl: HTMLDivElement | null = null;
@@ -2264,6 +2470,7 @@ export class GlowHud {
       <div class="glow-hud-flash" data-ref="flash"></div>
       <div class="glow-hud-damage-flash" data-ref="damageFlash"></div>
       <div class="glow-hud-low-hp-vignette" data-ref="lowHpVignette" aria-hidden="true"></div>
+      <div class="glow-hud-overdrive-aura" data-ref="overdriveAura" aria-hidden="true"></div>
       <div class="glow-hud-speed-streaks" data-ref="speedStreaks" aria-hidden="true">
         <svg viewBox="0 0 1280 720" preserveAspectRatio="none" aria-hidden="true">${speedStreakLines}</svg>
       </div>
@@ -2271,16 +2478,18 @@ export class GlowHud {
       <div class="glow-hud-status-wrap">
         <div class="glow-hud-status">
           <span class="mode-sandbox" data-ref="statusMode">SANDBOX</span>
-          <span class="sep">|</span>
-          <span data-ref="statusCam">3P</span>
+          <span class="sep glow-hud-status-extra">|</span>
+          <span class="glow-hud-status-extra" data-ref="statusCam">3P</span>
           <span class="sep">|</span>
           <span data-ref="statusTarget">HOMING</span>
           <span class="sep">|</span>
-          <span data-ref="statusAudio" style="pointer-events:auto;cursor:pointer;" title="Toggle Audio Mute (U)">AUDIO ON</span>
+          <span data-ref="statusAudio" style="pointer-events:auto;cursor:pointer;" title="Toggle Audio Mute (U)">SFX</span>
           <span class="sep">|</span>
           <span class="glow-hud-status-quanta" data-ref="statusQuanta" title="Open Core Subroutines &amp; Overclocks (B)">&#9672; 0 Q</span>
           <span class="sep">|</span>
-          <span style="color:#ffd978;font-weight:700;">v${APP_VERSION}</span>
+          <span class="glow-hud-cores-pill" data-ref="campaignCoresPill" title="Grid Convergence — Liberated Sovereign Cores">CORES 0/4</span>
+          <span class="sep glow-hud-status-extra">|</span>
+          <span class="glow-hud-status-extra" style="color:#ffd978;font-weight:700;">v${APP_VERSION}</span>
         </div>
       </div>
 
@@ -2338,6 +2547,20 @@ export class GlowHud {
         <div class="glow-hud-biome-line"></div>
       </div>
 
+      <div class="glow-hud-sovereign-bar" data-ref="sovereignBossBar" role="status" aria-live="polite">
+        <div class="glow-hud-sovereign-head">
+          <span class="glow-hud-sovereign-name" data-ref="sovereignName">HALO RING SOVEREIGN</span>
+          <span class="glow-hud-sovereign-phase" data-ref="sovereignPhase">SHIELDED &middot; 3/3 PYLONS</span>
+        </div>
+        <div class="glow-hud-sovereign-hp-row">
+          <div class="glow-hud-sovereign-track">
+            <div class="glow-hud-sovereign-fill" data-ref="sovereignHpFill" style="width:100%"></div>
+          </div>
+          <span class="glow-hud-sovereign-val" data-ref="sovereignHpVal">420 / 420</span>
+        </div>
+        <div class="glow-hud-sovereign-hint" data-ref="sovereignHint">AIRBORNE DELTA WING OR HIGH-GROUND PYLON STRIKE</div>
+      </div>
+
       <div class="glow-hud-toast" data-ref="toast"></div>
 
       <div class="glow-hud-reassembly" data-ref="reassemblyBox">
@@ -2345,7 +2568,7 @@ export class GlowHud {
         <div class="glow-hud-reassembly-track">
           <div class="glow-hud-reassembly-fill" data-ref="reassemblyFill"></div>
         </div>
-        <div class="glow-hud-reassembly-sub" data-ref="reassemblySub">QUANTA PURGED &middot; SUBROUTINES STANDBY</div>
+        <div class="glow-hud-reassembly-sub" data-ref="reassemblySub">CARRIED QUANTA PURGED &middot; UNLOCKS PRESERVED</div>
       </div>
 
       <div class="glow-target-layer">
@@ -2532,12 +2755,20 @@ export class GlowHud {
     this.flashEl = q<HTMLDivElement>('flash');
     this.damageFlashEl = q<HTMLDivElement>('damageFlash');
     this.lowHpVignetteEl = q<HTMLDivElement>('lowHpVignette');
+    this.overdriveAuraEl = q<HTMLDivElement>('overdriveAura');
     this.speedStreaksEl = q<HTMLDivElement>('speedStreaks');
     this.statusModeEl = q<HTMLSpanElement>('statusMode');
     this.statusCamEl = q<HTMLSpanElement>('statusCam');
     this.statusAudioEl = q<HTMLSpanElement>('statusAudio');
     this.statusTargetEl = q<HTMLSpanElement>('statusTarget');
     this.statusQuantaEl = q<HTMLSpanElement>('statusQuanta');
+    this.campaignCoresPillEl = q<HTMLSpanElement>('campaignCoresPill');
+    this.sovereignBossBarEl = q<HTMLDivElement>('sovereignBossBar');
+    this.sovereignNameEl = q<HTMLSpanElement>('sovereignName');
+    this.sovereignPhaseEl = q<HTMLSpanElement>('sovereignPhase');
+    this.sovereignHpFillEl = q<HTMLDivElement>('sovereignHpFill');
+    this.sovereignHpValEl = q<HTMLSpanElement>('sovereignHpVal');
+    this.sovereignHintEl = q<HTMLDivElement>('sovereignHint');
     this.reassemblyBoxEl = q<HTMLDivElement>('reassemblyBox');
     this.reassemblyTitleEl = q<HTMLDivElement>('reassemblyTitle');
     this.reassemblyFillEl = q<HTMLDivElement>('reassemblyFill');
@@ -3255,13 +3486,80 @@ export class GlowHud {
       this.statusCamEl.textContent = state.isFirstPerson ? '1P' : '3P';
     }
     if (this.statusAudioEl) {
-      this.statusAudioEl.textContent = state.muted ? 'MUTED' : 'AUDIO ON';
+      this.statusAudioEl.textContent = state.muted ? 'MUTE' : 'SFX';
     }
     if (this.statusQuantaEl) {
       const qVal = Math.max(0, Math.floor(state.quantaBalance ?? state.quantaCollected ?? 0));
       const standby = Boolean(state.reactorStandby);
       this.statusQuantaEl.textContent = standby ? `\u25c8 ${qVal} Q \u00b7 STBY` : `\u25c8 ${qVal} Q`;
       this.statusQuantaEl.classList.toggle('standby', standby);
+    }
+
+    if (this.campaignCoresPillEl && state.sovereignCampaign) {
+      const lib = state.sovereignCampaign.liberatedCount;
+      const tot = state.sovereignCampaign.totalCores;
+      const sig = `${lib}/${tot}`;
+      if (sig !== this.lastCampaignCoresSig) {
+        this.lastCampaignCoresSig = sig;
+        this.campaignCoresPillEl.textContent = `CORES ${lib}/${tot}`;
+        this.campaignCoresPillEl.classList.toggle('all-liberated', state.sovereignCampaign.allLiberated);
+      }
+    }
+
+    if (this.overdriveAuraEl) {
+      const isOverlayActive =
+        this.root.classList.contains('title-active') ||
+        Boolean(this.gameOverModalEl && !this.gameOverModalEl.classList.contains('hidden')) ||
+        Boolean(state.reassembly?.active);
+      this.overdriveAuraEl.classList.toggle('active', !isOverlayActive && Boolean(state.overdriveActive));
+    }
+
+    if (this.sovereignBossBarEl) {
+      const raid = state.sovereignRaid ?? null;
+      const showRaid = raid !== null && raid.phase !== 'liberated';
+      this.root.classList.toggle('sovereign-bar-active', showRaid);
+      if (showRaid && raid) {
+        const hpInt = Math.max(0, Math.ceil(raid.hp));
+        const maxHpInt = Math.max(1, Math.round(raid.maxHp));
+        const sweepAlert = raid.sweepState === 'telegraph' || raid.sweepState === 'sweeping';
+        const sig = `${raid.coreId}|${raid.phase}|${hpInt}|${maxHpInt}|${raid.activePylons}|${raid.sweepState}`;
+        if (sig !== this.lastSovereignBarSig) {
+          this.lastSovereignBarSig = sig;
+          this.sovereignBossBarEl.style.setProperty('--sov-accent', raid.accentCss);
+          this.sovereignBossBarEl.classList.add('visible');
+          this.sovereignBossBarEl.classList.toggle('sweep-alert', sweepAlert);
+          if (this.sovereignNameEl) {
+            this.sovereignNameEl.textContent = raid.name;
+          }
+          if (this.sovereignPhaseEl) {
+            if (sweepAlert) {
+              this.sovereignPhaseEl.textContent = '\u25b2 SWEEP INCOMING!';
+              this.sovereignPhaseEl.className = 'glow-hud-sovereign-phase phase-sweep';
+            } else if (raid.phase === 'exposed') {
+              this.sovereignPhaseEl.textContent = 'EXPOSED';
+              this.sovereignPhaseEl.className = 'glow-hud-sovereign-phase phase-exposed';
+            } else {
+              this.sovereignPhaseEl.textContent = `SHIELDED \u00b7 ${raid.activePylons}/${raid.totalPylons} PYLONS`;
+              this.sovereignPhaseEl.className = 'glow-hud-sovereign-phase';
+            }
+          }
+          if (this.sovereignHpFillEl) {
+            const pct = clampScalar((hpInt / maxHpInt) * 100, 0, 100);
+            this.sovereignHpFillEl.style.width = `${pct.toFixed(1)}%`;
+          }
+          if (this.sovereignHpValEl) {
+            this.sovereignHpValEl.textContent = `${hpInt} / ${maxHpInt}`;
+          }
+          if (this.sovereignHintEl) {
+            this.sovereignHintEl.textContent = raid.tacticalHint;
+          }
+        } else {
+          this.sovereignBossBarEl.classList.add('visible');
+        }
+      } else if (this.lastSovereignBarSig !== '') {
+        this.lastSovereignBarSig = '';
+        this.sovereignBossBarEl.classList.remove('visible', 'sweep-alert');
+      }
     }
 
     if (this.reassemblyBoxEl) {
@@ -3277,7 +3575,7 @@ export class GlowHud {
           this.reassemblyFillEl.style.width = `${pct}%`;
         }
         if (this.reassemblySubEl) {
-          this.reassemblySubEl.textContent = `QUANTA PURGED \u00b7 SUBROUTINES STANDBY \u00b7 ${re.remainingSec.toFixed(1)}S`;
+          this.reassemblySubEl.textContent = `CARRIED QUANTA PURGED \u00b7 UNLOCKS PRESERVED \u00b7 ${re.remainingSec.toFixed(1)}S`;
         }
       }
     }

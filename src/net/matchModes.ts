@@ -54,6 +54,39 @@ export const PRISM_CROWN_SCATTER_DIST = 12;
 export const PRISM_CROWN_KNOCK_THRESHOLD = 60;
 export const PRISM_CROWN_SPAWN_HEIGHT_OFFSET = 4.5;
 
+export const MATCH_REWARD_FIRST_QUANTA = 180;
+export const MATCH_REWARD_SECOND_QUANTA = 90;
+export const MATCH_REWARD_PARTICIPATION_QUANTA = 45;
+
+export interface MatchQuantaReward {
+  readonly quanta: number;
+  readonly label: string;
+}
+
+/**
+ * Pure helper computing Match Mode completion Quanta rewards for Normal runs:
+ * - Incomplete (`completed === false`): `0 Q`
+ * - `1st` place: `+180 Q`
+ * - `2nd` place: `+90 Q`
+ * - `3rd+` / finished: `+45 Q`
+ */
+export function computeMatchQuantaReward(
+  placement: number,
+  completed: boolean,
+): MatchQuantaReward {
+  if (!completed) {
+    return { quanta: 0, label: 'MATCH INCOMPLETE · +0 Q' };
+  }
+  const rank = Number.isFinite(placement) ? Math.floor(placement) : 3;
+  if (rank === 1) {
+    return { quanta: MATCH_REWARD_FIRST_QUANTA, label: '1ST PLACE VICTORY · +180 Q' };
+  }
+  if (rank === 2) {
+    return { quanta: MATCH_REWARD_SECOND_QUANTA, label: '2ND PLACE FINISH · +90 Q' };
+  }
+  return { quanta: MATCH_REWARD_PARTICIPATION_QUANTA, label: 'MATCH COMPLETED · +45 Q' };
+}
+
 export interface MatchPilotInput {
   readonly pilotId: number;
   readonly name: string;

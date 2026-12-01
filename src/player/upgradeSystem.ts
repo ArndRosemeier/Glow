@@ -39,10 +39,34 @@ export const ALL_FORM_OVERCLOCK_IDS: readonly FormOverclockId[] = Object.freeze(
 export const UPGRADE_NORMAL_STORAGE_KEY = 'glow.upgrades.normal.v1';
 export const ROGUE_IRONMAN_STORAGE_KEY = 'glow.rogueRun.v1';
 
-/** Superlinear load ramp coefficient per active unit beyond the first unit. */
-export const SUPERLINEAR_LOAD_STEP = 0.14;
+/** Tier 1 of every Core Subroutine is unlocked by default so pilots can customize immediately. */
+export const DEFAULT_UNLOCKED_CORE_TIER = 1;
 
-/** Weight of a single active Form Overclock in `activeUnits` for superlinear scaling. */
+/** Permanent Quanta unlock costs for Core Subroutine tiers 0..3 (`T1 = 0 Q`, `T2 = 140 Q`, `T3 = 300 Q`). */
+export const CORE_TIER_UNLOCK_COSTS: readonly [number, number, number, number] = Object.freeze([
+  0,
+  0,
+  140,
+  300,
+]);
+
+/** Permanent Quanta unlock cost for each Form Overclock (`180 Q`, `0 Q` in Sandbox). */
+export const OVERCLOCK_UNLOCK_COST = 180;
+
+/** Active Quanta Overdrive Surge parameters (`80 Q` -> `18s` Hyper-Overdrive, `6s` cooldown). */
+export const OVERDRIVE_QUANTA_COST = 80;
+export const OVERDRIVE_DURATION_SEC = 18;
+export const OVERDRIVE_COOLDOWN_SEC = 6;
+export const OVERDRIVE_WEAPON_DAMAGE_MULTIPLIER = 1.35;
+export const OVERDRIVE_TOP_SPEED_MULTIPLIER = 1.2;
+
+/** Tactical Field Repair parameters (`60 Q` -> `+45 Integrity`, `8s` cooldown). */
+export const FIELD_REPAIR_QUANTA_COST = 60;
+export const FIELD_REPAIR_INTEGRITY_AMOUNT = 45;
+export const FIELD_REPAIR_COOLDOWN_SEC = 8;
+
+/** Retained legacy load telemetry constants (passive equipped drain is now 0 Q/s). */
+export const SUPERLINEAR_LOAD_STEP = 0.14;
 export const OVERCLOCK_LOAD_UNITS = 2;
 
 export interface CoreSubroutineDefinition {
@@ -51,8 +75,10 @@ export interface CoreSubroutineDefinition {
   readonly shortCode: string;
   readonly accentColor: string;
   readonly summary: string;
-  /** Base Quanta upkeep draw per active tier (Q/s) before superlinear load scaling. */
+  /** Passive Quanta upkeep draw per tier (0 Q/s — zero travel tax). */
   readonly drawPerTier: number;
+  /** Permanent Quanta unlock costs for tiers 0..3. */
+  readonly tierUnlockCosts: readonly [number, number, number, number];
 }
 
 export const CORE_SUBROUTINES: Readonly<Record<CoreSubroutineId, CoreSubroutineDefinition>> =
@@ -63,7 +89,8 @@ export const CORE_SUBROUTINES: Readonly<Record<CoreSubroutineId, CoreSubroutineD
       shortCode: 'FLUX',
       accentColor: '#2cf6ff',
       summary: 'Expands Energy reserve, boosts passive regeneration, and shortens morph lockout.',
-      drawPerTier: 0.45,
+      drawPerTier: 0,
+      tierUnlockCosts: CORE_TIER_UNLOCK_COSTS,
     },
     prism_resonance: {
       id: 'prism_resonance',
@@ -71,7 +98,8 @@ export const CORE_SUBROUTINES: Readonly<Record<CoreSubroutineId, CoreSubroutineD
       shortCode: 'PRSM',
       accentColor: '#e8f7ff',
       summary: 'Amplifies Mirror Monolith AoE pulse radius, damage, ricochet bonus, and max bounces.',
-      drawPerTier: 0.55,
+      drawPerTier: 0,
+      tierUnlockCosts: CORE_TIER_UNLOCK_COSTS,
     },
     kinetic_overdrive: {
       id: 'kinetic_overdrive',
@@ -79,7 +107,8 @@ export const CORE_SUBROUTINES: Readonly<Record<CoreSubroutineId, CoreSubroutineD
       shortCode: 'KINT',
       accentColor: '#24ff9e',
       summary: 'Raises boost top speed, lowers boost energy drain, and supercharges Elastic Bumpers.',
-      drawPerTier: 0.5,
+      drawPerTier: 0,
+      tierUnlockCosts: CORE_TIER_UNLOCK_COSTS,
     },
     aegis_lattice: {
       id: 'aegis_lattice',
@@ -87,7 +116,8 @@ export const CORE_SUBROUTINES: Readonly<Record<CoreSubroutineId, CoreSubroutineD
       shortCode: 'AEGS',
       accentColor: '#ffbe2e',
       summary: 'Reinforces chassis Max Integrity and dampens fall and Enforcer impact damage.',
-      drawPerTier: 0.45,
+      drawPerTier: 0,
+      tierUnlockCosts: CORE_TIER_UNLOCK_COSTS,
     },
   });
 
@@ -97,8 +127,10 @@ export interface FormOverclockDefinition {
   readonly formBadge: string;
   readonly formAccent: string;
   readonly name: string;
-  /** Base Quanta upkeep draw (Q/s) before superlinear load scaling. */
+  /** Passive Quanta upkeep draw (0 Q/s — zero travel tax). */
   readonly baseDraw: number;
+  /** Permanent Quanta unlock cost (`180 Q` in Normal/Rogue, `0 Q` in Sandbox). */
+  readonly unlockCost: number;
   readonly description: string;
 }
 
@@ -110,7 +142,8 @@ export const FORM_OVERCLOCKS: Readonly<Record<FormOverclockId, FormOverclockDefi
       formBadge: '[1] CYCLE',
       formAccent: '#2cf6ff',
       name: 'TWIN-BOLT CAPACITOR',
-      baseDraw: 1.25,
+      baseDraw: 0,
+      unlockCost: OVERCLOCK_UNLOCK_COST,
       description: 'Fires staggered dual Energy Bolts per shot for rapid lattice suppression.',
     },
     cycle_hardlight_wake: {
@@ -119,7 +152,8 @@ export const FORM_OVERCLOCKS: Readonly<Record<FormOverclockId, FormOverclockDefi
       formBadge: '[1] CYCLE',
       formAccent: '#2cf6ff',
       name: 'HARDLIGHT WAKE SURGE',
-      baseDraw: 1.35,
+      baseDraw: 0,
+      unlockCost: OVERCLOCK_UNLOCK_COST,
       description:
         'Boosting energizes the rear light-ribbon wake to zap pursuing Enforcers and rival pilots.',
     },
@@ -129,7 +163,8 @@ export const FORM_OVERCLOCKS: Readonly<Record<FormOverclockId, FormOverclockDefi
       formBadge: '[2] PRISM',
       formAccent: '#c084fc',
       name: 'REFRACTION PRISM SPLIT',
-      baseDraw: 1.45,
+      baseDraw: 0,
+      unlockCost: OVERCLOCK_UNLOCK_COST,
       description:
         'Beam Cutter hits on Mirror Monoliths or targets trigger a secondary AoE prism split.',
     },
@@ -139,7 +174,8 @@ export const FORM_OVERCLOCKS: Readonly<Record<FormOverclockId, FormOverclockDefi
       formBadge: '[3] DELTA',
       formAccent: '#ff9f2e',
       name: 'STORM SALVO MATRIX',
-      baseDraw: 1.5,
+      baseDraw: 0,
+      unlockCost: OVERCLOCK_UNLOCK_COST,
       description:
         'Expands Multi-Lock Shatter Salvo from 3 → 5 simultaneous homing locks with wider cone.',
     },
@@ -149,7 +185,8 @@ export const FORM_OVERCLOCKS: Readonly<Record<FormOverclockId, FormOverclockDefi
       formBadge: '[4] SIEGE',
       formAccent: '#24ff9e',
       name: 'SEISMIC AFTERSHOCK CORE',
-      baseDraw: 1.6,
+      baseDraw: 0,
+      unlockCost: OVERCLOCK_UNLOCK_COST,
       description:
         'Expands Seismic Cannon blast 16m → 24m and triggers a delayed aftershock ring (0.65s later).',
     },
@@ -159,7 +196,8 @@ export const FORM_OVERCLOCKS: Readonly<Record<FormOverclockId, FormOverclockDefi
       formBadge: '[4] SIEGE',
       formAccent: '#24ff9e',
       name: 'REPULSOR NOVA THRUSTER',
-      baseDraw: 1.3,
+      baseDraw: 0,
+      unlockCost: OVERCLOCK_UNLOCK_COST,
       description:
         'Space jump triggers an omnidirectional 18m emerald-gold Repulsor Nova knockback blast.',
     },
@@ -198,6 +236,56 @@ export interface UpgradeModeState {
   totalEarned: number;
   coreTiers: Record<CoreSubroutineId, number>;
   overclocks: FormOverclockId[];
+  unlockedCoreTiers: Record<CoreSubroutineId, number>;
+  unlockedOverclocks: FormOverclockId[];
+}
+
+export interface CoreTierUnlockResult {
+  readonly ok: boolean;
+  readonly reason?: 'insufficient_quanta' | 'already_unlocked' | 'requires_prev_tier';
+  readonly cost: number;
+}
+
+export interface OverclockUnlockResult {
+  readonly ok: boolean;
+  readonly reason?: 'insufficient_quanta' | 'already_unlocked';
+  readonly cost: number;
+}
+
+export interface OverclockToggleResult {
+  readonly ok: boolean;
+  readonly enabled: boolean;
+  readonly action: 'unlocked' | 'enabled' | 'disabled' | 'locked';
+  readonly reason?: 'locked' | 'insufficient_quanta';
+  readonly cost: number;
+}
+
+export interface OverdriveTriggerResult {
+  readonly ok: boolean;
+  readonly reason?: 'already_active' | 'cooldown' | 'insufficient_quanta';
+  readonly remainingSec: number;
+}
+
+export interface OverdriveState {
+  readonly active: boolean;
+  readonly remainingSec: number;
+  readonly durationSec: number;
+  readonly cooldownSec: number;
+  readonly cost: number;
+  readonly canActivate: boolean;
+}
+
+export interface FieldRepairResult {
+  readonly ok: boolean;
+  readonly healAmount: number;
+  readonly reason?: 'full_health' | 'cooldown' | 'insufficient_quanta';
+}
+
+export interface FieldRepairState {
+  readonly cost: number;
+  readonly healAmount: number;
+  readonly cooldownSec: number;
+  readonly canActivate: boolean;
 }
 
 export interface ReactorLoadTelemetry {
@@ -211,7 +299,7 @@ export interface ReactorLoadTelemetry {
   readonly hasActiveModules: boolean;
   readonly powered: boolean;
   readonly brownOut: boolean;
-  /** Remaining powered seconds at current Quanta & drain, or `null` when drain is 0 (infinite). */
+  /** Always `null` (infinite) because passive equipped upgrades have 0 Q/s travel drain. */
   readonly runtimeSec: number | null;
   readonly heatLevel: ReactorHeatLevel;
 }
@@ -235,6 +323,11 @@ export interface UpgradeModifiers {
   readonly drainPerSec: number;
   readonly loadMultiplier: number;
   readonly coreTiers: Readonly<Record<CoreSubroutineId, number>>;
+  // Active Overdrive Surge multipliers
+  readonly overdriveActive: boolean;
+  readonly overdriveRemainingSec: number;
+  readonly weaponDamageMultiplier: number;
+  readonly topSpeedMultiplier: number;
   // Flux Capacitor
   readonly maxEnergy: number;
   readonly energyRegenMultiplier: number;
@@ -268,12 +361,16 @@ export interface UpgradeModifiers {
   readonly activeOverclocks: readonly FormOverclockId[];
 }
 
+export type EffectiveUpgradeModifiers = UpgradeModifiers;
+
 export interface RogueIronmanSnapshot {
   version: 1;
   savedAt: number;
   quanta: number;
   coreTiers: Record<CoreSubroutineId, number>;
   overclocks: FormOverclockId[];
+  unlockedCoreTiers?: Record<CoreSubroutineId, number>;
+  unlockedOverclocks?: FormOverclockId[];
   unlockedForms: PlayerFormId[];
   integrity: number;
   position: [number, number, number];
@@ -329,12 +426,36 @@ export function createEmptyCoreTiers(): Record<CoreSubroutineId, number> {
   };
 }
 
-function createEmptyModeState(): UpgradeModeState {
+export function createDefaultUnlockedCoreTiers(
+  tier: number = DEFAULT_UNLOCKED_CORE_TIER,
+): Record<CoreSubroutineId, number> {
+  const clamped = Math.max(DEFAULT_UNLOCKED_CORE_TIER, clampCoreTier(tier));
+  return {
+    flux_capacitor: clamped,
+    prism_resonance: clamped,
+    kinetic_overdrive: clamped,
+    aegis_lattice: clamped,
+  };
+}
+
+function createEmptyModeState(mode: GameMode = 'normal'): UpgradeModeState {
+  if (mode === 'sandbox') {
+    return {
+      quanta: 0,
+      totalEarned: 0,
+      coreTiers: createEmptyCoreTiers(),
+      overclocks: [],
+      unlockedCoreTiers: createDefaultUnlockedCoreTiers(MAX_CORE_SUBROUTINE_TIER),
+      unlockedOverclocks: [...ALL_FORM_OVERCLOCK_IDS],
+    };
+  }
   return {
     quanta: 0,
     totalEarned: 0,
     coreTiers: createEmptyCoreTiers(),
     overclocks: [],
+    unlockedCoreTiers: createDefaultUnlockedCoreTiers(DEFAULT_UNLOCKED_CORE_TIER),
+    unlockedOverclocks: [],
   };
 }
 
@@ -364,6 +485,42 @@ function sanitizeOverclocks(raw: unknown): FormOverclockId[] {
   return out;
 }
 
+function hydrateUnlockedCoreTiers(
+  rawUnlocked: unknown,
+  equippedCoreTiers: Readonly<Record<CoreSubroutineId, number>>,
+  mode: GameMode,
+): Record<CoreSubroutineId, number> {
+  if (mode === 'sandbox') {
+    return createDefaultUnlockedCoreTiers(MAX_CORE_SUBROUTINE_TIER);
+  }
+  const parsed = sanitizeCoreTiers(rawUnlocked);
+  const out = createDefaultUnlockedCoreTiers(DEFAULT_UNLOCKED_CORE_TIER);
+  for (const id of ALL_CORE_SUBROUTINE_IDS) {
+    const equipped = clampCoreTier(equippedCoreTiers[id] ?? 0);
+    out[id] = Math.max(DEFAULT_UNLOCKED_CORE_TIER, parsed[id], equipped);
+  }
+  return out;
+}
+
+function hydrateUnlockedOverclocks(
+  rawUnlocked: unknown,
+  equippedOverclocks: readonly FormOverclockId[],
+  mode: GameMode,
+): FormOverclockId[] {
+  if (mode === 'sandbox') {
+    return [...ALL_FORM_OVERCLOCK_IDS];
+  }
+  const parsedList = Array.isArray(rawUnlocked)
+    ? sanitizeOverclocks(rawUnlocked)
+    : rawUnlocked && typeof rawUnlocked === 'object'
+      ? ALL_FORM_OVERCLOCK_IDS.filter((id) =>
+          Boolean((rawUnlocked as Record<string, unknown>)[id]),
+        )
+      : [];
+  const seen = new Set<FormOverclockId>([...parsedList, ...equippedOverclocks]);
+  return ALL_FORM_OVERCLOCK_IDS.filter((id) => seen.has(id));
+}
+
 function sanitizeUnlockedForms(raw: unknown): PlayerFormId[] {
   const seen = new Set<PlayerFormId>(['cycle']);
   if (Array.isArray(raw)) {
@@ -379,6 +536,22 @@ function sanitizeUnlockedForms(raw: unknown): PlayerFormId[] {
 function sanitizeNonNegativeFloat(val: unknown): number {
   if (typeof val !== 'number' || !Number.isFinite(val) || val <= 0) return 0;
   return val;
+}
+
+/**
+ * Pure unlock cost lookup for Core Subroutine tiers (`0 / 0 / 140 / 300 Q`).
+ */
+export function getCoreTierUnlockCost(coreId: CoreSubroutineId, tier: number): number {
+  if (!isValidCoreId(coreId)) return 0;
+  return CORE_TIER_UNLOCK_COSTS[clampCoreTier(tier)];
+}
+
+/**
+ * Pure unlock cost lookup for Form Overclocks (`180 Q`).
+ */
+export function getOverclockUnlockCost(id: FormOverclockId): number {
+  if (!isValidOverclockId(id)) return 0;
+  return OVERCLOCK_UNLOCK_COST;
 }
 
 /**
@@ -401,71 +574,43 @@ export function formatCoreTierStats(id: CoreSubroutineId, tier: number): string 
   }
 }
 
-function resolveHeatLevel(activeUnits: number, loadMultiplier: number): ReactorHeatLevel {
-  if (activeUnits <= 0) return 'idle';
-  if (loadMultiplier >= 2.4) return 'critical';
-  if (loadMultiplier >= 1.7) return 'elevated';
-  return 'nominal';
-}
-
 /**
- * Computes full superlinear reactor load & upkeep telemetry for the given module configuration.
- * - `activeUnits = totalActiveCoreTiers + 2 * activeOverclockCount`
- * - `loadMultiplier = 1 + 0.14 * Math.max(0, activeUnits - 1)`
- * - In `sandbox`, `drainPerSec = 0` and modules are always powered (`brownOut = false`).
- * - In `normal`/`rogue`, if `drainPerSec > 0` and `quanta <= 0`, `brownOut = true` (Standby).
+ * Computes reactor telemetry for the given module configuration.
+ * Passive equipped upgrades have `0 Q/s` travel drain and never enter Standby (`brownOut = false`).
  */
 export function computeReactorLoad(
   state: Pick<UpgradeModeState, 'coreTiers' | 'overclocks'> & { readonly quanta?: number },
   mode: GameMode,
 ): ReactorLoadTelemetry {
   let activeCoreTiers = 0;
-  let baseDrawPerSec = 0;
 
   for (const id of ALL_CORE_SUBROUTINE_IDS) {
-    const tier = clampCoreTier(state.coreTiers[id] ?? 0);
-    activeCoreTiers += tier;
-    baseDrawPerSec += tier * CORE_SUBROUTINES[id].drawPerTier;
+    activeCoreTiers += clampCoreTier(state.coreTiers[id] ?? 0);
   }
 
   const validOverclocks = sanitizeOverclocks(state.overclocks);
   const activeOverclockCount = validOverclocks.length;
-  for (const id of validOverclocks) {
-    baseDrawPerSec += FORM_OVERCLOCKS[id].baseDraw;
-  }
-
   const activeUnits = activeCoreTiers + OVERCLOCK_LOAD_UNITS * activeOverclockCount;
   const hasActiveModules = activeUnits > 0;
-  const loadMultiplier = hasActiveModules
-    ? 1 + SUPERLINEAR_LOAD_STEP * Math.max(0, activeUnits - 1)
-    : 1;
-  const drainPerSec = mode === 'sandbox' ? 0 : baseDrawPerSec * loadMultiplier;
-
-  const quanta = state.quanta === undefined ? Number.POSITIVE_INFINITY : sanitizeNonNegativeFloat(state.quanta);
-  const brownOut = mode !== 'sandbox' && drainPerSec > 0 && quanta <= 0;
-  const powered = !brownOut;
-  const runtimeSec =
-    drainPerSec <= 0 ? null : brownOut ? 0 : Number.isFinite(quanta) ? quanta / drainPerSec : null;
 
   return {
     mode,
-    baseDrawPerSec,
+    baseDrawPerSec: 0,
     activeCoreTiers,
     activeOverclockCount,
     activeUnits,
-    loadMultiplier,
-    drainPerSec,
+    loadMultiplier: 1,
+    drainPerSec: 0,
     hasActiveModules,
-    powered,
-    brownOut,
-    runtimeSec,
-    heatLevel: mode === 'sandbox' ? (hasActiveModules ? 'nominal' : 'idle') : resolveHeatLevel(activeUnits, loadMultiplier),
+    powered: true,
+    brownOut: false,
+    runtimeSec: null,
+    heatLevel: hasActiveModules ? 'nominal' : 'idle',
   };
 }
 
 /**
- * Computes live Quanta upkeep drain in Q/s with superlinear load scaling.
- * Always returns `0` in `sandbox` mode.
+ * Passive equipped upgrades incur zero continuous travel drain (`0 Q/s` across all modes).
  */
 export function computeQuantaDrainPerSec(
   state: Pick<UpgradeModeState, 'coreTiers' | 'overclocks'>,
@@ -474,24 +619,41 @@ export function computeQuantaDrainPerSec(
   return computeReactorLoad(state, mode).drainPerSec;
 }
 
+/** Alias for `computeQuantaDrainPerSec` returning `0` for passive equipped upgrades. */
+export const computeDrainPerSec = computeQuantaDrainPerSec;
+
+export interface UpgradeModifierOptions {
+  readonly overdriveActive?: boolean;
+  readonly overdriveRemainingSec?: number;
+}
+
 /**
- * Pure computation of all active gameplay modifiers from current mode, core subroutine tiers,
- * installed form overclocks, and optional live Quanta reserve.
- * When `quanta <= 0` in `normal` or `rogue` with active modules (`brownOut = true`),
- * returns baseline un-upgraded modifiers while preserving the player's module toggles in state.
+ * Pure computation of all active gameplay modifiers from current mode, equipped core subroutine
+ * tiers, enabled form overclocks, and active Overdrive Surge state.
+ * - Equipped unlocked modules are always online (`powered = true`, `brownOut = false`, `0 Q/s`).
+ * - When `overdriveActive === true`:
+ *   - `weaponDamageMultiplier = 1.35`
+ *   - `topSpeedMultiplier = 1.20`
+ *   - `boostSpeedMultiplier *= 1.20`
+ *   - `boostDrainMultiplier = 0` (ZERO Energy drain during Overdrive!)
  */
 export function computeUpgradeModifiers(
   state: Pick<UpgradeModeState, 'coreTiers' | 'overclocks'> & { readonly quanta?: number },
   mode: GameMode,
-): UpgradeModifiers {
+  options: UpgradeModifierOptions = {},
+): EffectiveUpgradeModifiers {
   const load = computeReactorLoad(state, mode);
+  const overdriveActive = Boolean(options.overdriveActive);
+  const overdriveRemainingSec = overdriveActive
+    ? sanitizeNonNegativeFloat(options.overdriveRemainingSec)
+    : 0;
 
-  const flux = load.powered ? clampCoreTier(state.coreTiers.flux_capacitor ?? 0) : 0;
-  const prism = load.powered ? clampCoreTier(state.coreTiers.prism_resonance ?? 0) : 0;
-  const kinetic = load.powered ? clampCoreTier(state.coreTiers.kinetic_overdrive ?? 0) : 0;
-  const aegis = load.powered ? clampCoreTier(state.coreTiers.aegis_lattice ?? 0) : 0;
+  const flux = clampCoreTier(state.coreTiers.flux_capacitor ?? 0);
+  const prism = clampCoreTier(state.coreTiers.prism_resonance ?? 0);
+  const kinetic = clampCoreTier(state.coreTiers.kinetic_overdrive ?? 0);
+  const aegis = clampCoreTier(state.coreTiers.aegis_lattice ?? 0);
 
-  const activeOverclocks = load.powered ? sanitizeOverclocks(state.overclocks) : [];
+  const activeOverclocks = sanitizeOverclocks(state.overclocks);
   const overclockSet = new Set<FormOverclockId>(activeOverclocks);
 
   const cycleTwinBolt = overclockSet.has('cycle_twin_bolt');
@@ -502,12 +664,14 @@ export function computeUpgradeModifiers(
   const siegeRepulsorNova = overclockSet.has('siege_repulsor_nova');
 
   const mirrorRicochetBonus = PRISM_RICOCHET_BONUS[prism];
+  const weaponDamageMultiplier = overdriveActive ? OVERDRIVE_WEAPON_DAMAGE_MULTIPLIER : 1.0;
+  const topSpeedMultiplier = overdriveActive ? OVERDRIVE_TOP_SPEED_MULTIPLIER : 1.0;
 
   return {
     mode,
-    powered: load.powered,
-    brownOut: load.brownOut,
-    drainPerSec: load.drainPerSec,
+    powered: true,
+    brownOut: false,
+    drainPerSec: 0,
     loadMultiplier: load.loadMultiplier,
     coreTiers: {
       flux_capacitor: flux,
@@ -515,6 +679,11 @@ export function computeUpgradeModifiers(
       kinetic_overdrive: kinetic,
       aegis_lattice: aegis,
     },
+    overdriveActive,
+    overdriveRemainingSec,
+    weaponDamageMultiplier,
+    topSpeedMultiplier,
+
     maxEnergy: FLUX_MAX_ENERGY[flux],
     energyRegenMultiplier: FLUX_REGEN_MULT[flux],
     morphLockoutSec: FLUX_MORPH_LOCKOUT_SEC[flux],
@@ -525,8 +694,8 @@ export function computeUpgradeModifiers(
     mirrorRicochetMultiplier: 1 + mirrorRicochetBonus,
     maxRicochets: PRISM_MAX_RICOCHETS[prism],
 
-    boostSpeedMultiplier: KINETIC_BOOST_SPEED_MULT[kinetic],
-    boostDrainMultiplier: KINETIC_BOOST_DRAIN_MULT[kinetic],
+    boostSpeedMultiplier: KINETIC_BOOST_SPEED_MULT[kinetic] * topSpeedMultiplier,
+    boostDrainMultiplier: overdriveActive ? 0 : KINETIC_BOOST_DRAIN_MULT[kinetic],
     elasticLaunchMultiplier: KINETIC_ELASTIC_LAUNCH_MULT[kinetic],
 
     maxIntegrity: AEGIS_MAX_INTEGRITY[aegis],
@@ -628,7 +797,7 @@ function sanitizeRogueSnapshot(raw: unknown): RogueIronmanSnapshot | null {
     }
   }
 
-  return {
+  const snapshot: RogueIronmanSnapshot = {
     version: 1,
     savedAt,
     quanta,
@@ -641,6 +810,23 @@ function sanitizeRogueSnapshot(raw: unknown): RogueIronmanSnapshot | null {
     activeFormId,
     factionStandings,
   };
+
+  if (obj['unlockedCoreTiers'] !== undefined) {
+    snapshot.unlockedCoreTiers = hydrateUnlockedCoreTiers(
+      obj['unlockedCoreTiers'],
+      coreTiers,
+      'rogue',
+    );
+  }
+  if (obj['unlockedOverclocks'] !== undefined) {
+    snapshot.unlockedOverclocks = hydrateUnlockedOverclocks(
+      obj['unlockedOverclocks'],
+      overclocks,
+      'rogue',
+    );
+  }
+
+  return snapshot;
 }
 
 interface PersistedNormalUpgrades {
@@ -649,28 +835,37 @@ interface PersistedNormalUpgrades {
   totalEarned: number;
   coreTiers: Record<CoreSubroutineId, number>;
   overclocks: FormOverclockId[];
+  unlockedCoreTiers?: Record<CoreSubroutineId, number>;
+  unlockedOverclocks?: FormOverclockId[];
 }
 
 /**
- * Live Quanta-Powered Module Upkeep Store + Authentic Ironman Rogue Persistence.
- * - Core Subroutines (`0..3`) and Form Overclocks (`6` mods) are live powered modules — freely
- *   stepped or toggled anytime across all modes (Morph Forms remain the only permanent unlocks).
- * - In `normal` & `rogue`, active modules draw Quanta continuously via `tickUpkeep(dt, mode)`
- *   with superlinear load scaling; running out of Quanta puts modules into Standby (`brownOut`),
- *   reverting modifiers to baseline until fresh Quanta is absorbed.
- * - In `sandbox`, `drainPerSec = 0` (infinite free power isolated from Normal saved state).
- * - `normal` persists `quanta`, `coreTiers`, `overclocks`, `totalEarned` in `'glow.upgrades.normal.v1'`.
- * - `rogue` supports authentic delete-on-load ironman persistence in `'glow.rogueRun.v1'`.
+ * Quanta Power-Fantasy Upgrade Store + Active Abilities + Authentic Ironman Rogue Persistence.
+ * - Zero passive travel drain (`0 Q/s`): equipped unlocked modules stay online without taxing exploration.
+ * - Permanent unlocks per run/mode:
+ *   - Core Subroutines: Tier 1 is free (`0 Q`), Tier 2 unlocks permanently for `140 Q`, Tier 3 for `300 Q`.
+ *   - Form Overclocks (`6` mods): each unlocks permanently for `180 Q`.
+ *   - Toggling any unlocked tier or overclock ON/OFF is 100% free.
+ *   - In `sandbox`, all Tier 3 cores and all 6 Form Overclocks are automatically unlocked at `0 Q`.
+ * - Active Quanta abilities:
+ *   - Overdrive Surge (`80 Q` -> `18s` Hyper-Overdrive, `6s` cooldown; `0 Q` in Sandbox).
+ *   - Tactical Field Repair (`60 Q` -> `+45 Integrity`, `8s` cooldown; `0 Q` in Sandbox).
+ * - `normal` persists in `'glow.upgrades.normal.v1'`; `rogue` supports delete-on-load in `'glow.rogueRun.v1'`.
  */
 export class UpgradeStore {
   private readonly storage: UpgradeStorageLike | null;
   private readonly normalStorageKey: string;
   private readonly rogueStorageKey: string;
 
-  private normalState: UpgradeModeState = createEmptyModeState();
-  private sandboxState: UpgradeModeState = createEmptyModeState();
-  private rogueState: UpgradeModeState = createEmptyModeState();
+  private normalState: UpgradeModeState = createEmptyModeState('normal');
+  private sandboxState: UpgradeModeState = createEmptyModeState('sandbox');
+  private rogueState: UpgradeModeState = createEmptyModeState('rogue');
   private readonly listeners = new Set<UpgradeStoreListener>();
+
+  private lastActiveMode: GameMode = 'normal';
+  private overdriveRemainingSec = 0;
+  private overdriveCooldownSec = 0;
+  private repairCooldownSec = 0;
 
   constructor(storageOrOptions?: UpgradeStorageLike | UpgradeStoreOptions | null) {
     if (storageOrOptions === null) {
@@ -692,6 +887,7 @@ export class UpgradeStore {
   }
 
   private getStateRef(mode: GameMode): UpgradeModeState {
+    this.lastActiveMode = mode;
     if (mode === 'sandbox') return this.sandboxState;
     if (mode === 'rogue') return this.rogueState;
     return this.normalState;
@@ -701,6 +897,12 @@ export class UpgradeStore {
     for (const listener of this.listeners) {
       listener(mode);
     }
+  }
+
+  private clearActiveAbilityTimers(): void {
+    this.overdriveRemainingSec = 0;
+    this.overdriveCooldownSec = 0;
+    this.repairCooldownSec = 0;
   }
 
   subscribe(listener: UpgradeStoreListener): () => void {
@@ -719,8 +921,7 @@ export class UpgradeStore {
   }
 
   /**
-   * Absorbs fresh Quanta fuel into `mode`. If modules were in Standby (`brownOut`),
-   * they snap right back online immediately once `quanta > 0`.
+   * Absorbs fresh Quanta into `mode` for permanent unlocks, Overdrive Surge, and Field Repair.
    */
   addQuanta(amount: number, mode: GameMode): number {
     const state = this.getStateRef(mode);
@@ -736,14 +937,15 @@ export class UpgradeStore {
   }
 
   /**
-   * Strips all carried Quanta to `0` on death (e.g. Normal mode Base Reassembly),
-   * placing any active modules into Standby (`brownOut`) while keeping toggles remembered.
+   * Strips unspent carried Quanta to `0` on death (e.g. Normal mode Base Reassembly),
+   * while keeping all permanent Core Tier and Form Overclock unlocks intact and online.
    * Returns the amount of Quanta lost.
    */
   stripQuantaOnDeath(mode: GameMode): number {
     const state = this.getStateRef(mode);
     const lost = state.quanta;
     state.quanta = 0;
+    this.overdriveRemainingSec = 0;
     if (mode === 'normal') {
       this.saveNormalToStorage();
     }
@@ -753,24 +955,99 @@ export class UpgradeStore {
     return lost;
   }
 
+  // ---- Permanent Core Subroutine Unlocks & Free Toggling ----
+
+  isCoreTierUnlocked(mode: GameMode, coreId: CoreSubroutineId, tier: number): boolean {
+    if (!isValidCoreId(coreId)) return false;
+    const clamped = clampCoreTier(tier);
+    if (clamped <= DEFAULT_UNLOCKED_CORE_TIER || mode === 'sandbox') {
+      return true;
+    }
+    const state = this.getStateRef(mode);
+    return clampCoreTier(state.unlockedCoreTiers[coreId] ?? DEFAULT_UNLOCKED_CORE_TIER) >= clamped;
+  }
+
+  getUnlockedCoreTier(mode: GameMode, coreId: CoreSubroutineId): number {
+    if (!isValidCoreId(coreId)) return 0;
+    if (mode === 'sandbox') return MAX_CORE_SUBROUTINE_TIER;
+    const state = this.getStateRef(mode);
+    return Math.max(
+      DEFAULT_UNLOCKED_CORE_TIER,
+      clampCoreTier(state.unlockedCoreTiers[coreId] ?? DEFAULT_UNLOCKED_CORE_TIER),
+    );
+  }
+
+  getCoreTierUnlockCost(coreId: CoreSubroutineId, tier: number, mode?: GameMode): number {
+    if (mode === 'sandbox') return 0;
+    return getCoreTierUnlockCost(coreId, tier);
+  }
+
+  /**
+   * Permanently unlocks `tier` (`2` = `140 Q`, `3` = `300 Q`; `0 Q` in Sandbox) for `coreId`
+   * and auto-equips it. Requires the previous tier to already be unlocked.
+   */
+  unlockCoreTier(mode: GameMode, coreId: CoreSubroutineId, tier: number): CoreTierUnlockResult {
+    if (!isValidCoreId(coreId)) {
+      return { ok: false, reason: 'already_unlocked', cost: 0 };
+    }
+    const clamped = clampCoreTier(tier);
+    const cost = this.getCoreTierUnlockCost(coreId, clamped, mode);
+
+    if (this.isCoreTierUnlocked(mode, coreId, clamped)) {
+      return { ok: false, reason: 'already_unlocked', cost };
+    }
+    if (clamped > DEFAULT_UNLOCKED_CORE_TIER && !this.isCoreTierUnlocked(mode, coreId, clamped - 1)) {
+      return { ok: false, reason: 'requires_prev_tier', cost };
+    }
+
+    const state = this.getStateRef(mode);
+    if (mode !== 'sandbox' && state.quanta < cost) {
+      return { ok: false, reason: 'insufficient_quanta', cost };
+    }
+
+    if (mode !== 'sandbox') {
+      state.quanta = Math.max(0, state.quanta - cost);
+    }
+    state.unlockedCoreTiers[coreId] = Math.max(state.unlockedCoreTiers[coreId], clamped);
+    state.coreTiers[coreId] = clamped;
+
+    if (mode === 'normal') {
+      this.saveNormalToStorage();
+    }
+    this.notify(mode);
+    return { ok: true, cost };
+  }
+
   getCoreTier(id: CoreSubroutineId, mode: GameMode): number {
     if (!isValidCoreId(id)) return 0;
     return clampCoreTier(this.getStateRef(mode).coreTiers[id]);
   }
 
   /**
-   * Sets a Core Subroutine's live power tier (`0..3`) in any mode with zero upfront cost.
+   * Sets a Core Subroutine's equipped tier (`0..3`):
+   * - If `tier` is already unlocked (including `T0`, `T1`, or any tier in `sandbox`), equips it for `0 Q`.
+   * - If `tier` is the next locked tier (`unlocked + 1`) and affordable, permanently unlocks & equips it.
+   * - Otherwise leaves the current tier unchanged.
    */
   setCoreTier(id: CoreSubroutineId, tier: number, mode: GameMode): number {
     if (!isValidCoreId(id)) return 0;
     const clamped = clampCoreTier(tier);
     const state = this.getStateRef(mode);
-    state.coreTiers[id] = clamped;
-    if (mode === 'normal') {
-      this.saveNormalToStorage();
+
+    if (this.isCoreTierUnlocked(mode, id, clamped)) {
+      state.coreTiers[id] = clamped;
+      if (mode === 'normal') {
+        this.saveNormalToStorage();
+      }
+      this.notify(mode);
+      return clamped;
     }
-    this.notify(mode);
-    return clamped;
+
+    const unlockRes = this.unlockCoreTier(mode, id, clamped);
+    if (unlockRes.ok) {
+      return clamped;
+    }
+    return clampCoreTier(state.coreTiers[id]);
   }
 
   /**
@@ -786,36 +1063,114 @@ export class UpgradeStore {
     return this.setCoreTier(id, tier, 'sandbox');
   }
 
+  // ---- Permanent Form Overclock Unlocks & Free Toggling ----
+
+  isOverclockUnlocked(mode: GameMode, id: FormOverclockId): boolean {
+    if (!isValidOverclockId(id)) return false;
+    if (mode === 'sandbox') return true;
+    return this.getStateRef(mode).unlockedOverclocks.includes(id);
+  }
+
+  getOverclockUnlockCost(id: FormOverclockId, mode?: GameMode): number {
+    if (mode === 'sandbox') return 0;
+    return getOverclockUnlockCost(id);
+  }
+
+  /**
+   * Permanently unlocks a Form Overclock (`180 Q` in Normal/Rogue, `0 Q` in Sandbox)
+   * and auto-enables it immediately.
+   */
+  unlockOverclock(mode: GameMode, id: FormOverclockId): OverclockUnlockResult {
+    if (!isValidOverclockId(id)) {
+      return { ok: false, reason: 'already_unlocked', cost: 0 };
+    }
+    const cost = this.getOverclockUnlockCost(id, mode);
+    if (this.isOverclockUnlocked(mode, id)) {
+      return { ok: false, reason: 'already_unlocked', cost };
+    }
+
+    const state = this.getStateRef(mode);
+    if (mode !== 'sandbox' && state.quanta < cost) {
+      return { ok: false, reason: 'insufficient_quanta', cost };
+    }
+
+    if (mode !== 'sandbox') {
+      state.quanta = Math.max(0, state.quanta - cost);
+    }
+    if (!state.unlockedOverclocks.includes(id)) {
+      state.unlockedOverclocks.push(id);
+    }
+    if (!state.overclocks.includes(id)) {
+      state.overclocks.push(id);
+    }
+
+    if (mode === 'normal') {
+      this.saveNormalToStorage();
+    }
+    this.notify(mode);
+    return { ok: true, cost };
+  }
+
   hasOverclock(id: FormOverclockId, mode: GameMode): boolean {
     if (!isValidOverclockId(id)) return false;
     return this.getStateRef(mode).overclocks.includes(id);
   }
 
   /**
-   * Freely toggles a Form Overclock ON/OFF in any mode with zero upfront cost.
-   * Returns the new enabled state (`true` = ON, `false` = OFF).
+   * Smart Overclock toggle with explicit status:
+   * - If already enabled -> turns OFF for `0 Q`.
+   * - If unlocked & disabled -> turns ON for `0 Q`.
+   * - If locked & affordable -> permanently unlocks (`180 Q`) and enables it.
+   * - If locked & unaffordable -> rejects cleanly with `reason: 'locked'`.
    */
-  toggleOverclock(id: FormOverclockId, mode: GameMode): boolean {
-    if (!isValidOverclockId(id)) return false;
+  unlockOrToggleOverclock(mode: GameMode, id: FormOverclockId): OverclockToggleResult {
+    if (!isValidOverclockId(id)) {
+      return { ok: false, enabled: false, action: 'locked', reason: 'locked', cost: 0 };
+    }
     const state = this.getStateRef(mode);
     const idx = state.overclocks.indexOf(id);
-    let enabled: boolean;
+
     if (idx >= 0) {
       state.overclocks.splice(idx, 1);
-      enabled = false;
-    } else {
+      if (mode === 'normal') {
+        this.saveNormalToStorage();
+      }
+      this.notify(mode);
+      return { ok: true, enabled: false, action: 'disabled', cost: 0 };
+    }
+
+    if (this.isOverclockUnlocked(mode, id)) {
       state.overclocks.push(id);
-      enabled = true;
+      if (mode === 'normal') {
+        this.saveNormalToStorage();
+      }
+      this.notify(mode);
+      return { ok: true, enabled: true, action: 'enabled', cost: 0 };
     }
-    if (mode === 'normal') {
-      this.saveNormalToStorage();
+
+    const unlockRes = this.unlockOverclock(mode, id);
+    if (unlockRes.ok) {
+      return { ok: true, enabled: true, action: 'unlocked', cost: unlockRes.cost };
     }
-    this.notify(mode);
-    return enabled;
+    return {
+      ok: false,
+      enabled: false,
+      action: 'locked',
+      reason: 'locked',
+      cost: unlockRes.cost,
+    };
   }
 
   /**
-   * Explicitly enables or disables a Form Overclock in any mode.
+   * Toggles a Form Overclock ON/OFF (free once unlocked; auto-unlocks if locked & affordable).
+   * Returns the resulting enabled state (`true` = ON, `false` = OFF).
+   */
+  toggleOverclock(id: FormOverclockId, mode: GameMode): boolean {
+    return this.unlockOrToggleOverclock(mode, id).enabled;
+  }
+
+  /**
+   * Explicitly enables or disables a Form Overclock in `mode`.
    */
   setOverclock(id: FormOverclockId, enabled: boolean, mode: GameMode): boolean {
     if (!isValidOverclockId(id)) return false;
@@ -825,7 +1180,8 @@ export class UpgradeStore {
   }
 
   /**
-   * Cuts power to all Core Subroutines (`0`) and Form Overclocks (`OFF`) in `mode`.
+   * Unequips all Core Subroutines (`0`) and Form Overclocks (`OFF`) in `mode`
+   * while preserving every permanent unlock.
    */
   disableAllModules(mode: GameMode): void {
     const state = this.getStateRef(mode);
@@ -835,6 +1191,165 @@ export class UpgradeStore {
       this.saveNormalToStorage();
     }
     this.notify(mode);
+  }
+
+  // ---- Active Quanta Overdrive Surge (`80 Q` -> `18s` Hyper-Overdrive, `6s` cooldown) ----
+
+  triggerOverdrive(mode: GameMode): OverdriveTriggerResult {
+    const state = this.getStateRef(mode);
+    if (this.overdriveRemainingSec > 0) {
+      return {
+        ok: false,
+        reason: 'already_active',
+        remainingSec: this.overdriveRemainingSec,
+      };
+    }
+    if (this.overdriveCooldownSec > 0) {
+      return {
+        ok: false,
+        reason: 'cooldown',
+        remainingSec: 0,
+      };
+    }
+    const cost = mode === 'sandbox' ? 0 : OVERDRIVE_QUANTA_COST;
+    if (mode !== 'sandbox' && state.quanta < cost) {
+      return {
+        ok: false,
+        reason: 'insufficient_quanta',
+        remainingSec: 0,
+      };
+    }
+
+    if (mode !== 'sandbox') {
+      state.quanta = Math.max(0, state.quanta - cost);
+      if (mode === 'normal') {
+        this.saveNormalToStorage();
+      }
+    }
+    this.overdriveRemainingSec = OVERDRIVE_DURATION_SEC;
+    this.notify(mode);
+    return {
+      ok: true,
+      remainingSec: this.overdriveRemainingSec,
+    };
+  }
+
+  getOverdriveState(mode?: GameMode): OverdriveState {
+    const resolvedMode = mode ?? this.lastActiveMode;
+    const state = this.getStateRef(resolvedMode);
+    const active = this.overdriveRemainingSec > 0;
+    const cost = resolvedMode === 'sandbox' ? 0 : OVERDRIVE_QUANTA_COST;
+    const affordable = resolvedMode === 'sandbox' || state.quanta >= cost;
+    const canActivate = !active && this.overdriveCooldownSec <= 0 && affordable;
+    return {
+      active,
+      remainingSec: this.overdriveRemainingSec,
+      durationSec: OVERDRIVE_DURATION_SEC,
+      cooldownSec: this.overdriveCooldownSec,
+      cost,
+      canActivate,
+    };
+  }
+
+  // ---- Tactical Field Repair (`60 Q` -> `+45 Integrity`, `8s` cooldown) ----
+
+  triggerFieldRepair(
+    mode: GameMode,
+    currentIntegrity: number,
+    maxIntegrity: number,
+  ): FieldRepairResult {
+    const state = this.getStateRef(mode);
+    const safeMax = sanitizeNonNegativeFloat(maxIntegrity);
+    const safeCur = Math.min(safeMax, sanitizeNonNegativeFloat(currentIntegrity));
+    const missing = Math.max(0, safeMax - safeCur);
+
+    if (missing <= 1e-6) {
+      return { ok: false, healAmount: 0, reason: 'full_health' };
+    }
+    if (this.repairCooldownSec > 0) {
+      return { ok: false, healAmount: 0, reason: 'cooldown' };
+    }
+
+    const cost = mode === 'sandbox' ? 0 : FIELD_REPAIR_QUANTA_COST;
+    if (mode !== 'sandbox' && state.quanta < cost) {
+      return { ok: false, healAmount: 0, reason: 'insufficient_quanta' };
+    }
+
+    if (mode !== 'sandbox') {
+      state.quanta = Math.max(0, state.quanta - cost);
+      if (mode === 'normal') {
+        this.saveNormalToStorage();
+      }
+    }
+    this.repairCooldownSec = FIELD_REPAIR_COOLDOWN_SEC;
+    const healAmount = Math.min(FIELD_REPAIR_INTEGRITY_AMOUNT, missing);
+    this.notify(mode);
+    return { ok: true, healAmount };
+  }
+
+  getFieldRepairState(
+    mode: GameMode,
+    currentIntegrity: number,
+    maxIntegrity: number,
+  ): FieldRepairState {
+    const state = this.getStateRef(mode);
+    const safeMax = sanitizeNonNegativeFloat(maxIntegrity);
+    const safeCur = Math.min(safeMax, sanitizeNonNegativeFloat(currentIntegrity));
+    const missing = Math.max(0, safeMax - safeCur);
+    const cost = mode === 'sandbox' ? 0 : FIELD_REPAIR_QUANTA_COST;
+    const affordable = mode === 'sandbox' || state.quanta >= cost;
+    const canActivate = missing > 1e-6 && this.repairCooldownSec <= 0 && affordable;
+    return {
+      cost,
+      healAmount: FIELD_REPAIR_INTEGRITY_AMOUNT,
+      cooldownSec: this.repairCooldownSec,
+      canActivate,
+    };
+  }
+
+  // ---- Active Ability Timers & Zero-Drain Telemetry ----
+
+  /**
+   * Advances active Overdrive Surge duration, Overdrive cooldown, and Field Repair cooldown by `dt` seconds.
+   */
+  tickTimers(dt: number): void {
+    if (!Number.isFinite(dt) || dt <= 0) return;
+
+    let stateTransition = false;
+
+    if (this.overdriveRemainingSec > 0) {
+      const nextRem = this.overdriveRemainingSec - dt;
+      if (nextRem <= 1e-9) {
+        const overflow = Math.max(0, -nextRem);
+        this.overdriveRemainingSec = 0;
+        this.overdriveCooldownSec = Math.max(0, OVERDRIVE_COOLDOWN_SEC - overflow);
+        stateTransition = true;
+      } else {
+        this.overdriveRemainingSec = nextRem;
+      }
+    } else if (this.overdriveCooldownSec > 0) {
+      const nextCd = this.overdriveCooldownSec - dt;
+      if (nextCd <= 1e-9) {
+        this.overdriveCooldownSec = 0;
+        stateTransition = true;
+      } else {
+        this.overdriveCooldownSec = nextCd;
+      }
+    }
+
+    if (this.repairCooldownSec > 0) {
+      const nextRepairCd = this.repairCooldownSec - dt;
+      if (nextRepairCd <= 1e-9) {
+        this.repairCooldownSec = 0;
+        stateTransition = true;
+      } else {
+        this.repairCooldownSec = nextRepairCd;
+      }
+    }
+
+    if (stateTransition) {
+      this.notify(this.lastActiveMode);
+    }
   }
 
   getDrainPerSec(mode: GameMode): number {
@@ -854,78 +1369,40 @@ export class UpgradeStore {
   }
 
   /**
-   * Advances the live Quanta reactor upkeep by `dt` seconds.
-   * - In `sandbox`, drain is `0` and modules stay powered indefinitely.
-   * - In `normal` & `rogue`, deducts `drainPerSec * dt` while `quanta > 0`.
-   * - When `quanta` reaches `0`, enters Standby (`brownOut = true`) so `getModifiers(mode)`
-   *   returns baseline stats while keeping all module toggles remembered.
+   * Backwards-compatible frame tick: advances active Overdrive/Repair timers via `tickTimers(dt)`
+   * with ZERO passive Quanta travel drain.
    */
   tickUpkeep(dt: number, mode: GameMode): UpkeepTickResult {
     const state = this.getStateRef(mode);
-    const loadBefore = computeReactorLoad(state, mode);
     const quantaBefore = state.quanta;
-
-    if (!Number.isFinite(dt) || dt <= 0 || mode === 'sandbox' || loadBefore.drainPerSec <= 0) {
-      return {
-        mode,
-        quantaBefore,
-        quantaAfter: quantaBefore,
-        drained: 0,
-        drainPerSec: loadBefore.drainPerSec,
-        loadMultiplier: loadBefore.loadMultiplier,
-        powered: loadBefore.powered,
-        brownOut: loadBefore.brownOut,
-        enteredBrownOut: false,
-      };
-    }
-
-    if (quantaBefore <= 0) {
-      state.quanta = 0;
-      return {
-        mode,
-        quantaBefore: 0,
-        quantaAfter: 0,
-        drained: 0,
-        drainPerSec: loadBefore.drainPerSec,
-        loadMultiplier: loadBefore.loadMultiplier,
-        powered: false,
-        brownOut: true,
-        enteredBrownOut: false,
-      };
-    }
-
-    const drainAmount = loadBefore.drainPerSec * dt;
-    const rawNext = quantaBefore - drainAmount;
-    const quantaAfter = rawNext <= 1e-9 ? 0 : rawNext;
-    const drained = quantaBefore - quantaAfter;
-    state.quanta = quantaAfter;
-
-    const enteredBrownOut = quantaAfter === 0;
-    const brownOut = enteredBrownOut;
-    const powered = !brownOut;
-
-    if (mode === 'normal' && drained > 0) {
-      this.saveNormalToStorage();
-    }
-    if (drained > 0) {
-      this.notify(mode);
-    }
-
+    this.tickTimers(dt);
     return {
       mode,
       quantaBefore,
-      quantaAfter,
-      drained,
-      drainPerSec: loadBefore.drainPerSec,
-      loadMultiplier: loadBefore.loadMultiplier,
-      powered,
-      brownOut,
-      enteredBrownOut,
+      quantaAfter: state.quanta,
+      drained: 0,
+      drainPerSec: 0,
+      loadMultiplier: 1,
+      powered: true,
+      brownOut: false,
+      enteredBrownOut: false,
     };
   }
 
-  getModifiers(mode: GameMode): UpgradeModifiers {
-    return computeUpgradeModifiers(this.getStateRef(mode), mode);
+  /**
+   * Returns all effective gameplay modifiers for `mode`, including live Overdrive Surge bonuses
+   * (`weaponDamageMultiplier = 1.35`, `topSpeedMultiplier = 1.20`, `boostDrainMultiplier = 0`).
+   */
+  getEffectiveModifiers(mode: GameMode): EffectiveUpgradeModifiers {
+    return computeUpgradeModifiers(this.getStateRef(mode), mode, {
+      overdriveActive: this.overdriveRemainingSec > 0,
+      overdriveRemainingSec: this.overdriveRemainingSec,
+    });
+  }
+
+  /** Alias for `getEffectiveModifiers(mode)`. */
+  getModifiers(mode: GameMode): EffectiveUpgradeModifiers {
+    return this.getEffectiveModifiers(mode);
   }
 
   getModeSnapshot(mode: GameMode): Readonly<UpgradeModeState> {
@@ -935,15 +1412,23 @@ export class UpgradeStore {
       totalEarned: s.totalEarned,
       coreTiers: { ...s.coreTiers },
       overclocks: [...s.overclocks],
+      unlockedCoreTiers:
+        mode === 'sandbox'
+          ? createDefaultUnlockedCoreTiers(MAX_CORE_SUBROUTINE_TIER)
+          : { ...s.unlockedCoreTiers },
+      unlockedOverclocks:
+        mode === 'sandbox' ? [...ALL_FORM_OVERCLOCK_IDS] : [...s.unlockedOverclocks],
     };
   }
 
-  /** Exports full Quanta, Core Subroutine tiers, and Form Overclocks map for persistent saves. */
+  /** Exports full Quanta, equipped & permanently unlocked Core Tiers and Form Overclocks for persistent saves. */
   exportModeState(mode: GameMode): {
     quanta: number;
     totalQuantaEarned: number;
     coreTiers: Record<CoreSubroutineId, number>;
     overclocks: Record<FormOverclockId, boolean>;
+    unlockedCoreTiers: Record<CoreSubroutineId, number>;
+    unlockedOverclocks: FormOverclockId[];
   } {
     const s = this.getStateRef(mode);
     const overclocks: Record<FormOverclockId, boolean> = {
@@ -962,12 +1447,19 @@ export class UpgradeStore {
       totalQuantaEarned: s.totalEarned,
       coreTiers: { ...s.coreTiers },
       overclocks,
+      unlockedCoreTiers:
+        mode === 'sandbox'
+          ? createDefaultUnlockedCoreTiers(MAX_CORE_SUBROUTINE_TIER)
+          : { ...s.unlockedCoreTiers },
+      unlockedOverclocks:
+        mode === 'sandbox' ? [...ALL_FORM_OVERCLOCK_IDS] : [...s.unlockedOverclocks],
     };
   }
 
   /**
-   * Restores Quanta, Core Subroutine tiers, and Form Overclocks for `mode` from a save snapshot.
-   * Sanitizes values, persists when `mode === 'normal'`, and notifies listeners (Standby auto-resolves).
+   * Restores Quanta, equipped & permanently unlocked Core Subroutine tiers and Form Overclocks
+   * from a save snapshot. Legacy saves lacking `unlockedCoreTiers`/`unlockedOverclocks` hydrate
+   * every previously equipped tier/overclock as unlocked so zero saves lose perks.
    */
   restoreModeState(
     mode: GameMode,
@@ -976,6 +1468,8 @@ export class UpgradeStore {
       totalQuantaEarned: number;
       coreTiers: Readonly<Record<CoreSubroutineId, number>>;
       overclocks: Readonly<Record<FormOverclockId, boolean>> | readonly FormOverclockId[];
+      unlockedCoreTiers?: Readonly<Record<CoreSubroutineId, number>>;
+      unlockedOverclocks?: readonly FormOverclockId[] | Readonly<Record<FormOverclockId, boolean>>;
     },
   ): void {
     const quanta = sanitizeNonNegativeFloat(state.quanta);
@@ -987,11 +1481,16 @@ export class UpgradeStore {
           Boolean((state.overclocks as Readonly<Record<FormOverclockId, boolean>>)[id]),
         );
 
+    const unlockedCoreTiers = hydrateUnlockedCoreTiers(state.unlockedCoreTiers, coreTiers, mode);
+    const unlockedOverclocks = hydrateUnlockedOverclocks(state.unlockedOverclocks, overclocks, mode);
+
     const next: UpgradeModeState = {
       quanta,
       totalEarned,
       coreTiers,
       overclocks,
+      unlockedCoreTiers,
+      unlockedOverclocks,
     };
     if (mode === 'sandbox') {
       this.sandboxState = next;
@@ -1001,33 +1500,43 @@ export class UpgradeStore {
       this.normalState = next;
       this.saveNormalToStorage();
     }
+    this.lastActiveMode = mode;
     this.notify(mode);
   }
 
   resetRogueRuntime(): void {
-    this.rogueState = createEmptyModeState();
+    this.rogueState = createEmptyModeState('rogue');
+    this.clearActiveAbilityTimers();
     this.notify('rogue');
   }
 
   applyRogueResume(snapshot: RogueIronmanSnapshot): void {
     const q = sanitizeNonNegativeFloat(snapshot.quanta);
+    const coreTiers = sanitizeCoreTiers(snapshot.coreTiers);
+    const overclocks = sanitizeOverclocks(snapshot.overclocks);
     this.rogueState = {
       quanta: q,
       totalEarned: q,
-      coreTiers: sanitizeCoreTiers(snapshot.coreTiers),
-      overclocks: sanitizeOverclocks(snapshot.overclocks),
+      coreTiers,
+      overclocks,
+      unlockedCoreTiers: hydrateUnlockedCoreTiers(snapshot.unlockedCoreTiers, coreTiers, 'rogue'),
+      unlockedOverclocks: hydrateUnlockedOverclocks(snapshot.unlockedOverclocks, overclocks, 'rogue'),
     };
+    this.clearActiveAbilityTimers();
+    this.lastActiveMode = 'rogue';
     this.notify('rogue');
   }
 
   resetNormalProgress(): void {
-    this.normalState = createEmptyModeState();
+    this.normalState = createEmptyModeState('normal');
+    this.clearActiveAbilityTimers();
     this.saveNormalToStorage();
     this.notify('normal');
   }
 
   resetSandboxState(): void {
-    this.sandboxState = createEmptyModeState();
+    this.sandboxState = createEmptyModeState('sandbox');
+    this.clearActiveAbilityTimers();
     this.notify('sandbox');
   }
 
@@ -1110,11 +1619,19 @@ export class UpgradeStore {
       if (!raw) return;
       const parsed = JSON.parse(raw) as Partial<PersistedNormalUpgrades> | null;
       if (!parsed || typeof parsed !== 'object') return;
+      const coreTiers = sanitizeCoreTiers(parsed.coreTiers);
+      const overclocks = sanitizeOverclocks(parsed.overclocks);
       this.normalState = {
         quanta: sanitizeNonNegativeFloat(parsed.quanta),
         totalEarned: sanitizeNonNegativeFloat(parsed.totalEarned),
-        coreTiers: sanitizeCoreTiers(parsed.coreTiers),
-        overclocks: sanitizeOverclocks(parsed.overclocks),
+        coreTiers,
+        overclocks,
+        unlockedCoreTiers: hydrateUnlockedCoreTiers(parsed.unlockedCoreTiers, coreTiers, 'normal'),
+        unlockedOverclocks: hydrateUnlockedOverclocks(
+          parsed.unlockedOverclocks,
+          overclocks,
+          'normal',
+        ),
       };
     } catch {
       // Ignore malformed/restricted storage cleanly
@@ -1130,6 +1647,8 @@ export class UpgradeStore {
         totalEarned: this.normalState.totalEarned,
         coreTiers: { ...this.normalState.coreTiers },
         overclocks: [...this.normalState.overclocks],
+        unlockedCoreTiers: { ...this.normalState.unlockedCoreTiers },
+        unlockedOverclocks: [...this.normalState.unlockedOverclocks],
       };
       this.storage.setItem(this.normalStorageKey, JSON.stringify(payload));
     } catch {

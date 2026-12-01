@@ -19,7 +19,7 @@ import type {
   UpgradeStore,
 } from '../player/index.ts';
 import { SaveLoadModal, type GlowHud, type SaveLoadModalState, type WorldMapStore } from '../ui/index.ts';
-import type { SectorManager } from '../world/index.ts';
+import type { SectorManager, SovereignCoreId } from '../world/index.ts';
 
 export const NORMAL_AUTOSAVE_INTERVAL_SEC = 45;
 export const ROGUE_AUTOSAVE_INTERVAL_SEC = 30;
@@ -51,6 +51,7 @@ export interface SaveControllerDeps {
   getWorldMapStore: () => WorldMapStore;
   getQuantaSystem: () => QuantaSystem;
   getSilencedRelayGateIds: () => ReadonlySet<string>;
+  getLiberatedCoreIds?: () => SovereignCoreId[];
   getMatchMode: () => MatchModeId;
   isInNetRoom: () => boolean;
   getHud: () => GlowHud | null;
@@ -205,6 +206,8 @@ export class SaveController {
         totalQuantaEarned: upg.totalQuantaEarned,
         coreTiers: upg.coreTiers,
         overclocks: upg.overclocks,
+        unlockedCoreTiers: upg.unlockedCoreTiers,
+        unlockedOverclocks: upg.unlockedOverclocks,
         unlockedForms: forms.unlockedForms,
         claimedSites: forms.claimedSites,
       },
@@ -218,6 +221,7 @@ export class SaveController {
         worldSeed: this.deps.getActiveWorldSeed(),
         deltaLog: serializeDeltaLog(deltaLog, Array.from(this.deps.getSilencedRelayGateIds())),
         exploredSectors: worldMapStore.exportExploredKeys(),
+        liberatedCoreIds: this.deps.getLiberatedCoreIds?.() ?? [],
       },
       telemetry: controller.exportTelemetry(),
     };

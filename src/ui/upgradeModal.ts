@@ -3,15 +3,19 @@ import {
   ALL_CORE_SUBROUTINE_IDS,
   ALL_FORM_OVERCLOCK_IDS,
   CORE_SUBROUTINES,
+  DEFAULT_UNLOCKED_CORE_TIER,
+  FIELD_REPAIR_QUANTA_COST,
   FORM_OVERCLOCKS,
   MAX_CORE_SUBROUTINE_TIER,
+  OVERCLOCK_UNLOCK_COST,
+  OVERDRIVE_QUANTA_COST,
   clampCoreTier,
-  computeReactorLoad,
+  createDefaultUnlockedCoreTiers,
   createEmptyCoreTiers,
   formatCoreTierStats,
+  getCoreTierUnlockCost,
   type CoreSubroutineId,
   type FormOverclockId,
-  type ReactorLoadTelemetry,
   type UpgradeStore,
 } from '../player/upgradeSystem.ts';
 import {
@@ -25,12 +29,20 @@ export interface UpgradeModalViewState {
   readonly quanta: number;
   readonly coreTiers: Readonly<Record<CoreSubroutineId, number>>;
   readonly activeOverclocks: readonly FormOverclockId[];
+  readonly unlockedCoreTiers?: Readonly<Record<CoreSubroutineId, number>>;
+  readonly unlockedOverclocks?: readonly FormOverclockId[];
   readonly unlockedForms?: readonly PlayerFormId[];
+  readonly overdriveActive?: boolean;
+  readonly overdriveRemainingSec?: number;
+  readonly overdriveCooldownSec?: number;
+  readonly repairCooldownSec?: number;
 }
 
 export interface UpgradeModalCallbacks {
   onSetCoreTier?: (id: CoreSubroutineId, tier: number) => void;
+  onUnlockCoreTier?: (id: CoreSubroutineId, tier: number) => void;
   onToggleOverclock?: (id: FormOverclockId) => void;
+  onUnlockOverclock?: (id: FormOverclockId) => void;
   onDisableAll?: () => void;
   onClose?: () => void;
   onUiInteract?: () => void;
@@ -42,12 +54,20 @@ export function createUpgradeModalViewState(
   unlockedForms?: readonly PlayerFormId[],
 ): UpgradeModalViewState {
   const snap = store.getModeSnapshot(mode);
+  const od = store.getOverdriveState(mode);
+  const repair = store.getFieldRepairState(mode, 50, 100);
   return {
     mode,
     quanta: snap.quanta,
     coreTiers: snap.coreTiers,
     activeOverclocks: snap.overclocks,
+    unlockedCoreTiers: snap.unlockedCoreTiers,
+    unlockedOverclocks: snap.unlockedOverclocks,
     unlockedForms,
+    overdriveActive: od.active,
+    overdriveRemainingSec: od.remainingSec,
+    overdriveCooldownSec: od.cooldownSec,
+    repairCooldownSec: repair.cooldownSec,
   };
 }
 
@@ -162,11 +182,11 @@ const UPGRADE_MODAL_CSS = /* css */ `
   box-shadow: 0 0 12px rgba(36, 255, 158, 0.18);
 }
 
-.gvec-upg-status-pill.status-standby {
-  border: 1px solid rgba(255, 62, 92, 0.78);
-  background: rgba(255, 58, 92, 0.18);
-  color: #ff8aa0;
-  box-shadow: 0 0 14px rgba(255, 58, 92, 0.28);
+.gvec-upg-status-pill.status-overdrive {
+  border: 1px solid rgba(255, 190, 46, 0.85);
+  background: linear-gradient(90deg, rgba(255, 190, 46, 0.24), rgba(44, 246, 255, 0.2));
+  color: #ffe38f;
+  box-shadow: 0 0 14px rgba(255, 190, 46, 0.32);
 }
 
 .gvec-upg-quanta-pill {
@@ -186,81 +206,31 @@ const UPGRADE_MODAL_CSS = /* css */ `
   text-shadow: 0 0 10px rgba(255, 190, 46, 0.5);
 }
 
-.gvec-upg-drain-pill {
+.gvec-upg-ability-pill {
   display: inline-flex;
   align-items: center;
   padding: 3px 9px;
   clip-path: var(--gvec-chamfer-sm);
-  border: 1px solid rgba(44, 246, 255, 0.42);
-  background: rgba(44, 246, 255, 0.08);
+  border: 1px solid rgba(44, 246, 255, 0.45);
+  background: rgba(44, 246, 255, 0.09);
   color: #ccf5ff;
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 10px;
   font-weight: 700;
-  letter-spacing: 0.12em;
+  letter-spacing: 0.11em;
   text-transform: uppercase;
 }
 
-.gvec-upg-drain-pill.sandbox-free {
-  border-color: rgba(36, 255, 158, 0.65);
-  background: rgba(36, 255, 158, 0.12);
-  color: #7affc8;
+.gvec-upg-ability-pill.is-overdrive {
+  border-color: rgba(255, 190, 46, 0.78);
+  background: linear-gradient(180deg, rgba(255, 190, 46, 0.22), rgba(44, 246, 255, 0.12));
+  color: #ffe699;
 }
 
-.gvec-upg-load-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 3px 9px;
-  clip-path: var(--gvec-chamfer-sm);
-  font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  border: 1px solid rgba(44, 246, 255, 0.42);
-  background: rgba(44, 246, 255, 0.1);
-  color: var(--gvec-cyan);
-}
-
-.gvec-upg-load-badge.heat-idle {
-  border-color: rgba(148, 200, 232, 0.28);
-  background: rgba(8, 16, 30, 0.72);
-  color: var(--gvec-text-dim);
-}
-
-.gvec-upg-load-badge.heat-nominal {
-  border-color: rgba(44, 246, 255, 0.62);
-  background: rgba(44, 246, 255, 0.14);
-  color: #7bf8ff;
-  box-shadow: 0 0 12px rgba(44, 246, 255, 0.22);
-}
-
-.gvec-upg-load-badge.heat-elevated {
-  border-color: rgba(255, 159, 46, 0.78);
-  background: rgba(255, 159, 46, 0.18);
-  color: #ffc56e;
-  box-shadow: 0 0 14px rgba(255, 159, 46, 0.28);
-}
-
-.gvec-upg-load-badge.heat-critical {
-  border-color: rgba(255, 58, 92, 0.88);
-  background: rgba(255, 58, 92, 0.22);
-  color: #ff7f96;
-  box-shadow: 0 0 16px rgba(255, 58, 92, 0.36);
-}
-
-.gvec-upg-runtime-pill {
-  font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: #e6f6ff;
-}
-
-.gvec-upg-runtime-pill.low-runtime {
-  color: #ff8aa0;
-  text-shadow: 0 0 10px rgba(255, 58, 92, 0.45);
+.gvec-upg-ability-pill.is-repair {
+  border-color: rgba(36, 255, 158, 0.56);
+  background: rgba(36, 255, 158, 0.11);
+  color: #88ffd0;
 }
 
 .gvec-upg-body {
@@ -297,8 +267,8 @@ const UPGRADE_MODAL_CSS = /* css */ `
 .gvec-upg-card {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 8px 11px;
+  gap: 4px;
+  padding: 7px 10px;
   background: rgba(6, 14, 28, 0.8);
   border: 1px solid rgba(148, 200, 232, 0.22);
   border-left: 3px solid var(--upg-accent, var(--gvec-cyan));
@@ -311,10 +281,9 @@ const UPGRADE_MODAL_CSS = /* css */ `
   box-shadow: inset 0 0 16px rgba(44, 246, 255, 0.08);
 }
 
-.gvec-upg-card.is-standby {
-  border-color: rgba(255, 159, 46, 0.42);
-  box-shadow: inset 0 0 14px rgba(255, 58, 92, 0.08);
-  opacity: 0.82;
+.gvec-upg-card.is-locked-mod {
+  border-color: rgba(255, 190, 46, 0.28);
+  background: rgba(5, 12, 24, 0.72);
 }
 
 .gvec-upg-card-top {
@@ -334,10 +303,14 @@ const UPGRADE_MODAL_CSS = /* css */ `
 
 .gvec-upg-draw-tag {
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 9px;
+  font-size: 8.5px;
   letter-spacing: 0.1em;
-  color: #ffd978;
+  color: #7affc8;
   text-transform: uppercase;
+}
+
+.gvec-upg-draw-tag.is-cost {
+  color: #ffd978;
 }
 
 .gvec-upg-pips {
@@ -360,9 +333,8 @@ const UPGRADE_MODAL_CSS = /* css */ `
   text-shadow: 0 0 8px var(--upg-accent, var(--gvec-cyan));
 }
 
-.gvec-upg-card.is-standby .gvec-upg-pip.filled {
-  color: #ff9f2e;
-  text-shadow: 0 0 6px rgba(255, 159, 46, 0.45);
+.gvec-upg-pip.locked {
+  color: rgba(255, 190, 46, 0.32);
 }
 
 .gvec-upg-tier-tag {
@@ -397,7 +369,7 @@ const UPGRADE_MODAL_CSS = /* css */ `
 .gvec-upg-desc {
   font-family: var(--font-sans, system-ui, sans-serif);
   font-size: 10.5px;
-  line-height: 1.3;
+  line-height: 1.28;
   color: rgba(206, 232, 248, 0.84);
 }
 
@@ -407,30 +379,61 @@ const UPGRADE_MODAL_CSS = /* css */ `
   justify-content: space-between;
   gap: 8px;
   margin-top: 1px;
+  flex-wrap: nowrap;
 }
-
-.gvec-upg-stepper {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
+.gvec-upg-card-foot .gvec-upg-desc {
+  flex: 1;
+  min-width: 0;
+}
+.gvec-upg-card-foot > button {
   flex-shrink: 0;
 }
 
-.gvec-upg-step-btn {
-  padding: 4px 10px;
-  min-width: 30px;
-  font-size: 12px;
-  letter-spacing: 0;
+.gvec-upg-tier-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
 }
 
-.gvec-upg-step-val {
+.gvec-upg-tier-btn {
+  padding: 4px 8px;
+  min-width: 28px;
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+}
+
+.gvec-upg-tier-btn.is-selected {
+  border-color: var(--upg-accent, var(--gvec-cyan));
+  background: rgba(44, 246, 255, 0.24);
+  color: #ffffff;
+  box-shadow: 0 0 10px rgba(44, 246, 255, 0.32);
+}
+
+.gvec-upg-unlock-btn {
+  padding: 4px 9px;
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 700;
   letter-spacing: 0.1em;
-  color: #7bf8ff;
-  min-width: 32px;
-  text-align: center;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.gvec-upg-unlock-btn.is-affordable {
+  border-color: rgba(255, 190, 46, 0.92);
+  background: linear-gradient(180deg, rgba(255, 190, 46, 0.34), rgba(44, 246, 255, 0.14));
+  color: #fff2be;
+  box-shadow: 0 0 12px rgba(255, 190, 46, 0.35);
+}
+
+.gvec-upg-unlock-btn.is-unaffordable {
+  border-color: rgba(148, 200, 232, 0.22);
+  background: rgba(8, 16, 30, 0.65);
+  color: rgba(162, 194, 218, 0.45);
+  opacity: 0.62;
+  cursor: not-allowed;
 }
 
 .gvec-upg-form-group {
@@ -502,15 +505,25 @@ function defaultViewState(): UpgradeModalViewState {
     quanta: 0,
     coreTiers: createEmptyCoreTiers(),
     activeOverclocks: [],
+    unlockedCoreTiers: createDefaultUnlockedCoreTiers(DEFAULT_UNLOCKED_CORE_TIER),
+    unlockedOverclocks: [],
   };
 }
 
-function renderTierPips(tier: number): string {
+function renderTierPips(tier: number, unlockedTier: number): string {
   const t = clampCoreTier(tier);
+  const maxUnlocked = Math.max(DEFAULT_UNLOCKED_CORE_TIER, clampCoreTier(unlockedTier));
   let html = '';
   for (let i = 1; i <= MAX_CORE_SUBROUTINE_TIER; i++) {
     const filled = i <= t;
-    html += `<span class="gvec-upg-pip${filled ? ' filled' : ''}" aria-hidden="true">${filled ? '■' : '□'}</span>`;
+    const locked = i > maxUnlocked;
+    const cls = filled
+      ? 'gvec-upg-pip filled'
+      : locked
+        ? 'gvec-upg-pip locked'
+        : 'gvec-upg-pip';
+    const glyph = filled ? '■' : locked ? '◇' : '□';
+    html += `<span class="${cls}" aria-hidden="true">${glyph}</span>`;
   }
   return html;
 }
@@ -530,23 +543,14 @@ function formatQuantaAmount(quanta: number): string {
   return String(Math.floor(safe));
 }
 
-function formatRuntimeLabel(load: ReactorLoadTelemetry): string {
-  if (load.runtimeSec === null) return 'RUN TIME: ∞';
-  if (load.brownOut || load.runtimeSec <= 0) return 'RUN TIME: 0S';
-  return `RUN TIME: ${Math.floor(load.runtimeSec)}S`;
-}
-
-function formatFooterHint(mode: GameMode, brownOut: boolean): string {
+function formatFooterHint(mode: GameMode): string {
   if (mode === 'sandbox') {
-    return 'SANDBOX INFINITE POWER · 0 Q/S UPKEEP WITHOUT ALTERING NORMAL SAVE';
-  }
-  if (brownOut) {
-    return 'REACTOR IN STANDBY · ABSORB QUANTA SHARDS TO SNAP MODULES BACK ONLINE';
+    return 'SANDBOX INFINITE POWER · ALL TIER 3 CORES & OVERCLOCKS UNLOCKED AT 0 Q';
   }
   if (mode === 'rogue') {
-    return 'ROGUE IRONMAN REACTOR · STACKING MODULES RAMPS SUPERLINEAR QUANTA DRAW';
+    return 'ROGUE IRONMAN · PERMANENT RUN UNLOCKS · 0 Q/S PASSIVE DRAIN · SPEND QUANTA ON OVERDRIVE & REPAIR';
   }
-  return 'LIVE QUANTA UPKEEP · FREELY TUNE LOADOUT ANYTIME · HIGHER LOAD DRAINS FASTER';
+  return 'PERMANENT QUANTA UNLOCKS · 0 Q/S PASSIVE DRAIN · TOGGLE UNLOCKED MODS FREELY ANYTIME';
 }
 
 const OVERCLOCK_FORM_GROUPS: readonly {
@@ -582,18 +586,18 @@ const OVERCLOCK_FORM_GROUPS: readonly {
 ]);
 
 /**
- * Vector-styled Live Quanta-Powered Core Subroutines & Form Overclocks Modal.
- * All modules are freely stepped (`0..3`) or toggled (`OFF / ON`) anytime across all 3 modes;
- * active modules draw superlinearly scaled Quanta upkeep (`0 Q/s` in Sandbox).
+ * Vector-styled Permanent Unlock & Free Toggle Core Subroutines & Form Overclocks Modal.
+ * - Core Subroutines: T1 unlocked at `0 Q`, T2 unlocks permanently for `140 Q`, T3 for `300 Q`.
+ * - Form Overclocks: permanently unlock for `180 Q`, then toggle `ACTIVE / OFF` for `0 Q/s`.
+ * - Sandbox mode: all T3 cores and all 6 overclocks unlocked at `0 Q`.
  * Safe no-op in headless Node environments.
  */
 export class UpgradeModal extends BaseModal {
   private readonly modePillEl: HTMLSpanElement | null = null;
   private readonly statusPillEl: HTMLSpanElement | null = null;
   private readonly quantaPillEl: HTMLSpanElement | null = null;
-  private readonly drainPillEl: HTMLSpanElement | null = null;
-  private readonly loadBadgeEl: HTMLSpanElement | null = null;
-  private readonly runtimePillEl: HTMLSpanElement | null = null;
+  private readonly overdriveBadgeEl: HTMLSpanElement | null = null;
+  private readonly repairBadgeEl: HTMLSpanElement | null = null;
   private readonly coreListEl: HTMLDivElement | null = null;
   private readonly overclockListEl: HTMLDivElement | null = null;
   private readonly footerHintEl: HTMLDivElement | null = null;
@@ -619,28 +623,27 @@ export class UpgradeModal extends BaseModal {
               <div class="gvec-upg-title-row">
                 <div class="gvec-upg-title">CORE SUBROUTINES &amp; OVERCLOCKS</div>
                 <span class="gvec-upg-mode-pill" data-ref="modePill">NORMAL</span>
-                <span class="gvec-upg-status-pill status-online" data-ref="statusPill">ONLINE</span>
+                <span class="gvec-upg-status-pill status-online" data-ref="statusPill">0 Q/S PASSIVE</span>
               </div>
               <button type="button" class="gvec-icon-btn" data-action="close">B / ESC &#10005;</button>
             </div>
             <div class="gvec-upg-telemetry-bar">
               <div class="gvec-upg-telemetry-group">
-                <span class="gvec-upg-quanta-pill" data-ref="quantaBadge">◈ 0 Q</span>
-                <span class="gvec-upg-drain-pill" data-ref="drainBadge">DRAIN: 0.0 Q/S</span>
-                <span class="gvec-upg-load-badge heat-idle" data-ref="loadBadge">LOAD ×1.00</span>
+                <span class="gvec-upg-quanta-pill" data-ref="quantaBadge">◈ QUANTA RESERVE: 0 Q</span>
+                <span class="gvec-upg-ability-pill is-overdrive" data-ref="overdriveBadge">OVERDRIVE [V]: 80 Q</span>
+                <span class="gvec-upg-ability-pill is-repair" data-ref="repairBadge">REPAIR [G]: 60 Q</span>
               </div>
-              <span class="gvec-upg-runtime-pill" data-ref="runtimeBadge">RUN TIME: ∞</span>
             </div>
           </div>
 
           <div class="gvec-scroll gvec-upg-body">
             <div class="gvec-upg-grid">
               <div class="gvec-upg-col">
-                <div class="gvec-section-title">Core Subroutines · Live Power Tiers 0–3</div>
+                <div class="gvec-section-title">Core Subroutines · Unlock &amp; Free Equip (T1–T3)</div>
                 <div class="gvec-upg-col" data-ref="coreList"></div>
               </div>
               <div class="gvec-upg-col">
-                <div class="gvec-section-title">Signature Form Overclocks · Live Toggles</div>
+                <div class="gvec-section-title">Signature Form Overclocks · Permanent Unlocks</div>
                 <div class="gvec-upg-col" data-ref="overclockList"></div>
               </div>
             </div>
@@ -662,9 +665,8 @@ export class UpgradeModal extends BaseModal {
       this.modePillEl = backdrop.querySelector('[data-ref="modePill"]');
       this.statusPillEl = backdrop.querySelector('[data-ref="statusPill"]');
       this.quantaPillEl = backdrop.querySelector('[data-ref="quantaBadge"]');
-      this.drainPillEl = backdrop.querySelector('[data-ref="drainBadge"]');
-      this.loadBadgeEl = backdrop.querySelector('[data-ref="loadBadge"]');
-      this.runtimePillEl = backdrop.querySelector('[data-ref="runtimeBadge"]');
+      this.overdriveBadgeEl = backdrop.querySelector('[data-ref="overdriveBadge"]');
+      this.repairBadgeEl = backdrop.querySelector('[data-ref="repairBadge"]');
       this.coreListEl = backdrop.querySelector('[data-ref="coreList"]');
       this.overclockListEl = backdrop.querySelector('[data-ref="overclockList"]');
       this.footerHintEl = backdrop.querySelector('[data-ref="footerHint"]');
@@ -687,12 +689,38 @@ export class UpgradeModal extends BaseModal {
           this.close();
         } else if (action === 'disable-all') {
           this.callbacks.onDisableAll?.();
+        } else if (action === 'core-set-tier') {
+          const id = btn.dataset['coreId'] as CoreSubroutineId | undefined;
+          const tier = Number(btn.dataset['tier']);
+          if (id && ALL_CORE_SUBROUTINE_IDS.includes(id) && Number.isFinite(tier)) {
+            this.callbacks.onSetCoreTier?.(id, clampCoreTier(tier));
+          }
+        } else if (action === 'core-unlock') {
+          const id = btn.dataset['coreId'] as CoreSubroutineId | undefined;
+          const tier = Number(btn.dataset['tier']);
+          if (id && ALL_CORE_SUBROUTINE_IDS.includes(id) && Number.isFinite(tier)) {
+            const clamped = clampCoreTier(tier);
+            if (this.callbacks.onUnlockCoreTier) {
+              this.callbacks.onUnlockCoreTier(id, clamped);
+            } else {
+              this.callbacks.onSetCoreTier?.(id, clamped);
+            }
+          }
         } else if (action === 'core-dec' || action === 'core-inc') {
           const id = btn.dataset['coreId'] as CoreSubroutineId | undefined;
           if (id && ALL_CORE_SUBROUTINE_IDS.includes(id)) {
             const cur = clampCoreTier(this.viewState.coreTiers[id] ?? 0);
             const next = clampCoreTier(cur + (action === 'core-inc' ? 1 : -1));
             this.callbacks.onSetCoreTier?.(id, next);
+          }
+        } else if (action === 'unlock-overclock') {
+          const id = btn.dataset['overclockId'] as FormOverclockId | undefined;
+          if (id && ALL_FORM_OVERCLOCK_IDS.includes(id)) {
+            if (this.callbacks.onUnlockOverclock) {
+              this.callbacks.onUnlockOverclock(id);
+            } else {
+              this.callbacks.onToggleOverclock?.(id);
+            }
           }
         } else if (action === 'toggle-overclock') {
           const id = btn.dataset['overclockId'] as FormOverclockId | undefined;
@@ -712,17 +740,67 @@ export class UpgradeModal extends BaseModal {
   }
 
   setViewState(state: UpgradeModalViewState): void {
+    const isSandbox = state.mode === 'sandbox';
+    const coreTiers: Record<CoreSubroutineId, number> = {
+      flux_capacitor: clampCoreTier(state.coreTiers.flux_capacitor ?? 0),
+      prism_resonance: clampCoreTier(state.coreTiers.prism_resonance ?? 0),
+      kinetic_overdrive: clampCoreTier(state.coreTiers.kinetic_overdrive ?? 0),
+      aegis_lattice: clampCoreTier(state.coreTiers.aegis_lattice ?? 0),
+    };
+    const unlockedCoreTiers: Record<CoreSubroutineId, number> = isSandbox
+      ? createDefaultUnlockedCoreTiers(MAX_CORE_SUBROUTINE_TIER)
+      : {
+          flux_capacitor: Math.max(
+            DEFAULT_UNLOCKED_CORE_TIER,
+            clampCoreTier(state.unlockedCoreTiers?.flux_capacitor ?? DEFAULT_UNLOCKED_CORE_TIER),
+            coreTiers.flux_capacitor,
+          ),
+          prism_resonance: Math.max(
+            DEFAULT_UNLOCKED_CORE_TIER,
+            clampCoreTier(state.unlockedCoreTiers?.prism_resonance ?? DEFAULT_UNLOCKED_CORE_TIER),
+            coreTiers.prism_resonance,
+          ),
+          kinetic_overdrive: Math.max(
+            DEFAULT_UNLOCKED_CORE_TIER,
+            clampCoreTier(state.unlockedCoreTiers?.kinetic_overdrive ?? DEFAULT_UNLOCKED_CORE_TIER),
+            coreTiers.kinetic_overdrive,
+          ),
+          aegis_lattice: Math.max(
+            DEFAULT_UNLOCKED_CORE_TIER,
+            clampCoreTier(state.unlockedCoreTiers?.aegis_lattice ?? DEFAULT_UNLOCKED_CORE_TIER),
+            coreTiers.aegis_lattice,
+          ),
+        };
+    const unlockedOverclocks: FormOverclockId[] = isSandbox
+      ? [...ALL_FORM_OVERCLOCK_IDS]
+      : Array.from(
+          new Set<FormOverclockId>([
+            ...(state.unlockedOverclocks ?? []),
+            ...state.activeOverclocks,
+          ]),
+        );
+
     this.viewState = {
       mode: state.mode,
       quanta: Number.isFinite(state.quanta) && state.quanta > 0 ? state.quanta : 0,
-      coreTiers: {
-        flux_capacitor: clampCoreTier(state.coreTiers.flux_capacitor ?? 0),
-        prism_resonance: clampCoreTier(state.coreTiers.prism_resonance ?? 0),
-        kinetic_overdrive: clampCoreTier(state.coreTiers.kinetic_overdrive ?? 0),
-        aegis_lattice: clampCoreTier(state.coreTiers.aegis_lattice ?? 0),
-      },
+      coreTiers,
       activeOverclocks: [...state.activeOverclocks],
+      unlockedCoreTiers,
+      unlockedOverclocks,
       unlockedForms: state.unlockedForms ? [...state.unlockedForms] : undefined,
+      overdriveActive: Boolean(state.overdriveActive),
+      overdriveRemainingSec:
+        typeof state.overdriveRemainingSec === 'number' && Number.isFinite(state.overdriveRemainingSec)
+          ? Math.max(0, state.overdriveRemainingSec)
+          : 0,
+      overdriveCooldownSec:
+        typeof state.overdriveCooldownSec === 'number' && Number.isFinite(state.overdriveCooldownSec)
+          ? Math.max(0, state.overdriveCooldownSec)
+          : 0,
+      repairCooldownSec:
+        typeof state.repairCooldownSec === 'number' && Number.isFinite(state.repairCooldownSec)
+          ? Math.max(0, state.repairCooldownSec)
+          : 0,
     };
     this.render();
   }
@@ -731,14 +809,9 @@ export class UpgradeModal extends BaseModal {
     if (!this.backdrop) return;
     const state = this.viewState;
     const isSandbox = state.mode === 'sandbox';
-    const load = computeReactorLoad(
-      {
-        quanta: state.quanta,
-        coreTiers: state.coreTiers,
-        overclocks: [...state.activeOverclocks],
-      },
-      state.mode,
-    );
+    const quanta = state.quanta;
+    const overdriveActive = Boolean(state.overdriveActive);
+    const overdriveRem = Math.ceil(state.overdriveRemainingSec ?? 0);
 
     if (this.modePillEl) {
       this.modePillEl.textContent = formatModePillLabel(state.mode);
@@ -746,71 +819,92 @@ export class UpgradeModal extends BaseModal {
     }
 
     if (this.statusPillEl) {
-      this.statusPillEl.textContent = load.brownOut ? 'STANDBY (NO QUANTA)' : 'ONLINE';
-      this.statusPillEl.className = load.brownOut
-        ? 'gvec-upg-status-pill status-standby'
-        : 'gvec-upg-status-pill status-online';
+      if (overdriveActive) {
+        this.statusPillEl.textContent = `OVERDRIVE · ${overdriveRem}S`;
+        this.statusPillEl.className = 'gvec-upg-status-pill status-overdrive';
+      } else {
+        this.statusPillEl.textContent = isSandbox ? 'SANDBOX · FREE UNLOCKS' : '0 Q/S PASSIVE';
+        this.statusPillEl.className = 'gvec-upg-status-pill status-online';
+      }
     }
 
     if (this.quantaPillEl) {
-      this.quantaPillEl.textContent = `◈ ${formatQuantaAmount(state.quanta)} Q`;
+      this.quantaPillEl.textContent = `QUANTA RESERVE: ${formatQuantaAmount(quanta)} Q`;
     }
 
-    if (this.drainPillEl) {
-      this.drainPillEl.textContent = isSandbox
-        ? 'SANDBOX · 0 Q/S'
-        : `DRAIN: ${load.drainPerSec.toFixed(1)} Q/S`;
-      this.drainPillEl.className = isSandbox
-        ? 'gvec-upg-drain-pill sandbox-free'
-        : 'gvec-upg-drain-pill';
+    if (this.overdriveBadgeEl) {
+      this.overdriveBadgeEl.textContent = overdriveActive
+        ? `OVERDRIVE [V]: ACTIVE ${overdriveRem}S`
+        : isSandbox
+          ? 'OVERDRIVE [V]: 0 Q'
+          : `OVERDRIVE [V]: ${OVERDRIVE_QUANTA_COST} Q`;
     }
 
-    if (this.loadBadgeEl) {
-      this.loadBadgeEl.textContent = `LOAD ×${load.loadMultiplier.toFixed(2)}`;
-      this.loadBadgeEl.className = `gvec-upg-load-badge heat-${load.heatLevel}`;
-    }
-
-    if (this.runtimePillEl) {
-      this.runtimePillEl.textContent = formatRuntimeLabel(load);
-      const isLow = load.runtimeSec !== null && load.runtimeSec <= 15;
-      this.runtimePillEl.className = isLow
-        ? 'gvec-upg-runtime-pill low-runtime'
-        : 'gvec-upg-runtime-pill';
+    if (this.repairBadgeEl) {
+      this.repairBadgeEl.textContent = isSandbox
+        ? 'REPAIR [G]: 0 Q'
+        : `REPAIR [G]: ${FIELD_REPAIR_QUANTA_COST} Q`;
     }
 
     if (this.footerHintEl) {
-      this.footerHintEl.textContent = formatFooterHint(state.mode, load.brownOut);
+      this.footerHintEl.textContent = formatFooterHint(state.mode);
     }
 
     if (this.coreListEl) {
       this.coreListEl.innerHTML = ALL_CORE_SUBROUTINE_IDS.map((id) => {
         const def = CORE_SUBROUTINES[id];
         const tier = clampCoreTier(state.coreTiers[id] ?? 0);
-        const maxed = tier >= MAX_CORE_SUBROUTINE_TIER;
-        const standby = tier > 0 && load.brownOut;
-        const cardClass = standby
-          ? 'gvec-upg-card is-standby'
-          : tier > 0
-            ? 'gvec-upg-card is-active'
-            : 'gvec-upg-card';
+        const unlockedTier = isSandbox
+          ? MAX_CORE_SUBROUTINE_TIER
+          : Math.max(
+              DEFAULT_UNLOCKED_CORE_TIER,
+              clampCoreTier(state.unlockedCoreTiers?.[id] ?? DEFAULT_UNLOCKED_CORE_TIER),
+              tier,
+            );
+        const allUnlocked = unlockedTier >= MAX_CORE_SUBROUTINE_TIER;
+        const nextUnlockTier = allUnlocked ? null : clampCoreTier(unlockedTier + 1);
+        const nextUnlockCost =
+          nextUnlockTier !== null ? getCoreTierUnlockCost(id, nextUnlockTier) : 0;
+        const canAffordNext = isSandbox || quanta >= nextUnlockCost;
 
+        const cardClass = tier > 0 ? 'gvec-upg-card is-active' : 'gvec-upg-card';
         const curPreview = formatCoreTierStats(id, tier);
-        const nextHtml = maxed
-          ? '<div class="gvec-upg-stat-max">PEAK TIER SELECTED</div>'
-          : `<div class="gvec-upg-stat-next">NEXT T${tier + 1}: ${escapeText(formatCoreTierStats(id, tier + 1))}</div>`;
-        const drawLabel = isSandbox
-          ? '0 Q/S'
-          : `${(tier * def.drawPerTier).toFixed(2)} Q/S BASE (${def.drawPerTier.toFixed(2)}/T)`;
+        const previewTier = tier < MAX_CORE_SUBROUTINE_TIER ? clampCoreTier(tier + 1) : null;
+        const nextHtml =
+          previewTier === null
+            ? '<div class="gvec-upg-stat-max">MAX TIER EQUIPPED</div>'
+            : `<div class="gvec-upg-stat-next">NEXT T${previewTier}: ${escapeText(formatCoreTierStats(id, previewTier))}</div>`;
+
+        const statusTag = isSandbox
+          ? 'SANDBOX · ALL UNLOCKED'
+          : allUnlocked
+            ? 'ALL TIERS UNLOCKED · FREE TOGGLE'
+            : `T1–T${unlockedTier} UNLOCKED · FREE TOGGLE`;
+
+        const tierButtons: string[] = [];
+        tierButtons.push(
+          `<button type="button" class="gvec-btn gvec-btn-ghost gvec-upg-tier-btn${tier === 0 ? ' is-selected' : ''}" data-action="core-set-tier" data-core-id="${id}" data-tier="0">OFF</button>`,
+        );
+        for (let t = 1; t <= unlockedTier; t++) {
+          tierButtons.push(
+            `<button type="button" class="gvec-btn gvec-btn-ghost gvec-upg-tier-btn${tier === t ? ' is-selected' : ''}" data-action="core-set-tier" data-core-id="${id}" data-tier="${t}">T${t}</button>`,
+          );
+        }
+
+        const unlockBtnHtml =
+          nextUnlockTier !== null && !isSandbox
+            ? `<button type="button" class="gvec-btn gvec-upg-unlock-btn ${canAffordNext ? 'is-affordable' : 'is-unaffordable'}" data-action="core-unlock" data-core-id="${id}" data-tier="${nextUnlockTier}"${canAffordNext ? '' : ' disabled'}>UNLOCK T${nextUnlockTier} · ${nextUnlockCost} Q</button>`
+            : '';
 
         return /* html */ `
           <div class="${cardClass}" style="--upg-accent:${def.accentColor};" data-core-card="${id}">
             <div class="gvec-upg-card-top">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <div class="gvec-upg-name">${escapeText(def.name)}</div>
-                <span class="gvec-upg-draw-tag">${drawLabel}</span>
+                <span class="gvec-upg-draw-tag">${statusTag}</span>
               </div>
               <div class="gvec-upg-pips" aria-label="Tier ${tier} of ${MAX_CORE_SUBROUTINE_TIER}">
-                ${renderTierPips(tier)}
+                ${renderTierPips(tier, unlockedTier)}
                 <span class="gvec-upg-tier-tag">T${tier}/${MAX_CORE_SUBROUTINE_TIER}</span>
               </div>
             </div>
@@ -818,10 +912,9 @@ export class UpgradeModal extends BaseModal {
             ${nextHtml}
             <div class="gvec-upg-card-foot">
               <div class="gvec-upg-desc">${escapeText(def.summary)}</div>
-              <div class="gvec-upg-stepper" aria-label="${escapeText(def.name)} Power Tier Stepper">
-                <button type="button" class="gvec-btn gvec-btn-ghost gvec-upg-step-btn" data-action="core-dec" data-core-id="${id}"${tier <= 0 ? ' disabled' : ''}>−</button>
-                <span class="gvec-upg-step-val">T${tier}/3</span>
-                <button type="button" class="gvec-btn gvec-upg-step-btn" data-action="core-inc" data-core-id="${id}"${maxed ? ' disabled' : ''}>+</button>
+              <div class="gvec-upg-tier-bar" aria-label="${escapeText(def.name)} Tier Controls">
+                ${tierButtons.join('')}
+                ${unlockBtnHtml}
               </div>
             </div>
           </div>
@@ -830,23 +923,37 @@ export class UpgradeModal extends BaseModal {
     }
 
     if (this.overclockListEl) {
-      const unlockedSet = state.unlockedForms ? new Set<PlayerFormId>(state.unlockedForms) : null;
+      const unlockedFormsSet = state.unlockedForms ? new Set<PlayerFormId>(state.unlockedForms) : null;
+      const unlockedOcSet = new Set<FormOverclockId>(
+        isSandbox ? ALL_FORM_OVERCLOCK_IDS : (state.unlockedOverclocks ?? []),
+      );
 
       this.overclockListEl.innerHTML = OVERCLOCK_FORM_GROUPS.map((group) => {
         const formLocked =
-          !isSandbox && unlockedSet !== null && !unlockedSet.has(group.formId);
+          !isSandbox && unlockedFormsSet !== null && !unlockedFormsSet.has(group.formId);
 
         const cardsHtml = group.ids
           .map((id) => {
             const def = FORM_OVERCLOCKS[id];
             const enabled = state.activeOverclocks.includes(id);
-            const standby = enabled && load.brownOut;
-            const cardClass = standby
-              ? 'gvec-upg-card is-standby'
+            const unlocked = isSandbox || unlockedOcSet.has(id) || enabled;
+            const affordable = isSandbox || quanta >= OVERCLOCK_UNLOCK_COST;
+
+            const cardClass = !unlocked
+              ? 'gvec-upg-card is-locked-mod'
               : enabled
                 ? 'gvec-upg-card is-active'
                 : 'gvec-upg-card';
-            const drawLabel = isSandbox ? '0 Q/S' : `${def.baseDraw.toFixed(2)} Q/S BASE`;
+
+            const tagHtml = isSandbox
+              ? '<span class="gvec-upg-draw-tag">SANDBOX · 0 Q</span>'
+              : unlocked
+                ? '<span class="gvec-upg-draw-tag">UNLOCKED · FREE TOGGLE</span>'
+                : `<span class="gvec-upg-draw-tag is-cost">PERMANENT · ${OVERCLOCK_UNLOCK_COST} Q</span>`;
+
+            const actionHtml = unlocked
+              ? `<button type="button" class="gvec-toggle${enabled ? ' on' : ''}" data-action="toggle-overclock" data-overclock-id="${id}"><span data-label>${enabled ? 'ACTIVE' : 'OFF'}</span><span class="gvec-toggle-pip"></span></button>`
+              : `<button type="button" class="gvec-btn gvec-upg-unlock-btn ${affordable ? 'is-affordable' : 'is-unaffordable'}" data-action="unlock-overclock" data-overclock-id="${id}"${affordable ? '' : ' disabled'}>UNLOCK · ${OVERCLOCK_UNLOCK_COST} Q</button>`;
 
             return /* html */ `
               <div class="${cardClass}" style="--upg-accent:${group.accent};" data-overclock-card="${id}">
@@ -854,15 +961,13 @@ export class UpgradeModal extends BaseModal {
                   <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
                     <span class="gvec-upg-form-badge">${escapeText(group.badge)}</span>
                     <span class="gvec-upg-name">${escapeText(def.name)}</span>
-                    <span class="gvec-upg-draw-tag">${drawLabel}</span>
+                    ${tagHtml}
                   </div>
                   ${formLocked ? '<span class="gvec-upg-locked-tag">FORM LOCKED</span>' : ''}
                 </div>
                 <div class="gvec-upg-card-foot">
                   <div class="gvec-upg-desc">${escapeText(def.description)}</div>
-                  <button type="button" class="gvec-toggle${enabled ? ' on' : ''}" data-action="toggle-overclock" data-overclock-id="${id}">
-                    <span data-label>${enabled ? 'ON' : 'OFF'}</span><span class="gvec-toggle-pip"></span>
-                  </button>
+                  ${actionHtml}
                 </div>
               </div>
             `;
