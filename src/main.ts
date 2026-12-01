@@ -273,6 +273,7 @@ export interface GlowDebugStats {
   activeMusicTrack: MusicTrackId;
   musicThemeMode: MusicThemeMode;
   gameplaySfxMuted: boolean;
+  gameplaySfxBusGain: number;
   musicVolume: number;
   sfxVolume: number;
   titleCameraShotId: TitleCameraShotId;
@@ -864,6 +865,7 @@ function bootstrap(): void {
 
   const playUiChime = (volume = 0.48, playbackRate = 1.14): void => {
     audio.unlock();
+    if (!playing) return;
     audio.playSfx('ui_chime', { volume, playbackRate });
   };
 
@@ -1687,6 +1689,7 @@ function bootstrap(): void {
 
   const factionSystem = new FactionSystem({
     onStanceChange: (event) => {
+      if (!playing) return;
       const def = FACTION_DEFINITIONS[event.factionId];
       if (event.stance === 'allied') {
         const giftForm = FACTION_FORM_GIFTS[event.factionId];
@@ -1762,6 +1765,7 @@ function bootstrap(): void {
     scene,
     surfaceMaterial: pipeline.vectorSurfaceMaterial,
     onQuantaCollect: (ev) => {
+      if (!playing) return;
       energyPool.restore(ev.energyValue);
       upgradeStore.addQuanta(ev.quantaValue, controller.mode);
       syncUpgradeModifiersRef?.();
@@ -1946,6 +1950,7 @@ function bootstrap(): void {
       }
     },
     onStructureCollapse: (event) => {
+      if (!playing) return;
       const proximity = playSpatialSfx(
         'structure_collapse',
         event.point,
@@ -1957,6 +1962,7 @@ function bootstrap(): void {
       cameraRig.addTrauma(event.severity * proximity * 0.65);
     },
     onShardBurst: (event) => {
+      if (!playing) return;
       playSpatialSfx('shard_shatter', event.point, 0.35 + event.intensity * 0.5, 130, 0.15, 0.92);
     },
   });
@@ -1978,12 +1984,14 @@ function bootstrap(): void {
     dataStreamSystem,
     onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
     onStructureBuilt: (event) => {
-      const def = FACTION_DEFINITIONS[event.factionId];
-      hud.notifyWorldEvent(
-        `${def.displayName.toUpperCase()} BUILT ${event.label}`,
-        def.cssColor,
-      );
-      audio.playSfx('ui_chime', { volume: 0.48, playbackRate: 1.08 });
+      if (playing) {
+        const def = FACTION_DEFINITIONS[event.factionId];
+        hud.notifyWorldEvent(
+          `${def.displayName.toUpperCase()} BUILT ${event.label}`,
+          def.cssColor,
+        );
+        audio.playSfx('ui_chime', { volume: 0.48, playbackRate: 1.08 });
+      }
       if (
         !isApplyingRemoteDelta &&
         netSessionRef?.isHost() &&
@@ -1997,6 +2005,7 @@ function bootstrap(): void {
       }
     },
     onGrandPlanProgress: (event) => {
+      if (!playing) return;
       const def = FACTION_DEFINITIONS[event.factionId];
       const dist = controller.getState().position.distanceTo(event.position);
       const proximity = Math.max(0.25, 1 - dist / 220);
@@ -2055,6 +2064,7 @@ function bootstrap(): void {
       }
     },
     onDataStreamEmit: (kind, from, to) => {
+      if (!playing) return;
       const midX = (from.x + to.x) * 0.5;
       const midY = (from.y + to.y) * 0.5;
       const midZ = (from.z + to.z) * 0.5;
@@ -2067,6 +2077,7 @@ function bootstrap(): void {
       }
     },
     onActorDestroyed: (event) => {
+      if (!playing) return;
       const def = FACTION_DEFINITIONS[event.factionId];
       playSpatialSfx('shard_shatter', event.position, 0.85, 140, 0.2, 0.95);
       if (
@@ -2083,6 +2094,7 @@ function bootstrap(): void {
       );
     },
     onGateDispatchStart: (event) => {
+      if (!playing) return;
       if (event.role !== 'enforcer') return;
       const def = FACTION_DEFINITIONS[event.factionId];
       const dist = controller.getState().position.distanceTo(event.position);
@@ -4233,7 +4245,6 @@ function bootstrap(): void {
     options?: { preserveNetSession?: boolean },
   ): void => {
     audio.unlock();
-    audio.playSfx('ui_chime', { volume: 0.72 });
     debugForcedSpeed = null;
     elapsedPlaySec = snapshot ? snapshot.telemetry.elapsedSeconds : 0;
     cameraZoomChanged = false;
@@ -4377,6 +4388,7 @@ function bootstrap(): void {
     hud.hideGameOver();
     playing = true;
     audio.setGameplaySfxMuted(false);
+    audio.playSfx('ui_chime', { volume: 0.72 });
     minimap.setVisible(settingsStore.get().showMinimap);
     settingsModal.setInActiveRun(true);
     syncUpgradeModifiers({ silent: true });
@@ -6878,6 +6890,7 @@ function bootstrap(): void {
         activeMusicTrack: audio.getActiveMusicTrack(),
         musicThemeMode: audio.getMusicThemeMode(),
         gameplaySfxMuted: audio.isGameplaySfxMuted(),
+        gameplaySfxBusGain: audio.getGameplaySfxBusGain(),
         musicVolume: audio.getMusicVolume(),
         sfxVolume: audio.getSfxVolume(),
         titleCameraShotId: titleCameraDirector.currentShotId,
@@ -7484,7 +7497,9 @@ function bootstrap(): void {
     const activeFocusPos = titleFocusPos ?? state.position;
     const frameAtmo = sectorManager.getBlendedAtmosphere(activeFocusPos.x, activeFocusPos.z);
     dataStreamSystem.update(dt, elapsedSec, activeFocusPos, frameAtmo.auroraColor);
-    quantaSystem.update(dt, elapsedSec, state.position);
+    if (playing) {
+      quantaSystem.update(dt, elapsedSec, state.position);
+    }
     const liveDeltaLocks = upgradeStore.getModifiers(controller.mode).deltaMaxLocks;
     latestTargetingHud = targetingSystem.update(
       camera,

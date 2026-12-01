@@ -443,10 +443,17 @@ describe('AudioEngine.playCelebrationFanfare', () => {
     };
 
     const engine = new AudioEngine();
-    // Inject mock AudioContext & masterGain to verify exact oscillator synthesis schedule
-    const internal = engine as unknown as { ctx: unknown; masterGain: unknown };
+    // Inject mock AudioContext & gated SFX bus to verify exact oscillator synthesis schedule
+    const internal = engine as unknown as {
+      ctx: unknown;
+      masterGain: unknown;
+      sfxMasterGain: unknown;
+      gameplaySfxGateGain: unknown;
+    };
     internal.ctx = fakeCtx;
     internal.masterGain = { gain: makeParam(), connect: vi.fn() };
+    internal.sfxMasterGain = { gain: makeParam(), connect: vi.fn() };
+    internal.gameplaySfxGateGain = { gain: makeParam(), connect: vi.fn() };
 
     engine.playCelebrationFanfare('grand');
     // 1 sub-pad (130.8 Hz) + 5 notes * 2 (fundamental + fifth harmonic) = 11 oscillators

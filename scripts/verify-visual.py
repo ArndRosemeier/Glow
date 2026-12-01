@@ -236,8 +236,42 @@ def main() -> int:
                     };
                 }"""
             )
+            # Interact on Title Screen (triggers audio.unlock()) and adjust FX VOLUME slider:
+            # gameplaySfxBusGain MUST remain strictly 0.0!
+            page.locator('[data-ref="modeModal"]').dispatch_event("pointerdown")
+            s1_audio_probe = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.setSettingsOpen(true);
+                    const slider = document.querySelector('[data-ref="sfxVolInput"]');
+                    if (slider) {
+                        slider.value = '100';
+                        slider.dispatchEvent(new Event('input', { bubbles: true }));
+                    }
+                    const afterMax = d.getStats();
+                    if (slider) {
+                        slider.value = '85';
+                        slider.dispatchEvent(new Event('input', { bubbles: true }));
+                    }
+                    d.setSettingsOpen(false);
+                    const afterRestore = d.getStats();
+                    return {
+                        afterMaxGain: afterMax.gameplaySfxBusGain,
+                        afterMaxSfxVol: afterMax.sfxVolume,
+                        afterMaxMuted: afterMax.gameplaySfxMuted,
+                        afterRestoreGain: afterRestore.gameplaySfxBusGain,
+                        afterRestoreSfxVol: afterRestore.sfxVolume,
+                    };
+                }"""
+            )
             shot_reports.append(
-                {"shot": "01_boot_overlay", "png": inspect_png(s1_path), "stats": s1_stats, "feed": s1_feed}
+                {
+                    "shot": "01_boot_overlay",
+                    "png": inspect_png(s1_path),
+                    "stats": s1_stats,
+                    "feed": s1_feed,
+                    "audioProbe": s1_audio_probe,
+                }
             )
 
             # Shot 2: Sandbox active, 3rd-person view (zoom=0.72), driving forward on Origami Reach
@@ -1320,6 +1354,30 @@ def main() -> int:
                 }"""
             )
             s44_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            page.locator('[data-ref="modeModal"]').dispatch_event("pointerdown")
+            s44_audio_probe = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.setSettingsOpen(true);
+                    const slider = document.querySelector('[data-ref="sfxVolInput"]');
+                    if (slider) {
+                        slider.value = '100';
+                        slider.dispatchEvent(new Event('input', { bubbles: true }));
+                    }
+                    const afterMax = d.getStats();
+                    if (slider) {
+                        slider.value = '85';
+                        slider.dispatchEvent(new Event('input', { bubbles: true }));
+                    }
+                    d.setSettingsOpen(false);
+                    const afterRestore = d.getStats();
+                    return {
+                        afterMaxGain: afterMax.gameplaySfxBusGain,
+                        afterMaxMuted: afterMax.gameplaySfxMuted,
+                        afterRestoreGain: afterRestore.gameplaySfxBusGain,
+                    };
+                }"""
+            )
             shot_reports.append(
                 {
                     "shot": "44_title_cinematic_halo",
@@ -1327,6 +1385,7 @@ def main() -> int:
                     "stats": s44_stats,
                     "shotId": s44_shot_id,
                     "feedCaption": s44_feed,
+                    "audioProbe": s44_audio_probe,
                 }
             )
 
@@ -1488,12 +1547,18 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.021", (
-            f"Expected version === '0.021', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.022", (
+            f"Expected version === '0.022', got {final_stats.get('version')}"
         )
         assert (
             s1_stats.get("activeMusicTrack") == "ares_pulse"
             and s1_stats.get("gameplaySfxMuted") is True
+            and s1_stats.get("gameplaySfxBusGain") == 0
+            and s1_audio_probe.get("afterMaxMuted") is True
+            and s1_audio_probe.get("afterMaxGain") == 0
+            and abs(s1_audio_probe.get("afterMaxSfxVol", -1) - 1.0) < 1e-3
+            and s1_audio_probe.get("afterRestoreGain") == 0
+            and abs(s1_audio_probe.get("afterRestoreSfxVol", -1) - 0.85) < 1e-3
             and s1_stats.get("titleCameraShotId") == "spawn_peaks"
             and s1_stats.get("boostDockVisible") is False
             and abs(s1_stats.get("musicVolume", -1) - 0.75) < 1e-3
@@ -1501,7 +1566,7 @@ def main() -> int:
             and "LIVE GRID FEED" in s1_feed.get("caption", "")
             and s1_feed.get("hasNextBtn") is True
             and s1_feed.get("barBottom", 9999) <= s1_feed.get("vh", 0)
-        ), f"Expected Title Screen audio hygiene, volumes, hidden Boost Dock & LIVE GRID FEED caption in Shot 1: {s1_stats} / {s1_feed}"
+        ), f"Expected Title Screen audio hygiene (gameplaySfxBusGain === 0 even after click & FX slider), volumes, hidden Boost Dock & LIVE GRID FEED caption in Shot 1: {s1_stats} / {s1_audio_probe} / {s1_feed}"
         assert (
             s2_stats.get("gameplaySfxMuted") is False
             and s2_stats.get("boostDockVisible") is True
@@ -1520,12 +1585,16 @@ def main() -> int:
         assert (
             s44_stats.get("playing") is False
             and s44_stats.get("gameplaySfxMuted") is True
+            and s44_stats.get("gameplaySfxBusGain") == 0
+            and s44_audio_probe.get("afterMaxMuted") is True
+            and s44_audio_probe.get("afterMaxGain") == 0
+            and s44_audio_probe.get("afterRestoreGain") == 0
             and s44_stats.get("boostDockVisible") is False
             and s44_stats.get("activeMusicTrack") == "ares_pulse"
             and s44_stats.get("titleCameraShotId") == "halo_ring"
             and s44_shot_id == "halo_ring"
             and "HALO RING" in s44_feed
-        ), f"Expected returnToTitle() + setTitleCameraShot(2) Halo Ring cinematic vista & audio hygiene in Shot 44: {s44_stats} / {s44_feed}"
+        ), f"Expected returnToTitle() + setTitleCameraShot(2) Halo Ring cinematic vista & strict gameplaySfxBusGain === 0 in Shot 44: {s44_stats} / {s44_audio_probe} / {s44_feed}"
         assert final_stats.get("registeredShaders") == 4, (
             f"Expected registeredShaders === 4, got {final_stats.get('registeredShaders')}"
         )
@@ -1873,8 +1942,8 @@ def main() -> int:
         assert len(shot_reports) == 47, f"Expected 47 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 47/47 screenshots captured, 0 errors, v0.021, 4 shaders, "
-            "0 runtime compiles, Named Save Slots, Periodic/Milestone Autosave & Single-Slot Rogue Ironman Persistence verified."
+            "\nVISUAL VERIFICATION PASSED: 47/47 screenshots captured, 0 errors, v0.022, 4 shaders, "
+            "0 runtime compiles, strict Title Screen melody-only gameplaySfxBusGain === 0 verified."
         )
         return 0
     finally:

@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.021';
+export const APP_VERSION = '0.022';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,16 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.022',
+    title: 'Strict Title Screen Melody-Only Audio Bus & Complete Elimination of Glassy Background SFX Leaks',
+    date: '2026-12-01',
+    highlights: [
+      'Dedicated Gated Web Audio SFX Bus (`gameplaySfxGateGain`): routed every non-music Web Audio source — 4-form vehicle voice bank, rift thermal hum, all 8 preloaded SFX clips, and all 7 procedural Tron synths — strictly through `gameplaySfxGateGain → sfxMasterGain → masterGain`, initialized at `0.0` before any oscillator starts whenever `gameplaySfxMuted` is active and hard-zeroed immediately on Return to Title so zero glassy chime or synth tails can ever ring onto the Title Screen.',
+      'Closed the Glassy `ui_chime` Leak & Live-World Title Callbacks: removed the `ui_chime` exemption in `AudioEngine.playSfx` while `gameplaySfxMuted` is true and guarded live Title Screen background callbacks (`onStructureBuilt`, `onGrandPlanProgress`, `onDataStreamEmit`, `onStanceChange`, `onQuantaCollect`, `onActorDestroyed`, `onGateDispatchStart`, `onStructureCollapse`, `onShardBurst`, and `quantaSystem.update`) so background Builder completions and world activity in the live 3D Title vista remain visually alive while emitting zero glassy chimes, toasts, or rewards.',
+      'Volume Slider & Unlock Immunity on Title Screen: `applyVolumeState()` now strictly respects `gameplaySfxMuted`, guaranteeing that clicking the Title Screen (`audio.unlock()`) or adjusting the `FX VOLUME` / `MASTER VOLUME` sliders in Settings keeps the Web Audio SFX bus pinned at `0.0` while *Ares Pulse* streams cleanly — backed by new Vitest audio-graph regression tests and Playwright `gameplaySfxBusGain === 0` assertions (exact 4 canonical shaders, 0 runtime compiles).',
+    ],
+  },
   {
     version: '0.021',
     title: 'Named Save Slots, Periodic & Milestone Autosave, Single-Slot Rogue Ironman Persistence & Full World Snapshot Restore',
