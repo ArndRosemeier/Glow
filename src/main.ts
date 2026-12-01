@@ -4,23 +4,23 @@ import {
   AiPilotSystem,
   QUANTA_TIER_SPECS,
   QuantaSystem,
-  type ActorSystemStats,
   type AiStructureTarget,
   type AiWorldPilotTarget,
-  type QuantaTier,
 } from './actors/index.ts';
-import {
-  AudioEngine,
-  type HitConfirmKind,
-  type MusicThemeMode,
-  type MusicTrackId,
-} from './audio/index.ts';
-import {
-  DestructionSystem,
-  SectorDeltaLog,
-  type DamageResult,
-  type DestructionStats,
-} from './destruction/index.ts';
+import type {
+  DebugDestructibleTarget,
+  DebugMegastructureSummary,
+  GlowDebugContext,
+  GlowDebugHook,
+  GlowDebugStats,
+  ModalKey,
+} from './app/debugHarness.ts';
+import { installInputBindings, type InputBindingHandle } from './app/inputBindings.ts';
+import { collectPoiHudCandidates } from './app/poiHudCollector.ts';
+import { SaveController } from './app/saveController.ts';
+import { resolveSafeSurfacePose } from './app/surfacePose.ts';
+import { AudioEngine, type HitConfirmKind } from './audio/index.ts';
+import { DestructionSystem, SectorDeltaLog } from './destruction/index.ts';
 import {
   ALL_FACTION_IDS,
   FACTION_DEFINITIONS,
@@ -33,7 +33,6 @@ import {
   findNearestSyncCandidate,
   type AiWingmanCandidate,
   type FactionId,
-  type FactionStandingEntry,
   type SignalCompletionEvent,
   type SyncCandidate,
 } from './factions/index.ts';
@@ -80,21 +79,12 @@ import {
   type PlayerFormId,
   type PlayerFormVisual,
   type PlayerInputState,
-  type SurfaceSample,
   type TargetableEntity,
   type TargetingHudSnapshot,
-  type TitleCameraShotId,
   type WorldHit,
   type WorldQuery,
 } from './player/index.ts';
-import {
-  SaveSlotStore,
-  type GameSaveSnapshot,
-  type SaveSlotSummary,
-  type SaveSnapshotPayload,
-  type SaveWriteResult,
-  type SaveableGameMode,
-} from './persistence/saveStore.ts';
+import type { GameSaveSnapshot } from './persistence/saveStore.ts';
 import {
   GLOW_PROTOCOL_VERSION,
   GlowNetSession,
@@ -114,9 +104,7 @@ import {
   type GlowWorldDelta,
   type GlowWorldSnapshot,
   type MatchModeConfig,
-  type MatchModeId,
   type MatchPilotInput,
-  type NetConnectionStatus,
   type PilotHitWeaponKind,
   type RemoteMapPilot,
   type SerializedAiPilotMeta,
@@ -135,7 +123,6 @@ import {
   OnboardingGuideOverlay,
   OnboardingStore,
   PoiHudMarkerOverlay,
-  SaveLoadModal,
   SettingsModal,
   SettingsStore,
   SignalModal,
@@ -148,12 +135,8 @@ import {
   createUpgradeModalViewState,
   formatBoostDockCoreLabel,
   getActiveFormOverclockSlots,
-  installGlobalMouseCapture,
-  isEditableTextTarget,
   projectPoiHudMarkers,
   type CelebrationEvent,
-  type CelebrationTier,
-  type FieldGuideChapterId,
   type FormStripSlotHud,
   type GlowSettings,
   type HudMultiplayerRoomState,
@@ -161,474 +144,27 @@ import {
   type MatchObjectiveWaypointInput,
   type MatchSelectionConfig,
   type PoiHudCandidate,
-  type PoiHudCategory,
   type PoiHudSettings,
-  type SaveLoadModalState,
-  type TargetingMode,
-  type TouchControlsMode,
 } from './ui/index.ts';
-import { APP_VERSION } from './version.ts';
 import {
-  ABYSS_Y,
   FORM_REWARD_META,
-  HIGHWAY_SPACING,
   RELIC_SHRINE_ABSORB_RADIUS,
   SectorManager,
   evalBaseTerrainHeight,
-  evaluateEWHighway,
   evaluateNSHighway,
-  formatMegastructureLabel,
-  isChasmAt,
   worldToSectorCoord,
 } from './world/index.ts';
+
+export type {
+  DebugDestructibleTarget,
+  DebugMegastructureSummary,
+  GlowDebugHook,
+  GlowDebugStats,
+};
 
 const DEFAULT_WORLD_SEED = 42019;
 const SPAWN_Z = 36;
 const MAX_FRAME_DT = 0.05;
-const MOUSE_STEER_YAW_SENS = 0.0042;
-const MOUSE_STEER_PITCH_SENS = 0.0036;
-const NORMAL_AUTOSAVE_INTERVAL_SEC = 45;
-const ROGUE_AUTOSAVE_INTERVAL_SEC = 30;
-
-export interface GlowDebugStats {
-  version: string;
-  worldSeed: number;
-  bootReady: boolean;
-  mode: GameMode;
-  activeFormId: PlayerFormId;
-  playing: boolean;
-  fps: number;
-  frameTimeMs: number;
-  drawCalls: number;
-  triangles: number;
-  activeSectors: number;
-  registeredShaders: number;
-  runtimeCompiles: number;
-  prewarmCount: number;
-  prewarmTotalMs: number;
-  maxCompileMs: number;
-  budgetViolations: number;
-  playerPos: { x: number; y: number; z: number };
-  yaw: number;
-  speed: number;
-  energy: number;
-  integrity: number;
-  surfaceType: SurfaceSample['surfaceType'];
-  biomeId: string;
-  biomeName: string;
-  activeBolts: number;
-  zoom: number;
-  destroyedStructures: number;
-  activeFallingBodies: number;
-  activeShards: number;
-  clearedParcels: number;
-  actorsTotal: number;
-  actorsHarvesters: number;
-  actorsBuilders: number;
-  actorsEnforcers: number;
-  builtStructures: number;
-  quantaCollected: number;
-  activeQuanta: number;
-  targetingMode: TargetingMode;
-  lockedTargetId: string | null;
-  settingsOpen: boolean;
-  changelogOpen: boolean;
-  worldMapOpen: boolean;
-  fieldGuideOpen: boolean;
-  signalModalOpen: boolean;
-  multiplayerModalOpen: boolean;
-  remotePilotCount: number;
-  netStatus: NetConnectionStatus;
-  activeSignalKind: string | null;
-  activeSignalTitle: string | null;
-  completedSignals: number;
-  syncCandidateKind: string | null;
-  onboardingStep: string | null;
-  liveRelayGates: number;
-  destroyedRelayGates: number;
-  activeDispatches: number;
-  exploredSectors: number;
-  totalRicochets: number;
-  activeMegastructures: number;
-  activeGrandPlans: number;
-  graftedAdditions: number;
-  activeDataStreams: number;
-  totalDataStreamsEmitted: number;
-  ambientSkyBusPackets: number;
-  unlockedForms: PlayerFormId[];
-  activeRelicShrines: number;
-  activeBlueprintVaults: number;
-  activeBeamBounces: number;
-  activeShockwaves: number;
-  activeRiftPlumes: number;
-  activeElasticBumpers: number;
-  abyssSlingshots: number;
-  elasticBounces: number;
-  activeTunnels: number;
-  activeCenterpieces: number;
-  touchControlsActive: boolean;
-  matchMode: MatchModeId;
-  aiPilotCount: number;
-  aiWingmanCount: number;
-  lightRunCheckpoint: number | null;
-  prismCrownCarrierId: number | null;
-  upgradeModalOpen: boolean;
-  quantaBalance: number;
-  reactorDrainPerSec: number;
-  reactorPowered: boolean;
-  reactorStandby: boolean;
-  mirrorPulseCount: number;
-  reassembling: boolean;
-  reassemblyProgress: number;
-  activeMusicTrack: MusicTrackId;
-  musicThemeMode: MusicThemeMode;
-  gameplaySfxMuted: boolean;
-  gameplaySfxBusGain: number;
-  musicVolume: number;
-  sfxVolume: number;
-  titleCameraShotId: TitleCameraShotId;
-  matchBriefingActive: boolean;
-  matchBriefingCountdown: string | null;
-  objectiveWaypointLabel: string | null;
-  objectiveWaypointOffScreen: boolean;
-  celebrationActive: boolean;
-  celebrationTitle: string | null;
-  celebrationFxActive: boolean;
-  visiblePoiHudMarkers: number;
-  boostDockVisible: boolean;
-  saveLoadModalOpen: boolean;
-}
-
-export interface DebugDestructibleTarget {
-  id: string;
-  kind: string;
-  position: { x: number; y: number; z: number };
-  distance: number;
-  hasChildren: boolean;
-}
-
-export interface DebugMegastructureSummary {
-  id: string;
-  sx: number;
-  sz: number;
-  biomeId: string;
-  center: { x: number; y: number; z: number };
-  radius: number;
-  topology: string;
-  vaultStyle: string;
-  circulation: string;
-  portalConfig: string;
-  portalCount: number;
-}
-
-export interface GlowDebugHook {
-  startMode(mode: GameMode, opts?: { fresh?: boolean; seed?: number; rollSeed?: boolean }): void;
-  returnToTitle(): void;
-  morphForm(formId: PlayerFormId, free?: boolean): MorphResult;
-  teleportTo(x: number, z: number, yaw?: number, referenceY?: number): void;
-  setZoom(level: number): void;
-  setForwardSpeed(speed: number): void;
-  fireBolt(): boolean;
-  setTelemetryVisible(visible: boolean): void;
-  setSettingsOpen(open: boolean): void;
-  setChangelogOpen(open: boolean): void;
-  setWorldMapOpen(open: boolean): void;
-  setFieldGuideOpen(open: boolean): void;
-  openFieldGuideChapter(id: FieldGuideChapterId): void;
-  setSignalModalOpen(open: boolean): void;
-  setMultiplayerModalOpen(open: boolean): void;
-  setUpgradeModalOpen(open: boolean): void;
-  stageSubroutinesModalDemo(): {
-    upgradeModalOpen: boolean;
-    quantaBalance: number;
-    drainPerSec: number;
-    loadMultiplier: number;
-  };
-  stageMirrorResonanceAndQuantaDemo(): {
-    mirrorId: string;
-    mirrorPulseCount: number;
-    pulseRadius: number;
-    pulseDamage: number;
-    quantaTiers: Record<QuantaTier, number>;
-  } | null;
-  stageNormalBaseReassemblyDemo(): {
-    mode: GameMode;
-    quantaAfterDeath: number;
-    reassembling: boolean;
-    reassemblyProgress: number;
-    baseName: string;
-  };
-  setMatchMode(
-    mode: MatchModeId,
-    opts?: {
-      laps?: 1 | 2 | 3;
-      pvpSparring?: boolean;
-      aiPilotCount?: number;
-      pledgedFactionId?: FactionId;
-    },
-  ): void;
-  setAiPilotCount(count: number): number;
-  stageRemotePilotsDemo(): {
-    remotePilotCount: number;
-    forms: PlayerFormId[];
-    visibleLabels: number;
-    mapPilots: number;
-  };
-  stageAiPilotEscortDemo(): {
-    aiPilotCount: number;
-    aiWingmanCount: number;
-    visibleLabels: number;
-    syncOk: boolean;
-  };
-  stageLightRunDemo(): {
-    matchMode: MatchModeId;
-    checkpoints: number;
-    activeCheckpoint: number;
-    aiPilotCount: number;
-  };
-  stageFactionWarDemo(): {
-    matchMode: MatchModeId;
-    pledgedFaction: FactionId;
-    scores: Record<FactionId, number>;
-  };
-  stagePrismCrownDemo(): {
-    matchMode: MatchModeId;
-    crownPos: { x: number; y: number; z: number };
-    carrierId: number | null;
-    aiPilotCount: number;
-  };
-  setTargetingMode(mode: TargetingMode): void;
-  setTouchControlsMode(mode: TouchControlsMode): void;
-  cycleTargetLock(): string | null;
-  getNearbyDestructible(maxDist?: number, preferWithChildren?: boolean): DebugDestructibleTarget | null;
-  damageStructure(id: string, damage: number, hitDir?: [number, number, number]): DamageResult;
-  getDestructionStats(): DestructionStats;
-  stageFactionDemo(): {
-    harvesterId: string;
-    builderId: string;
-    enforcerId: string;
-    targetSpireId: string | null;
-    builtStructureId: string;
-  };
-  stageRelayGateDispatchDemo(): {
-    gateId: string;
-    factionId: string;
-    position: { x: number; y: number; z: number };
-  } | null;
-  stageMirrorRicochetDemo(): {
-    mirrorId: string;
-    mirrorPos: { x: number; y: number; z: number };
-    fired: boolean;
-  } | null;
-  stageHoverPrismBeamDemo(): {
-    mirrorId: string;
-    beamActive: boolean;
-    bounces: number;
-  } | null;
-  stageDeltaWingFlightDemo(): {
-    altitude: number;
-    salvoFired: boolean;
-    activeBolts: number;
-  };
-  stageSiegeShockwaveDemo(): {
-    fired: boolean;
-    activeShockwaves: number;
-    destroyedStructures: number;
-  };
-  stageRelicAndVaultDemo(): {
-    shrineId: string | null;
-    vaultId: string | null;
-    position: { x: number; y: number; z: number };
-  } | null;
-  stageRiftUpdraftDemo(): {
-    riftAnchorCount: number;
-    vantageDist: number;
-    target: { x: number; y: number; z: number };
-  } | null;
-  stageAbyssTrampolineJetDemo(): {
-    chasmPoint: { x: number; y: number; z: number };
-    waveActive: boolean;
-    jetActive: boolean;
-    playerY: number;
-  } | null;
-  stageElasticBumperDemo(): {
-    bumperId: string;
-    launchSpeed: number;
-    elasticBounces: number;
-    overspeedRemaining: number;
-  } | null;
-  stageSyncAndSignalDemo(): {
-    builderId: string;
-    overchargeOk: boolean;
-    activeSignalTitle: string | null;
-    activeSignalKind: string | null;
-    syncPrompt: string | null;
-    onboardingStep: string | null;
-    syncRingsActive: number;
-  } | null;
-  getMegastructures(): DebugMegastructureSummary[];
-  teleportToMegastructureInterior(
-    targetSx?: number,
-    targetSz?: number,
-    upperTier?: boolean,
-  ): DebugMegastructureSummary | null;
-  teleportToTunnel(
-    targetSx?: number,
-    targetSz?: number,
-  ): {
-    tunnelId: string;
-    length: number;
-    headroomM: number;
-    surfaceType: string;
-  } | null;
-  teleportToCenterpiece(
-    targetSx?: number,
-    targetSz?: number,
-  ): {
-    centerpieceId: string;
-    kind: string;
-    label: string;
-    peakHeight: number;
-    vantageDist: number;
-  } | null;
-  stageMegastructureCollapseDemo(
-    targetSx?: number,
-    targetSz?: number,
-  ): { megastructureId: string; blastedColumns: number; totalCascaded: number } | null;
-  stageGrandPlanAndDataStreamDemo(
-    targetSx?: number,
-    targetSz?: number,
-  ): {
-    megastructureId: string;
-    builderId: string;
-    graftId: string | null;
-    streamsEmitted: number;
-  } | null;
-  triggerCelebrationDemo(formId?: PlayerFormId): {
-    active: boolean;
-    tier: CelebrationTier | null;
-    title: string | null;
-    actionChip: string | null;
-    formId: PlayerFormId;
-    fxActive: boolean;
-    highlightedSlots: PlayerFormId[];
-    queueLength: number;
-  };
-  setPoiHudCategory(category: PoiHudCategory, enabled: boolean): void;
-  setTitleCameraShot(index: number): TitleCameraShotId;
-  stageBoostDockActiveDemo(): {
-    boostDockVisible: boolean;
-    boosting: boolean;
-    activeOverclocks: FormOverclockId[];
-    coreLabel: string;
-    quanta: number;
-    drainPerSec: number;
-    heatLevel: string;
-  };
-  openSaveLoadModal(initialTab?: SaveableGameMode): void;
-  closeSaveLoadModal(): void;
-  saveNamedGame(name: string, overwriteSlotId?: string): SaveWriteResult;
-  triggerAutosave(): SaveWriteResult;
-  loadSaveSlot(slotId: string): boolean;
-  getSaveState(): {
-    normalSlots: SaveSlotSummary[];
-    rogueSlot: SaveSlotSummary | null;
-    hasRogueAutosave: boolean;
-    activeRunName: string;
-    lastAutosaveMs: number | null;
-    modalOpen: boolean;
-  };
-  clearAllSaves(): void;
-  getActorStats(): ActorSystemStats;
-  getFactionStandings(): FactionStandingEntry[];
-  getStats(): GlowDebugStats;
-}
-
-declare global {
-  interface Window {
-    __GLOW_DEBUG__?: GlowDebugHook;
-  }
-}
-
-/** Resolves a safe drivable surface near (x, z), snapping onto the nearest highway deck if over the abyss. */
-function resolveSafeSurfacePose(
-  sectorManager: SectorManager,
-  x: number,
-  z: number,
-  seed: number,
-  referenceY?: number,
-): { pos: THREE.Vector3; surface: SurfaceSample } {
-  const direct = sectorManager.sampleSurface(x, z, referenceY);
-  if (direct.surfaceType !== 'abyss') {
-    return { pos: new THREE.Vector3(x, direct.height, z), surface: direct };
-  }
-
-  // Try snapping onto the nearest elevated arterial spline centerline
-  const kx = Math.round(x / HIGHWAY_SPACING);
-  const kz = Math.round(z / HIGHWAY_SPACING);
-  const ns = evaluateNSHighway(z, kx, seed);
-  const ew = evaluateEWHighway(x, kz, seed);
-  const dNS = Math.abs(x - ns.offset);
-  const dEW = Math.abs(z - ew.offset);
-
-  const candidates: Array<[number, number]> =
-    dNS <= dEW
-      ? [
-          [ns.offset, z],
-          [x, ew.offset],
-        ]
-      : [
-          [x, ew.offset],
-          [ns.offset, z],
-        ];
-
-  for (const [cx, cz] of candidates) {
-    if (Math.hypot(cx - x, cz - z) <= 40) {
-      const sample = sectorManager.sampleSurface(cx, cz);
-      if (sample.surfaceType !== 'abyss') {
-        return { pos: new THREE.Vector3(cx, sample.height, cz), surface: sample };
-      }
-    }
-  }
-
-  // Fallback: spiral search for nearest drivable plate or highway deck
-  for (let radius = 4; radius <= 48; radius += 4) {
-    for (let i = 0; i < 12; i++) {
-      const angle = (i / 12) * Math.PI * 2;
-      const sx = x + Math.cos(angle) * radius;
-      const sz = z + Math.sin(angle) * radius;
-      const sample = sectorManager.sampleSurface(sx, sz);
-      if (sample.surfaceType !== 'abyss') {
-        return { pos: new THREE.Vector3(sx, sample.height, sz), surface: sample };
-      }
-    }
-  }
-
-  return { pos: new THREE.Vector3(x, Math.max(direct.height, 6), z), surface: direct };
-}
-
-/** Finds the nearest real fault-rift cell center around the origin for deterministic staging. */
-function findNearestRiftCell(seed: number): { x: number; z: number } | null {
-  let riftX = 0;
-  let riftZ = 0;
-  let found = false;
-  let bestDistSq = Infinity;
-  for (let gx = -56; gx <= 56; gx += 2) {
-    for (let gz = -56; gz <= 56; gz += 2) {
-      const wx = gx * 16 + 8;
-      const wz = gz * 16 + 8;
-      const d2 = wx * wx + wz * wz;
-      if (d2 >= bestDistSq) continue;
-      if (isChasmAt(wx, wz, seed)) {
-        bestDistSq = d2;
-        riftX = wx;
-        riftZ = wz;
-        found = true;
-      }
-    }
-  }
-  return found ? { x: riftX, z: riftZ } : null;
-}
 
 function rollRandomWorldSeed(): number {
   return 10000 + Math.floor(Math.random() * 90000);
@@ -787,11 +323,6 @@ function bootstrap(): void {
   let playing = false;
   let bootReady = false;
   let debugForcedSpeed: number | null = null;
-  let mouseFireHeld = false;
-  let middleDragging = false;
-  let rmbSteeringHeld = false;
-  let pendingSteerYawDelta = 0;
-  let pendingSteerPitchDelta = 0;
   let lastDominantBiomeId = '';
   let smoothFps = 60;
   let smoothFrameMs = 16.67;
@@ -803,7 +334,6 @@ function bootstrap(): void {
   let lastBeamHitConfirmAt = -999;
   let pendingIncomingDamageAngle: number | null = null;
   let pendingStructureAttackerFaction: FactionId | null = null;
-  const recoveredVaultCoreIds = new Set<string>();
   const tmpAiLosDir = new THREE.Vector3();
   let cachedAiStructures: AiStructureTarget[] = [];
   let cachedAiStructuresAt = -999;
@@ -821,19 +351,6 @@ function bootstrap(): void {
   let returnToTitleScreenRef: ((opts?: { skipAutosave?: boolean }) => void) | null = null;
   let syncUpgradeModifiersRef: ((opts?: { silent?: boolean }) => void) | null = null;
   let syncUpgradeModalRef: (() => void) | null = null;
-
-  // v0.021 Named Save Slots, Periodic Autosave & Single-Slot Rogue Ironman runtime state
-  const saveSlotStore = new SaveSlotStore();
-  let activeRunName = 'ORIGAMI RUN';
-  let autosaveCountdownSec = NORMAL_AUTOSAVE_INTERVAL_SEC;
-  let lastAutosaveMs: number | null = null;
-  let rogueDirtySinceManualSave = false;
-  let saveCurrentRunManualRef: ((rawName: string, overwriteSlotId?: string) => SaveWriteResult) | null = null;
-  let performAutosaveRef: ((reason: 'periodic' | 'milestone' | 'exit') => SaveWriteResult) | null = null;
-  let loadSaveSlotRef: ((slotId: string) => boolean) | null = null;
-  let syncSaveUiStateRef: (() => void) | null = null;
-  let buildSaveModalStateRef: ((initialTab?: SaveableGameMode) => SaveLoadModalState) | null = null;
-  let openSaveLoadModalRef: ((initialTab?: SaveableGameMode) => void) | null = null;
 
   // Multiplayer & Match Mode runtime state
   const SOLO_LOCAL_PILOT_ID = 0;
@@ -884,6 +401,7 @@ function bootstrap(): void {
   };
 
   let dockBoostHeld = false;
+  let inputBindingsRef: InputBindingHandle | null = null;
   let boostDockRef: BoostDockOverlay | null = null;
   let touchControlsRef: TouchControlsOverlay | null = null;
   let tryExecuteSyncRef: (() => void) | null = null;
@@ -898,11 +416,7 @@ function bootstrap(): void {
     input.descend = false;
     input.fire = false;
     dockBoostHeld = false;
-    mouseFireHeld = false;
-    middleDragging = false;
-    rmbSteeringHeld = false;
-    pendingSteerYawDelta = 0;
-    pendingSteerPitchDelta = 0;
+    inputBindingsRef?.resetTransientState();
     boostDockRef?.resetInputs();
     touchControlsRef?.resetInputs();
   };
@@ -968,7 +482,7 @@ function bootstrap(): void {
   const settingsModal = new SettingsModal(appContainer, settingsStore, {
     onUiInteract: () => playUiChime(0.45, 1.18),
     onOpenSaves: () => {
-      openSaveLoadModalRef?.();
+      saveController.openModal();
     },
     onReplayOnboarding: () => {
       replayOnboardingHints();
@@ -1132,51 +646,39 @@ function bootstrap(): void {
     },
   });
 
-  const saveLoadModal = new SaveLoadModal(appContainer, {
-    onUiInteract: () => playUiChime(0.45, 1.18),
-    onSaveManual: (name, overwriteSlotId) =>
-      saveCurrentRunManualRef?.(name, overwriteSlotId) ?? {
-        ok: false,
-        error: 'invalid_input',
-      },
-    onSaveAndReturnToTitle: (name) => {
-      const res = saveCurrentRunManualRef?.(name) ?? {
-        ok: false,
-        error: 'invalid_input',
-      };
-      if (res.ok) {
-        saveLoadModal.close();
-        returnToTitleScreenRef?.({ skipAutosave: true });
-      }
-      return res;
-    },
-    onLoadSlot: (slotId) => {
-      loadSaveSlotRef?.(slotId);
-    },
-    onDeleteSlot: (slotId) => {
-      saveSlotStore.deleteSlot(slotId);
-      syncSaveUiStateRef?.();
-    },
-    onStartNewRun: (mode) => {
-      saveLoadModal.close();
-      startMode(mode, { fresh: true, rollSeed: true });
-    },
-    onClose: () => {
-      resetInputs();
-    },
+  const syncWorldMapFromSectors = (mode: GameMode = controller.mode): void => {
+    worldMapStore.syncFromSectorManager(sectorManager, (siteId) =>
+      formUnlockStore.isSiteClaimed(siteId, mode),
+    );
+  };
+
+  const saveController = new SaveController({
+    container: appContainer,
+    isPlaying: () => playing,
+    getActiveWorldSeed: () => activeWorldSeed,
+    getController: () => controller,
+    getEnergyPool: () => energyPool,
+    getUpgradeStore: () => upgradeStore,
+    getFormUnlockStore: () => formUnlockStore,
+    getFactionSystem: () => factionSystem,
+    getSectorManager: () => sectorManager,
+    getDeltaLog: () => deltaLog,
+    getWorldMapStore: () => worldMapStore,
+    getQuantaSystem: () => quantaSystem,
+    getSilencedRelayGateIds: () => silencedRelayGateIds,
+    getMatchMode: () => matchModeController.getMode(),
+    isInNetRoom: () => netSession.isInRoom(),
+    getHud: () => hudRef,
+    playUiChime,
+    resetInputs,
+    closeOtherModals: (keep) => closeOtherModals(keep),
+    onReturnToTitle: (opts) => returnToTitleScreenRef?.(opts),
+    onStartNewRun: (mode) => startMode(mode, { fresh: true, rollSeed: true }),
+    onApplyLoadedSnapshot: (mode, snapshot) => applyWorldAndRunState(mode, snapshot),
+    syncWorldMapFromSectors: () => syncWorldMapFromSectors(),
   });
 
-  const closeOtherModals = (
-    keep?:
-      | 'settings'
-      | 'changelog'
-      | 'worldMap'
-      | 'fieldGuide'
-      | 'signals'
-      | 'multiplayer'
-      | 'upgrades'
-      | 'saveLoad',
-  ): void => {
+  const closeOtherModals = (keep?: ModalKey): void => {
     if (keep !== 'settings') settingsModal.close();
     if (keep !== 'changelog') changelogModal.close();
     if (keep !== 'worldMap') worldMapModal.close();
@@ -1184,7 +686,7 @@ function bootstrap(): void {
     if (keep !== 'signals') signalModal.close();
     if (keep !== 'multiplayer') multiplayerModal.close();
     if (keep !== 'upgrades') upgradeModal.close();
-    if (keep !== 'saveLoad') saveLoadModal.close();
+    if (keep !== 'saveLoad') saveController.closeModal();
   };
 
   const isAnyModalOpen = (): boolean =>
@@ -1195,22 +697,7 @@ function bootstrap(): void {
     signalModal.isOpen ||
     multiplayerModal.isOpen ||
     upgradeModal.isOpen ||
-    saveLoadModal.isOpen();
-
-  const openSaveLoadModal = (initialTab?: SaveableGameMode): void => {
-    playUiChime(0.5, 1.2);
-    resetInputs();
-    if (saveLoadModal.isOpen()) {
-      saveLoadModal.close();
-      return;
-    }
-    closeOtherModals('saveLoad');
-    const modalState = buildSaveModalStateRef?.(initialTab);
-    if (modalState) {
-      saveLoadModal.open(modalState);
-    }
-  };
-  openSaveLoadModalRef = openSaveLoadModal;
+    saveController.isModalOpen();
 
   const openUpgradeModal = (): void => {
     playUiChime(0.5, 1.24);
@@ -1262,9 +749,7 @@ function bootstrap(): void {
     resetInputs();
     closeOtherModals('worldMap');
     const pos = controller.getState().position;
-    worldMapStore.syncFromSectorManager(sectorManager, (siteId) =>
-      formUnlockStore.isSiteClaimed(siteId, controller.mode),
-    );
+    syncWorldMapFromSectors();
     factionSignalSystem.syncToWorldMap(worldMapStore);
     const nowOpen = worldMapModal.toggle(pos.x, pos.z);
     if (nowOpen) {
@@ -1369,6 +854,17 @@ function bootstrap(): void {
   let requestFormMorphRef: ((formId: PlayerFormId, options?: { free?: boolean }) => MorphResult) | null =
     null;
 
+  const cycleTabLockTarget = (): void => {
+    const picked = targetingSystem.cycleTabLock(
+      camera,
+      controller.getState().position,
+      getAllTargetableEntities(),
+    );
+    if (picked) {
+      audio.playSfx('ui_chime', { volume: 0.45, playbackRate: 1.38 });
+    }
+  };
+
   const touchControls = new TouchControlsOverlay(
     appContainer,
     {
@@ -1380,14 +876,7 @@ function bootstrap(): void {
       onCycleLock: () => {
         if (!playing || isAnyModalOpen()) return;
         audio.unlock();
-        const picked = targetingSystem.cycleTabLock(
-          camera,
-          controller.getState().position,
-          getAllTargetableEntities(),
-        );
-        if (picked) {
-          audio.playSfx('ui_chime', { volume: 0.45, playbackRate: 1.38 });
-        }
+        cycleTabLockTarget();
       },
       onToggleMap: () => {
         if (!playing) return;
@@ -1414,7 +903,7 @@ function bootstrap(): void {
     onRebootRogue: () => startMode('rogue', { fresh: true }),
     onSwitchToSandbox: () => startMode('sandbox'),
     onOpenUpgrades: () => openUpgradeModal(),
-    onOpenSaves: () => openSaveLoadModal(),
+    onOpenSaves: () => saveController.openModal(),
     onOpenSettings: () => {
       playUiChime(0.5, 1.1);
       resetInputs();
@@ -1630,11 +1119,9 @@ function bootstrap(): void {
           settingsModal.setInActiveRun(false);
           resetInputs();
           debugForcedSpeed = null;
-          saveSlotStore.wipeRogueSave();
-          rogueDirtySinceManualSave = false;
           upgradeStore.wipeRogueRun();
           upgradeStore.resetRogueRuntime();
-          syncSaveUiStateRef?.();
+          saveController.wipeRogueSave(true);
           audio.playPermadeathDerez();
         }
       },
@@ -1652,11 +1139,9 @@ function bootstrap(): void {
         );
       },
       onRogueGameOver: (summary) => {
-        saveSlotStore.wipeRogueSave();
-        rogueDirtySinceManualSave = false;
         upgradeStore.wipeRogueRun();
         upgradeStore.resetRogueRuntime();
-        syncSaveUiStateRef?.();
+        saveController.wipeRogueSave(true);
         hud.showGameOver(summary);
       },
     },
@@ -1786,7 +1271,7 @@ function bootstrap(): void {
             accentColor: def.cssColor,
             icon: 'allied',
           });
-          performAutosaveRef?.('milestone');
+          saveController.triggerMilestoneAutosave();
           return;
         }
         triggerMilestoneCelebration(
@@ -1873,7 +1358,7 @@ function bootstrap(): void {
           controller.getState().position,
         );
       }
-      performAutosaveRef?.('milestone');
+      saveController.triggerMilestoneAutosave();
     },
   });
 
@@ -1965,13 +1450,13 @@ function bootstrap(): void {
           0xff3ea5,
           controller.getState().position,
         );
-        performAutosaveRef?.('milestone');
+        saveController.triggerMilestoneAutosave();
       } else if (event.kind === 'blueprint_vault') {
         const vault = sectorManager
           .getBlueprintVaultsInActiveSectors()
           .find((v) => v.vaultId === event.structureId);
         if (vault) {
-          recoveredVaultCoreIds.add(vault.vaultId);
+          saveController.markVaultCoreSpawned(vault.vaultId);
           quantaSystem.spawnBlueprintCore(event.point, vault.formId, vault.vaultId, sectorManager);
           const meta = FORM_REWARD_META[vault.formId];
           hud.notifyWorldEvent(
@@ -3932,9 +3417,7 @@ function bootstrap(): void {
   };
 
   const renderTacticalMaps = (state: CycleMotionState): void => {
-    worldMapStore.syncFromSectorManager(sectorManager, (siteId) =>
-      formUnlockStore.isSiteClaimed(siteId, controller.mode),
-    );
+    syncWorldMapFromSectors();
     factionSignalSystem.syncToWorldMap(worldMapStore);
     const matchSnap = matchModeController.exportSnapshot();
     const mapPayload = {
@@ -4033,137 +3516,21 @@ function bootstrap(): void {
       return;
     }
 
-    const poiCfg = activePoiHudSettings;
-    poiHudCandidates.length = 0;
-    const px = state.position.x;
-    const pz = state.position.z;
-
-    if (poiCfg.relic_shrine) {
-      for (const shrine of sectorManager.getRelicShrinesInActiveSectors()) {
-        if (shrine.claimed || formUnlockStore.isSiteClaimed(shrine.spec.shrineId, controller.mode)) {
-          continue;
-        }
-        const meta = FORM_REWARD_META[shrine.spec.formId];
-        poiHudCandidates.push({
-          id: shrine.spec.shrineId,
-          category: 'relic_shrine',
-          label: meta ? `${meta.shortLabel} RELIC` : 'RELIC SHRINE',
-          x: shrine.spec.position[0],
-          y: shrine.spec.position[1] + 5.5,
-          z: shrine.spec.position[2],
-        });
-      }
-    }
-
-    if (poiCfg.blueprint_vault) {
-      for (const vault of sectorManager.getBlueprintVaultsInActiveSectors()) {
-        if (!vault.live) continue;
-        const meta = FORM_REWARD_META[vault.formId];
-        poiHudCandidates.push({
-          id: vault.vaultId,
-          category: 'blueprint_vault',
-          label: meta ? `${meta.shortLabel} VAULT` : 'BLUEPRINT VAULT',
-          x: vault.position[0],
-          y: vault.position[1] + 6.5,
-          z: vault.position[2],
-        });
-      }
-    }
-
-    if (poiCfg.regional_centerpiece) {
-      for (const cp of sectorManager.getCenterpiecesInActiveSectors()) {
-        poiHudCandidates.push({
-          id: cp.id,
-          category: 'regional_centerpiece',
-          label: cp.label,
-          x: cp.center[0],
-          y: cp.center[1] + Math.min(48, cp.peakHeight * 0.35),
-          z: cp.center[2],
-        });
-      }
-    }
-
-    if (poiCfg.mountain_tunnel) {
-      for (const tunnel of sectorManager.getTunnelsInActiveSectors()) {
-        const ps = tunnel.portalStart;
-        const pe = tunnel.portalEnd;
-        const dsSq = (ps.x - px) * (ps.x - px) + (ps.z - pz) * (ps.z - pz);
-        const deSq = (pe.x - px) * (pe.x - px) + (pe.z - pz) * (pe.z - pz);
-        const portal = dsSq <= deSq ? ps : pe;
-        poiHudCandidates.push({
-          id: tunnel.id,
-          category: 'mountain_tunnel',
-          label: tunnel.label,
-          x: portal.x,
-          y: portal.y + 8.5,
-          z: portal.z,
-        });
-      }
-    }
-
-    if (poiCfg.grand_plan) {
-      for (const gp of sectorManager.getGrandPlanTargetsInActiveSectors()) {
-        if (gp.kind !== 'stage_expansion' || gp.currentStage === undefined || gp.currentStage >= 4) {
-          continue;
-        }
-        poiHudCandidates.push({
-          id: `gp_${gp.id}`,
-          category: 'grand_plan',
-          label: `GRAND PLAN STG ${gp.currentStage}/4`,
-          x: gp.anchorPosition[0],
-          y: gp.anchorPosition[1] + 8.0,
-          z: gp.anchorPosition[2],
-        });
-      }
-    }
-
-    if (poiCfg.relay_gate) {
-      for (const gate of sectorManager.getRelayGatesInActiveSectors()) {
-        if (!gate.live) continue;
-        const fDef = FACTION_DEFINITIONS[gate.factionId];
-        poiHudCandidates.push({
-          id: gate.gateId,
-          category: 'relay_gate',
-          label: `${fDef.shortCode} RELAY GATE`,
-          x: gate.position[0],
-          y: gate.position[1] + 10.0,
-          z: gate.position[2],
-          accentCss: fDef.cssColor,
-        });
-      }
-    }
-
-    if (poiCfg.megastructure) {
-      for (const mega of sectorManager.getMegastructuresInActiveSectors()) {
-        poiHudCandidates.push({
-          id: `mega_${mega.id}`,
-          category: 'megastructure',
-          label: formatMegastructureLabel(mega.dna),
-          x: mega.center[0],
-          y: mega.center[1] + 12.0,
-          z: mega.center[2],
-        });
-      }
-    }
-
-    if (poiCfg.elastic_bumper) {
-      for (const bumper of sectorManager.getElasticBumpersInActiveSectors()) {
-        poiHudCandidates.push({
-          id: bumper.meta.id,
-          category: 'elastic_bumper',
-          label: 'ELASTIC BUMPER',
-          x: bumper.meta.center[0],
-          y: bumper.meta.center[1] + bumper.meta.height * 0.65,
-          z: bumper.meta.center[2],
-        });
-      }
-    }
+    collectPoiHudCandidates(
+      sectorManager,
+      formUnlockStore,
+      controller.mode,
+      state.position.x,
+      state.position.z,
+      activePoiHudSettings,
+      poiHudCandidates,
+    );
 
     const projected = projectPoiHudMarkers(
       camera,
       state.position,
       poiHudCandidates,
-      poiCfg,
+      activePoiHudSettings,
       window.innerWidth,
       window.innerHeight,
       6,
@@ -4294,136 +3661,6 @@ function bootstrap(): void {
     renderTacticalMaps(state);
   };
 
-  const stripAutoSuffix = (name: string): string =>
-    name.replace(/\s*\[auto\]$/i, '').trim();
-
-  const defaultRunNameForMode = (mode: GameMode): string =>
-    mode === 'rogue' ? 'IRONMAN RUN' : 'ORIGAMI RUN';
-
-  const autosaveIntervalForMode = (mode: GameMode): number =>
-    mode === 'rogue' ? ROGUE_AUTOSAVE_INTERVAL_SEC : NORMAL_AUTOSAVE_INTERVAL_SEC;
-
-  const buildSaveModalState = (initialTab?: SaveableGameMode): SaveLoadModalState => {
-    const inActiveRun = playing && !controller.isGameOver;
-    const isSaveableMode = controller.mode === 'normal' || controller.mode === 'rogue';
-    return {
-      inActiveRun,
-      activeMode: controller.mode,
-      activeRunName,
-      canSaveCurrentRun: inActiveRun && controller.integrity > 0 && isSaveableMode,
-      lastAutosaveMs,
-      nextAutosaveSec: inActiveRun && isSaveableMode ? autosaveCountdownSec : null,
-      normalSlots: saveSlotStore.listSlots('normal'),
-      rogueSlot: saveSlotStore.getRogueSaveSummary(),
-      initialTab,
-    };
-  };
-  buildSaveModalStateRef = buildSaveModalState;
-
-  const syncSaveUiState = (): void => {
-    const normalSlots = saveSlotStore.listSlots('normal');
-    const rogueSlot = saveSlotStore.getRogueSaveSummary();
-    const totalCount = normalSlots.length + (rogueSlot ? 1 : 0);
-    hud.setSaveSlotsSummary(normalSlots[0] ?? null, rogueSlot, totalCount);
-    if (saveLoadModal.isOpen()) {
-      saveLoadModal.updateState(buildSaveModalState());
-    }
-  };
-  syncSaveUiStateRef = syncSaveUiState;
-
-  const buildCurrentSavePayload = (): SaveSnapshotPayload => {
-    worldMapStore.syncFromSectorManager(sectorManager, (siteId) =>
-      formUnlockStore.isSiteClaimed(siteId, controller.mode),
-    );
-    const st = controller.getState();
-    const biomeInfo = sectorManager.getBiomeInfoAt(st.position.x, st.position.z);
-    const upg = upgradeStore.exportModeState(controller.mode);
-    const forms = formUnlockStore.exportModeState(controller.mode);
-    const rawStandings = factionSystem.exportStandingsMap();
-    return {
-      biomeLabel: biomeInfo.displayName,
-      player: {
-        position: [st.position.x, st.position.y, st.position.z],
-        yaw: st.yaw,
-        activeFormId: controller.activeFormId,
-        integrity: controller.integrity,
-        energy: energyPool.energy,
-      },
-      progression: {
-        quanta: upg.quanta,
-        totalQuantaEarned: upg.totalQuantaEarned,
-        coreTiers: upg.coreTiers,
-        overclocks: upg.overclocks,
-        unlockedForms: forms.unlockedForms,
-        claimedSites: forms.claimedSites,
-      },
-      factionStandings: {
-        architects: rawStandings['architects'] ?? 0,
-        reclaimers: rawStandings['reclaimers'] ?? 0,
-        weavers: rawStandings['weavers'] ?? 0,
-        archivists: rawStandings['archivists'] ?? 0,
-      },
-      world: {
-        worldSeed: activeWorldSeed,
-        deltaLog: serializeDeltaLog(deltaLog, Array.from(silencedRelayGateIds)),
-        exploredSectors: worldMapStore.exportExploredKeys(),
-      },
-      telemetry: controller.exportTelemetry(),
-    };
-  };
-
-  const performAutosave = (reason: 'periodic' | 'milestone' | 'exit'): SaveWriteResult => {
-    if (!playing || controller.isGameOver || controller.integrity <= 0) {
-      return { ok: false, error: 'invalid_input' };
-    }
-    if (matchModeController.getMode() !== 'free_roam' || netSession.isInRoom()) {
-      return { ok: false, error: 'invalid_input' };
-    }
-    const mode = controller.mode;
-    if (mode !== 'normal' && mode !== 'rogue') {
-      return { ok: false, error: 'invalid_input' };
-    }
-    if (mode === 'rogue' && reason === 'exit' && !rogueDirtySinceManualSave && saveSlotStore.hasRogueSave()) {
-      return { ok: true, slot: saveSlotStore.getRogueSaveSummary() ?? undefined };
-    }
-
-    const res = saveSlotStore.saveAutosave(mode, buildCurrentSavePayload(), activeRunName);
-    if (res.ok) {
-      lastAutosaveMs = res.slot?.savedAtMs ?? Date.now();
-      autosaveCountdownSec = autosaveIntervalForMode(mode);
-      if (reason !== 'exit') {
-        hud.flashAutosavePulse(
-          mode === 'rogue' ? 'IRONMAN AUTOSAVED' : 'AUTOSAVED',
-          mode === 'rogue' ? 'amber' : 'cyan',
-        );
-      }
-      syncSaveUiState();
-    }
-    return res;
-  };
-  performAutosaveRef = performAutosave;
-
-  const saveCurrentRunManual = (rawName: string, overwriteSlotId?: string): SaveWriteResult => {
-    if (!playing || controller.isGameOver || controller.integrity <= 0) {
-      return { ok: false, error: 'invalid_input' };
-    }
-    const mode = controller.mode;
-    if (mode !== 'normal' && mode !== 'rogue') {
-      return { ok: false, error: 'invalid_input' };
-    }
-    const res = saveSlotStore.saveManual(mode, rawName, buildCurrentSavePayload(), overwriteSlotId);
-    if (res.ok && res.slot) {
-      activeRunName = stripAutoSuffix(res.slot.name) || defaultRunNameForMode(mode);
-      autosaveCountdownSec = autosaveIntervalForMode(mode);
-      if (mode === 'rogue') {
-        rogueDirtySinceManualSave = false;
-      }
-      syncSaveUiState();
-    }
-    return res;
-  };
-  saveCurrentRunManualRef = saveCurrentRunManual;
-
   const syncAdaptiveMusic = (dt: number, posX: number, posZ: number): void => {
     const curSec = sectorManager.getSector(worldToSectorCoord(posX), worldToSectorCoord(posZ));
     const inCombat = playing && !controller.isGameOver && elapsedSec - lastCombatEventAt < 8.0;
@@ -4470,7 +3707,7 @@ function bootstrap(): void {
 
   const returnToTitleScreen = (opts?: { skipAutosave?: boolean }): void => {
     if (playing && !controller.isGameOver && !opts?.skipAutosave) {
-      performAutosave('exit');
+      saveController.saveBeforeExit();
     }
     if (netSession.isInRoom() || demoRoomPillState !== null) {
       demoRoomPillState = null;
@@ -4493,7 +3730,7 @@ function bootstrap(): void {
     settingsModal.setInActiveRun(false);
     onboardingGuide.setVisible(false);
     hud.showBootOverlay();
-    syncSaveUiState();
+    saveController.syncSaveBadges();
     titleCameraDirector.reset();
     const st = controller.getState();
     const titleFrame = applyTitleCameraFrame(0, { warmupFocus: true });
@@ -4502,23 +3739,6 @@ function bootstrap(): void {
     updateHudState(st);
   };
   returnToTitleScreenRef = returnToTitleScreen;
-
-  const recoverUnclaimedBlueprintCores = (activeMode: GameMode): void => {
-    if (activeMode !== 'normal' && activeMode !== 'rogue') return;
-    for (const vault of sectorManager.getBlueprintVaultsInActiveSectors()) {
-      if (vault.live || recoveredVaultCoreIds.has(vault.vaultId)) continue;
-      if (!deltaLog.isNodeDestroyed(vault.sx, vault.sz, vault.vaultId)) continue;
-      if (formUnlockStore.isUnlocked(vault.formId, activeMode)) continue;
-      if (formUnlockStore.isSiteClaimed(vault.vaultId, activeMode)) continue;
-      recoveredVaultCoreIds.add(vault.vaultId);
-      quantaSystem.spawnBlueprintCore(
-        new THREE.Vector3(vault.position[0], vault.position[1] + 2.0, vault.position[2]),
-        vault.formId,
-        vault.vaultId,
-        sectorManager,
-      );
-    }
-  };
 
   const applyWorldAndRunState = (
     mode: GameMode,
@@ -4575,7 +3795,7 @@ function bootstrap(): void {
     }
 
     vaultAlarmCount.clear();
-    recoveredVaultCoreIds.clear();
+    saveController.resetVaultCoreRecovery();
     cachedAiStructures = [];
     cachedAiStructuresAt = -999;
     factionWarPilotHp.clear();
@@ -4620,9 +3840,7 @@ function bootstrap(): void {
     sectorManager.syncRelicShrineClaimStates((siteId) =>
       formUnlockStore.isSiteClaimed(siteId, mode),
     );
-    worldMapStore.syncFromSectorManager(sectorManager, (siteId) =>
-      formUnlockStore.isSiteClaimed(siteId, mode),
-    );
+    syncWorldMapFromSectors(mode);
 
     const spawnSurface = sectorManager.sampleSurface(targetPos.x, targetPos.z, targetPos.y);
     controller.setMode(mode);
@@ -4657,7 +3875,7 @@ function bootstrap(): void {
     actorSystem.reset(true);
     quantaSystem.reset();
     if (snapshot) {
-      recoverUnclaimedBlueprintCores(mode);
+      saveController.recoverUnclaimedBlueprintCores(mode);
     }
     factionSystem.reset();
     if (snapshot) {
@@ -4678,11 +3896,7 @@ function bootstrap(): void {
       syncAiSlotsToRemoteManager();
     }
 
-    activeRunName = snapshot
-      ? stripAutoSuffix(snapshot.name) || defaultRunNameForMode(mode)
-      : defaultRunNameForMode(mode);
-    autosaveCountdownSec = autosaveIntervalForMode(mode);
-    rogueDirtySinceManualSave = false;
+    saveController.onRunStarted(mode, snapshot);
 
     hud.hideModeSelect();
     hud.hideGameOver();
@@ -4693,7 +3907,7 @@ function bootstrap(): void {
     settingsModal.setInActiveRun(true);
     syncUpgradeModifiers({ silent: true });
     syncUpgradeModal();
-    syncSaveUiState();
+    saveController.syncSaveBadges();
 
     const state = controller.getState();
     const activeVis = getActiveFormVisual();
@@ -4704,24 +3918,6 @@ function bootstrap(): void {
     syncAdaptiveMusic(0, state.position.x, state.position.z);
     updateHudState(state);
   };
-
-  const loadSaveSlot = (slotId: string): boolean => {
-    const summary = saveSlotStore.getSlotSummary(slotId);
-    if (!summary) return false;
-    if (playing && controller.mode === 'rogue' && summary.mode !== 'rogue') {
-      performAutosave('exit');
-    }
-    const snapshot = saveSlotStore.loadSlot(slotId);
-    if (!snapshot) return false;
-    applyWorldAndRunState(snapshot.mode, snapshot);
-    if (snapshot.mode === 'rogue') {
-      hud.notifyWorldEvent(`IRONMAN RESUMED · "${snapshot.name}" · SAVE CONSUMED ON LOAD`, '#ffbe2e');
-    } else {
-      hud.notifyWorldEvent(`ARCHIVE LOADED · "${snapshot.name}"`, '#2cf6ff');
-    }
-    return true;
-  };
-  loadSaveSlotRef = loadSaveSlot;
 
   const startMode = (
     mode: GameMode,
@@ -4735,27 +3931,27 @@ function bootstrap(): void {
   ): void => {
     const forceFresh = Boolean(options?.fresh || options?.freshRogue);
     if (playing && !forceFresh && controller.mode !== mode) {
-      performAutosave('exit');
+      saveController.saveBeforeExit();
     }
 
     if (!forceFresh && !options?.preserveNetSession) {
       if (mode === 'normal') {
-        const latestNormal = saveSlotStore.getLatestSlot('normal');
+        const latestNormal = saveController.getLatestNormalSlot();
         if (latestNormal) {
-          loadSaveSlot(latestNormal.id);
+          saveController.loadSlot(latestNormal.id);
           return;
         }
       } else if (mode === 'rogue') {
-        const rogueSummary = saveSlotStore.getRogueSaveSummary();
+        const rogueSummary = saveController.getRogueSaveSummary();
         if (rogueSummary) {
-          loadSaveSlot(rogueSummary.id);
+          saveController.loadSlot(rogueSummary.id);
           return;
         }
       }
     }
 
     if (mode === 'rogue') {
-      saveSlotStore.wipeRogueSave();
+      saveController.wipeRogueSave();
       upgradeStore.wipeRogueRun();
       upgradeStore.resetRogueRuntime();
       formUnlockStore.resetRogueRun();
@@ -4804,20 +4000,9 @@ function bootstrap(): void {
     true,
     `GRID READY · ${pipeline.registry.count} SHADERS PRE-WARMED (${prewarmStats.prewarmTotalMs.toFixed(1)} MS) · ${sectorManager.getActiveSectorCount()} SECTORS`,
   );
-  syncSaveUiState();
+  saveController.syncSaveBadges();
   updateHudState(bootState);
-
-  window.addEventListener('pagehide', () => {
-    performAutosave('exit');
-  });
-  window.addEventListener('beforeunload', () => {
-    performAutosave('exit');
-  });
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') {
-      performAutosave('exit');
-    }
-  });
+  saveController.installExitListeners();
 
   // Lazy Multiplayer Auto-Join: ONLY open a WebSocket on boot when `?room=XXXXXX` is explicitly present
   const initialRoomCode = parseRoomCodeFromSearch(window.location.search);
@@ -4834,187 +4019,63 @@ function bootstrap(): void {
     });
   }
 
-  // 7. Keyboard & Mouse input listeners
-  const setKeyInput = (code: string, pressed: boolean): boolean => {
-    switch (code) {
-      case 'KeyW':
-      case 'ArrowUp':
-        input.forward = pressed;
-        return true;
-      case 'KeyS':
-      case 'ArrowDown':
-        input.backward = pressed;
-        return true;
-      case 'KeyA':
-      case 'ArrowLeft':
-        input.left = pressed;
-        return true;
-      case 'KeyD':
-      case 'ArrowRight':
-        input.right = pressed;
-        return true;
-      case 'ShiftLeft':
-      case 'ShiftRight':
-        input.boost = pressed;
-        return true;
-      case 'Space':
-        input.jump = pressed;
-        return true;
-      case 'KeyC':
-      case 'ControlLeft':
-      case 'ControlRight':
-        input.descend = pressed;
-        return true;
-      case 'KeyF':
-        input.fire = pressed;
-        return true;
-      default:
-        return false;
-    }
-  };
-
-  const DIGIT_TO_FORM: Record<string, PlayerFormId> = {
-    Digit1: 'cycle',
-    Digit2: 'hover_prism',
-    Digit3: 'delta_wing',
-    Digit4: 'siege_monolith',
-  };
-
-  window.addEventListener('keydown', (e) => {
-    if (e.code === 'Escape') {
-      e.preventDefault();
-      if (!e.repeat) {
-        resetInputs();
-        if (saveLoadModal.isOpen()) {
-          saveLoadModal.close();
-        } else if (upgradeModal.isOpen) {
-          upgradeModal.close();
-        } else if (multiplayerModal.isOpen) {
-          multiplayerModal.close();
-        } else if (worldMapModal.isOpen) {
-          worldMapModal.close();
-        } else if (fieldGuideModal.isOpen) {
-          fieldGuideModal.close();
-        } else if (signalModal.isOpen) {
-          signalModal.close();
-        } else if (changelogModal.isOpen) {
-          changelogModal.close();
-        } else {
-          settingsModal.toggle();
-        }
+  // 7. Keyboard & Mouse input listeners (extracted to src/app/inputBindings.ts)
+  inputBindingsRef = installInputBindings({
+    canvas,
+    input,
+    isPlaying: () => playing,
+    isAnyModalOpen,
+    getActiveFormId: () => controller.activeFormId,
+    getGameMode: () => controller.mode,
+    getInvertLookY: () => settingsStore.get().invertLookY,
+    unlockAudio: () => audio.unlock(),
+    toggleMute: () => audio.toggleMute(),
+    resetAllInputs: resetInputs,
+    clearDebugForcedSpeed: () => {
+      debugForcedSpeed = null;
+    },
+    onEscapePressed: () => {
+      if (saveController.isModalOpen()) {
+        saveController.closeModal();
+      } else if (upgradeModal.isOpen) {
+        upgradeModal.close();
+      } else if (multiplayerModal.isOpen) {
+        multiplayerModal.close();
+      } else if (worldMapModal.isOpen) {
+        worldMapModal.close();
+      } else if (fieldGuideModal.isOpen) {
+        fieldGuideModal.close();
+      } else if (signalModal.isOpen) {
+        signalModal.close();
+      } else if (changelogModal.isOpen) {
+        changelogModal.close();
+      } else {
+        settingsModal.toggle();
       }
-      return;
-    }
-    if (isEditableTextTarget(e.target)) {
-      return;
-    }
-    if (e.code === 'KeyK') {
-      e.preventDefault();
-      if (!e.repeat) {
-        openSaveLoadModal();
-      }
-      return;
-    }
-    if (e.code === 'KeyB') {
-      e.preventDefault();
-      if (!e.repeat) {
-        openUpgradeModal();
-      }
-      return;
-    }
-    if (e.code === 'KeyP') {
-      e.preventDefault();
-      if (!e.repeat) {
-        openMultiplayerModal();
-      }
-      return;
-    }
-    if (e.code === 'KeyM') {
-      e.preventDefault();
-      if (!e.repeat) {
-        openWorldMap();
-      }
-      return;
-    }
-    if (e.code === 'KeyH') {
-      e.preventDefault();
-      if (!e.repeat) {
-        openFieldGuide();
-      }
-      return;
-    }
-    if (e.code === 'KeyJ') {
-      e.preventDefault();
-      if (!e.repeat) {
-        openSignalModal();
-      }
-      return;
-    }
-    if (e.code === 'F3') {
-      e.preventDefault();
+    },
+    onOpenSaveLoad: () => saveController.openModal(),
+    onOpenUpgrades: openUpgradeModal,
+    onOpenMultiplayer: openMultiplayerModal,
+    onOpenWorldMap: openWorldMap,
+    onOpenFieldGuide: openFieldGuide,
+    onOpenSignals: openSignalModal,
+    onToggleTelemetry: () => {
       settingsStore.update({ showTelemetry: !settingsStore.get().showTelemetry });
-      return;
-    }
-    if (e.code === 'Tab') {
-      e.preventDefault();
-      if (!e.repeat && playing && !isAnyModalOpen()) {
-        const picked = targetingSystem.cycleTabLock(
-          camera,
-          controller.getState().position,
-          getAllTargetableEntities(),
-        );
-        if (picked) {
-          audio.playSfx('ui_chime', { volume: 0.45, playbackRate: 1.38 });
-        }
-      }
-      return;
-    }
-    if (isAnyModalOpen() || e.repeat) return;
-
-    if (e.code === 'KeyE' && playing) {
-      e.preventDefault();
-      audio.unlock();
+    },
+    onCycleTabLock: cycleTabLockTarget,
+    onClearTargetLock: () => targetingSystem.clearLock(),
+    onExecuteSync: () => {
       tryExecuteSync();
-      return;
-    }
-
-    if (e.code === 'KeyZ' && playing) {
-      e.preventDefault();
-      audio.unlock();
-      const slot0 = getActiveFormOverclockSlots(controller.activeFormId)[0];
-      if (slot0) toggleDockOverclock(slot0.id);
-      return;
-    }
-    if (e.code === 'KeyX' && playing) {
-      e.preventDefault();
-      audio.unlock();
-      const slot1 = getActiveFormOverclockSlots(controller.activeFormId)[1];
-      if (slot1) toggleDockOverclock(slot1.id);
-      return;
-    }
-    if (e.code === 'KeyV' && playing) {
-      e.preventDefault();
-      audio.unlock();
-      toggleDockCoreBoost();
-      return;
-    }
-
-    const morphTarget = DIGIT_TO_FORM[e.code];
-    if (morphTarget && playing) {
-      audio.unlock();
-      requestFormMorph(morphTarget);
-      return;
-    }
-
-    if (e.code === 'KeyQ' && playing) {
-      targetingSystem.clearLock();
-      return;
-    }
-    if (e.code === 'KeyU') {
-      audio.toggleMute();
-      return;
-    }
-    if (e.code === 'KeyR' && playing && controller.mode !== 'rogue') {
+    },
+    onToggleOverclockSlot: (slotIndex) => {
+      const slot = getActiveFormOverclockSlots(controller.activeFormId)[slotIndex];
+      if (slot) toggleDockOverclock(slot.id);
+    },
+    onToggleCoreBoost: toggleDockCoreBoost,
+    onMorphForm: (formId) => {
+      requestFormMorph(formId);
+    },
+    onRecompileSafeAnchor: () => {
       if (controller.recompileToSafeAnchor()) {
         debugForcedSpeed = null;
         getActiveFormVisual().resetTrail();
@@ -5023,2207 +4084,168 @@ function bootstrap(): void {
         hud.triggerRespawnFlash();
         audio.playSfx('ui_chime', { volume: 0.7 });
       }
-      return;
-    }
-
-    if (setKeyInput(e.code, true)) {
-      if (e.code === 'Space' || e.code.startsWith('Arrow')) {
-        e.preventDefault();
-      }
-      debugForcedSpeed = null;
-      if (playing) {
-        audio.unlock();
-        if (e.code === 'KeyF') {
-          tryFireActiveWeapon();
-        }
-      }
-    }
-  });
-
-  window.addEventListener('keyup', (e) => {
-    setKeyInput(e.code, false);
-  });
-
-  window.addEventListener('blur', () => {
-    resetInputs();
-  });
-
-  canvas.addEventListener(
-    'wheel',
-    (e) => {
-      if (isAnyModalOpen()) return;
-      e.preventDefault();
-      cameraRig.onWheel(e.deltaY);
+    },
+    onFireWeapon: () => {
+      tryFireActiveWeapon();
+    },
+    onWheelZoom: (deltaY) => {
+      cameraRig.onWheel(deltaY);
       cameraZoomChanged = true;
     },
-    { passive: false },
-  );
-
-  // Global capture-phase suppression of browser context menus, middle-click autoscroll, and
-  // right/middle-click focus rings across canvas, HUD buttons, and overlays (preserving text inputs).
-  installGlobalMouseCapture(window);
-
-  canvas.addEventListener('mousedown', (e) => {
-    if (!playing || isAnyModalOpen()) return;
-    if (e.button !== 0) return;
-    audio.unlock();
-    mouseFireHeld = true;
-    tryFireActiveWeapon();
-  });
-
-  window.addEventListener('mousedown', (e) => {
-    if (!playing || isAnyModalOpen() || isEditableTextTarget(e.target)) return;
-    if (e.button === 1) {
-      // Middle Mouse Button: pure free camera look / orbit (works across canvas & HUD)
-      e.preventDefault();
-      audio.unlock();
-      middleDragging = true;
-    } else if (e.button === 2) {
-      // Right Mouse Button: direct vehicle mouse steering (+ flyer vertical pitch / climb)
-      e.preventDefault();
-      audio.unlock();
-      rmbSteeringHeld = true;
-    }
-  });
-
-  window.addEventListener('mouseup', (e) => {
-    if (e.button === 0) {
-      mouseFireHeld = false;
-    } else if (e.button === 1) {
-      middleDragging = false;
-    } else if (e.button === 2) {
-      rmbSteeringHeld = false;
-    }
-  });
-
-  window.addEventListener('mousemove', (e) => {
-    if (isAnyModalOpen()) return;
-    const rect = canvas.getBoundingClientRect();
-    if (rect.width > 0 && rect.height > 0) {
-      const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      const ndcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+    onPointerNdc: (ndcX, ndcY) => {
       cameraRig.setPointerNdc(ndcX, ndcY);
-    }
-
-    const pointerLocked = document.pointerLockElement === canvas;
-    if (pointerLocked || middleDragging) {
-      cameraRig.onMouseMove(e.movementX, e.movementY, true);
-    } else if (rmbSteeringHeld && playing) {
-      debugForcedSpeed = null;
-      pendingSteerYawDelta -= e.movementX * MOUSE_STEER_YAW_SENS;
-      if (controller.activeFormId === 'delta_wing' || controller.activeFormId === 'hover_prism') {
-        const ySign = settingsStore.get().invertLookY ? 1 : -1;
-        pendingSteerPitchDelta += e.movementY * MOUSE_STEER_PITCH_SENS * ySign;
-      } else {
-        cameraRig.applyLookDelta(0, e.movementY);
-      }
-    }
+    },
+    onCameraLookMove: (dx, dy, lockedOrDragging) => {
+      cameraRig.onMouseMove(dx, dy, lockedOrDragging);
+    },
+    onCameraPitchDelta: (dy) => {
+      cameraRig.applyLookDelta(0, dy);
+    },
+    onWindowResize: () => {
+      pipeline.resize(window.innerWidth, window.innerHeight);
+    },
   });
 
-  window.addEventListener('resize', () => {
-    pipeline.resize(window.innerWidth, window.innerHeight);
-  });
-
-  const setDebugModalOpen = (
-    except:
-      | 'settings'
-      | 'changelog'
-      | 'worldMap'
-      | 'fieldGuide'
-      | 'signals'
-      | 'multiplayer'
-      | 'upgrades'
-      | 'saveLoad',
-    open: boolean,
-    modal: { open(): void; close(): void },
-    beforeOpen?: () => void,
-  ): void => {
-    if (open) {
-      closeOtherModals(except);
-      beforeOpen?.();
-      modal.open();
-    } else {
-      modal.close();
-    }
-    onboardingGuide.setVisible(!isAnyModalOpen());
-    boostDock.setVisible(
-      playing && !controller.isGameOver && !isAnyModalOpen() && !controller.isReassembling,
-    );
-    updatePoiHudMarkers(controller.getState());
-  };
-
-  // 8. Debug / Visual Verification Hook (window.__GLOW_DEBUG__)
-  window.__GLOW_DEBUG__ = {
-    startMode: (mode: GameMode, opts?: { fresh?: boolean; seed?: number; rollSeed?: boolean }) => {
-      startMode(mode, opts);
-    },
-    returnToTitle: () => {
-      returnToTitleScreen();
-    },
-    morphForm: (formId: PlayerFormId, free = true) => {
-      const res = requestFormMorph(formId, { free });
-      const state = controller.getState();
-      const vis = getActiveFormVisual();
-      vis.update(0, state, elapsedSec);
-      cameraRig.update(0, state, sectorManager, vis, getActiveFormDef());
-      updateHudState(state);
-      return res;
-    },
-    teleportTo: (x: number, z: number, yaw?: number, referenceY?: number) => {
-      debugForcedSpeed = null;
-      resetInputs();
-      sectorManager.warmupAround(x, z, 2);
-      const { pos, surface } = resolveSafeSurfacePose(sectorManager, x, z, activeWorldSeed, referenceY);
-      controller.teleport(pos, yaw ?? controller.yaw, surface);
-      const activeVis = getActiveFormVisual();
-      activeVis.resetTrail();
-      boltSystem.reset();
-      beamCutterSystem.reset();
-      seismicCannonSystem.reset();
-      cameraRig.reset();
-
-      const state = controller.getState();
-      activeVis.update(0, state, elapsedSec);
-      cameraRig.update(0, state, sectorManager, activeVis, getActiveFormDef());
-      syncBiomeAndBackdrop(state);
-      updateHudState(state);
-    },
-    setZoom: (level: number) => {
-      cameraRig.setZoomImmediate(level);
-      const state = controller.getState();
-      cameraRig.update(0, state, sectorManager, getActiveFormVisual(), getActiveFormDef());
-      skyDomeMesh.position.copy(camera.position);
-      updateHudState(state);
-    },
-    setForwardSpeed: (speed: number) => {
-      debugForcedSpeed = speed > 0 ? speed : null;
-      controller.setForwardSpeed(speed);
-    },
-    fireBolt: () => tryFireActiveWeapon(),
-    setTelemetryVisible: (visible: boolean) => {
-      settingsStore.update({ showTelemetry: visible });
-      updateHudState(controller.getState());
-    },
-    setSettingsOpen: (open: boolean) => setDebugModalOpen('settings', open, settingsModal),
-    setChangelogOpen: (open: boolean) => setDebugModalOpen('changelog', open, changelogModal),
-    setWorldMapOpen: (open: boolean) => {
-      if (open) {
-        closeOtherModals('worldMap');
-        const pos = controller.getState().position;
-        worldMapStore.syncFromSectorManager(sectorManager, (siteId) =>
-          formUnlockStore.isSiteClaimed(siteId, controller.mode),
-        );
-        factionSignalSystem.syncToWorldMap(worldMapStore);
-        worldMapModal.open(pos.x, pos.z);
-        renderTacticalMaps(controller.getState());
-      } else {
-        worldMapModal.close();
-      }
-      onboardingGuide.setVisible(!isAnyModalOpen());
-      updatePoiHudMarkers(controller.getState());
-    },
-    setFieldGuideOpen: (open: boolean) => setDebugModalOpen('fieldGuide', open, fieldGuideModal),
-    openFieldGuideChapter: (id: FieldGuideChapterId) => {
-      closeOtherModals('fieldGuide');
-      fieldGuideModal.openChapter(id);
-      onboardingGuide.setVisible(!isAnyModalOpen());
-      boostDock.setVisible(false);
-      updatePoiHudMarkers(controller.getState());
-    },
-    setSignalModalOpen: (open: boolean) =>
-      setDebugModalOpen('signals', open, signalModal, () => refreshSignalsModalRef?.()),
-    setMultiplayerModalOpen: (open: boolean) =>
-      setDebugModalOpen('multiplayer', open, multiplayerModal, () => syncMultiplayerModalRef?.()),
-    setUpgradeModalOpen: (open: boolean) =>
-      setDebugModalOpen('upgrades', open, upgradeModal, () => syncUpgradeModal()),
-    stageSubroutinesModalDemo: () => {
-      debugForcedSpeed = null;
-      resetInputs();
-      closeOtherModals();
-      demoRoomPillState = null;
-      settingsStore.update({ showTelemetry: false, touchControls: 'off' });
-      touchControls.setMode('off');
-      if (controller.mode !== 'normal') {
-        startMode('normal');
-      } else {
-        hud.hideModeSelect();
-        hud.hideGameOver();
-        playing = true;
-      }
-
-      // Ensure rich live reactor load with unlocked forms and powered Core Subroutines + Overclocks
-      formUnlockStore.unlock('hover_prism', 'normal', 'relic_shrine', 'demo_shrine_prism');
-      formUnlockStore.unlock('delta_wing', 'normal', 'blueprint_vault', 'demo_vault_delta');
-      formUnlockStore.unlock('siege_monolith', 'normal', 'faction_gift', 'demo_gift_siege');
-      upgradeStore.stripQuantaOnDeath('normal');
-      upgradeStore.addQuanta(365, 'normal');
-      upgradeStore.setCoreTier('flux_capacitor', 2, 'normal');
-      upgradeStore.setCoreTier('prism_resonance', 3, 'normal');
-      upgradeStore.setCoreTier('kinetic_overdrive', 2, 'normal');
-      upgradeStore.setCoreTier('aegis_lattice', 1, 'normal');
-      upgradeStore.setOverclock('cycle_twin_bolt', true, 'normal');
-      upgradeStore.setOverclock('prism_refraction_split', true, 'normal');
-      upgradeStore.setOverclock('delta_storm_salvo', true, 'normal');
-      upgradeStore.setOverclock('siege_seismic_aftershock', false, 'normal');
-      syncUpgradeModifiers({ silent: true });
-
-      setDebugModalOpen('upgrades', true, upgradeModal, () => syncUpgradeModal());
-      updateHudState(controller.getState());
-      const load = upgradeStore.getReactorLoad('normal');
-      return {
-        upgradeModalOpen: upgradeModal.isOpen,
-        quantaBalance: upgradeStore.getQuanta('normal'),
-        drainPerSec: load.drainPerSec,
-        loadMultiplier: load.loadMultiplier,
-      };
-    },
-    stageMirrorResonanceAndQuantaDemo: () => {
-      debugForcedSpeed = null;
-      resetInputs();
-      closeOtherModals();
-      demoRoomPillState = null;
-      settingsStore.update({ showTelemetry: false, touchControls: 'off' });
-      touchControls.setMode('off');
-      hud.hideModeSelect();
-      hud.hideGameOver();
-      playing = true;
-
-      requestFormMorph('cycle', { free: true });
-      upgradeStore.addQuanta(280, controller.mode);
-      upgradeStore.setCoreTier('prism_resonance', 3, controller.mode);
-      syncUpgradeModifiers({ silent: true });
-
-      const mirrors = sectorManager.getMirrorMonolithsInActiveSectors();
-      if (mirrors.length === 0) return null;
-      const playerPos = controller.getState().position;
-      mirrors.sort((a, b) => {
-        const ca = a.node.bounds.getCenter(new THREE.Vector3());
-        const cb = b.node.bounds.getCenter(new THREE.Vector3());
-        return ca.distanceTo(playerPos) - cb.distanceTo(playerPos);
-      });
-      const chosen = mirrors[0]!;
-      const center = chosen.node.bounds.getCenter(new THREE.Vector3());
-
-      // Vantage 30m away looking cleanly across the Mirror Monolith & foreground crystal trio
-      const vantageX = center.x + 21;
-      const vantageZ = center.z + 22;
-      const aimYaw = Math.atan2(-(center.x - vantageX), -(center.z - vantageZ));
-      window.__GLOW_DEBUG__?.teleportTo(vantageX, vantageZ, aimYaw);
-      cameraRig.setZoomImmediate(0.76);
-
-      const st = controller.getState();
-      const activeVis = getActiveFormVisual();
-      activeVis.update(0, st, elapsedSec);
-      cameraRig.update(0, st, sectorManager, activeVis, getActiveFormDef());
-
-      // Spawn a crisp display of Tier 1 (Cyan), Tier 2 (Gold/Amber), and Tier 3 (Magenta-White) Quanta
-      const fwd = new THREE.Vector3(-Math.sin(aimYaw), 0, -Math.cos(aimYaw));
-      const right = new THREE.Vector3(Math.cos(aimYaw), 0, -Math.sin(aimYaw));
-      const baseCrystalPos = st.position.clone().addScaledVector(fwd, 13);
-      const t1Pos = baseCrystalPos.clone().addScaledVector(right, -5.2);
-      const t2Pos = baseCrystalPos.clone().addScaledVector(right, 0.2);
-      const t3Pos = baseCrystalPos.clone().addScaledVector(right, 5.6);
-      t1Pos.y = sectorManager.sampleSurface(t1Pos.x, t1Pos.z).height + 1.6;
-      t2Pos.y = sectorManager.sampleSurface(t2Pos.x, t2Pos.z).height + 2.0;
-      t3Pos.y = sectorManager.sampleSurface(t3Pos.x, t3Pos.z).height + 2.6;
-      quantaSystem.spawnShards(t1Pos, 3, 1.8, sectorManager, 1);
-      quantaSystem.spawnShards(t2Pos, 2, 1.4, sectorManager, 2);
-      quantaSystem.spawnShards(t3Pos, 2, 1.2, sectorManager, 3);
-
-      // Fire Mirror Resonance AoE pulse directly off the Mirror Monolith face
-      const pulsePoint = new THREE.Vector3(
-        center.x + 0.4,
-        Math.max(st.position.y + 4.2, chosen.node.bounds.min.y + 6.5),
-        center.z + 0.4,
-      );
-      const pulse = triggerMirrorResonancePulse(pulsePoint, 'bolt');
-      for (let i = 0; i < 10; i++) {
-        syncRingFx.update(0.022, elapsedSec + i * 0.022);
-        quantaSystem.update(0.022, elapsedSec + i * 0.022, new THREE.Vector3(9999, 0, 9999));
-      }
-      syncBiomeAndBackdrop(st);
-      updateHudState(st);
-
-      return {
-        mirrorId: chosen.node.id,
-        mirrorPulseCount,
-        pulseRadius: pulse.radius,
-        pulseDamage: pulse.damage,
-        quantaTiers: quantaSystem.getActiveTierCounts(),
-      };
-    },
-    stageNormalBaseReassemblyDemo: () => {
-      debugForcedSpeed = null;
-      resetInputs();
-      closeOtherModals();
-      demoRoomPillState = null;
-      settingsStore.update({ showTelemetry: false, touchControls: 'off' });
-      touchControls.setMode('off');
-      startMode('normal');
-      requestFormMorph('cycle', { free: true });
-
-      // Seed active Quanta + modules so Normal derezz visibly strips Quanta -> 0 & Standby
-      upgradeStore.addQuanta(180, 'normal');
-      upgradeStore.setCoreTier('flux_capacitor', 2, 'normal');
-      upgradeStore.setCoreTier('prism_resonance', 2, 'normal');
-      syncUpgradeModifiers({ silent: true });
-
-      // Trigger real Normal-mode derezz -> full Quanta strip + 4.5s Base Reassembly
-      controller.applyDamage(9999);
-      // Advance 2.1s into the 4.5s Base Reassembly so the holographic progress bar & scan rings pop cleanly!
-      for (let i = 0; i < 42; i++) {
-        controller.update(0.05, mergedInput, combatWorldQuery);
-      }
-      const st = controller.getState();
-      const progress = st.reassemblyProgress ?? 0;
-      syncRingFx.triggerReassemblyScan(st.position, progress);
-      for (let i = 0; i < 6; i++) {
-        syncRingFx.update(0.025, elapsedSec + i * 0.025);
-      }
-      const activeVis = getActiveFormVisual();
-      activeVis.update(0, st, elapsedSec);
-      const scale = 0.35 + 0.65 * Math.min(1, progress);
-      activeVis.group.scale.setScalar(scale);
-      const orbitYaw = st.yaw + 0.55;
-      camera.position.set(
-        st.position.x + Math.sin(orbitYaw) * 9.5,
-        st.position.y + 4.0,
-        st.position.z + Math.cos(orbitYaw) * 9.5,
-      );
-      camera.lookAt(st.position.x, st.position.y + 1.4, st.position.z);
-      skyDomeMesh.position.copy(camera.position);
-      syncBiomeAndBackdrop(st);
-      updateHudState(st);
-
-      return {
-        mode: controller.mode,
-        quantaAfterDeath: upgradeStore.getQuanta('normal'),
-        reassembling: controller.isReassembling,
-        reassemblyProgress: progress,
-        baseName: st.reassemblyBaseName ?? 'SPAWN HUB',
-      };
-    },
-    setTargetingMode: (mode: TargetingMode) => {
-      settingsStore.update({ targetingMode: mode });
-      updateHudState(controller.getState());
-    },
-    setTouchControlsMode: (mode: TouchControlsMode) => {
-      settingsStore.update({ touchControls: mode });
-      touchControls.updateContext({
-        activeFormId: controller.activeFormId,
-        modalOpen: !playing || controller.isGameOver || isAnyModalOpen(),
-        syncAvailable: Boolean(latestSyncCandidate),
-        syncLabel: latestSyncCandidate?.label,
-      });
-      updateHudState(controller.getState());
-    },
-    cycleTargetLock: () => {
-      const picked = targetingSystem.cycleTabLock(
-        camera,
-        controller.getState().position,
-        getAllTargetableEntities(),
-      );
-      return picked ? picked.id : null;
-    },
-    getNearbyDestructible: (maxDist = 180, preferWithChildren = true) => {
-      const target = sectorManager.getNearbyDestructible(
-        controller.getState().position,
-        maxDist,
-        preferWithChildren,
-      );
-      if (!target) return null;
-      return {
-        id: target.id,
-        kind: target.kind,
-        position: { x: target.position.x, y: target.position.y, z: target.position.z },
-        distance: target.distance,
-        hasChildren: target.hasChildren,
-      };
-    },
-    damageStructure: (id: string, damage: number, hitDir?: [number, number, number]) => {
-      const playerPos = controller.getState().position;
-      const found = sectorManager.findDestructibleById(id);
-      const foundLm = found ? null : sectorManager.findLandmarkByNodeId(id);
-      const targetPos = found
-        ? found.part.mesh.position.clone()
-        : foundLm
-          ? foundLm.item.mesh.position.clone()
-          : playerPos.clone().add(new THREE.Vector3(0, 6, -24));
-      const dir = hitDir
-        ? new THREE.Vector3(hitDir[0], hitDir[1], hitDir[2]).normalize()
-        : targetPos.clone().sub(playerPos).normalize();
-      return destruction.applyHit(id, targetPos, dir, damage);
-    },
-    getDestructionStats: () => destruction.getStats(),
-    stageFactionDemo: () => {
-      const state = controller.getState();
-      const result = actorSystem.stageFactionDemo(state.position, state.yaw);
-      updateHudState(state);
-      return result;
-    },
-    stageRelayGateDispatchDemo: () => {
-      const gates = sectorManager.getRelayGatesInActiveSectors().filter((g) => g.live);
-      const playerPos = controller.getState().position;
-      gates.sort(
-        (a, b) =>
-          Math.hypot(a.position[0] - playerPos.x, a.position[2] - playerPos.z) -
-          Math.hypot(b.position[0] - playerPos.x, b.position[2] - playerPos.z),
-      );
-      const targetGate = gates[0];
-      if (!targetGate) return null;
-
-      // Position player at a scenic grounded 46m vantage looking cleanly at the Relay Gate & its 65m sky beam
-      const gx = targetGate.position[0];
-      const gz = targetGate.position[2];
-      const vantageX = gx + 28;
-      const vantageZ = gz + 38;
-      const aimYaw = Math.atan2(-(gx - vantageX), -(gz - vantageZ));
-      window.__GLOW_DEBUG__?.teleportTo(vantageX, vantageZ, aimYaw);
-      cameraRig.setZoomImmediate(0.78);
-
-      const staged = actorSystem.stageRelayGateDispatchDemo(targetGate.gateId);
-      if (!staged) return null;
-
-      // Tab-lock onto the Relay Gate so its target bracket & HP bar appear crisply
-      const state = controller.getState();
-      cameraRig.update(0, state, sectorManager, getActiveFormVisual(), getActiveFormDef());
-      const targets = actorSystem.getTargetableActors();
-      targetingSystem.update(camera, state.position, boltSystem.speed, targets);
-      for (let i = 0; i < targets.length; i++) {
-        const locked = targetingSystem.cycleTabLock(camera, state.position, targets);
-        if (locked?.id === staged.gateId) break;
-      }
-      latestTargetingHud = targetingSystem.update(camera, state.position, boltSystem.speed, targets);
-      updateHudState(state);
-      return {
-        gateId: staged.gateId,
-        factionId: staged.factionId,
-        position: { x: staged.position[0], y: staged.position[1], z: staged.position[2] },
-      };
-    },
-    stageMirrorRicochetDemo: () => {
-      const mirrors = sectorManager.getMirrorMonolithsInActiveSectors();
-      if (mirrors.length === 0) return null;
-      const playerPos = controller.getState().position;
-      mirrors.sort((a, b) => {
-        const ca = a.node.bounds.getCenter(new THREE.Vector3());
-        const cb = b.node.bounds.getCenter(new THREE.Vector3());
-        return ca.distanceTo(playerPos) - cb.distanceTo(playerPos);
-      });
-      const chosen = mirrors[0]!;
-      const center = chosen.node.bounds.getCenter(new THREE.Vector3());
-
-      // Stand ~28m away at an oblique angle so the reflected bolt & prism sparks flash across the frame!
-      const vantageX = center.x + 19;
-      const vantageZ = center.z + 21;
-      const aimYaw = Math.atan2(-(center.x - vantageX), -(center.z - vantageZ));
-      window.__GLOW_DEBUG__?.teleportTo(vantageX, vantageZ, aimYaw);
-      cameraRig.setZoomImmediate(0.76);
-      settingsStore.update({ targetingMode: 'manual' });
-
-      const state = controller.getState();
-      const activeVis = getActiveFormVisual();
-      activeVis.update(0, state, elapsedSec);
-      cameraRig.update(0, state, sectorManager, activeVis, getActiveFormDef());
-      activeVis.getMuzzleWorldPosition(tmpMuzzle);
-
-      // Aim slightly off-center onto an angled 6-sided prism facet for a dramatic grazing ricochet
-      const facetAim = new THREE.Vector3(
-        center.x - 0.85,
-        Math.max(tmpMuzzle.y + 1.8, chosen.node.bounds.min.y + 6.5),
-        center.z + 0.55,
-      );
-      const aimDir = facetAim.clone().sub(tmpMuzzle).normalize();
-      const fired = boltSystem.tryFire(tmpMuzzle, tmpMuzzle, aimDir, combatWorldQuery, {
-        overrideAimPoint: facetAim,
-      });
-
-      // Step simulation forward briefly until the bolt bounces off the Mirror Monolith & prism sparks bloom
-      for (let i = 0; i < 14; i++) {
-        boltSystem.update(0.018, combatWorldQuery, camera.position);
-      }
-      updateHudState(state);
-
-      return {
-        mirrorId: chosen.node.id,
-        mirrorPos: { x: center.x, y: center.y, z: center.z },
-        fired,
-      };
-    },
-    stageHoverPrismBeamDemo: () => {
-      resetInputs();
-      const mirrors = sectorManager.getMirrorMonolithsInActiveSectors();
-      if (mirrors.length === 0) return null;
-      const playerPos = controller.getState().position;
-      mirrors.sort((a, b) => {
-        const ca = a.node.bounds.getCenter(new THREE.Vector3());
-        const cb = b.node.bounds.getCenter(new THREE.Vector3());
-        return ca.distanceTo(playerPos) - cb.distanceTo(playerPos);
-      });
-
-      // Choose the best mirror + bearing with clear line-of-sight AND open air behind for 3P camera
-      let chosen = mirrors[0]!;
-      let chosenCenter = chosen.node.bounds.getCenter(new THREE.Vector3());
-      let bestX = chosenCenter.x + 17;
-      let bestZ = chosenCenter.z + 19;
-      let bestScore = -Infinity;
-      const probeOrigin = new THREE.Vector3();
-      const probeDir = new THREE.Vector3();
-
-      for (const candidate of mirrors.slice(0, 6)) {
-        const c = candidate.node.bounds.getCenter(new THREE.Vector3());
-        for (let b = 0; b < 8; b++) {
-          const ang = b * (Math.PI * 0.25) + 0.35;
-          const dist = 24;
-          const vx = c.x + Math.cos(ang) * dist;
-          const vz = c.z + Math.sin(ang) * dist;
-          const surf = sectorManager.sampleSurface(vx, vz);
-          if (surf.surfaceType === 'abyss') continue;
-          const hoverY = surf.height + 4.4;
-          probeOrigin.set(vx, hoverY, vz);
-          // Check unobstructed sightline to mirror facet
-          probeDir.set(c.x - vx, Math.max(hoverY + 0.4, candidate.node.bounds.min.y + 6.5) - hoverY, c.z - vz).normalize();
-          const frontHit = sectorManager.raycast(probeOrigin, probeDir, dist + 8);
-          if (!frontHit || frontHit.surfaceClass !== 'mirror' || frontHit.structureId !== candidate.node.id) continue;
-          // Check clear air 15m behind for the 3P camera
-          probeDir.set(Math.cos(ang), 0.16, Math.sin(ang)).normalize();
-          const rearHit = sectorManager.raycast(probeOrigin, probeDir, 15);
-          const rearClear = rearHit ? rearHit.distance : 15;
-          const score = rearClear * 2 - Math.abs(surf.height - candidate.node.bounds.min.y) * 0.25;
-          if (score > bestScore) {
-            bestScore = score;
-            chosen = candidate;
-            chosenCenter = c;
-            bestX = vx;
-            bestZ = vz;
-          }
-        }
-      }
-
-      const aimYaw = Math.atan2(-(chosenCenter.x - bestX), -(chosenCenter.z - bestZ));
-      window.__GLOW_DEBUG__?.teleportTo(bestX, bestZ, aimYaw);
-      settingsStore.update({ targetingMode: 'manual', showTelemetry: false });
-      requestFormMorph('hover_prism', { free: true });
-      const surf = sectorManager.sampleSurface(bestX, bestZ);
-      controller.position.set(bestX, surf.height + 4.4, bestZ);
-      controller.velocity.set(0, 0, 0);
-      cameraRig.reset();
-      cameraRig.setZoomImmediate(0.88);
-
-      const state = controller.getState();
-      const activeVis = getActiveFormVisual();
-      activeVis.update(0.016, state, elapsedSec);
-      cameraRig.update(0, state, sectorManager, activeVis, getActiveFormDef());
-      activeVis.getMuzzleWorldPosition(tmpMuzzle);
-
-      const facetAim = new THREE.Vector3(
-        chosenCenter.x - 0.65,
-        Math.max(tmpMuzzle.y + 0.4, chosen.node.bounds.min.y + 6.5),
-        chosenCenter.z + 0.45,
-      );
-      const aimDir = facetAim.clone().sub(tmpMuzzle).normalize();
-      energyPool.reset();
-      beamCutterSystem.update(
-        0.016,
-        true,
-        tmpMuzzle,
-        tmpMuzzle,
-        aimDir,
-        combatWorldQuery,
-        camera.position,
-        elapsedSec,
-      );
-      // Keep beam locked on mirror for deterministic screenshot frames
-      input.fire = true;
-      cameraRig.centerReticle();
-      updateHudState(state);
-
-      return {
-        mirrorId: chosen.node.id,
-        beamActive: beamCutterSystem.isActive,
-        bounces: beamCutterSystem.lastBounceCount,
-      };
-    },
-    stageDeltaWingFlightDemo: () => {
-      resetInputs();
-      sectorManager.warmupAround(0, 12, 2);
-      settingsStore.update({
-        targetingMode: 'homing',
-        showTelemetry: false,
-      });
-      const surface = sectorManager.sampleSurface(0, 12);
-      const flightPos = new THREE.Vector3(0, surface.height + 34, 12);
-      requestFormMorph('delta_wing', { free: true });
-      controller.teleport(flightPos, -0.24, surface);
-      controller.position.copy(flightPos);
-      controller.setForwardSpeed(64);
-      cameraRig.reset();
-      cameraRig.setZoomImmediate(0.84);
-
-      // Step banked flight forward so twin wingtip light-ribbons sweep clearly across Origami peaks
-      const bankInput: PlayerInputState = {
-        forward: false,
-        backward: false,
-        left: true,
-        right: false,
-        boost: true,
-        jump: false,
-        descend: false,
-        fire: false,
-      };
-      const activeVis = getActiveFormVisual();
-      for (let i = 0; i < 16; i++) {
-        const st = controller.update(0.02, bankInput, combatWorldQuery);
-        activeVis.update(0.02, st, elapsedSec + i * 0.02);
-        cameraRig.update(0.02, st, sectorManager, activeVis, getActiveFormDef());
-      }
-
-      const st = controller.getState();
-      latestTargetingHud = targetingSystem.update(
-        camera,
-        st.position,
-        boltSystem.speed,
-        actorSystem.getTargetableActors(),
-        { multiLockCount: 3 },
-      );
-      energyPool.reset();
-      const salvoFired = tryFireShatterSalvo();
-      for (let i = 0; i < 4; i++) {
-        boltSystem.update(0.016, combatWorldQuery, camera.position);
-      }
-      updateHudState(st);
-
-      return {
-        altitude: controller.altitude,
-        salvoFired,
-        activeBolts: boltSystem.activeBoltCount,
-      };
-    },
-    stageSiegeShockwaveDemo: () => {
-      resetInputs();
-      sectorManager.warmupAround(0, 0, 2);
-      settingsStore.update({ showTelemetry: false });
-      const mega = sectorManager
-        .getMegastructuresInActiveSectors()
-        .find((m) => m.sx === 0 && m.sz === 0);
-      const targetPos = mega
-        ? new THREE.Vector3(mega.center[0] + 10, mega.center[1], mega.center[2] + 10)
-        : new THREE.Vector3(14, 0, 14);
-      const vantageX = targetPos.x + 16;
-      const vantageZ = targetPos.z + 18;
-      const aimYaw = Math.atan2(-(targetPos.x - vantageX), -(targetPos.z - vantageZ));
-
-      requestFormMorph('siege_monolith', { free: true });
-      window.__GLOW_DEBUG__?.teleportTo(vantageX, vantageZ, aimYaw);
-      cameraRig.setZoomImmediate(0.84);
-
-      const st = controller.getState();
-      const activeVis = getActiveFormVisual();
-      activeVis.update(0.016, st, elapsedSec);
-      cameraRig.update(0, st, sectorManager, activeVis, getActiveFormDef());
-      activeVis.getMuzzleWorldPosition(tmpMuzzle);
-
-      const aimPoint = new THREE.Vector3(targetPos.x, st.position.y + 1.2, targetPos.z);
-      const aimDir = aimPoint.clone().sub(tmpMuzzle).normalize();
-      energyPool.reset();
-      const fired = seismicCannonSystem.tryFire(tmpMuzzle, tmpMuzzle, aimDir, combatWorldQuery);
-      // Step shell forward until detonation & expanding 16m Seismic Shockwave Ring
-      for (let i = 0; i < 24; i++) {
-        seismicCannonSystem.update(0.02, combatWorldQuery, elapsedSec + i * 0.02);
-        destruction.update(0.02, sectorManager);
-        if (seismicCannonSystem.activeShockwaveCount > 0 && i > 6) break;
-      }
-      updateHudState(st);
-
-      return {
-        fired,
-        activeShockwaves: seismicCannonSystem.activeShockwaveCount,
-        destroyedStructures: destruction.getStats().destroyedStructures,
-      };
-    },
-    stageRelicAndVaultDemo: () => {
-      resetInputs();
-      settingsStore.update({ showTelemetry: false });
-      // Ensure sector (0, 0) Relic Shrine is visible and unclaimed for close-up inspection
-      sectorManager.warmupAround(0, 0, 2);
-      const shrines = sectorManager.getRelicShrinesInActiveSectors();
-      const shrine = shrines.find((s) => s.spec.sx === 0 && s.spec.sz === 0) ?? shrines[0] ?? null;
-      const vaults = sectorManager.getBlueprintVaultsInActiveSectors();
-      const vault = vaults.find((v) => v.live) ?? vaults[0] ?? null;
-      if (!shrine && !vault) return null;
-
-      if (shrine) {
-        shrine.claimed = false;
-        shrine.crystalMesh.visible = true;
-        shrine.haloMesh.visible = true;
-        const sx = shrine.spec.position[0];
-        const sz = shrine.spec.position[2];
-        const vx = sx + 13;
-        const vz = sz + 15;
-        const aimYaw = Math.atan2(-(sx - vx), -(sz - vz));
-        requestFormMorph('cycle', { free: true });
-        window.__GLOW_DEBUG__?.teleportTo(vx, vz, aimYaw);
-        cameraRig.setZoomImmediate(0.74);
-        const st = controller.getState();
-        updateHudState(st);
-        return {
-          shrineId: shrine.spec.shrineId,
-          vaultId: vault ? vault.vaultId : null,
-          position: { x: sx, y: shrine.spec.position[1], z: sz },
-        };
-      }
-
-      const vx = vault!.position[0] + 15;
-      const vz = vault!.position[2] + 17;
-      const aimYaw = Math.atan2(-(vault!.position[0] - vx), -(vault!.position[2] - vz));
-      window.__GLOW_DEBUG__?.teleportTo(vx, vz, aimYaw);
-      cameraRig.setZoomImmediate(0.76);
-      updateHudState(controller.getState());
-      return {
-        shrineId: null,
-        vaultId: vault!.vaultId,
-        position: { x: vault!.position[0], y: vault!.position[1], z: vault!.position[2] },
-      };
-    },
-    stageRiftUpdraftDemo: () => {
-      resetInputs();
-      debugForcedSpeed = null;
-      settingsStore.update({ showTelemetry: false });
-
-      const rift = findNearestRiftCell(activeWorldSeed);
-      if (!rift) return null;
-      const { x: riftX, z: riftZ } = rift;
-
-      sectorManager.warmupAround(riftX, riftZ, 2);
-      const anchors = sectorManager.getRiftRimAnchorsInActiveSectors();
-      if (anchors.length === 0) return null;
-
-      // Pick the anchor closest to the discovered rift cell and stand back 68m on solid ground looking at the 18-26m plumes
-      anchors.sort(
-        (a, b) =>
-          Math.hypot(a.x - riftX, a.z - riftZ) - Math.hypot(b.x - riftX, b.z - riftZ),
-      );
-      const focus = anchors[0]!;
-      let vantageX = focus.x + focus.nx * 68;
-      let vantageZ = focus.z + focus.nz * 68;
-      for (const dist of [72, 62, 84, 52]) {
-        for (const angOff of [0, 0.35, -0.35, 0.7, -0.7]) {
-          const ca = Math.cos(angOff);
-          const sa = Math.sin(angOff);
-          const ox = focus.nx * ca - focus.nz * sa;
-          const oz = focus.nx * sa + focus.nz * ca;
-          const tx = focus.x + ox * dist;
-          const tz = focus.z + oz * dist;
-          if (!isChasmAt(tx, tz, activeWorldSeed)) {
-            const surf = sectorManager.sampleSurface(tx, tz);
-            if (surf.surfaceType !== 'abyss') {
-              vantageX = tx;
-              vantageZ = tz;
-              break;
-            }
-          }
-        }
-        if (!isChasmAt(vantageX, vantageZ, activeWorldSeed)) break;
-      }
-
-      const aimYaw = Math.atan2(-(focus.x - vantageX), -(focus.z - vantageZ));
-      requestFormMorph('cycle', { free: true });
-      window.__GLOW_DEBUG__?.teleportTo(vantageX, vantageZ, aimYaw);
-      cameraRig.setZoomImmediate(0.84);
-      const st = controller.getState();
-      updateHudState(st);
-      return {
-        riftAnchorCount: anchors.length,
-        vantageDist: Math.hypot(vantageX - focus.x, vantageZ - focus.z),
-        target: { x: focus.x, y: focus.y, z: focus.z },
-      };
-    },
-    stageAbyssTrampolineJetDemo: () => {
-      resetInputs();
-      debugForcedSpeed = null;
-      settingsStore.update({ showTelemetry: false });
-
-      const rift = findNearestRiftCell(activeWorldSeed);
-      if (!rift) return null;
-      const { x: riftX, z: riftZ } = rift;
-
-      sectorManager.warmupAround(riftX, riftZ, 2);
-      const rim = sectorManager.findNearestSolidRim(riftX, riftZ);
-      const impactPos = new THREE.Vector3(riftX, ABYSS_Y + 0.5, riftZ);
-      const dirX = rim ? (rim.x - riftX) / Math.max(1, rim.dist) : 0;
-      const dirZ = rim ? (rim.z - riftZ) / Math.max(1, rim.dist) : -1;
-      const launchVel = new THREE.Vector3(dirX * 22, 76, dirZ * 22);
-
-      // Fire Stage 1 deformation dip + Stage 2 violent surge peak & Plasma Jet Column at peak bloom (t ~ 0.40s)
-      elasticSlingshotFx.reset(pipeline.circuitAbyssMaterial);
-      elasticSlingshotFx.triggerAbyssCharge(impactPos, pipeline.circuitAbyssMaterial);
-      elasticSlingshotFx.triggerAbyssJet(impactPos, launchVel);
-      for (let i = 0; i < 10; i++) {
-        elasticSlingshotFx.update(0.04, elapsedSec + i * 0.04, pipeline.circuitAbyssMaterial);
-      }
-
-      // Position Cycle soaring directly above the chasm (strictly over abyss so bedrock rescue never triggers)
-      // while the 3P camera orbits ~14m outside the narrow 3.8m Plasma Jet looking down at Cycle + Jet + deformed floor!
-      requestFormMorph('cycle', { free: true });
-      const aimYaw = Math.atan2(-dirX, -dirZ);
-      const airPos = new THREE.Vector3(riftX, ABYSS_Y + 36, riftZ);
-      const abyssSurf = sectorManager.sampleSurface(riftX, riftZ);
-      controller.teleport(airPos, aimYaw, abyssSurf);
-      controller.position.copy(airPos);
-      controller.velocity.set(dirX * 14, 24, dirZ * 14);
-      cameraRig.reset();
-      cameraRig.setZoomImmediate(0.95);
-      cameraRig.onMouseMove(130, 88, true);
-
-      const st = controller.getState();
-      const activeVis = getActiveFormVisual();
-      activeVis.update(0.016, st, elapsedSec);
-      cameraRig.update(0, st, sectorManager, activeVis, getActiveFormDef());
-      syncBiomeAndBackdrop(st);
-      updateHudState(st);
-
-      return {
-        chasmPoint: { x: impactPos.x, y: impactPos.y, z: impactPos.z },
-        waveActive: elasticSlingshotFx.isAbyssWaveActive,
-        jetActive: elasticSlingshotFx.isAbyssJetActive,
-        playerY: controller.position.y,
-      };
-    },
-    stageElasticBumperDemo: () => {
-      resetInputs();
-      debugForcedSpeed = null;
-      settingsStore.update({ showTelemetry: false });
-      sectorManager.warmupAround(0, 0, 2);
-
-      const bumpers = sectorManager.getElasticBumpersInActiveSectors();
-      const hero =
-        bumpers.find((b) => b.meta.sx === 0 && b.meta.sz === 0) ?? bumpers[0];
-      if (!hero) return null;
-
-      const [cx, cy, cz] = hero.meta.center;
-      const [nx, , nz] = hero.meta.normal;
-      const nLen = Math.hypot(nx, nz) || 1;
-      const ux = nx / nLen;
-      const uz = nz / nLen;
-
-      // Place Cycle facing straight into the glowing emerald bumper face 5.5m away and drive into it!
-      const startX = cx + ux * 5.8;
-      const startZ = cz + uz * 5.8;
-      const intoYaw = Math.atan2(ux, uz); // forward = (-sin, -cos) = (-ux, -uz)
-      requestFormMorph('cycle', { free: true });
-      window.__GLOW_DEBUG__?.teleportTo(startX, startZ, intoYaw, cy + 0.5);
-      controller.setForwardSpeed(52);
-      const beforeBounces = controller.elasticBounceCount;
-
-      const driveIn: PlayerInputState = {
-        forward: true,
-        backward: false,
-        left: false,
-        right: false,
-        boost: false,
-        jump: false,
-        descend: false,
-        fire: false,
-      };
-      const activeVis = getActiveFormVisual();
-      let peakLaunchSpeed = 0;
-      for (let i = 0; i < 24; i++) {
-        const st = controller.update(0.016, driveIn, combatWorldQuery);
-        sectorManager.update(0.016, elapsedSec + i * 0.016, st.position);
-        elasticSlingshotFx.update(0.016, elapsedSec + i * 0.016, pipeline.circuitAbyssMaterial);
-        activeVis.update(0.016, st, elapsedSec + i * 0.016);
-        if (controller.elasticBounceCount > beforeBounces) {
-          peakLaunchSpeed = Math.max(peakLaunchSpeed, st.speed);
-          // Step 2 brief ticks so bumper snap-out & emerald shock ring bloom while Cycle stays right beside it
-          for (let k = 0; k < 2; k++) {
-            const st2 = controller.update(0.016, driveIn, combatWorldQuery);
-            peakLaunchSpeed = Math.max(peakLaunchSpeed, st2.speed);
-            sectorManager.update(0.016, elapsedSec + (i + k + 1) * 0.016, st2.position);
-            elasticSlingshotFx.update(
-              0.016,
-              elapsedSec + (i + k + 1) * 0.016,
-              pipeline.circuitAbyssMaterial,
-            );
-            activeVis.update(0.016, st2, elapsedSec + (i + k + 1) * 0.016);
-          }
-          break;
-        }
-      }
-
-      const st = controller.getState();
-      cameraRig.reset();
-      cameraRig.setZoomImmediate(0.86);
-      // Orbit around front-side so BOTH the launching Cycle AND the snapping vivid emerald Bumper fill the frame
-      cameraRig.onMouseMove(215, 16, true);
-      cameraRig.update(0, st, sectorManager, activeVis, getActiveFormDef());
-      syncBiomeAndBackdrop(st);
-      updateHudState(st);
-
-      return {
-        bumperId: hero.meta.id,
-        launchSpeed: Math.max(peakLaunchSpeed, st.speed),
-        elasticBounces: controller.elasticBounceCount,
-        overspeedRemaining: controller.overspeedRemaining,
-      };
-    },
-    getMegastructures: (): DebugMegastructureSummary[] => {
-      return sectorManager.getMegastructuresInActiveSectors().map((m) => ({
-        id: m.id,
-        sx: m.sx,
-        sz: m.sz,
-        biomeId: m.biomeId,
-        center: { x: m.center[0], y: m.center[1], z: m.center[2] },
-        radius: m.radius,
-        topology: m.dna.topology,
-        vaultStyle: m.dna.vaultStyle,
-        circulation: m.dna.circulation,
-        portalConfig: m.dna.portalConfig,
-        portalCount: m.portalEntries.length,
-      }));
-    },
-    teleportToMegastructureInterior: (
-      targetSx = 0,
-      targetSz = 0,
-      upperTier = false,
-    ): DebugMegastructureSummary | null => {
-      sectorManager.warmupAround(targetSx * 160, targetSz * 160, 1);
-      const list = sectorManager.getMegastructuresInActiveSectors();
-      const mega =
-        list.find((m) => m.sx === targetSx && m.sz === targetSz) ?? list[0];
-      if (!mega || mega.portalEntries.length === 0) return null;
-
-      debugForcedSpeed = null;
-      resetInputs();
-
-      const portal = mega.portalEntries[0]!;
-      let px = portal.x + portal.dirX * 5.0;
-      let pz = portal.z + portal.dirZ * 5.0;
-      let refY = mega.center[1] + 0.5;
-      let aimYaw = Math.atan2(-portal.dirX, -portal.dirZ);
-
-      if (upperTier) {
-        const sec = sectorManager.getSector(mega.sx, mega.sz);
-        const upperDeck = sec
-          ? Array.from(sec.destructibleParts.values()).find(
-              (p) =>
-                !p.destroyed &&
-                p.spec.megastructureId === mega.id &&
-                p.spec.kind === 'deck' &&
-                p.spec.buildStage === 2 &&
-                p.spec.bounds.max.y > mega.center[1] + 5.0,
-            )
-          : undefined;
-        if (upperDeck) {
-          const c = upperDeck.spec.bounds.getCenter(new THREE.Vector3());
-          px = c.x;
-          pz = c.z;
-          refY = upperDeck.spec.bounds.max.y + 0.4;
-          aimYaw = Math.atan2(-(mega.center[0] - px), -(mega.center[2] - pz));
-        }
-      }
-
-      const surface = sectorManager.sampleSurface(px, pz, refY, 2.5);
-      const pos = new THREE.Vector3(px, surface.height, pz);
-      controller.teleport(pos, aimYaw, surface);
-      const activeVis = getActiveFormVisual();
-      activeVis.resetTrail();
-      boltSystem.reset();
-      beamCutterSystem.reset();
-      cameraRig.reset();
-      cameraRig.setZoomImmediate(0.68);
-
-      const state = controller.getState();
-      activeVis.update(0, state, elapsedSec);
-      cameraRig.update(0, state, sectorManager, activeVis, getActiveFormDef());
-      syncBiomeAndBackdrop(state);
-      updateHudState(state);
-
-      return {
-        id: mega.id,
-        sx: mega.sx,
-        sz: mega.sz,
-        biomeId: mega.biomeId,
-        center: { x: mega.center[0], y: mega.center[1], z: mega.center[2] },
-        radius: mega.radius,
-        topology: mega.dna.topology,
-        vaultStyle: mega.dna.vaultStyle,
-        circulation: mega.dna.circulation,
-        portalConfig: mega.dna.portalConfig,
-        portalCount: mega.portalEntries.length,
-      };
-    },
-    stageMegastructureCollapseDemo: (targetSx = 0, targetSz = 0) => {
-      const mega = window.__GLOW_DEBUG__?.teleportToMegastructureInterior(
-        targetSx,
-        targetSz,
-        false,
-      );
-      if (!mega) return null;
-      const sec = sectorManager.getSector(mega.sx, mega.sz);
-      if (!sec) return null;
-
-      // Pick primary Stage-0 structural columns ahead of the player to blast for a dramatic vault cascade
-      const columns = Array.from(sec.destructibleParts.values())
-        .filter(
-          (p) =>
-            !p.destroyed &&
-            p.spec.megastructureId === mega.id &&
-            p.spec.kind === 'pillar' &&
-            p.spec.buildStage === 0,
-        )
-        .slice(0, 3);
-
-      let blastedColumns = 0;
-      let totalCascaded = 0;
-      const playerPos = controller.getState().position;
-      for (const col of columns) {
-        const dir = col.mesh.position.clone().sub(playerPos).normalize();
-        const res = destruction.applyHit(col.spec.id, col.mesh.position.clone(), dir, 220);
-        if (res.destroyed) {
-          blastedColumns++;
-          totalCascaded += res.cascadedCount;
-        }
-      }
-      updateHudState(controller.getState());
-      return { megastructureId: mega.id, blastedColumns, totalCascaded };
-    },
-    stageGrandPlanAndDataStreamDemo: (targetSx = 1, targetSz = 0) => {
-      sectorManager.warmupAround(targetSx * 160, targetSz * 160, 1);
-      const megas = sectorManager.getMegastructuresInActiveSectors();
-      const mega =
-        megas.find((m) => m.sx === targetSx && m.sz === targetSz) ??
-        megas.find((m) => m.currentStage < 4) ??
-        megas[0];
-      if (!mega) return null;
-
-      // Position player at a clear grounded scenic vantage ~60m away facing the Grand Plan megastructure
-      const vantageDist = Math.max(54, mega.radius + 32);
-      const vx = mega.center[0] - Math.sin(mega.dna.yaw + 0.55) * vantageDist;
-      const vz = mega.center[2] + Math.cos(mega.dna.yaw + 0.55) * vantageDist;
-      const aimYaw = Math.atan2(-(mega.center[0] - vx), -(mega.center[2] - vz));
-      window.__GLOW_DEBUG__?.teleportTo(vx, vz, aimYaw);
-      cameraRig.setZoomImmediate(0.84);
-      settingsStore.update({ showTelemetry: false });
-
-      const state = controller.getState();
-      const anchor = new THREE.Vector3(mega.center[0], mega.center[1] + 5.5, mega.center[2]);
-      const staged = actorSystem.stageGrandPlanAndDataStreamDemo(
-        mega.id,
-        mega.sx,
-        mega.sz,
-        anchor,
-        state.position,
-      );
-
-      // Advance data streams briefly so bright light-packet dashes shine mid-flight along 90° corners
-      const atmo = sectorManager.getBlendedAtmosphere(state.position.x, state.position.z);
-      dataStreamSystem.update(0.32, elapsedSec + 0.32, state.position, atmo.auroraColor);
-      cameraRig.update(0, state, sectorManager, getActiveFormVisual(), getActiveFormDef());
-      updateHudState(state);
-
-      return staged;
-    },
-    teleportToTunnel: (targetSx = -1, targetSz = 0) => {
-      requestFormMorph(VECTOR_CYCLE_FORM_ID, { free: true });
-      sectorManager.warmupAround(targetSx * 160, targetSz * 160, 1);
-      const tunnels = sectorManager.getTunnelsInActiveSectors();
-      const tunnel =
-        tunnels.find((t) => t.sx === targetSx && t.sz === targetSz) ?? tunnels[0];
-      if (!tunnel) return null;
-
-      const alongStart = tunnel.axis === 'ew' ? tunnel.startX : tunnel.startZ;
-      const alongEnd = tunnel.axis === 'ew' ? tunnel.endX : tunnel.endZ;
-      const curAlong = alongEnd - (alongEnd - alongStart) * 0.34;
-      const aheadAlong = curAlong - 26;
-      const curEv =
-        tunnel.axis === 'ew'
-          ? evaluateEWHighway(curAlong, tunnel.gridIndex, activeWorldSeed)
-          : evaluateNSHighway(curAlong, tunnel.gridIndex, activeWorldSeed);
-      const aheadEv =
-        tunnel.axis === 'ew'
-          ? evaluateEWHighway(aheadAlong, tunnel.gridIndex, activeWorldSeed)
-          : evaluateNSHighway(aheadAlong, tunnel.gridIndex, activeWorldSeed);
-      const px = tunnel.axis === 'ew' ? curAlong : curEv.offset;
-      const pz = tunnel.axis === 'ew' ? curEv.offset : curAlong;
-      const ax = tunnel.axis === 'ew' ? aheadAlong : aheadEv.offset;
-      const az = tunnel.axis === 'ew' ? aheadEv.offset : aheadAlong;
-      const aimYaw = Math.atan2(-(ax - px), -(az - pz));
-
-      window.__GLOW_DEBUG__?.teleportTo(px, pz, aimYaw, curEv.height);
-      cameraRig.reset();
-      cameraRig.setZoomImmediate(0.62);
-      debugForcedSpeed = 48;
-      controller.setForwardSpeed(48);
-      settingsStore.update({ showTelemetry: false });
-
-      const surf = sectorManager.sampleSurface(px, pz, curEv.height, 1.5);
-      const ceil = sectorManager.sampleCeiling(px, surf.height, pz, 0.85, 22.0);
-      const state = controller.getState();
-      cameraRig.update(0, state, sectorManager, getActiveFormVisual(), getActiveFormDef());
-      updateHudState(state);
-
-      return {
-        tunnelId: tunnel.id,
-        length: Math.round(tunnel.length),
-        headroomM: ceil ? Number((ceil.height - surf.height).toFixed(2)) : 0,
-        surfaceType: surf.surfaceType,
-      };
-    },
-    teleportToCenterpiece: (targetSx = 1, targetSz = -2) => {
-      requestFormMorph(VECTOR_CYCLE_FORM_ID, { free: true });
-      sectorManager.warmupAround(targetSx * 160, targetSz * 160, 2);
-      const centerpieces = sectorManager.getCenterpiecesInActiveSectors();
-      const cp =
-        centerpieces.find((c) => c.sx === targetSx && c.sz === targetSz) ?? centerpieces[0];
-      if (!cp) return null;
-
-      // Pick an unobstructed wide-open panoramic vista ~230m away facing the colossal 208m ring face-on!
-      // Ring normal lies along (+sin(yaw), 0, +cos(yaw)); viewing from NNW along the open highway valley
-      // frames the entire broken ring, glowing plasma inner arc, and twin anchor monoliths cleanly.
-      const normalX = Math.sin(cp.yaw);
-      const normalZ = Math.cos(cp.yaw);
-      const vantageCandidates: ReadonlyArray<readonly [number, number]> = [
-        [cp.center[0] - normalX * 225 - 35, cp.center[2] - normalZ * 225],
-        [cp.center[0] - normalX * 240, cp.center[2] - normalZ * 240],
-        [cp.center[0] + normalX * 230, cp.center[2] + normalZ * 230],
-        [cp.center[0] - 190, cp.center[2] - 70],
-      ];
-      let vx = vantageCandidates[0]![0];
-      let vz = vantageCandidates[0]![1];
-      let bestScore = -Infinity;
-      for (const [cx, cz] of vantageCandidates) {
-        const s = sectorManager.sampleSurface(cx, cz);
-        if (s.surfaceType === 'abyss') continue;
-        // Prefer vantages with open lower terrain along the midpoint sightline (no blocking ridge!)
-        const midX = (cx + cp.center[0]) * 0.5;
-        const midZ = (cz + cp.center[2]) * 0.5;
-        const midS = sectorManager.sampleSurface(midX, midZ);
-        const ridgeBlock = Math.max(0, midS.height - Math.max(s.height, cp.center[1]));
-        const score = s.height * 0.35 - ridgeBlock * 2.0;
-        if (score > bestScore) {
-          bestScore = score;
-          vx = cx;
-          vz = cz;
-        }
-      }
-      // Warm up around midpoint so both vantage and centerpiece sector (1, -2) stay loaded simultaneously
-      sectorManager.warmupAround((vx + cp.center[0]) * 0.5, (vz + cp.center[2]) * 0.5, 2);
-      const aimYaw = Math.atan2(-(cp.center[0] - vx), -(cp.center[2] - vz));
-      window.__GLOW_DEBUG__?.teleportTo(vx, vz, aimYaw);
-      cameraRig.reset();
-      cameraRig.setZoomImmediate(0.86);
-      // Tilt camera pitch upward (~17 deg) so the full 174m-tall broken halo ring commands the skyline!
-      cameraRig.onMouseMove(0, -96, true);
-      debugForcedSpeed = 32;
-      controller.setForwardSpeed(32);
-      settingsStore.update({ showTelemetry: false });
-
-      const state = controller.getState();
-      cameraRig.update(0, state, sectorManager, getActiveFormVisual(), getActiveFormDef());
-      updateHudState(state);
-
-      return {
-        centerpieceId: cp.id,
-        kind: cp.kind,
-        label: cp.label,
-        peakHeight: cp.peakHeight,
-        vantageDist: Math.round(Math.hypot(cp.center[0] - vx, cp.center[2] - vz)),
-      };
-    },
-    stageSyncAndSignalDemo: () => {
-      resetInputs();
-      closeOtherModals();
-      debugForcedSpeed = null;
-      settingsStore.update({ showTelemetry: false });
-      requestFormMorph(VECTOR_CYCLE_FORM_ID, { free: true });
-
-      // Warm up around spawn vista and pick a live Relay Gate to frame an unmistakable [E] Sync + Signal tableau
-      sectorManager.warmupAround(0, 0, 2);
-      const gates = sectorManager.getRelayGatesInActiveSectors().filter((g) => g.live);
-      const anchorGate = gates[0];
-      const basePos = anchorGate
-        ? new THREE.Vector3(anchorGate.position[0] + 18, anchorGate.position[1], anchorGate.position[2] + 22)
-        : new THREE.Vector3(0, 0, 24);
-      const aimYaw = anchorGate
-        ? Math.atan2(-(anchorGate.position[0] - basePos.x), -(anchorGate.position[2] - basePos.z))
-        : 0;
-
-      window.__GLOW_DEBUG__?.teleportTo(basePos.x, basePos.z, aimYaw);
-      cameraRig.reset();
-      cameraRig.setZoomImmediate(0.8);
-      factionSystem.reset();
-      actorSystem.reset(false);
-      syncRingFx.reset();
-      syncInteractionState.reset();
-      factionSignalSystem.reset(worldMapStore);
-      energyPool.reset();
-
-      const state = controller.getState();
-      const fwd = new THREE.Vector3(-Math.sin(state.yaw), 0, -Math.cos(state.yaw));
-      const right = new THREE.Vector3(Math.cos(state.yaw), 0, -Math.sin(state.yaw));
-
-      // Place a Weaver Builder Drone ~16m ahead projecting a live construction scaffold so [E] OVERCHARGE triggers cleanly
-      const builderAnchor = state.position
-        .clone()
-        .addScaledVector(fwd, 17)
-        .addScaledVector(right, 3.5);
-      const bSurf = sectorManager.sampleSurface(builderAnchor.x, builderAnchor.z);
-      const groundY = bSurf.surfaceType !== 'abyss' ? bSurf.height : state.position.y;
-      const spawnedBuilder = actorSystem.spawnBuilderForParcel(
-        0,
-        0,
-        {
-          id: 'sync_demo_parcel',
-          biomeId: 'origamiReach',
-          state: 'cleared',
-          center: [builderAnchor.x, groundY, builderAnchor.z],
-          halfExtents: [6, 8, 6],
-        },
-        'weavers',
-      );
-      spawnedBuilder.buildProgress = 0.58;
-      spawnedBuilder.demoLockTimer = 14;
-
-      // Accept a live Data Courier Faction Signal (so Active Signal card, Courier Packet orb & Minimap Waypoint all shine!)
-      const offers = factionSignalSystem.generateOffers(
-        state.position,
-        sectorManager,
-        actorSystem,
-        factionSystem,
-        anchorGate?.gateId,
-      );
-      const preferredOffer =
-        offers.find((o) => o.kind === 'data_courier') ?? offers[0] ?? null;
-      if (preferredOffer) {
-        factionSignalSystem.acceptSignal(preferredOffer, elapsedSec);
-        factionSignalSystem.syncToWorldMap(worldMapStore);
-      }
-
-      // Trigger [E] Builder Overcharge -> emits 90° orthogonal data stream, expanding gold-cyan sync rings, +12 Standing
-      const syncRes = tryExecuteSync();
-      // Replay onboarding right after so BOTH the contextual [E] prompt AND the compact Onboarding micro-banner appear cleanly stacked!
-      onboardingGuide.replay();
-
-      // Step FX briefly so the 90° data stream light packets, expanding sync rings & trailing Courier Packet bloom mid-frame
-      actorSystem.update(0.016, elapsedSec + 0.016, state.position, false);
-      const atmo = sectorManager.getBlendedAtmosphere(state.position.x, state.position.z);
-      dataStreamSystem.update(0.24, elapsedSec + 0.24, state.position, atmo.auroraColor);
-      syncRingFx.update(0.26, elapsedSec + 0.26);
-      courierPacketFx.update(
-        0.016,
-        elapsedSec + 0.26,
-        factionSignalSystem.activeSignal?.kind === 'data_courier',
-        state.position,
-        state.yaw,
-        0.15,
-      );
-
-      latestSyncCandidate = findNearestSyncCandidate(
-        state.position,
-        actorSystem,
-        sectorManager,
-        factionSystem,
-        factionSignalSystem.activeSignal,
-      );
-      onboardingGuide.update({
-        elapsedPlaySec: 2,
-        speed: state.speed,
-        boosting: false,
-        cameraZoomChanged: false,
-        activeFormId: controller.activeFormId,
-        unlockedFormCount: formUnlockStore.getUnlockedList(controller.mode).length,
-        nearMirrorMonolith: false,
-        nearElasticBumper: false,
-        nearRelicShrine: false,
-        nearFriendlyActorOrGate: latestSyncCandidate !== null,
-        modalOpen: false,
-      });
-
-      cameraRig.update(0, state, sectorManager, getActiveFormVisual(), getActiveFormDef());
-      updateHudState(state);
-
-      return {
-        builderId: spawnedBuilder.id,
-        overchargeOk: Boolean(syncRes?.ok),
-        activeSignalTitle: factionSignalSystem.activeSignal?.title ?? null,
-        activeSignalKind: factionSignalSystem.activeSignal?.kind ?? null,
-        syncPrompt: latestSyncCandidate?.promptText ?? null,
-        onboardingStep: onboardingGuide.activeStep,
-        syncRingsActive: syncRingFx.activeCount,
-      };
-    },
-    setMatchMode: (mode, opts) => {
-      applyMatchConfig({
-        matchMode: mode,
-        aiPilotCount: opts?.aiPilotCount ?? desiredAiPilotCount,
-        pvpSparring: opts?.pvpSparring ?? Boolean(currentMatchConfig.pvpSparring),
-        laps: opts?.laps ?? currentMatchConfig.laps ?? 2,
-        pledgedFactionId: opts?.pledgedFactionId ?? pledgedFactionId,
-      });
-      updateHudState(controller.getState());
-    },
-    setAiPilotCount: (count: number) => {
-      desiredAiPilotCount = Math.max(0, Math.min(6, Math.floor(count)));
-      const p = controller.getState().position;
-      aiPilotSystem.setPilotCount(desiredAiPilotCount, { x: p.x, z: p.z }, activeWorldSeed);
-      syncAiSlotsToRemoteManager();
-      syncMultiplayerModalRef?.();
-      updateHudState(controller.getState());
-      return aiPilotSystem.getPilotCount();
-    },
-    stageRemotePilotsDemo: () => {
-      debugForcedSpeed = null;
-      resetInputs();
-      closeOtherModals();
-      settingsStore.update({ showTelemetry: false, touchControls: 'off' });
-      touchControls.setMode('off');
-      hud.hideModeSelect();
-      hud.hideGameOver();
-      playing = true;
-
-      // Clear autonomous AI pilots during the pure 3-human Co-Op remote pilot shot
-      desiredAiPilotCount = 0;
-      aiPilotSystem.setPilotCount(0);
-      currentMatchConfig = {
-        mode: 'free_roam',
-        laps: 2,
-        pvpSparring: false,
-        aiPilotCount: 0,
-        seed: activeWorldSeed,
-      };
-      matchModeController.startMode(currentMatchConfig, buildMatchStartContext());
-
-      requestFormMorph('cycle', { free: true });
-      sectorManager.warmupAround(spawnPos.x, spawnPos.z, 2);
-      const { pos: localPos, surface: localSurf } = resolveSafeSurfacePose(
-        sectorManager,
-        spawnPos.x,
-        spawnPos.z,
-        activeWorldSeed,
-        spawnPos.y,
-      );
-      controller.teleport(localPos, spawnYaw, localSurf);
-      const activeVis = getActiveFormVisual();
-      activeVis.resetTrail();
-      boltSystem.reset();
-      beamCutterSystem.reset();
-      seismicCannonSystem.reset();
-      morphEffect.reset();
-      syncRingFx.reset();
-      cameraRig.reset();
-      cameraRig.setZoomImmediate(0.78);
-
-      demoRoomPillState = {
-        roomCode: 'K7Q2ZP',
-        isHost: false,
-        playerCount: 4,
-        maxPlayers: 8,
-      };
-
-      remotePlayerManager.clearAll();
-      const baseNowMs = performance.now();
-      const p1X = localPos.x - 5.2;
-      const p1Z = localPos.z - 14;
-      const p1Y = sectorManager.sampleSurface(p1X, p1Z).height;
-      const p2X = localPos.x + 1.8;
-      const p2Z = localPos.z - 22;
-      const p2Y = localPos.y + 8.4;
-      const p3X = localPos.x + 6.8;
-      const p3Z = localPos.z - 16;
-      const p3Y = sectorManager.sampleSurface(p3X, p3Z).height;
-
-      const staged = [
-        {
-          id: 101,
-          name: 'NOVA-HOST',
-          isHost: true,
-          formId: 'cycle' as PlayerFormId,
-          x: p1X,
-          y: p1Y,
-          z: p1Z,
-          vx: 0,
-          vy: 0,
-          vz: -36,
-          yaw: 0.04,
-          pitchAngle: 0,
-          bankAngle: -0.14,
-          aimYaw: 0.04,
-          boosting: true,
-          grounded: true,
-        },
-        {
-          id: 102,
-          name: 'AERO-VEX',
-          isHost: false,
-          formId: 'delta_wing' as PlayerFormId,
-          x: p2X,
-          y: p2Y,
-          z: p2Z,
-          vx: -3.2,
-          vy: 1.4,
-          vz: -48,
-          yaw: -0.06,
-          pitchAngle: 0.1,
-          bankAngle: 0.42,
-          aimYaw: -0.06,
-          boosting: true,
-          grounded: false,
-        },
-        {
-          id: 103,
-          name: 'TITAN-9',
-          isHost: false,
-          formId: 'siege_monolith' as PlayerFormId,
-          x: p3X,
-          y: p3Y,
-          z: p3Z,
-          vx: 0,
-          vy: 0,
-          vz: -18,
-          yaw: -0.05,
-          pitchAngle: 0,
-          bankAngle: 0.05,
-          aimYaw: 0.22,
-          boosting: false,
-          grounded: true,
-        },
-      ];
-
-      for (const pilot of staged) {
-        remotePlayerManager.onPlayerJoined(pilot.id, pilot.name, pilot.isHost);
-        for (let step = 0; step < 4; step++) {
-          const dtBack = (3 - step) * 0.05;
-          remotePlayerManager.onPoseReceived(
-            pilot.id,
-            {
-              formId: pilot.formId,
-              boosting: pilot.boosting,
-              grounded: pilot.grounded,
-              firingBeam: false,
-              abyssSlingshotActive: false,
-              isGameOver: false,
-              integrityPct: 100,
-              x: pilot.x - pilot.vx * dtBack,
-              y: pilot.y - pilot.vy * dtBack,
-              z: pilot.z - pilot.vz * dtBack,
-              vx: pilot.vx,
-              vy: pilot.vy,
-              vz: pilot.vz,
-              yaw: pilot.yaw,
-              pitchAngle: pilot.pitchAngle,
-              bankAngle: pilot.bankAngle,
-              aimYaw: pilot.aimYaw,
-            },
-            baseNowMs - (3 - step) * 50,
-          );
-        }
-      }
-
-      // Advance several visual ticks so trails and remote forms settle crisply mid-frame
-      for (let i = 1; i <= 5; i++) {
-        remotePlayerManager.update(0.025, elapsedSec + i * 0.025, baseNowMs + i * 16);
-      }
-
-      const state = controller.getState();
-      activeVis.update(0, state, elapsedSec);
-      cameraRig.update(0, state, sectorManager, activeVis, getActiveFormDef());
-      camera.updateMatrixWorld(true);
-      syncBiomeAndBackdrop(state);
-      updateHudState(state);
-
-      const labels = remotePlayerManager.getProjectedLabels(
-        camera,
-        window.innerWidth || 1280,
-        window.innerHeight || 720,
-      );
-      const mapPilots = remotePlayerManager.getRemoteMapPilots();
-      return {
-        remotePilotCount: remotePlayerManager.getActiveCount(),
-        forms: staged.map((p) => p.formId),
-        visibleLabels: labels.filter((l) => l.visible).length,
-        mapPilots: mapPilots.length,
-      };
-    },
-    stageAiPilotEscortDemo: () => {
-      debugForcedSpeed = null;
-      resetInputs();
-      closeOtherModals();
-      demoRoomPillState = null;
-      settingsStore.update({ showTelemetry: false, touchControls: 'off' });
-      touchControls.setMode('off');
-      hud.hideModeSelect();
-      hud.hideGameOver();
-      playing = true;
-
-      requestFormMorph('cycle', { free: true });
-      sectorManager.warmupAround(spawnPos.x, spawnPos.z, 2);
-      const { pos: localPos, surface: localSurf } = resolveSafeSurfacePose(
-        sectorManager,
-        spawnPos.x,
-        spawnPos.z,
-        activeWorldSeed,
-        spawnPos.y,
-      );
-      controller.teleport(localPos, spawnYaw, localSurf);
-      cameraRig.reset();
-      cameraRig.setZoomImmediate(0.8);
-      syncInteractionState.reset();
-      syncRingFx.reset();
-      remotePlayerManager.clearAll();
-
-      applyMatchConfig(
-        {
-          matchMode: 'free_roam',
-          aiPilotCount: 4,
-          pvpSparring: false,
-          laps: 2,
-          pledgedFactionId: 'weavers',
-        },
-        { notify: false },
-      );
-
-      // Arrange all 4 autonomous AI forms cleanly across the spawn vista & link AI-VEX via real [E] Handshake
-      const pilots = aiPilotSystem.getActivePilots();
-      const placements: ReadonlyArray<{
-        dx: number;
-        dy: number;
-        dz: number;
-        form: PlayerFormId;
-        yaw: number;
-        vz: number;
-      }> = [
-        { dx: -5.4, dy: 0, dz: -13.5, form: 'cycle', yaw: 0.05, vz: -32 },
-        { dx: 5.8, dy: 3.4, dz: -16.5, form: 'hover_prism', yaw: -0.08, vz: -22 },
-        { dx: -9.8, dy: 0, dz: -22.0, form: 'siege_monolith', yaw: 0.06, vz: -18 },
-        { dx: 1.4, dy: 9.2, dz: -24.0, form: 'delta_wing', yaw: -0.04, vz: -48 },
-      ];
-      for (let i = 0; i < pilots.length && i < placements.length; i++) {
-        const p = pilots[i]!;
-        const cfg = placements[i]!;
-        const px = localPos.x + cfg.dx;
-        const pz = localPos.z + cfg.dz;
-        const surfY = sectorManager.sampleSurface(px, pz).height;
-        p.activeFormId = cfg.form;
-        p.x = px;
-        p.y = surfY + cfg.dy + (cfg.form === 'cycle' || cfg.form === 'siege_monolith' ? 0.2 : 0);
-        p.z = pz;
-        p.vx = 0;
-        p.vy = 0;
-        p.vz = cfg.vz;
-        p.yaw = cfg.yaw;
-        p.aimYaw = cfg.yaw;
-        p.boosting = cfg.form === 'cycle' || cfg.form === 'delta_wing';
-        p.grounded = cfg.form === 'cycle' || cfg.form === 'siege_monolith';
-      }
-      syncAiSlotsToRemoteManager();
-
-      // Trigger real [E] AI Wingman Handshake on AI-VEX (<= 34m) so escort ring & DataStream fire
-      const syncRes = tryExecuteSync();
-      const syncOk = Boolean(syncRes?.ok && syncRes.kind === 'ai_pilot_handshake');
-      if (!syncOk && pilots[0]) {
-        aiPilotSystem.assignWingman(pilots[0].pilotId, getLocalPilotId(), 45);
-        syncRingFx.trigger(
-          new THREE.Vector3(pilots[0].x, pilots[0].y + 1.5, pilots[0].z),
-          'handshake',
-          0x2cf6ff,
-        );
-      }
-      syncAiSlotsToRemoteManager();
-
-      for (let i = 1; i <= 5; i++) {
-        remotePlayerManager.update(0.025, elapsedSec + i * 0.025, performance.now() + i * 16);
-        syncRingFx.update(0.025, elapsedSec + i * 0.025);
-        dataStreamSystem.update(0.025, elapsedSec + i * 0.025, localPos, new THREE.Color(0x2cf6ff));
-      }
-
-      const state = controller.getState();
-      const activeVis = getActiveFormVisual();
-      activeVis.update(0, state, elapsedSec);
-      cameraRig.update(0, state, sectorManager, activeVis, getActiveFormDef());
-      camera.updateMatrixWorld(true);
-      latestSyncCandidate = findNearestSyncCandidate(
-        state.position,
-        actorSystem,
-        sectorManager,
-        factionSystem,
-        factionSignalSystem.activeSignal,
-        getAiWingmanCandidates(),
-      );
-      syncBiomeAndBackdrop(state);
-      updateHudState(state);
-
-      const labels = remotePlayerManager.getProjectedLabels(
-        camera,
-        window.innerWidth || 1280,
-        window.innerHeight || 720,
-      );
-      return {
-        aiPilotCount: aiPilotSystem.getPilotCount(),
-        aiWingmanCount: getActiveLocalWingmen().length,
-        visibleLabels: labels.filter((l) => l.visible).length,
-        syncOk,
-      };
-    },
-    stageLightRunDemo: () => {
-      debugForcedSpeed = null;
-      resetInputs();
-      closeOtherModals();
-      demoRoomPillState = null;
-      settingsStore.update({ showTelemetry: false, touchControls: 'off' });
-      touchControls.setMode('off');
-      hud.hideModeSelect();
-      hud.hideGameOver();
-      playing = true;
-
-      requestFormMorph('cycle', { free: true });
-      sectorManager.warmupAround(0, 12, 2);
-      remotePlayerManager.clearAll();
-      applyMatchConfig(
-        {
-          matchMode: 'light_run',
-          aiPilotCount: 4,
-          pvpSparring: false,
-          laps: 2,
-          pledgedFactionId: 'weavers',
-        },
-        { notify: false },
-      );
-
-      const cps = matchModeController.getLightRunCheckpoints();
-      const cp0 = cps[0]!;
-      const startX = cp0.x;
-      const startZ = cp0.z + 36;
-      const aimYaw = Math.atan2(-(cp0.x - startX), -(cp0.z - startZ));
-      const { pos: localPos, surface: localSurf } = resolveSafeSurfacePose(
-        sectorManager,
-        startX,
-        startZ,
-        activeWorldSeed,
-        cp0.y,
-      );
-      controller.teleport(localPos, aimYaw, localSurf);
-      getActiveFormVisual().resetTrail();
-      cameraRig.reset();
-      cameraRig.setZoomImmediate(0.8);
-
-      // Position AI racers ahead threading toward Checkpoint #1 & #2
-      const racers = aiPilotSystem.getActivePilots();
-      const offsets: ReadonlyArray<[number, number, number, PlayerFormId]> = [
-        [-4.5, 0, -14, 'cycle'],
-        [4.8, 0, -21, 'cycle'],
-        [-2.2, 4.2, -28, 'hover_prism'],
-        [5.5, 9.5, -34, 'delta_wing'],
-      ];
-      for (let i = 0; i < racers.length && i < offsets.length; i++) {
-        const p = racers[i]!;
-        const [dx, dy, dz, form] = offsets[i]!;
-        const px = localPos.x + dx;
-        const pz = localPos.z + dz;
-        p.activeFormId = form;
-        p.x = px;
-        p.y = sectorManager.sampleSurface(px, pz).height + dy + 0.3;
-        p.z = pz;
-        p.vx = 0;
-        p.vy = 0;
-        p.vz = -42;
-        p.yaw = aimYaw;
-        p.boosting = true;
-        p.grounded = form === 'cycle';
-      }
-      remotePlayerManager.resetAllTrails();
-      syncAiSlotsToRemoteManager();
-
-      // Register local + AI racers in Light-Run scoreboard immediately
-      const st = controller.getState();
-      matchModeController.update(0.05, {
-        pilots: [
-          {
-            pilotId: getLocalPilotId(),
-            name: netSession.callsign,
-            isAi: false,
-            x: st.position.x,
-            y: st.position.y,
-            z: st.position.z,
-            speed: 44,
-            formId: controller.activeFormId,
-            factionId: pledgedFactionId,
-          },
-          ...aiPilotSystem.getMatchPilotInputs(),
-        ],
-      });
-
-      const snap = matchModeController.exportSnapshot();
-      matchModeVisuals.update(0.05, elapsedSec, snap, getLocalPilotId());
-      for (let i = 1; i <= 4; i++) {
-        remotePlayerManager.update(0.025, elapsedSec + i * 0.025, performance.now() + i * 16);
-      }
-
-      const activeVis = getActiveFormVisual();
-      activeVis.update(0, st, elapsedSec);
-      cameraRig.update(0, st, sectorManager, activeVis, getActiveFormDef());
-      camera.updateMatrixWorld(true);
-      syncBiomeAndBackdrop(st);
-      updateHudState(st);
-
-      return {
-        matchMode: snap.mode,
-        checkpoints: cps.length,
-        activeCheckpoint: matchModeController.getLightRunNextCheckpoint(getLocalPilotId())?.index ?? 0,
-        aiPilotCount: aiPilotSystem.getPilotCount(),
-      };
-    },
-    stageFactionWarDemo: () => {
-      debugForcedSpeed = null;
-      resetInputs();
-      closeOtherModals();
-      demoRoomPillState = null;
-      settingsStore.update({ showTelemetry: false, touchControls: 'off' });
-      touchControls.setMode('off');
-      hud.hideModeSelect();
-      hud.hideGameOver();
-      playing = true;
-
-      remotePlayerManager.clearAll();
-      applyMatchConfig(
-        {
-          matchMode: 'faction_war',
-          aiPilotCount: 4,
-          pvpSparring: false,
-          laps: 2,
-          pledgedFactionId: 'weavers',
-        },
-        { notify: false },
-      );
-      matchModeController.recordGateSilenced('weavers');
-      matchModeController.recordGrandPlanStage('architects');
-      matchModeController.recordCombatKill('reclaimers');
-      matchModeController.recordBuilderOvercharge('archivists');
-      const snap = matchModeController.exportSnapshot();
-      updateHudState(controller.getState());
-      return {
-        matchMode: snap.mode,
-        pledgedFaction: pledgedFactionId,
-        scores: snap.factionWar?.scores ?? {
-          architects: 0,
-          reclaimers: 0,
-          weavers: 0,
-          archivists: 0,
-        },
-      };
-    },
-    stagePrismCrownDemo: () => {
-      debugForcedSpeed = null;
-      resetInputs();
-      closeOtherModals();
-      demoRoomPillState = null;
-      settingsStore.update({ showTelemetry: false, touchControls: 'off' });
-      touchControls.setMode('off');
-      hud.hideModeSelect();
-      hud.hideGameOver();
-      playing = true;
-
-      requestFormMorph('cycle', { free: true });
-      remotePlayerManager.clearAll();
-      applyMatchConfig(
-        {
-          matchMode: 'prism_crown',
-          aiPilotCount: 4,
-          pvpSparring: false,
-          laps: 2,
-          pledgedFactionId: 'weavers',
-        },
-        { notify: false },
-      );
-
-      sectorManager.warmupAround(spawnPos.x, spawnPos.z, 2);
-      const { pos: localPos, surface: localSurf } = resolveSafeSurfacePose(
-        sectorManager,
-        spawnPos.x,
-        spawnPos.z,
-        activeWorldSeed,
-        spawnPos.y,
-      );
-      controller.teleport(localPos, spawnYaw, localSurf);
-      getActiveFormVisual().resetTrail();
-      cameraRig.reset();
-      cameraRig.setZoomImmediate(0.82);
-
-      // Stage the blazing golden Prism Crown + 140m vertical sky-beacon 24m ahead of the player
-      // with rival AI hunters converging from left & right in varied forms!
-      const crownX = localPos.x;
-      const crownZ = localPos.z - 24;
-      const crownY = sectorManager.sampleSurface(crownX, crownZ).height + 4.5;
-      const baseSnap = matchModeController.exportSnapshot();
-      const pilots = aiPilotSystem.getActivePilots();
-      const stagedSnap = {
-        ...baseSnap,
-        elapsedSec: 42,
-        prismCrown: {
-          x: crownX,
-          y: crownY,
-          z: crownZ,
-          carrierId: null,
-          carrierName: null,
-          carrierIsAi: false,
-          droppedLockoutSec: 0,
-          lastDropperId: null,
-          scores: {
-            [getLocalPilotId()]: 68,
-            ...(pilots[0] ? { [pilots[0].pilotId]: 84 } : {}),
-            ...(pilots[1] ? { [pilots[1].pilotId]: 42 } : {}),
-            ...(pilots[2] ? { [pilots[2].pilotId]: 26 } : {}),
-          },
-          holderNames: {
-            [getLocalPilotId()]: netSession.callsign,
-            ...(pilots[0] ? { [pilots[0].pilotId]: pilots[0].name } : {}),
-            ...(pilots[1] ? { [pilots[1].pilotId]: pilots[1].name } : {}),
-            ...(pilots[2] ? { [pilots[2].pilotId]: pilots[2].name } : {}),
-          },
-        },
-      };
-      matchModeController.applySnapshot(stagedSnap);
-
-      const hunterPlacements: ReadonlyArray<[number, number, number, PlayerFormId, number]> = [
-        [-11.5, 0.3, -18, 'cycle', -0.45],
-        [11.8, 0.4, -19, 'siege_monolith', 0.48],
-        [-7.5, 9.0, -30, 'delta_wing', -0.32],
-        [8.5, 4.2, -31, 'hover_prism', 0.35],
-      ];
-      for (let i = 0; i < pilots.length && i < hunterPlacements.length; i++) {
-        const p = pilots[i]!;
-        const [dx, dy, dz, form, yaw] = hunterPlacements[i]!;
-        const px = localPos.x + dx;
-        const pz = localPos.z + dz;
-        p.activeFormId = form;
-        p.x = px;
-        p.y = sectorManager.sampleSurface(px, pz).height + dy;
-        p.z = pz;
-        p.vx = 0;
-        p.vy = 0;
-        p.vz = -28;
-        p.yaw = yaw;
-        p.boosting = form === 'cycle' || form === 'delta_wing';
-        p.grounded = form === 'cycle' || form === 'siege_monolith';
-      }
-      remotePlayerManager.resetAllTrails();
-      syncAiSlotsToRemoteManager();
-
-      const snap = matchModeController.exportSnapshot();
-      matchModeVisuals.update(0.05, elapsedSec, snap, getLocalPilotId());
-      for (let i = 1; i <= 4; i++) {
-        remotePlayerManager.update(0.025, elapsedSec + i * 0.025, performance.now() + i * 16);
-      }
-
-      const st = controller.getState();
-      const activeVis = getActiveFormVisual();
-      activeVis.update(0, st, elapsedSec);
-      cameraRig.update(0, st, sectorManager, activeVis, getActiveFormDef());
-      camera.updateMatrixWorld(true);
-      syncBiomeAndBackdrop(st);
-      updateHudState(st);
-
-      return {
-        matchMode: snap.mode,
-        crownPos: { x: crownX, y: crownY, z: crownZ },
-        carrierId: matchModeController.getCrownCarrierId(),
-        aiPilotCount: aiPilotSystem.getPilotCount(),
-      };
-    },
-    triggerCelebrationDemo: (formId: PlayerFormId = 'delta_wing') => {
-      closeOtherModals();
-      hud.setTelemetryVisible(false);
-      startMode('normal');
-      matchHud.dismissBriefing();
-      formUnlockStore.unlock(formId, controller.mode, 'relic_shrine', `demo_relic_${formId}`);
-      cameraRig.setZoomImmediate(0.95);
-      const st = controller.getState();
-      const activeVis = getActiveFormVisual();
-      activeVis.update(0, st, elapsedSec);
-      cameraRig.update(0, st, sectorManager, activeVis, getActiveFormDef());
-      camera.updateMatrixWorld(true);
-      triggerFormUnlockCelebration(formId, 'RELIC ABSORBED', st.position);
-      for (let i = 1; i <= 4; i++) {
-        celebrationBanner.update(0.09);
-        celebrationFx.update(0.09, elapsedSec + i * 0.09);
-      }
-      syncBiomeAndBackdrop(st);
-      updateHudState(st);
-      const activeState = celebrationBanner.getActiveState();
-      return {
-        active: celebrationBanner.isActive(),
-        tier: activeState?.event.tier ?? null,
-        title: activeState?.event.title ?? null,
-        actionChip: activeState?.event.actionChip ?? null,
-        formId,
-        fxActive: celebrationFx.isActive(),
-        highlightedSlots: hud.getHighlightedFormSlots(),
-        queueLength: celebrationBanner.getQueueLength(),
-      };
-    },
-    setPoiHudCategory: (category: PoiHudCategory, enabled: boolean) => {
-      const curPoi = settingsStore.get().poiHudMarkers;
-      settingsStore.update({
-        poiHudMarkers: {
-          ...curPoi,
-          [category]: Boolean(enabled),
-        },
-      });
-      updatePoiHudMarkers(controller.getState());
-    },
-    setTitleCameraShot: (index: number) => {
-      titleCameraDirector.selectShot(index, false);
-      const frame = applyTitleCameraFrame(0, { warmupFocus: true });
-      const frameAtmo = sectorManager.getBlendedAtmosphere(
-        frame.focusAnchor.x,
-        frame.focusAnchor.z,
-      );
-      dataStreamSystem.update(0.05, elapsedSec, frame.focusAnchor, frameAtmo.auroraColor);
-      syncBiomeAndBackdrop(controller.getState(), frame.focusAnchor);
-      pipeline.render(16.67, elapsedSec);
-      return frame.shot.id;
-    },
-    stageBoostDockActiveDemo: () => {
-      debugForcedSpeed = null;
-      resetInputs();
-      closeOtherModals();
-      demoRoomPillState = null;
-      settingsStore.update({ showTelemetry: false, touchControls: 'off' });
-      touchControls.setMode('off');
-      const startedFresh = !playing || controller.mode !== 'normal';
-      if (startedFresh) {
-        startMode('normal');
-      }
-      hud.hideModeSelect();
-      hud.hideGameOver();
-      matchHud.dismissBriefing();
-      celebrationBanner.clear();
-      celebrationFx.reset();
-      hud.clearFormSlotHighlights();
-      playing = true;
-
-      requestFormMorph('cycle', { free: true });
-      upgradeStore.disableAllModules('normal');
-      upgradeStore.stripQuantaOnDeath('normal');
-      upgradeStore.addQuanta(265, 'normal');
-      for (const id of ALL_CORE_SUBROUTINE_IDS) {
-        upgradeStore.setCoreTier(id, 2, 'normal');
-      }
-      upgradeStore.setOverclock('cycle_twin_bolt', true, 'normal');
-      upgradeStore.setOverclock('cycle_hardlight_wake', true, 'normal');
-      syncUpgradeModifiers({ silent: true });
-      syncUpgradeModal();
-
-      if (!startedFresh) {
-        window.__GLOW_DEBUG__?.teleportTo(spawnPos.x, spawnPos.z, spawnYaw);
-      }
-      cameraRig.setZoomImmediate(0.76);
-      energyPool.reset();
-
-      input.forward = true;
-      dockBoostHeld = true;
-      const demoStepInput: PlayerInputState = {
-        forward: true,
-        backward: false,
-        left: false,
-        right: false,
-        boost: true,
-        jump: false,
-        descend: false,
-        fire: false,
-        steerYawDelta: 0,
-        steerPitchDelta: 0,
-        mouseSteerActive: false,
-      };
-      let st = controller.getState();
-      const activeVis = getActiveFormVisual();
-      for (let i = 0; i < 12; i += 1) {
-        st = controller.update(0.03, demoStepInput, combatWorldQuery);
-        activeVis.update(0.03, st, elapsedSec + i * 0.03);
-      }
-      cameraRig.update(0.03, st, sectorManager, activeVis, getActiveFormDef());
-      syncBiomeAndBackdrop(st);
-      updateHudState(st, 0.03);
-      pipeline.render(16.67, elapsedSec);
-
-      const load = upgradeStore.getReactorLoad('normal');
-      const snap = upgradeStore.getModeSnapshot('normal');
-      const activeCoreCount = ALL_CORE_SUBROUTINE_IDS.filter(
-        (id) => snap.coreTiers[id] > 0,
-      ).length;
-      return {
-        boostDockVisible: boostDock.isVisible(),
-        boosting: st.boosting,
-        activeOverclocks: [...snap.overclocks],
-        coreLabel: formatBoostDockCoreLabel(activeCoreCount, load.activeCoreTiers),
-        quanta: snap.quanta,
-        drainPerSec: load.drainPerSec,
-        heatLevel: load.heatLevel,
-      };
-    },
-    openSaveLoadModal: (initialTab?: SaveableGameMode) => {
-      closeOtherModals('saveLoad');
-      saveLoadModal.open(buildSaveModalState(initialTab));
-      onboardingGuide.setVisible(!isAnyModalOpen());
-      boostDock.setVisible(false);
-      updatePoiHudMarkers(controller.getState());
-    },
-    closeSaveLoadModal: () => {
-      saveLoadModal.close();
-      onboardingGuide.setVisible(!isAnyModalOpen());
-      boostDock.setVisible(
-        playing && !controller.isGameOver && !isAnyModalOpen() && !controller.isReassembling,
-      );
-      updatePoiHudMarkers(controller.getState());
-    },
-    saveNamedGame: (name: string, overwriteSlotId?: string) =>
-      saveCurrentRunManual(name, overwriteSlotId),
-    triggerAutosave: () => performAutosave('periodic'),
-    loadSaveSlot: (slotId: string) => loadSaveSlot(slotId),
-    getSaveState: () => ({
-      normalSlots: saveSlotStore.listSlots('normal'),
-      rogueSlot: saveSlotStore.getRogueSaveSummary(),
-      hasRogueAutosave: saveSlotStore.hasRogueAutosave(),
-      activeRunName,
-      lastAutosaveMs,
-      modalOpen: saveLoadModal.isOpen(),
-    }),
-    clearAllSaves: () => {
-      saveSlotStore.clearAll();
-      upgradeStore.wipeRogueRun();
-      rogueDirtySinceManualSave = false;
-      lastAutosaveMs = null;
-      syncSaveUiState();
-    },
-    getActorStats: () => actorSystem.getStats(),
-    getFactionStandings: () => factionSystem.getAllStandings(),
-    getStats: (): GlowDebugStats => {
-      const state = controller.getState();
-      const m = sampleEngineMetrics(state);
-      const dsStats = dataStreamSystem.getStats();
-      const activeGrandPlans = sectorManager
-        .getMegastructuresInActiveSectors()
-        .filter((mg) => mg.currentStage < 4).length;
-      const nextCp = matchModeController.getLightRunNextCheckpoint(getLocalPilotId());
-      const reactorLoad = upgradeStore.getReactorLoad(state.mode);
-      return {
-        version: APP_VERSION,
-        worldSeed: activeWorldSeed,
-        bootReady,
-        mode: state.mode,
-        activeFormId: controller.activeFormId,
-        playing,
-        fps: smoothFps,
-        frameTimeMs: smoothFrameMs,
-        drawCalls: m.drawCalls,
-        triangles: m.triangles,
-        activeSectors: m.activeSectors,
-        registeredShaders: m.registeredShaders,
-        runtimeCompiles: m.compileStats.totalRuntimeCompiles,
-        prewarmCount: m.compileStats.prewarmCount,
-        prewarmTotalMs: m.compileStats.prewarmTotalMs,
-        maxCompileMs: m.compileStats.maxCompileMs,
-        budgetViolations: m.compileStats.budgetViolations,
-        playerPos: {
-          x: state.position.x,
-          y: state.position.y,
-          z: state.position.z,
-        },
-        yaw: state.yaw,
-        speed: state.speed,
-        energy: energyPool.energy,
-        integrity: controller.integrity,
-        surfaceType: state.surfaceType,
-        biomeId: m.biomeInfo.id,
-        biomeName: m.biomeInfo.displayName,
-        activeBolts: boltSystem.activeBoltCount,
-        zoom: cameraRig.zoom,
-        destroyedStructures: m.dStats.destroyedStructures,
-        activeFallingBodies: m.dStats.activeFallingBodies,
-        activeShards: m.dStats.activeShards,
-        clearedParcels: m.dStats.clearedParcels,
-        actorsTotal: m.aStats.total,
-        actorsHarvesters: m.aStats.harvesters,
-        actorsBuilders: m.aStats.builders,
-        actorsEnforcers: m.aStats.enforcers,
-        builtStructures: m.aStats.builtStructures,
-        quantaCollected: quantaSystem.collectedCount,
-        activeQuanta: quantaSystem.activeCount,
-        targetingMode: targetingSystem.mode,
-        lockedTargetId: targetingSystem.activeTargetId,
-        settingsOpen: settingsModal.isOpen,
-        changelogOpen: changelogModal.isOpen,
-        worldMapOpen: worldMapModal.isOpen,
-        fieldGuideOpen: fieldGuideModal.isOpen,
-        signalModalOpen: signalModal.isOpen,
-        multiplayerModalOpen: multiplayerModal.isOpen,
-        remotePilotCount: remotePlayerManager.getActiveCount(),
-        netStatus: netSession.getStatus(),
-        activeSignalKind: factionSignalSystem.activeSignal?.kind ?? null,
-        activeSignalTitle: factionSignalSystem.activeSignal?.title ?? null,
-        completedSignals: factionSignalSystem.completedCount,
-        syncCandidateKind: latestSyncCandidate?.kind ?? null,
-        onboardingStep: onboardingGuide.activeStep,
-        liveRelayGates: m.aStats.liveRelayGates,
-        destroyedRelayGates: m.aStats.destroyedRelayGates,
-        activeDispatches: m.aStats.activeDispatches,
-        exploredSectors: worldMapStore.exploredCount,
-        totalRicochets: boltSystem.totalRicochets,
-        activeMegastructures: sectorManager.getMegastructuresInActiveSectors().length,
-        activeGrandPlans,
-        graftedAdditions: m.aStats.graftedAdditions,
-        activeDataStreams: dsStats.activeStreams,
-        totalDataStreamsEmitted: dsStats.totalStreamsEmitted,
-        ambientSkyBusPackets: dsStats.ambientPackets,
-        unlockedForms: formUnlockStore.getUnlockedList(state.mode),
-        activeRelicShrines: sectorManager.getRelicShrinesInActiveSectors().filter((s) => !s.claimed)
-          .length,
-        activeBlueprintVaults: sectorManager
-          .getBlueprintVaultsInActiveSectors()
-          .filter((v) => v.live).length,
-        activeBeamBounces: beamCutterSystem.lastBounceCount,
-        activeShockwaves: seismicCannonSystem.activeShockwaveCount,
-        activeRiftPlumes: sectorManager.getRiftRimAnchorsInActiveSectors().length,
-        activeElasticBumpers: sectorManager.getElasticBumpersInActiveSectors().length,
-        abyssSlingshots: controller.abyssSlingshotCount,
-        elasticBounces: controller.elasticBounceCount,
-        activeTunnels: sectorManager.getTunnelsInActiveSectors().length,
-        activeCenterpieces: sectorManager.getCenterpiecesInActiveSectors().length,
-        touchControlsActive: touchControls.isActive(),
-        matchMode: matchModeController.getMode(),
-        aiPilotCount: isMatchAuthority()
-          ? aiPilotSystem.getPilotCount()
-          : remotePlayerManager.getRemoteMapPilots().filter((p) => p.isAi).length,
-        aiWingmanCount: getActiveLocalWingmen().length,
-        lightRunCheckpoint: nextCp ? nextCp.index : null,
-        prismCrownCarrierId: matchModeController.getCrownCarrierId(),
-        upgradeModalOpen: upgradeModal.isOpen,
-        quantaBalance: upgradeStore.getQuanta(state.mode),
-        reactorDrainPerSec: reactorLoad.drainPerSec,
-        reactorPowered: reactorLoad.powered,
-        reactorStandby: reactorLoad.brownOut,
-        mirrorPulseCount,
-        reassembling: controller.isReassembling,
-        reassemblyProgress: state.reassemblyProgress ?? 0,
-        activeMusicTrack: audio.getActiveMusicTrack(),
-        musicThemeMode: audio.getMusicThemeMode(),
-        gameplaySfxMuted: audio.isGameplaySfxMuted(),
-        gameplaySfxBusGain: audio.getGameplaySfxBusGain(),
-        musicVolume: audio.getMusicVolume(),
-        sfxVolume: audio.getSfxVolume(),
-        titleCameraShotId: titleCameraDirector.currentShotId,
-        matchBriefingActive: matchHud.getActiveBriefing() !== null,
-        matchBriefingCountdown: matchHud.getActiveBriefing()?.countdownLabel ?? null,
-        objectiveWaypointLabel: matchHud.getLastProjectedWaypoint()?.label ?? null,
-        objectiveWaypointOffScreen: matchHud.getLastProjectedWaypoint()?.offScreen ?? false,
-        celebrationActive: celebrationBanner.isActive(),
-        celebrationTitle: celebrationBanner.getActiveState()?.event.title ?? null,
-        celebrationFxActive: celebrationFx.isActive(),
-        visiblePoiHudMarkers: poiHudOverlay.getActiveCount(),
-        boostDockVisible: boostDock.isVisible(),
-        saveLoadModalOpen: saveLoadModal.isOpen(),
-      };
-    },
-  };
+  // 8. Lazy-Loaded Debug / Visual Verification Hook (window.__GLOW_DEBUG__)
+  const shouldLoadDebugHarness =
+    import.meta.env.DEV ||
+    (typeof navigator !== 'undefined' && navigator.webdriver === true) ||
+    (typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('debug'));
+
+  if (shouldLoadDebugHarness) {
+    const debugCtx: GlowDebugContext = {
+      camera,
+      pipeline,
+      skyDomeMesh,
+      sectorManager,
+      controller,
+      cameraRig,
+      titleCameraDirector,
+      energyPool,
+      audio,
+      boltSystem,
+      beamCutterSystem,
+      seismicCannonSystem,
+      destruction,
+      actorSystem,
+      quantaSystem,
+      dataStreamSystem,
+      factionSystem,
+      factionSignalSystem,
+      syncInteractionState,
+      targetingSystem,
+      formUnlockStore,
+      upgradeStore,
+      settingsStore,
+      worldMapStore,
+      morphEffect,
+      elasticSlingshotFx,
+      syncRingFx,
+      courierPacketFx,
+      celebrationFx,
+      remotePlayerManager,
+      aiPilotSystem,
+      matchModeController,
+      matchModeVisuals,
+      netSession,
+      saveController,
+      combatWorldQuery,
+      hud,
+      matchHud,
+      celebrationBanner,
+      poiHudOverlay,
+      onboardingGuide,
+      boostDock,
+      touchControls,
+      settingsModal,
+      changelogModal,
+      worldMapModal,
+      fieldGuideModal,
+      signalModal,
+      multiplayerModal,
+      upgradeModal,
+      input,
+      mergedInput,
+      tmpMuzzle,
+      getActiveWorldSeed: () => activeWorldSeed,
+      getSpawnPos: () => spawnPos,
+      getSpawnYaw: () => spawnYaw,
+      getBootReady: () => bootReady,
+      isPlaying: () => playing,
+      setPlaying: (v) => {
+        playing = v;
+      },
+      getElapsedSec: () => elapsedSec,
+      getSmoothFps: () => smoothFps,
+      getSmoothFrameMs: () => smoothFrameMs,
+      setDebugForcedSpeed: (v) => {
+        debugForcedSpeed = v;
+      },
+      setDockBoostHeld: (v) => {
+        dockBoostHeld = v;
+      },
+      getMirrorPulseCount: () => mirrorPulseCount,
+      setDemoRoomPillState: (v) => {
+        demoRoomPillState = v;
+      },
+      getLatestSyncCandidate: () => latestSyncCandidate,
+      setLatestSyncCandidate: (v) => {
+        latestSyncCandidate = v;
+      },
+      setLatestTargetingHud: (v) => {
+        latestTargetingHud = v;
+      },
+      getDesiredAiPilotCount: () => desiredAiPilotCount,
+      setDesiredAiPilotCount: (v) => {
+        desiredAiPilotCount = v;
+      },
+      getPledgedFactionId: () => pledgedFactionId,
+      getCurrentMatchConfig: () => currentMatchConfig,
+      setCurrentMatchConfig: (v) => {
+        currentMatchConfig = v;
+      },
+      startMode,
+      returnToTitleScreen,
+      requestFormMorph,
+      getActiveFormVisual,
+      getActiveFormDef,
+      resolveSafeSurfacePose,
+      resetInputs,
+      closeOtherModals,
+      isAnyModalOpen,
+      tryFireActiveWeapon,
+      tryFireShatterSalvo,
+      tryExecuteSync,
+      triggerMirrorResonancePulse,
+      triggerFormUnlockCelebration,
+      applyMatchConfig,
+      buildMatchStartContext,
+      syncAiSlotsToRemoteManager,
+      syncMultiplayerModal: () => {
+        syncMultiplayerModalRef?.();
+      },
+      refreshSignalsModal: () => {
+        refreshSignalsModalRef?.();
+      },
+      syncUpgradeModifiers,
+      syncUpgradeModal,
+      syncBiomeAndBackdrop,
+      syncWorldMapFromSectors: () => syncWorldMapFromSectors(),
+      updateHudState,
+      updatePoiHudMarkers,
+      renderTacticalMaps,
+      applyTitleCameraFrame,
+      sampleEngineMetrics,
+      getAllTargetableEntities,
+      getAiWingmanCandidates,
+      getActiveLocalWingmen,
+      getLocalPilotId,
+      isMatchAuthority,
+    };
+    void import('./app/debugHarness.ts').then(({ installGlowDebugHarness }) => {
+      installGlowDebugHarness(debugCtx);
+    });
+  }
 
   // 9. Main animation loop (live 3D vista runs behind Mode Select overlay and during active play)
   let prevMs = performance.now();
@@ -7247,6 +4269,10 @@ function bootstrap(): void {
     });
     const touch = touchControls.consumeSnapshot();
 
+    const steer = inputBindingsRef?.consumePendingSteerDeltas() ?? { yawDelta: 0, pitchDelta: 0 };
+    const rmbSteeringHeld = inputBindingsRef?.isRmbSteeringHeld() ?? false;
+    const mouseFireHeld = inputBindingsRef?.isMouseFireHeld() ?? false;
+
     mergedInput.forward = input.forward || touch.forward;
     mergedInput.backward = input.backward || touch.backward;
     mergedInput.left = input.left || touch.turnLeft;
@@ -7255,11 +4281,9 @@ function bootstrap(): void {
     mergedInput.jump = input.jump || touch.jump;
     mergedInput.descend = Boolean(input.descend) || touch.descend;
     mergedInput.fire = input.fire || touch.fire;
-    mergedInput.steerYawDelta = activePlay ? pendingSteerYawDelta : 0;
-    mergedInput.steerPitchDelta = activePlay ? pendingSteerPitchDelta : 0;
+    mergedInput.steerYawDelta = activePlay ? steer.yawDelta : 0;
+    mergedInput.steerPitchDelta = activePlay ? steer.pitchDelta : 0;
     mergedInput.mouseSteerActive = activePlay && rmbSteeringHeld;
-    pendingSteerYawDelta = 0;
-    pendingSteerPitchDelta = 0;
 
     prismSplitCooldown = Math.max(0, prismSplitCooldown - dt);
     repulsorNovaCooldown = Math.max(0, repulsorNovaCooldown - dt);
@@ -7267,19 +4291,7 @@ function bootstrap(): void {
     let state: CycleMotionState;
     if (activePlay) {
       elapsedPlaySec += dt;
-      if (
-        !controller.isReassembling &&
-        controller.integrity > 0 &&
-        (controller.mode === 'normal' || controller.mode === 'rogue')
-      ) {
-        if (controller.mode === 'rogue') {
-          rogueDirtySinceManualSave = true;
-        }
-        autosaveCountdownSec -= dt;
-        if (autosaveCountdownSec <= 0) {
-          performAutosave('periodic');
-        }
-      }
+      saveController.tick(dt);
       if (!controller.isReassembling) {
         upgradeStore.tickUpkeep(dt, controller.mode);
         syncUpgradeModifiers();
@@ -7458,7 +4470,7 @@ function bootstrap(): void {
               shrine.spec.accentCss,
             );
           }
-          performAutosave('milestone');
+          saveController.triggerMilestoneAutosave();
         }
       }
     }

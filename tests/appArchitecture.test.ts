@@ -1,0 +1,501 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  SaveController,
+  NORMAL_AUTOSAVE_INTERVAL_SEC,
+  ROGUE_AUTOSAVE_INTERVAL_SEC,
+  autosaveIntervalForMode,
+  defaultRunNameForMode,
+  stripAutoSuffix,
+} from '../src/app/saveController.ts';
+import {
+  MOUSE_STEER_PITCH_SENS,
+  MOUSE_STEER_YAW_SENS,
+  installInputBindings,
+} from '../src/app/inputBindings.ts';
+import { SaveSlotStore } from '../src/persistence/saveStore.ts';
+import type { GameMode, PlayerFormId, PlayerInputState } from '../src/player/types.ts';
+import { BaseModal, BaseModalOverlay } from '../src/ui/baseModal.ts';
+
+class MemoryStorage implements Storage {
+  private readonly map = new Map<string, string>();
+  get length(): number {
+    return this.map.size;
+  }
+  clear(): void {
+    this.map.clear();
+  }
+  getItem(key: string): string | null {
+    return this.map.get(key) ?? null;
+  }
+  key(index: number): string | null {
+    return Array.from(this.map.keys())[index] ?? null;
+  }
+  removeItem(key: string): void {
+    this.map.delete(key);
+  }
+  setItem(key: string, value: string): void {
+    this.map.set(key, value);
+  }
+}
+
+interface MockElement {
+  tagName: string;
+  className: string;
+  dataset: Record<string, string>;
+  innerHTML: string;
+  attributes: Record<string, string>;
+  classes: Set<string>;
+  removed: boolean;
+  listeners: Map<string, Array<(ev: unknown) => void>>;
+  closeButtons: MockElement[];
+  classList: {
+    add: (cls: string) => void;
+    remove: (cls: string) => void;
+    contains: (cls: string) => boolean;
+  };
+  setAttribute: (k: string, v: string) => void;
+  appendChild: (child: MockElement) => MockElement;
+  addEventListener: (type: string, fn: (ev: unknown) => void) => void;
+  removeEventListener: (type: string, fn: (ev: unknown) => void) => void;
+  querySelectorAll: (sel: string) => MockElement[];
+  remove: () => void;
+  dispatch: (type: string, ev?: Record<string, unknown>) => void;
+}
+
+function createMockElement(tagName = 'DIV'): MockElement {
+  const classes = new Set<string>();
+  const listeners = new Map<string, Array<(ev: unknown) => void>>();
+  const el: MockElement = {
+    tagName,
+    className: '',
+    dataset: {},
+    innerHTML: '',
+    attributes: {},
+    classes,
+    removed: false,
+    listeners,
+    closeButtons: [],
+    classList: {
+      add: (cls: string) => {
+        classes.add(cls);
+      },
+      remove: (cls: string) => {
+        classes.delete(cls);
+      },
+      contains: (cls: string) => classes.has(cls),
+    },
+    setAttribute: (k: string, v: string) => {
+      el.attributes[k] = v;
+    },
+    appendChild: (child: MockElement) => child,
+    addEventListener: (type: string, fn: (ev: unknown) => void) => {
+      const list = listeners.get(type) ?? [];
+      list.push(fn);
+      listeners.set(type, list);
+    },
+    removeEventListener: (type: string, fn: (ev: unknown) => void) => {
+      const list = listeners.get(type);
+      if (!list) return;
+      listeners.set(
+        type,
+        list.filter((f) => f !== fn),
+      );
+    },
+    querySelectorAll: (sel: string) => (sel === '[data-action="close"]' ? el.closeButtons : []),
+    remove: () => {
+      el.removed = true;
+    },
+    dispatch: (type: string, ev: Record<string, unknown> = {}) => {
+      for (const fn of listeners.get(type) ?? []) {
+        fn({ target: el, preventDefault: () => {}, ...ev });
+      }
+    },
+  };
+  return el;
+}
+
+class TestModalSubclass extends BaseModal {
+  beforeCloseCalls = 0;
+
+  constructor(container: HTMLElement | null, onClose?: () => void) {
+    super();
+    this.mountModal(container, {
+      ref: 'testSubclassModal',
+      markup: '<div class="gvec-panel"></div>',
+      bindCloseButtons: true,
+      onClose,
+    });
+  }
+
+  protected override onBeforeClose(): void {
+    this.beforeCloseCalls++;
+  }
+}
+
+describe('v0.024 — BaseModal, SaveController & InputBindings architecture', () => {
+  const originalDocument = globalThis.document;
+  const originalWindow = globalThis.window;
+
+  afterEach(() => {
+    Object.defineProperty(globalThis, 'document', {
+      value: originalDocument,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(globalThis, 'window', {
+      value: originalWindow,
+      configurable: true,
+      writable: true,
+    });
+  });
+
+  it('BaseModalOverlay handles headless lifecycle, backdrop clicks, close buttons, and ARIA attributes', () => {
+    const order: string[] = [];
+    const headless = new BaseModalOverlay(null, {
+      ref: 'headlessModal',
+      markup: '',
+      onBeforeClose: () => order.push('before'),
+      onClose: () => order.push('close'),
+    });
+
+    expect(headless.backdrop).toBeNull();
+    expect(headless.isOpen).toBe(false);
+    expect(headless.close()).toBe(false);
+    expect(order).toEqual([]);
+
+    expect(headless.toggle()).toBe(true);
+    expect(headless.isOpen).toBe(true);
+    expect(headless.close()).toBe(true);
+    expect(headless.isOpen).toBe(false);
+    expect(order).toEqual(['before', 'close']);
+
+    // Verify DOM mounting, ARIA dialog semantics, backdrop click, and close-button wiring
+    const created: MockElement[] = [];
+    const closeBtn = createMockElement('BUTTON');
+    Object.defineProperty(globalThis, 'document', {
+      value: {
+        createElement: (tag: string) => {
+          const el = createMockElement(tag.toUpperCase());
+          el.closeButtons = [closeBtn];
+          created.push(el);
+          return el;
+        },
+        getElementById: () => null,
+        head: { appendChild: () => {} },
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    const container = createMockElement('DIV');
+    const onClose = vi.fn();
+    const onUiInteract = vi.fn();
+    const mounted = new BaseModalOverlay(container as unknown as HTMLElement, {
+      ref: 'demoModal',
+      ariaLabel: 'Demo Dialog',
+      markup: '<div class="gvec-panel"></div>',
+      bindCloseButtons: true,
+      interactOnBackdropClick: true,
+      onClose,
+      onUiInteract,
+    });
+
+    const backdrop = created[0]!;
+    expect(backdrop.dataset['ref']).toBe('demoModal');
+    expect(backdrop.attributes['role']).toBe('dialog');
+    expect(backdrop.attributes['aria-modal']).toBe('true');
+    expect(backdrop.attributes['aria-label']).toBe('Demo Dialog');
+
+    mounted.open();
+    expect(mounted.isOpen).toBe(true);
+    expect(backdrop.classList.contains('hidden')).toBe(false);
+
+    // Direct backdrop click closes modal and triggers interact callback
+    backdrop.dispatch('click', { target: backdrop });
+    expect(mounted.isOpen).toBe(false);
+    expect(backdrop.classList.contains('hidden')).toBe(true);
+    expect(onUiInteract).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Close button closes modal cleanly
+    mounted.open();
+    closeBtn.dispatch('click', { target: closeBtn });
+    expect(mounted.isOpen).toBe(false);
+    expect(onUiInteract).toHaveBeenCalledTimes(2);
+    expect(onClose).toHaveBeenCalledTimes(2);
+
+    mounted.dispose();
+    expect(backdrop.removed).toBe(true);
+  });
+
+  it('BaseModal subclass inherits open/close/toggle/dispose and runs onBeforeClose hook', () => {
+    const onClose = vi.fn();
+    const modal = new TestModalSubclass(null, onClose);
+    expect(modal.isOpen).toBe(false);
+    expect(modal.toggle()).toBe(true);
+    expect(modal.isOpen).toBe(true);
+    expect(modal.toggle()).toBe(false);
+    expect(modal.beforeCloseCalls).toBe(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    modal.dispose();
+    expect(modal.isOpen).toBe(false);
+  });
+
+  it('SaveController enforces mode/match/multiplayer guards, periodic tick, and Rogue manual-exit preservation', () => {
+    expect(stripAutoSuffix('ORIGAMI RUN [auto]')).toBe('ORIGAMI RUN');
+    expect(defaultRunNameForMode('normal')).toBe('ORIGAMI RUN');
+    expect(defaultRunNameForMode('rogue')).toBe('IRONMAN RUN');
+    expect(autosaveIntervalForMode('normal')).toBe(NORMAL_AUTOSAVE_INTERVAL_SEC);
+    expect(autosaveIntervalForMode('rogue')).toBe(ROGUE_AUTOSAVE_INTERVAL_SEC);
+
+    const store = new SaveSlotStore(new MemoryStorage());
+    let playing = true;
+    let mode: GameMode = 'normal';
+    let matchMode: 'free_roam' | 'light_run' = 'free_roam';
+    let inNetRoom = false;
+    const flashAutosavePulse = vi.fn();
+    const setSaveSlotsSummary = vi.fn();
+
+    const saveCtrl = new SaveController({
+      container: null,
+      store,
+      isPlaying: () => playing,
+      getActiveWorldSeed: () => 54321,
+      getController: () =>
+        ({
+          mode,
+          activeFormId: 'cycle' as PlayerFormId,
+          integrity: 92,
+          isGameOver: false,
+          isReassembling: false,
+          getState: () => ({ position: { x: 10, y: 2, z: -20 }, yaw: 0.5 }),
+          exportTelemetry: () => ({
+            elapsedSeconds: 45,
+            distanceMeters: 1200,
+            topSpeed: 74,
+            jumps: 3,
+            boltsFired: 12,
+            respawns: 0,
+            abyssSlingshots: 1,
+            elasticBounces: 2,
+          }),
+        }) as any,
+      getEnergyPool: () => ({ energy: 80 }) as any,
+      getUpgradeStore: () =>
+        ({
+          exportModeState: () => ({
+            quanta: 140,
+            totalQuantaEarned: 200,
+            coreTiers: {
+              flux_capacitor: 1,
+              prism_resonance: 0,
+              kinetic_overdrive: 0,
+              aegis_lattice: 0,
+            },
+            overclocks: [],
+          }),
+        }) as any,
+      getFormUnlockStore: () =>
+        ({
+          exportModeState: () => ({ unlockedForms: ['cycle'], claimedSites: [] }),
+          isSiteClaimed: () => false,
+          isUnlocked: () => false,
+        }) as any,
+      getFactionSystem: () =>
+        ({
+          exportStandingsMap: () => ({
+            architects: 10,
+            reclaimers: 0,
+            weavers: 25,
+            archivists: 5,
+          }),
+        }) as any,
+      getSectorManager: () =>
+        ({
+          getBiomeInfoAt: () => ({ displayName: 'Origami Reach' }),
+          getBlueprintVaultsInActiveSectors: () => [],
+        }) as any,
+      getDeltaLog: () =>
+        ({
+          listMutatedSectors: () => [],
+          grandPlanStage: new Map(),
+          graftedAdditions: new Map(),
+          isNodeDestroyed: () => false,
+        }) as any,
+      getWorldMapStore: () =>
+        ({
+          syncFromSectorManager: () => {},
+          exportExploredKeys: () => ['0,0'],
+        }) as any,
+      getQuantaSystem: () => ({ spawnBlueprintCore: () => {} }) as any,
+      getSilencedRelayGateIds: () => new Set<string>(),
+      getMatchMode: () => matchMode,
+      isInNetRoom: () => inNetRoom,
+      getHud: () => ({ flashAutosavePulse, setSaveSlotsSummary, notifyWorldEvent: () => {} }) as any,
+      playUiChime: () => {},
+      resetInputs: () => {},
+      closeOtherModals: () => {},
+      onReturnToTitle: () => {},
+      onStartNewRun: () => {},
+      onApplyLoadedSnapshot: () => {},
+    });
+
+    // Guard: refuse autosave during Light-Run match mode or multiplayer room
+    matchMode = 'light_run';
+    expect(saveCtrl.performAutosave('periodic').ok).toBe(false);
+    matchMode = 'free_roam';
+    inNetRoom = true;
+    expect(saveCtrl.performAutosave('periodic').ok).toBe(false);
+    inNetRoom = false;
+
+    // Periodic tick triggers Normal autosave after 45s
+    saveCtrl.onRunStarted('normal', null);
+    saveCtrl.tick(45.1);
+    expect(flashAutosavePulse).toHaveBeenCalledWith('AUTOSAVED', 'cyan');
+    expect(store.listSlots('normal').length).toBe(1);
+
+    // Rogue Ironman: manual save immediately followed by exit autosave preserves manual save
+    mode = 'rogue';
+    saveCtrl.onRunStarted('rogue', null);
+    const manualRes = saveCtrl.saveCurrentRunManual('IRON RUN ONE');
+    expect(manualRes.ok).toBe(true);
+    const exitRes = saveCtrl.saveBeforeExit();
+    expect(exitRes.ok).toBe(true);
+    expect(store.getRogueSaveSummary()?.name).toBe('IRON RUN ONE');
+    expect(store.hasRogueAutosave()).toBe(false);
+
+    // After ticking gameplay in Rogue, exit autosave updates the single Rogue slot
+    saveCtrl.tick(2.0);
+    saveCtrl.saveBeforeExit();
+    expect(store.hasRogueAutosave()).toBe(true);
+  });
+
+  it('installInputBindings handles keyboard controls, RMB steering accumulation, and clean disposal', () => {
+    const windowListeners = new Map<string, Array<(ev: any) => void>>();
+    const canvas = createMockElement('CANVAS') as any;
+    canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1280, height: 720 });
+
+    const mockWindow = {
+      addEventListener: (type: string, fn: (ev: any) => void) => {
+        const list = windowListeners.get(type) ?? [];
+        list.push(fn);
+        windowListeners.set(type, list);
+      },
+      removeEventListener: (type: string, fn: (ev: any) => void) => {
+        const list = windowListeners.get(type);
+        if (!list) return;
+        windowListeners.set(
+          type,
+          list.filter((f) => f !== fn),
+        );
+      },
+    };
+    const emitWindow = (type: string, ev: Record<string, unknown>) => {
+      for (const fn of windowListeners.get(type) ?? []) {
+        fn({ preventDefault: () => {}, target: null, repeat: false, ...ev });
+      }
+    };
+
+    Object.defineProperty(globalThis, 'window', {
+      value: mockWindow,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(globalThis, 'document', {
+      value: { pointerLockElement: null },
+      configurable: true,
+      writable: true,
+    });
+
+    const input: PlayerInputState = {
+      forward: false,
+      backward: false,
+      left: false,
+      right: false,
+      boost: false,
+      jump: false,
+      descend: false,
+      fire: false,
+    };
+    const onEscapePressed = vi.fn();
+    const onMorphForm = vi.fn();
+    const onCameraLookMove = vi.fn();
+    const onFireWeapon = vi.fn();
+    let activeForm: PlayerFormId = 'delta_wing';
+
+    const handle = installInputBindings({
+      canvas,
+      input,
+      isPlaying: () => true,
+      isAnyModalOpen: () => false,
+      getActiveFormId: () => activeForm,
+      getGameMode: () => 'normal',
+      getInvertLookY: () => false,
+      unlockAudio: () => {},
+      toggleMute: () => {},
+      resetAllInputs: () => {},
+      clearDebugForcedSpeed: () => {},
+      onEscapePressed,
+      onOpenSaveLoad: () => {},
+      onOpenUpgrades: () => {},
+      onOpenMultiplayer: () => {},
+      onOpenWorldMap: () => {},
+      onOpenFieldGuide: () => {},
+      onOpenSignals: () => {},
+      onToggleTelemetry: () => {},
+      onCycleTabLock: () => {},
+      onClearTargetLock: () => {},
+      onExecuteSync: () => {},
+      onToggleOverclockSlot: () => {},
+      onToggleCoreBoost: () => {},
+      onMorphForm,
+      onRecompileSafeAnchor: () => {},
+      onFireWeapon,
+      onWheelZoom: () => {},
+      onPointerNdc: () => {},
+      onCameraLookMove,
+      onCameraPitchDelta: () => {},
+      onWindowResize: () => {},
+    });
+
+    // Keyboard movement & form morph
+    emitWindow('keydown', { code: 'KeyW' });
+    expect(input.forward).toBe(true);
+    emitWindow('keyup', { code: 'KeyW' });
+    expect(input.forward).toBe(false);
+
+    emitWindow('keydown', { code: 'Digit3' });
+    expect(onMorphForm).toHaveBeenCalledWith('delta_wing');
+
+    // Editable input suppresses gameplay hotkeys
+    emitWindow('keydown', { code: 'Digit2', target: { tagName: 'INPUT' } });
+    expect(onMorphForm).toHaveBeenCalledTimes(1);
+
+    // RMB steering accumulates yaw & flyer pitch deltas and drains cleanly
+    emitWindow('mousedown', { button: 2 });
+    expect(handle.isRmbSteeringHeld()).toBe(true);
+    emitWindow('mousemove', { clientX: 640, clientY: 360, movementX: 10, movementY: -5 });
+    const deltas = handle.consumePendingSteerDeltas();
+    expect(deltas.yawDelta).toBeCloseTo(-10 * MOUSE_STEER_YAW_SENS, 6);
+    expect(deltas.pitchDelta).toBeCloseTo(5 * MOUSE_STEER_PITCH_SENS, 6);
+    expect(handle.consumePendingSteerDeltas()).toEqual({ yawDelta: 0, pitchDelta: 0 });
+    emitWindow('mouseup', { button: 2 });
+    expect(handle.isRmbSteeringHeld()).toBe(false);
+
+    // MMB free look forwards to camera look handler
+    emitWindow('mousedown', { button: 1 });
+    expect(handle.isMiddleDragging()).toBe(true);
+    emitWindow('mousemove', { clientX: 640, clientY: 360, movementX: 12, movementY: 4 });
+    expect(onCameraLookMove).toHaveBeenCalledWith(12, 4, true);
+
+    // Escape triggers callback
+    emitWindow('keydown', { code: 'Escape' });
+    expect(onEscapePressed).toHaveBeenCalledTimes(1);
+
+    // Dispose detaches listeners and resets transient state
+    handle.dispose();
+    expect(handle.isMiddleDragging()).toBe(false);
+    emitWindow('keydown', { code: 'Escape' });
+    expect(onEscapePressed).toHaveBeenCalledTimes(1);
+  });
+});

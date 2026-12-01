@@ -1,4 +1,5 @@
 export * from './designTokens.ts';
+export * from './baseModal.ts';
 export * from './settingsStore.ts';
 export * from './settingsModal.ts';
 export * from './changelogModal.ts';

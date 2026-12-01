@@ -16,6 +16,7 @@ import type {
   TargetingMode,
 } from './settingsStore.ts';
 import type { TouchControlsMode } from './touchControls.ts';
+import { BaseModal } from './baseModal.ts';
 
 export interface SettingsModalCallbacks {
   onClose?: () => void;
@@ -60,11 +61,9 @@ const AUTO_MUSIC_DESC =
  * Vector-styled Settings Modal adhering strictly to the Glow Design Language
  * (chamfered obsidian glass, segmented pills, diamond sliders, geometric toggles — zero native controls).
  */
-export class SettingsModal {
-  private readonly backdrop: HTMLDivElement | null = null;
+export class SettingsModal extends BaseModal {
   private readonly store: SettingsStore;
   private readonly callbacks: SettingsModalCallbacks;
-  private _open = false;
   private inActiveRun = false;
   private activeTrackLabel = 'Ares Pulse';
   private targetingDescEl: HTMLDivElement | null = null;
@@ -87,25 +86,24 @@ export class SettingsModal {
   private readonly unsub: () => void;
 
   constructor(container: HTMLElement | null, store: SettingsStore, callbacks: SettingsModalCallbacks = {}) {
+    super();
     this.store = store;
     this.callbacks = callbacks;
 
-    if (typeof document !== 'undefined' && container) {
-      const backdrop = document.createElement('div');
-      backdrop.className = 'gvec-backdrop hidden';
-      backdrop.dataset['ref'] = 'settingsModal';
-      backdrop.innerHTML = this.buildMarkup();
-      container.appendChild(backdrop);
-      this.backdrop = backdrop;
+    if (
+      this.mountModal(container, {
+        ref: 'settingsModal',
+        markup: this.buildMarkup(),
+        bindCloseButtons: true,
+        onClose: callbacks.onClose,
+        onUiInteract: callbacks.onUiInteract,
+      })
+    ) {
       this.bindEvents();
       this.syncControls(this.store.get());
     }
 
     this.unsub = this.store.subscribe((next) => this.syncControls(next));
-  }
-
-  get isOpen(): boolean {
-    return this._open;
   }
 
   setGameMode(_mode: GameMode): void {
@@ -127,23 +125,9 @@ export class SettingsModal {
     }
   }
 
-  open(): void {
-    this._open = true;
+  override open(): void {
     this.syncControls(this.store.get());
-    this.backdrop?.classList.remove('hidden');
-  }
-
-  close(): void {
-    if (!this._open) return;
-    this._open = false;
-    this.backdrop?.classList.add('hidden');
-    this.callbacks.onClose?.();
-  }
-
-  toggle(): boolean {
-    if (this._open) this.close();
-    else this.open();
-    return this._open;
+    super.open();
   }
 
   private buildMarkup(): string {
@@ -418,52 +402,11 @@ export class SettingsModal {
     this.shakeValEl = root.querySelector('[data-ref="shakeVal"]');
     this.shakeInputEl = root.querySelector('[data-ref="shakeInput"]');
 
-    // Clicking outside panel closes modal cleanly
-    root.addEventListener('click', (e) => {
-      if (e.target === root) {
-        this.close();
-      }
-    });
-
-    root.querySelectorAll<HTMLButtonElement>('[data-action="close"]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        this.callbacks.onUiInteract?.();
-        this.close();
-      });
-    });
-
-    root.querySelector<HTMLButtonElement>('[data-action="reset"]')?.addEventListener('click', () => {
-      this.callbacks.onUiInteract?.();
-      this.store.resetDefaults();
-    });
-
-    root
-      .querySelector<HTMLButtonElement>('[data-action="open-saves"]')
-      ?.addEventListener('click', () => {
-        this.callbacks.onUiInteract?.();
-        this.callbacks.onOpenSaves?.();
-      });
-
-    root
-      .querySelector<HTMLButtonElement>('[data-action="return-title"]')
-      ?.addEventListener('click', () => {
-        this.callbacks.onUiInteract?.();
-        this.callbacks.onReturnToTitle?.();
-      });
-
-    root
-      .querySelector<HTMLButtonElement>('[data-action="cycle-track"]')
-      ?.addEventListener('click', () => {
-        this.callbacks.onUiInteract?.();
-        this.callbacks.onCycleMusicTheme?.();
-      });
-
-    root
-      .querySelector<HTMLButtonElement>('[data-action="replay-onboarding"]')
-      ?.addEventListener('click', () => {
-        this.callbacks.onUiInteract?.();
-        this.callbacks.onReplayOnboarding?.();
-      });
+    this.bindAction('reset', () => this.store.resetDefaults(), this.callbacks.onUiInteract);
+    this.bindAction('open-saves', () => this.callbacks.onOpenSaves?.(), this.callbacks.onUiInteract);
+    this.bindAction('return-title', () => this.callbacks.onReturnToTitle?.(), this.callbacks.onUiInteract);
+    this.bindAction('cycle-track', () => this.callbacks.onCycleMusicTheme?.(), this.callbacks.onUiInteract);
+    this.bindAction('replay-onboarding', () => this.callbacks.onReplayOnboarding?.(), this.callbacks.onUiInteract);
 
     root.querySelectorAll<HTMLElement>('[data-seg]').forEach((group) => {
       const key = group.dataset['seg'] as
@@ -641,8 +584,8 @@ export class SettingsModal {
     syncSlider(this.shakeInputEl, this.shakeFillEl, this.shakeValEl, s.cameraShake);
   }
 
-  dispose(): void {
+  override dispose(): void {
     this.unsub();
-    this.backdrop?.remove();
+    super.dispose();
   }
 }

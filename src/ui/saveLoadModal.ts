@@ -10,8 +10,8 @@ import type { GameMode } from '../player/types.ts';
 import {
   GLOW_DESIGN_SYSTEM_CSS,
   GLOW_DESIGN_SYSTEM_STYLE_ID,
-  injectStyleOnce,
 } from './designTokens.ts';
+import { BaseModalOverlay } from './baseModal.ts';
 
 export type SaveFeedbackTone = 'cyan' | 'amber' | 'crimson';
 
@@ -589,10 +589,10 @@ const DEFAULT_MODAL_STATE: SaveLoadModalState = {
  * Designed to fit cleanly without clipping at both 1280×720 and 1024×768.
  */
 export class SaveLoadModal {
+  private readonly overlay: BaseModalOverlay;
   private readonly backdrop: HTMLDivElement | null = null;
   private readonly callbacks: SaveLoadModalCallbacks;
 
-  private openFlag = false;
   private state: SaveLoadModalState = DEFAULT_MODAL_STATE;
   private activeTab: SaveableGameMode = 'normal';
   private pendingDeleteSlotId: string | null = null;
@@ -618,17 +618,26 @@ export class SaveLoadModal {
   constructor(container: HTMLElement | null, callbacks: SaveLoadModalCallbacks) {
     this.callbacks = callbacks;
 
-    if (typeof document !== 'undefined' && container) {
-      injectStyleOnce(GLOW_DESIGN_SYSTEM_STYLE_ID, GLOW_DESIGN_SYSTEM_CSS);
-      injectStyleOnce(SAVE_LOAD_MODAL_STYLE_ID, SAVE_LOAD_MODAL_CSS);
+    this.overlay = new BaseModalOverlay(container, {
+      ref: 'saveLoadModal',
+      markup: this.buildMarkup(),
+      styles: [
+        [GLOW_DESIGN_SYSTEM_STYLE_ID, GLOW_DESIGN_SYSTEM_CSS],
+        [SAVE_LOAD_MODAL_STYLE_ID, SAVE_LOAD_MODAL_CSS],
+      ],
+      interactOnBackdropClick: true,
+      onUiInteract: callbacks.onUiInteract,
+      onBeforeClose: () => {
+        this.clearPendingDelete();
+        this.clearPendingNewRun();
+      },
+      onClose: () => {
+        this.callbacks.onClose();
+      },
+    });
+    this.backdrop = this.overlay.backdrop;
 
-      const backdrop = document.createElement('div');
-      backdrop.className = 'gvec-backdrop hidden';
-      backdrop.dataset['ref'] = 'saveLoadModal';
-      backdrop.innerHTML = this.buildMarkup();
-      container.appendChild(backdrop);
-      this.backdrop = backdrop;
-
+    if (this.backdrop) {
       this.cacheElements();
       this.bindEvents();
       this.render();
@@ -636,7 +645,6 @@ export class SaveLoadModal {
   }
 
   open(state: SaveLoadModalState): void {
-    this.openFlag = true;
     this.clearPendingDelete();
     this.clearPendingNewRun();
     this.feedbackText = '';
@@ -649,20 +657,15 @@ export class SaveLoadModal {
     }
 
     this.render();
-    this.backdrop?.classList.remove('hidden');
+    this.overlay.open();
   }
 
   close(): void {
-    if (!this.openFlag) return;
-    this.openFlag = false;
-    this.clearPendingDelete();
-    this.clearPendingNewRun();
-    this.backdrop?.classList.add('hidden');
-    this.callbacks.onClose();
+    this.overlay.close();
   }
 
   isOpen(): boolean {
-    return this.openFlag;
+    return this.overlay.isOpen;
   }
 
   updateState(state: SaveLoadModalState): void {
@@ -694,8 +697,7 @@ export class SaveLoadModal {
   dispose(): void {
     this.clearPendingDelete();
     this.clearPendingNewRun();
-    this.openFlag = false;
-    this.backdrop?.remove();
+    this.overlay.dispose();
   }
 
   private cloneState(state: SaveLoadModalState): SaveLoadModalState {
@@ -788,11 +790,7 @@ export class SaveLoadModal {
     if (!root) return;
 
     root.addEventListener('click', (ev) => {
-      if (ev.target === root) {
-        this.callbacks.onUiInteract?.();
-        this.close();
-        return;
-      }
+      if (ev.target === root) return;
 
       const target = ev.target as HTMLElement | null;
       if (!target) return;

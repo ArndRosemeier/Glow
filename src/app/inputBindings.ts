@@ -1,0 +1,348 @@
+import type { GameMode, PlayerFormId, PlayerInputState } from '../player/index.ts';
+import { installGlobalMouseCapture, isEditableTextTarget } from '../ui/index.ts';
+
+export const MOUSE_STEER_YAW_SENS = 0.0042;
+export const MOUSE_STEER_PITCH_SENS = 0.0036;
+
+const DIGIT_TO_FORM: Readonly<Record<string, PlayerFormId>> = {
+  Digit1: 'cycle',
+  Digit2: 'hover_prism',
+  Digit3: 'delta_wing',
+  Digit4: 'siege_monolith',
+};
+
+export interface InputBindingsContext {
+  canvas: HTMLCanvasElement;
+  input: PlayerInputState;
+  isPlaying: () => boolean;
+  isAnyModalOpen: () => boolean;
+  getActiveFormId: () => PlayerFormId;
+  getGameMode: () => GameMode;
+  getInvertLookY: () => boolean;
+  unlockAudio: () => void;
+  toggleMute: () => void;
+  resetAllInputs: () => void;
+  clearDebugForcedSpeed: () => void;
+  onEscapePressed: () => void;
+  onOpenSaveLoad: () => void;
+  onOpenUpgrades: () => void;
+  onOpenMultiplayer: () => void;
+  onOpenWorldMap: () => void;
+  onOpenFieldGuide: () => void;
+  onOpenSignals: () => void;
+  onToggleTelemetry: () => void;
+  onCycleTabLock: () => void;
+  onClearTargetLock: () => void;
+  onExecuteSync: () => void;
+  onToggleOverclockSlot: (slotIndex: 0 | 1) => void;
+  onToggleCoreBoost: () => void;
+  onMorphForm: (formId: PlayerFormId) => void;
+  onRecompileSafeAnchor: () => void;
+  onFireWeapon: () => void;
+  onWheelZoom: (deltaY: number) => void;
+  onPointerNdc: (ndcX: number, ndcY: number) => void;
+  onCameraLookMove: (dx: number, dy: number, lockedOrDragging: boolean) => void;
+  onCameraPitchDelta: (dy: number) => void;
+  onWindowResize: () => void;
+}
+
+export interface InputBindingHandle {
+  isMouseFireHeld(): boolean;
+  isMiddleDragging(): boolean;
+  isRmbSteeringHeld(): boolean;
+  consumePendingSteerDeltas(): { yawDelta: number; pitchDelta: number };
+  resetTransientState(): void;
+  dispose(): void;
+}
+
+/**
+ * Installs Glow's keyboard, mouse, wheel, global right/middle-click capture, and resize listeners,
+ * encapsulating RMB steering and MMB free-look state behind a clean disposable handle.
+ */
+export function installInputBindings(ctx: InputBindingsContext): InputBindingHandle {
+  let mouseFireHeld = false;
+  let middleDragging = false;
+  let rmbSteeringHeld = false;
+  let pendingSteerYawDelta = 0;
+  let pendingSteerPitchDelta = 0;
+
+  const setKeyInput = (code: string, pressed: boolean): boolean => {
+    switch (code) {
+      case 'KeyW':
+      case 'ArrowUp':
+        ctx.input.forward = pressed;
+        return true;
+      case 'KeyS':
+      case 'ArrowDown':
+        ctx.input.backward = pressed;
+        return true;
+      case 'KeyA':
+      case 'ArrowLeft':
+        ctx.input.left = pressed;
+        return true;
+      case 'KeyD':
+      case 'ArrowRight':
+        ctx.input.right = pressed;
+        return true;
+      case 'ShiftLeft':
+      case 'ShiftRight':
+        ctx.input.boost = pressed;
+        return true;
+      case 'Space':
+        ctx.input.jump = pressed;
+        return true;
+      case 'KeyC':
+      case 'ControlLeft':
+      case 'ControlRight':
+        ctx.input.descend = pressed;
+        return true;
+      case 'KeyF':
+        ctx.input.fire = pressed;
+        return true;
+      default:
+        return false;
+    }
+  };
+
+  const resetTransientState = (): void => {
+    mouseFireHeld = false;
+    middleDragging = false;
+    rmbSteeringHeld = false;
+    pendingSteerYawDelta = 0;
+    pendingSteerPitchDelta = 0;
+  };
+
+  const onKeyDown = (e: KeyboardEvent): void => {
+    if (e.code === 'Escape') {
+      e.preventDefault();
+      if (!e.repeat) {
+        ctx.resetAllInputs();
+        ctx.onEscapePressed();
+      }
+      return;
+    }
+    if (isEditableTextTarget(e.target)) {
+      return;
+    }
+    if (e.code === 'KeyK') {
+      e.preventDefault();
+      if (!e.repeat) ctx.onOpenSaveLoad();
+      return;
+    }
+    if (e.code === 'KeyB') {
+      e.preventDefault();
+      if (!e.repeat) ctx.onOpenUpgrades();
+      return;
+    }
+    if (e.code === 'KeyP') {
+      e.preventDefault();
+      if (!e.repeat) ctx.onOpenMultiplayer();
+      return;
+    }
+    if (e.code === 'KeyM') {
+      e.preventDefault();
+      if (!e.repeat) ctx.onOpenWorldMap();
+      return;
+    }
+    if (e.code === 'KeyH') {
+      e.preventDefault();
+      if (!e.repeat) ctx.onOpenFieldGuide();
+      return;
+    }
+    if (e.code === 'KeyJ') {
+      e.preventDefault();
+      if (!e.repeat) ctx.onOpenSignals();
+      return;
+    }
+    if (e.code === 'F3') {
+      e.preventDefault();
+      ctx.onToggleTelemetry();
+      return;
+    }
+    if (e.code === 'Tab') {
+      e.preventDefault();
+      if (!e.repeat && ctx.isPlaying() && !ctx.isAnyModalOpen()) {
+        ctx.onCycleTabLock();
+      }
+      return;
+    }
+    if (ctx.isAnyModalOpen() || e.repeat) return;
+
+    const playing = ctx.isPlaying();
+    if (e.code === 'KeyE' && playing) {
+      e.preventDefault();
+      ctx.unlockAudio();
+      ctx.onExecuteSync();
+      return;
+    }
+    if (e.code === 'KeyZ' && playing) {
+      e.preventDefault();
+      ctx.unlockAudio();
+      ctx.onToggleOverclockSlot(0);
+      return;
+    }
+    if (e.code === 'KeyX' && playing) {
+      e.preventDefault();
+      ctx.unlockAudio();
+      ctx.onToggleOverclockSlot(1);
+      return;
+    }
+    if (e.code === 'KeyV' && playing) {
+      e.preventDefault();
+      ctx.unlockAudio();
+      ctx.onToggleCoreBoost();
+      return;
+    }
+
+    const morphTarget = DIGIT_TO_FORM[e.code];
+    if (morphTarget && playing) {
+      ctx.unlockAudio();
+      ctx.onMorphForm(morphTarget);
+      return;
+    }
+
+    if (e.code === 'KeyQ' && playing) {
+      ctx.onClearTargetLock();
+      return;
+    }
+    if (e.code === 'KeyU') {
+      ctx.toggleMute();
+      return;
+    }
+    if (e.code === 'KeyR' && playing && ctx.getGameMode() !== 'rogue') {
+      ctx.onRecompileSafeAnchor();
+      return;
+    }
+
+    if (setKeyInput(e.code, true)) {
+      if (e.code === 'Space' || e.code.startsWith('Arrow')) {
+        e.preventDefault();
+      }
+      ctx.clearDebugForcedSpeed();
+      if (playing) {
+        ctx.unlockAudio();
+        if (e.code === 'KeyF') {
+          ctx.onFireWeapon();
+        }
+      }
+    }
+  };
+
+  const onKeyUp = (e: KeyboardEvent): void => {
+    setKeyInput(e.code, false);
+  };
+
+  const onBlur = (): void => {
+    ctx.resetAllInputs();
+  };
+
+  const onCanvasWheel = (e: WheelEvent): void => {
+    if (ctx.isAnyModalOpen()) return;
+    e.preventDefault();
+    ctx.onWheelZoom(e.deltaY);
+  };
+
+  const onCanvasMouseDown = (e: MouseEvent): void => {
+    if (!ctx.isPlaying() || ctx.isAnyModalOpen()) return;
+    if (e.button !== 0) return;
+    ctx.unlockAudio();
+    mouseFireHeld = true;
+    ctx.onFireWeapon();
+  };
+
+  const onWindowMouseDown = (e: MouseEvent): void => {
+    if (!ctx.isPlaying() || ctx.isAnyModalOpen() || isEditableTextTarget(e.target)) return;
+    if (e.button === 1) {
+      // Middle Mouse Button: pure free camera look / orbit (works across canvas & HUD)
+      e.preventDefault();
+      ctx.unlockAudio();
+      middleDragging = true;
+    } else if (e.button === 2) {
+      // Right Mouse Button: direct vehicle mouse steering (+ flyer vertical pitch / climb)
+      e.preventDefault();
+      ctx.unlockAudio();
+      rmbSteeringHeld = true;
+    }
+  };
+
+  const onWindowMouseUp = (e: MouseEvent): void => {
+    if (e.button === 0) {
+      mouseFireHeld = false;
+    } else if (e.button === 1) {
+      middleDragging = false;
+    } else if (e.button === 2) {
+      rmbSteeringHeld = false;
+    }
+  };
+
+  const onWindowMouseMove = (e: MouseEvent): void => {
+    if (ctx.isAnyModalOpen()) return;
+    const rect = ctx.canvas.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      const ndcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      ctx.onPointerNdc(ndcX, ndcY);
+    }
+
+    const pointerLocked = document.pointerLockElement === ctx.canvas;
+    if (pointerLocked || middleDragging) {
+      ctx.onCameraLookMove(e.movementX, e.movementY, true);
+    } else if (rmbSteeringHeld && ctx.isPlaying()) {
+      ctx.clearDebugForcedSpeed();
+      pendingSteerYawDelta -= e.movementX * MOUSE_STEER_YAW_SENS;
+      const activeFormId = ctx.getActiveFormId();
+      if (activeFormId === 'delta_wing' || activeFormId === 'hover_prism') {
+        const ySign = ctx.getInvertLookY() ? 1 : -1;
+        pendingSteerPitchDelta += e.movementY * MOUSE_STEER_PITCH_SENS * ySign;
+      } else {
+        ctx.onCameraPitchDelta(e.movementY);
+      }
+    }
+  };
+
+  const onResize = (): void => {
+    ctx.onWindowResize();
+  };
+
+  window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('keyup', onKeyUp);
+  window.addEventListener('blur', onBlur);
+  ctx.canvas.addEventListener('wheel', onCanvasWheel, { passive: false });
+
+  // Global capture-phase suppression of browser context menus, middle-click autoscroll, and
+  // right/middle-click focus rings across canvas, HUD buttons, and overlays (preserving text inputs).
+  const disposeMouseCapture = installGlobalMouseCapture(window);
+
+  ctx.canvas.addEventListener('mousedown', onCanvasMouseDown);
+  window.addEventListener('mousedown', onWindowMouseDown);
+  window.addEventListener('mouseup', onWindowMouseUp);
+  window.addEventListener('mousemove', onWindowMouseMove);
+  window.addEventListener('resize', onResize);
+
+  return {
+    isMouseFireHeld: () => mouseFireHeld,
+    isMiddleDragging: () => middleDragging,
+    isRmbSteeringHeld: () => rmbSteeringHeld,
+    consumePendingSteerDeltas: () => {
+      const yawDelta = pendingSteerYawDelta;
+      const pitchDelta = pendingSteerPitchDelta;
+      pendingSteerYawDelta = 0;
+      pendingSteerPitchDelta = 0;
+      return { yawDelta, pitchDelta };
+    },
+    resetTransientState,
+    dispose: () => {
+      resetTransientState();
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+      ctx.canvas.removeEventListener('wheel', onCanvasWheel);
+      disposeMouseCapture();
+      ctx.canvas.removeEventListener('mousedown', onCanvasMouseDown);
+      window.removeEventListener('mousedown', onWindowMouseDown);
+      window.removeEventListener('mouseup', onWindowMouseUp);
+      window.removeEventListener('mousemove', onWindowMouseMove);
+      window.removeEventListener('resize', onResize);
+    },
+  };
+}

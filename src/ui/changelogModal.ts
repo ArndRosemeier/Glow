@@ -1,4 +1,5 @@
 import { APP_VERSION, CHANGELOG, type ChangelogEntry } from '../version.ts';
+import { BaseModal } from './baseModal.ts';
 
 export interface ChangelogModalCallbacks {
   onClose?: () => void;
@@ -42,45 +43,16 @@ function renderEntryMarkup(entry: ChangelogEntry, isLatest: boolean): string {
  * Vector-styled "What's New" Changelog Modal adhering strictly to the Glow Design Language
  * (chamfered obsidian glass, hairline cyan/amber accents, custom vector scrollbar).
  */
-export class ChangelogModal {
-  private readonly backdrop: HTMLDivElement | null = null;
-  private readonly callbacks: ChangelogModalCallbacks;
-  private _open = false;
-
+export class ChangelogModal extends BaseModal {
   constructor(container: HTMLElement | null, callbacks: ChangelogModalCallbacks = {}) {
-    this.callbacks = callbacks;
-
-    if (typeof document !== 'undefined' && container) {
-      const backdrop = document.createElement('div');
-      backdrop.className = 'gvec-backdrop hidden';
-      backdrop.dataset['ref'] = 'changelogModal';
-      backdrop.innerHTML = this.buildMarkup();
-      container.appendChild(backdrop);
-      this.backdrop = backdrop;
-      this.bindEvents();
-    }
-  }
-
-  get isOpen(): boolean {
-    return this._open;
-  }
-
-  open(): void {
-    this._open = true;
-    this.backdrop?.classList.remove('hidden');
-  }
-
-  close(): void {
-    if (!this._open) return;
-    this._open = false;
-    this.backdrop?.classList.add('hidden');
-    this.callbacks.onClose?.();
-  }
-
-  toggle(): boolean {
-    if (this._open) this.close();
-    else this.open();
-    return this._open;
+    super();
+    this.mountModal(container, {
+      ref: 'changelogModal',
+      markup: this.buildMarkup(),
+      bindCloseButtons: true,
+      onClose: callbacks.onClose,
+      onUiInteract: callbacks.onUiInteract,
+    });
   }
 
   private buildMarkup(): string {
@@ -111,27 +83,5 @@ export class ChangelogModal {
         </div>
       </div>
     `;
-  }
-
-  private bindEvents(): void {
-    const root = this.backdrop;
-    if (!root) return;
-
-    root.addEventListener('click', (e) => {
-      if (e.target === root) {
-        this.close();
-      }
-    });
-
-    root.querySelectorAll<HTMLButtonElement>('[data-action="close"]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        this.callbacks.onUiInteract?.();
-        this.close();
-      });
-    });
-  }
-
-  dispose(): void {
-    this.backdrop?.remove();
   }
 }

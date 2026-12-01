@@ -509,6 +509,20 @@ export function injectStyleOnce(id: string, css: string): void {
   document.head.appendChild(style);
 }
 
+/** Resolves the UI mount target (`container ?? #app ?? document.body`) safely. */
+export function resolveUiMountTarget(container?: HTMLElement | null): HTMLElement | null {
+  if (container) return container;
+  if (typeof document === 'undefined') return null;
+  return document.getElementById('app') ?? document.body ?? null;
+}
+
+/** Safely detaches an element from its parent node (compatible with minimal mock DOMs). */
+export function detachElement(el: HTMLElement | null | undefined): void {
+  if (el && el.parentElement) {
+    el.parentElement.removeChild(el);
+  }
+}
+
 const NON_TEXT_INPUT_TYPES = new Set([
   'button',
   'checkbox',

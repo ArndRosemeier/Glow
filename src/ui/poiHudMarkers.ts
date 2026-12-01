@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {
   GLOW_DESIGN_SYSTEM_CSS,
   GLOW_DESIGN_SYSTEM_STYLE_ID,
+  detachElement,
   injectStyleOnce,
 } from './designTokens.ts';
 
@@ -604,9 +605,7 @@ export class PoiHudMarkerOverlay {
     if (this.disposed) return;
     this.disposed = true;
     this.activeCount = 0;
-    if (this.root && this.root.parentElement) {
-      this.root.parentElement.removeChild(this.root);
-    }
+    detachElement(this.root);
     this.root = null;
     this.pool.length = 0;
   }

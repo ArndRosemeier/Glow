@@ -6,8 +6,8 @@ import {
 import {
   GLOW_DESIGN_SYSTEM_CSS,
   GLOW_DESIGN_SYSTEM_STYLE_ID,
-  injectStyleOnce,
 } from './designTokens.ts';
+import { BaseModal } from './baseModal.ts';
 
 export interface SignalModalCallbacks {
   onAcceptOffer?: (offer: SignalOffer) => void;
@@ -152,30 +152,26 @@ function formatSignalKindLabel(kind: SignalOffer['kind']): string {
  * Vector-styled Faction Signals Modal (`[J]` key) listing live world-grounded Faction Signals
  * that players can Accept or Abandon at any time. Safe no-op in headless Node environments.
  */
-export class SignalModal {
-  private readonly backdrop: HTMLDivElement | null = null;
+export class SignalModal extends BaseModal {
   private readonly activeContainer: HTMLDivElement | null = null;
   private readonly offersContainer: HTMLDivElement | null = null;
   private readonly completedBadge: HTMLSpanElement | null = null;
   private readonly callbacks: SignalModalCallbacks;
 
-  private _open = false;
   private currentOffers: readonly SignalOffer[] = [];
 
   constructor(container: HTMLElement | null, callbacks: SignalModalCallbacks = {}) {
+    super();
     this.callbacks = callbacks;
 
-    if (typeof document !== 'undefined' && container) {
-      injectStyleOnce(GLOW_DESIGN_SYSTEM_STYLE_ID, GLOW_DESIGN_SYSTEM_CSS);
-      injectStyleOnce(SIGNAL_MODAL_STYLE_ID, SIGNAL_MODAL_CSS);
-
-      const backdrop = document.createElement('div');
-      backdrop.className = 'gvec-backdrop hidden';
-      backdrop.dataset['ref'] = 'signalModal';
-      backdrop.setAttribute('role', 'dialog');
-      backdrop.setAttribute('aria-modal', 'true');
-      backdrop.setAttribute('aria-label', 'Faction Signals');
-      backdrop.innerHTML = /* html */ `
+    const backdrop = this.mountModal(container, {
+      ref: 'signalModal',
+      ariaLabel: 'Faction Signals',
+      styles: [
+        [GLOW_DESIGN_SYSTEM_STYLE_ID, GLOW_DESIGN_SYSTEM_CSS],
+        [SIGNAL_MODAL_STYLE_ID, SIGNAL_MODAL_CSS],
+      ],
+      markup: /* html */ `
         <div class="gvec-panel gvec-sig-panel">
           <div class="gvec-sig-head">
             <div>
@@ -201,19 +197,14 @@ export class SignalModal {
             <button type="button" class="gvec-btn" data-action="close" style="min-width:160px;">Close [J / ESC]</button>
           </div>
         </div>
-      `;
-      container.appendChild(backdrop);
+      `,
+      onClose: callbacks.onClose,
+    });
 
-      this.backdrop = backdrop;
+    if (backdrop) {
       this.activeContainer = backdrop.querySelector('[data-ref="activeSlot"]');
       this.offersContainer = backdrop.querySelector('[data-ref="offersSlot"]');
       this.completedBadge = backdrop.querySelector('[data-ref="completedCount"]');
-
-      backdrop.addEventListener('click', (e) => {
-        if (e.target === backdrop) {
-          this.close();
-        }
-      });
 
       backdrop.addEventListener('click', (e) => {
         const target = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('button[data-action]');
@@ -235,28 +226,6 @@ export class SignalModal {
         }
       });
     }
-  }
-
-  get isOpen(): boolean {
-    return this._open;
-  }
-
-  open(): void {
-    this._open = true;
-    this.backdrop?.classList.remove('hidden');
-  }
-
-  close(): void {
-    if (!this._open) return;
-    this._open = false;
-    this.backdrop?.classList.add('hidden');
-    this.callbacks.onClose?.();
-  }
-
-  toggle(): boolean {
-    if (this._open) this.close();
-    else this.open();
-    return this._open;
   }
 
   render(
@@ -326,9 +295,5 @@ export class SignalModal {
           .join('');
       }
     }
-  }
-
-  dispose(): void {
-    this.backdrop?.remove();
   }
 }

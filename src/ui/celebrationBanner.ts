@@ -3,6 +3,7 @@ import {
   GLOW_DESIGN_SYSTEM_CSS,
   GLOW_DESIGN_SYSTEM_STYLE_ID,
   injectStyleOnce,
+  resolveUiMountTarget,
 } from './designTokens.ts';
 
 export type CelebrationTier = 'grand' | 'major';
@@ -400,7 +401,10 @@ export class CelebrationBanner {
     injectStyleOnce(GLOW_DESIGN_SYSTEM_STYLE_ID, GLOW_DESIGN_SYSTEM_CSS);
     injectStyleOnce(CELEBRATION_STYLE_ID, CELEBRATION_CSS);
 
-    const mountParent = container ?? document.getElementById('app') ?? document.body;
+    const mountParent = resolveUiMountTarget(container);
+    if (!mountParent) {
+      return;
+    }
     const host = document.createElement('div');
     host.className = 'glow-celeb-host hidden';
     host.setAttribute('aria-live', 'polite');

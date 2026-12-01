@@ -16,8 +16,8 @@ import type { GameMode } from '../player/types.ts';
 import {
   GLOW_DESIGN_SYSTEM_CSS,
   GLOW_DESIGN_SYSTEM_STYLE_ID,
-  injectStyleOnce,
 } from './designTokens.ts';
+import { BaseModal } from './baseModal.ts';
 
 export interface MatchSelectionConfig {
   readonly matchMode: MatchModeId;
@@ -506,11 +506,9 @@ const DEFAULT_VIEW_STATE: MultiplayerModalViewState = {
  * (chamfered obsidian glass, segmented pills, custom `.gvec-input` controls — zero default web look).
  * Safe no-op in headless Node test environments.
  */
-export class MultiplayerModal {
-  private readonly backdrop: HTMLDivElement | null = null;
+export class MultiplayerModal extends BaseModal {
   private readonly callbacks: MultiplayerModalCallbacks;
 
-  private _open = false;
   private state: MultiplayerModalViewState = DEFAULT_VIEW_STATE;
   private createPublic = true;
   private createMode: GameMode = 'normal';
@@ -551,55 +549,40 @@ export class MultiplayerModal {
     callbacks: MultiplayerModalCallbacks = {},
     initialState?: Partial<MultiplayerModalViewState>,
   ) {
+    super();
     this.callbacks = callbacks;
     if (initialState) {
       this.state = { ...DEFAULT_VIEW_STATE, ...initialState };
       this.adoptMatchDefaultsFromState(this.state);
     }
 
-    if (typeof document !== 'undefined' && container) {
-      injectStyleOnce(GLOW_DESIGN_SYSTEM_STYLE_ID, GLOW_DESIGN_SYSTEM_CSS);
-      injectStyleOnce(MULTIPLAYER_MODAL_STYLE_ID, MULTIPLAYER_MODAL_CSS);
-
-      const backdrop = document.createElement('div');
-      backdrop.className = 'gvec-backdrop hidden';
-      backdrop.dataset['ref'] = 'multiplayerModal';
-      backdrop.innerHTML = this.buildMarkup();
-      container.appendChild(backdrop);
-      this.backdrop = backdrop;
-
+    if (
+      this.mountModal(container, {
+        ref: 'multiplayerModal',
+        markup: this.buildMarkup(),
+        styles: [
+          [GLOW_DESIGN_SYSTEM_STYLE_ID, GLOW_DESIGN_SYSTEM_CSS],
+          [MULTIPLAYER_MODAL_STYLE_ID, MULTIPLAYER_MODAL_CSS],
+        ],
+        interactOnBackdropClick: true,
+        onUiInteract: callbacks.onUiInteract,
+        onClose: callbacks.onClose,
+      })
+    ) {
       this.cacheElements();
       this.bindEvents();
       this.renderState();
     }
   }
 
-  get isOpen(): boolean {
-    return this._open;
-  }
-
   getState(): Readonly<MultiplayerModalViewState> {
     return this.state;
   }
 
-  open(): void {
-    this._open = true;
+  override open(): void {
     this.adoptMatchDefaultsFromState(this.state);
     this.renderState();
-    this.backdrop?.classList.remove('hidden');
-  }
-
-  close(): void {
-    if (!this._open) return;
-    this._open = false;
-    this.backdrop?.classList.add('hidden');
-    this.callbacks.onClose?.();
-  }
-
-  toggle(): boolean {
-    if (this._open) this.close();
-    else this.open();
-    return this._open;
+    super.open();
   }
 
   setState(viewState: MultiplayerModalViewState): void {
@@ -608,19 +591,18 @@ export class MultiplayerModal {
       roster: [...viewState.roster],
       lobbyRooms: [...viewState.lobbyRooms],
     };
-    if (!this._open) {
+    if (!this.isOpen) {
       this.adoptMatchDefaultsFromState(this.state);
     }
     this.renderState();
   }
 
-  dispose(): void {
+  override dispose(): void {
     if (this.copyResetTimer !== null) {
       clearTimeout(this.copyResetTimer);
       this.copyResetTimer = null;
     }
-    this._open = false;
-    this.backdrop?.remove();
+    super.dispose();
   }
 
   private adoptMatchDefaultsFromState(viewState: MultiplayerModalViewState): void {
@@ -866,11 +848,7 @@ export class MultiplayerModal {
     if (!root) return;
 
     root.addEventListener('click', (ev) => {
-      if (ev.target === root) {
-        this.callbacks.onUiInteract?.();
-        this.close();
-        return;
-      }
+      if (ev.target === root) return;
 
       const target = ev.target as HTMLElement | null;
       if (!target) return;

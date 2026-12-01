@@ -4,7 +4,7 @@ import type { MatchModeSnapshot } from '../net/protocol.ts';
 import type { RemoteMapPilot } from '../net/remotePlayers.ts';
 import { SECTOR_SIZE, worldToSectorCoord } from '../world/index.ts';
 import { TERRAIN_CELL_SIZE, evalBaseTerrainHeight } from '../world/terrainBase.ts';
-import { injectStyleOnce } from './designTokens.ts';
+import { BaseModal } from './baseModal.ts';
 import {
   BIOME_MAP_PALETTE,
   DISTRICT_ZONE_LABELS,
@@ -156,8 +156,7 @@ const WORLD_MAP_CSS = /* css */ `
  * isolates mouse-wheel zoom from `CameraRig`, supports drag-panning, `CENTER ON CYCLE`,
  * sector & Relay Gate hover tooltips, and a crisp vector legend strip.
  */
-export class WorldMapModal {
-  private readonly backdrop: HTMLDivElement | null = null;
+export class WorldMapModal extends BaseModal {
   private readonly viewportEl: HTMLDivElement | null = null;
   private readonly canvas: HTMLCanvasElement | null = null;
   private readonly ctx: CanvasRenderingContext2D | null = null;
@@ -165,7 +164,6 @@ export class WorldMapModal {
   private readonly statsEl: HTMLSpanElement | null = null;
   private readonly callbacks: WorldMapModalCallbacks;
 
-  private _open = false;
   private panX = 0;
   private panZ = 0;
   private zoomPxPerMeter = DEFAULT_ZOOM_PX_PER_M;
@@ -179,14 +177,21 @@ export class WorldMapModal {
   private lastState: WorldMapRenderState | null = null;
 
   constructor(container: HTMLElement | null, callbacks: WorldMapModalCallbacks = {}) {
+    super();
     this.callbacks = callbacks;
-    if (typeof document === 'undefined' || !container) return;
 
-    injectStyleOnce(WORLD_MAP_STYLE_ID, WORLD_MAP_CSS);
-    const backdrop = document.createElement('div');
-    backdrop.className = 'gvec-backdrop hidden';
-    backdrop.dataset['ref'] = 'worldMapModal';
-    backdrop.innerHTML = /* html */ `
+    const backdrop = this.mountModal(container, {
+      ref: 'worldMapModal',
+      styles: [[WORLD_MAP_STYLE_ID, WORLD_MAP_CSS]],
+      bindCloseButtons: true,
+      onUiInteract: callbacks.onUiInteract,
+      onBeforeClose: () => {
+        this.dragging = false;
+        this.viewportEl?.classList.remove('dragging');
+        this.tooltipEl?.classList.remove('visible');
+      },
+      onClose: callbacks.onClose,
+      markup: /* html */ `
       <div class="gvec-panel glow-worldmap-panel">
         <div class="glow-worldmap-head">
           <div style="min-width:0;">
@@ -235,10 +240,11 @@ export class WorldMapModal {
           <span style="color:var(--gvec-cyan);font-weight:700;">NORTH-UP ATLAS</span>
         </div>
       </div>
-    `;
-    container.appendChild(backdrop);
+    `,
+    });
 
-    this.backdrop = backdrop;
+    if (!backdrop) return;
+
     this.viewportEl = backdrop.querySelector('[data-ref="viewport"]');
     this.canvas = backdrop.querySelector('canvas');
     this.ctx = this.canvas ? this.canvas.getContext('2d') : null;
@@ -248,12 +254,7 @@ export class WorldMapModal {
     this.bindEvents();
   }
 
-  get isOpen(): boolean {
-    return this._open;
-  }
-
-  open(centerX?: number, centerZ?: number): void {
-    this._open = true;
+  override open(centerX?: number, centerZ?: number): void {
     if (centerX !== undefined && centerZ !== undefined) {
       this.panX = centerX;
       this.panZ = centerZ;
@@ -261,32 +262,22 @@ export class WorldMapModal {
       this.panX = this.lastState.playerX;
       this.panZ = this.lastState.playerZ;
     }
-    this.backdrop?.classList.remove('hidden');
+    super.open();
     if (this.lastState) {
       this.render(this.lastState);
     }
   }
 
-  close(): void {
-    if (!this._open) return;
-    this._open = false;
-    this.dragging = false;
-    this.viewportEl?.classList.remove('dragging');
-    this.backdrop?.classList.add('hidden');
-    if (this.tooltipEl) this.tooltipEl.classList.remove('visible');
-    this.callbacks.onClose?.();
-  }
-
-  toggle(centerX?: number, centerZ?: number): boolean {
-    if (this._open) this.close();
+  override toggle(centerX?: number, centerZ?: number): boolean {
+    if (this.isOpen) this.close();
     else this.open(centerX, centerZ);
-    return this._open;
+    return this.isOpen;
   }
 
   centerOn(x: number, z: number): void {
     this.panX = x;
     this.panZ = z;
-    if (this._open && this.lastState) {
+    if (this.isOpen && this.lastState) {
       this.render(this.lastState);
     }
   }
@@ -303,19 +294,13 @@ export class WorldMapModal {
     const root = this.backdrop;
     if (!root) return;
 
-    root.addEventListener('click', (e) => {
-      if (e.target === root) {
-        this.close();
-      }
-    });
-
     // Isolate wheel scrolling inside the map modal so it NEVER leaks to CameraRig
     root.addEventListener(
       'wheel',
       (e) => {
         e.preventDefault();
         e.stopPropagation();
-        if (!this._open) return;
+        if (!this.isOpen) return;
         const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
         this.setZoom(this.zoomPxPerMeter * factor);
         if (this.lastState) this.render(this.lastState);
@@ -323,10 +308,6 @@ export class WorldMapModal {
       { passive: false },
     );
 
-    root.querySelector('[data-action="close"]')?.addEventListener('click', () => {
-      this.callbacks.onUiInteract?.();
-      this.close();
-    });
     root.querySelector('[data-action="center"]')?.addEventListener('click', () => {
       this.callbacks.onUiInteract?.();
       if (this.lastState) {
@@ -358,7 +339,7 @@ export class WorldMapModal {
     });
 
     window.addEventListener('mousemove', (e) => {
-      if (!this._open) return;
+      if (!this.isOpen) return;
       if (this.dragging) {
         const dxPx = e.clientX - this.dragStartX;
         const dyPx = e.clientY - this.dragStartY;
@@ -391,7 +372,7 @@ export class WorldMapModal {
 
   render(state: WorldMapRenderState): void {
     this.lastState = state;
-    if (!this._open || !this.canvas || !this.ctx || !this.viewportEl) return;
+    if (!this.isOpen || !this.canvas || !this.ctx || !this.viewportEl) return;
 
     const rect = this.viewportEl.getBoundingClientRect();
     const cssW = Math.max(320, Math.round(rect.width));
@@ -948,9 +929,5 @@ export class WorldMapModal {
     const top = Math.min(cssH - 68, Math.max(8, hy + 14));
     this.tooltipEl.style.left = `${left}px`;
     this.tooltipEl.style.top = `${top}px`;
-  }
-
-  dispose(): void {
-    this.backdrop?.remove();
   }
 }

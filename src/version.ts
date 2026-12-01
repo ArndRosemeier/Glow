@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.023';
+export const APP_VERSION = '0.024';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,16 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.024',
+    title: 'Architectural De-Monolith, Lazy-Loaded Debug Harness, Save/Input Controllers & Shared BaseModal',
+    date: '2026-12-01',
+    highlights: [
+      'Lazy-Loaded Debug Harness (`src/app/debugHarness.ts`) & Leaner Production Bundle: extracted the entire ~2,100-line `window.__GLOW_DEBUG__` staging and telemetry suite behind a strongly typed `GlowDebugContext` and dynamic `import()` gated strictly to `DEV`, WebDriver, or `?debug` sessions — code-splitting it into a dedicated on-demand chunk out of the default player bundle.',
+      'Modular Save, Input & World-Overlay Controllers (`src/app/saveController.ts`, `src/app/inputBindings.ts`, `src/app/poiHudCollector.ts`, `src/app/surfacePose.ts`): extracted save/load/autosave/milestone/exit orchestration, Blueprint Core recovery, keyboard/mouse/RMB-steering/MMB-free-look input bindings, POI HUD candidate collection, and safe surface pose snapping out of `src/main.ts` — slashing `src/main.ts` by ~3,000 lines with zero behavioral changes.',
+      'Shared `BaseModal` & `BaseModalOverlay` (`src/ui/baseModal.ts`): consolidated `.gvec-backdrop` mounting, ARIA dialog attributes, visibility toggling, backdrop-click dismissal, close-button wiring, and action listeners across all 8 vector modals (`ChangelogModal`, `SettingsModal`, `SignalModal`, `UpgradeModal`, `WorldMapModal`, `FieldGuideModal`, `MultiplayerModal`, `SaveLoadModal`), reducing codebase clone clusters and repeated idioms while keeping all 4 canonical shaders, 0 runtime compiles, and all unit & visual gates green.',
+    ],
+  },
   {
     version: '0.023',
     title: 'Dynamic World Seeds, Dedicated Weapon & Beam Audio, Combat Hit-Markers, Per-Slot v2 Saves & Hardened AI/PvP Combat',

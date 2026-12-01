@@ -2,7 +2,9 @@ import { clampScalar, type PlayerFormId } from '../player/types.ts';
 import {
   GLOW_DESIGN_SYSTEM_CSS,
   GLOW_DESIGN_SYSTEM_STYLE_ID,
+  detachElement,
   injectStyleOnce,
+  resolveUiMountTarget,
 } from './designTokens.ts';
 
 export type TouchControlsMode = 'auto' | 'on' | 'off';
@@ -850,7 +852,7 @@ export class TouchControlsOverlay {
     injectStyleOnce(GLOW_DESIGN_SYSTEM_STYLE_ID, GLOW_DESIGN_SYSTEM_CSS);
     injectStyleOnce(TOUCH_CONTROLS_STYLE_ID, TOUCH_CONTROLS_CSS);
 
-    const mountParent = container ?? document.getElementById('app') ?? document.body;
+    const mountParent = resolveUiMountTarget(container);
     if (!mountParent) {
       return;
     }
@@ -998,9 +1000,7 @@ export class TouchControlsOverlay {
     }
     this.cleanups.length = 0;
 
-    if (this.root && this.root.parentElement) {
-      this.root.parentElement.removeChild(this.root);
-    }
+    detachElement(this.root);
 
     if (typeof document !== 'undefined' && document.body) {
       document.body.classList.remove(TOUCH_ACTIVE_BODY_CLASS);

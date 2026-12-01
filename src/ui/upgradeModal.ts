@@ -17,8 +17,8 @@ import {
 import {
   GLOW_DESIGN_SYSTEM_CSS,
   GLOW_DESIGN_SYSTEM_STYLE_ID,
-  injectStyleOnce,
 } from './designTokens.ts';
+import { BaseModal } from './baseModal.ts';
 
 export interface UpgradeModalViewState {
   readonly mode: GameMode;
@@ -587,8 +587,7 @@ const OVERCLOCK_FORM_GROUPS: readonly {
  * active modules draw superlinearly scaled Quanta upkeep (`0 Q/s` in Sandbox).
  * Safe no-op in headless Node environments.
  */
-export class UpgradeModal {
-  private readonly backdrop: HTMLDivElement | null = null;
+export class UpgradeModal extends BaseModal {
   private readonly modePillEl: HTMLSpanElement | null = null;
   private readonly statusPillEl: HTMLSpanElement | null = null;
   private readonly quantaPillEl: HTMLSpanElement | null = null;
@@ -600,23 +599,20 @@ export class UpgradeModal {
   private readonly footerHintEl: HTMLDivElement | null = null;
   private readonly callbacks: UpgradeModalCallbacks;
 
-  private _open = false;
   private viewState: UpgradeModalViewState = defaultViewState();
 
   constructor(container: HTMLElement | null, callbacks: UpgradeModalCallbacks = {}) {
+    super();
     this.callbacks = callbacks;
 
-    if (typeof document !== 'undefined' && container) {
-      injectStyleOnce(GLOW_DESIGN_SYSTEM_STYLE_ID, GLOW_DESIGN_SYSTEM_CSS);
-      injectStyleOnce(UPGRADE_MODAL_STYLE_ID, UPGRADE_MODAL_CSS);
-
-      const backdrop = document.createElement('div');
-      backdrop.className = 'gvec-backdrop hidden';
-      backdrop.dataset['ref'] = 'upgradeModal';
-      backdrop.setAttribute('role', 'dialog');
-      backdrop.setAttribute('aria-modal', 'true');
-      backdrop.setAttribute('aria-label', 'Core Subroutines and Overclocks');
-      backdrop.innerHTML = /* html */ `
+    const backdrop = this.mountModal(container, {
+      ref: 'upgradeModal',
+      ariaLabel: 'Core Subroutines and Overclocks',
+      styles: [
+        [GLOW_DESIGN_SYSTEM_STYLE_ID, GLOW_DESIGN_SYSTEM_CSS],
+        [UPGRADE_MODAL_STYLE_ID, UPGRADE_MODAL_CSS],
+      ],
+      markup: /* html */ `
         <div class="gvec-panel gvec-upg-panel">
           <div class="gvec-upg-head">
             <div class="gvec-upg-head-top">
@@ -658,10 +654,11 @@ export class UpgradeModal {
             </div>
           </div>
         </div>
-      `;
-      container.appendChild(backdrop);
+      `,
+      onClose: callbacks.onClose,
+    });
 
-      this.backdrop = backdrop;
+    if (backdrop) {
       this.modePillEl = backdrop.querySelector('[data-ref="modePill"]');
       this.statusPillEl = backdrop.querySelector('[data-ref="statusPill"]');
       this.quantaPillEl = backdrop.querySelector('[data-ref="quantaBadge"]');
@@ -673,10 +670,7 @@ export class UpgradeModal {
       this.footerHintEl = backdrop.querySelector('[data-ref="footerHint"]');
 
       backdrop.addEventListener('click', (e) => {
-        if (e.target === backdrop) {
-          this.close();
-          return;
-        }
+        if (e.target === backdrop) return;
         const rawTarget = e.target as HTMLElement | null;
         const btn =
           rawTarget && typeof rawTarget.closest === 'function'
@@ -712,27 +706,9 @@ export class UpgradeModal {
     }
   }
 
-  get isOpen(): boolean {
-    return this._open;
-  }
-
-  open(): void {
-    this._open = true;
+  override open(): void {
     this.render();
-    this.backdrop?.classList.remove('hidden');
-  }
-
-  close(): void {
-    if (!this._open) return;
-    this._open = false;
-    this.backdrop?.classList.add('hidden');
-    this.callbacks.onClose?.();
-  }
-
-  toggle(): boolean {
-    if (this._open) this.close();
-    else this.open();
-    return this._open;
+    super.open();
   }
 
   setViewState(state: UpgradeModalViewState): void {
@@ -896,10 +872,5 @@ export class UpgradeModal {
         return `<div class="gvec-upg-form-group" data-form-group="${group.formId}">${cardsHtml}</div>`;
       }).join('');
     }
-  }
-
-  dispose(): void {
-    this._open = false;
-    this.backdrop?.remove();
   }
 }

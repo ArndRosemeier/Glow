@@ -1,8 +1,8 @@
 import {
   GLOW_DESIGN_SYSTEM_CSS,
   GLOW_DESIGN_SYSTEM_STYLE_ID,
-  injectStyleOnce,
 } from './designTokens.ts';
+import { BaseModal } from './baseModal.ts';
 
 export interface FieldGuideModalCallbacks {
   onClose?: () => void;
@@ -966,8 +966,7 @@ interface SingularityParticle {
  * Features live 60fps HTML5 2D Vector Canvas dioramas while open, paused cleanly on close/dispose,
  * and completely safe as a no-op in headless Node environments without `document` or `requestAnimationFrame`.
  */
-export class FieldGuideModal {
-  private readonly backdrop: HTMLDivElement | null = null;
+export class FieldGuideModal extends BaseModal {
   private readonly callbacks: FieldGuideModalCallbacks;
   private readonly canvas: HTMLCanvasElement | null = null;
   private readonly sweepEl: HTMLElement | null = null;
@@ -976,7 +975,6 @@ export class FieldGuideModal {
   private readonly liveChipEl: HTMLElement | null = null;
   private readonly keydownHandler: ((e: KeyboardEvent) => void) | null = null;
 
-  private _open = false;
   private activeChapter: FieldGuideChapterId = 'controls';
   private showcaseForm: FieldGuideShowcaseFormId = 'cycle';
   private formAutoCycle = true;
@@ -1002,22 +1000,24 @@ export class FieldGuideModal {
   private animTime = 1.4;
 
   constructor(container: HTMLElement | null, callbacks: FieldGuideModalCallbacks = {}) {
+    super();
     this.callbacks = callbacks;
 
-    if (typeof document !== 'undefined' && container) {
-      injectStyleOnce(GLOW_DESIGN_SYSTEM_STYLE_ID, GLOW_DESIGN_SYSTEM_CSS);
-      injectStyleOnce(FIELD_GUIDE_STYLE_ID, FIELD_GUIDE_CSS);
+    const backdrop = this.mountModal(container, {
+      ref: 'fieldGuideModal',
+      ariaLabel: 'Grid Codex Interactive Field Manual',
+      markup: this.buildMarkup(),
+      styles: [
+        [GLOW_DESIGN_SYSTEM_STYLE_ID, GLOW_DESIGN_SYSTEM_CSS],
+        [FIELD_GUIDE_STYLE_ID, FIELD_GUIDE_CSS],
+      ],
+      bindCloseButtons: true,
+      onUiInteract: callbacks.onUiInteract,
+      onBeforeClose: () => this.stopAnimationLoop(),
+      onClose: callbacks.onClose,
+    });
 
-      const backdrop = document.createElement('div');
-      backdrop.className = 'gvec-backdrop hidden';
-      backdrop.dataset['ref'] = 'fieldGuideModal';
-      backdrop.setAttribute('role', 'dialog');
-      backdrop.setAttribute('aria-modal', 'true');
-      backdrop.setAttribute('aria-label', 'Grid Codex Interactive Field Manual');
-      backdrop.innerHTML = this.buildMarkup();
-      container.appendChild(backdrop);
-      this.backdrop = backdrop;
-
+    if (backdrop) {
       this.canvas = backdrop.querySelector<HTMLCanvasElement>('[data-ref="stageCanvas"]');
       this.sweepEl = backdrop.querySelector<HTMLElement>('[data-ref="stageSweep"]');
       this.counterEl = backdrop.querySelector<HTMLElement>('[data-ref="chapterCounter"]');
@@ -1036,10 +1036,6 @@ export class FieldGuideModal {
     }
   }
 
-  get isOpen(): boolean {
-    return this._open;
-  }
-
   getActiveChapterId(): FieldGuideChapterId {
     return this.activeChapter;
   }
@@ -1052,9 +1048,8 @@ export class FieldGuideModal {
     return this.materialFocus;
   }
 
-  open(): void {
-    this._open = true;
-    this.backdrop?.classList.remove('hidden');
+  override open(): void {
+    super.open();
     this.syncChapterDom(true);
     this.startAnimationLoop();
   }
@@ -1063,11 +1058,8 @@ export class FieldGuideModal {
     if (!FIELD_GUIDE_CHAPTERS.some((c) => c.id === chapterId)) return;
     const changed = this.activeChapter !== chapterId;
     this.activeChapter = chapterId;
-    if (!this._open) {
-      this._open = true;
-      this.backdrop?.classList.remove('hidden');
-      this.syncChapterDom(true);
-      this.startAnimationLoop();
+    if (!this.isOpen) {
+      this.open();
     } else if (changed) {
       this.syncChapterDom(true);
       this.renderStageFrame(0);
@@ -1081,7 +1073,7 @@ export class FieldGuideModal {
     const target = FIELD_GUIDE_CHAPTERS[targetIdx] ?? FIELD_GUIDE_CHAPTERS[0]!;
     this.activeChapter = target.id;
     this.syncChapterDom(true);
-    if (this._open) this.renderStageFrame(0);
+    if (this.isOpen) this.renderStageFrame(0);
     return target.id;
   }
 
@@ -1103,7 +1095,7 @@ export class FieldGuideModal {
       this.syncStageActionButton();
     }
     this.syncFormButtonsDom();
-    if (this._open && this.activeChapter === 'forms') {
+    if (this.isOpen && this.activeChapter === 'forms') {
       this.renderStageFrame(0);
     }
   }
@@ -1112,23 +1104,9 @@ export class FieldGuideModal {
     this.materialFocus = focus;
     this.materialPulseAge = 0;
     this.syncMaterialButtonsDom();
-    if (this._open && this.activeChapter === 'materials') {
+    if (this.isOpen && this.activeChapter === 'materials') {
       this.renderStageFrame(0);
     }
-  }
-
-  close(): void {
-    if (!this._open) return;
-    this._open = false;
-    this.stopAnimationLoop();
-    this.backdrop?.classList.add('hidden');
-    this.callbacks.onClose?.();
-  }
-
-  toggle(): boolean {
-    if (this._open) this.close();
-    else this.open();
-    return this._open;
   }
 
   /**
@@ -1139,8 +1117,7 @@ export class FieldGuideModal {
     this.callbacks.onReplayOnboarding?.();
   }
 
-  dispose(): void {
-    this._open = false;
+  override dispose(): void {
     this.stopAnimationLoop();
     if (
       this.keydownHandler &&
@@ -1149,11 +1126,11 @@ export class FieldGuideModal {
     ) {
       window.removeEventListener('keydown', this.keydownHandler);
     }
-    this.backdrop?.remove();
+    super.dispose();
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
-    if (!this._open) return;
+    if (!this.isOpen) return;
     if (e.key === 'ArrowRight') {
       e.preventDefault();
       this.callbacks.onUiInteract?.();
@@ -1182,7 +1159,7 @@ export class FieldGuideModal {
   }
 
   private startAnimationLoop(): void {
-    if (!this._open || !this.canvas) return;
+    if (!this.isOpen || !this.canvas) return;
     if (typeof requestAnimationFrame !== 'function') return;
     if (this.rafId !== null) return;
 
@@ -1190,7 +1167,7 @@ export class FieldGuideModal {
     this.renderStageFrame(0);
 
     const tick = (nowMs: number) => {
-      if (!this._open) {
+      if (!this.isOpen) {
         this.rafId = null;
         return;
       }
@@ -1758,44 +1735,10 @@ export class FieldGuideModal {
     const root = this.backdrop;
     if (!root) return;
 
-    root.addEventListener('click', (e) => {
-      if (e.target === root) {
-        this.close();
-      }
-    });
-
-    root.querySelectorAll<HTMLButtonElement>('[data-action="close"]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        this.callbacks.onUiInteract?.();
-        this.close();
-      });
-    });
-
-    root
-      .querySelector<HTMLButtonElement>('[data-action="replay-onboarding"]')
-      ?.addEventListener('click', () => {
-        this.triggerReplayOnboarding();
-      });
-
-    root
-      .querySelector<HTMLButtonElement>('[data-action="prev-chapter"]')
-      ?.addEventListener('click', () => {
-        this.callbacks.onUiInteract?.();
-        this.prevChapter();
-      });
-
-    root
-      .querySelector<HTMLButtonElement>('[data-action="next-chapter"]')
-      ?.addEventListener('click', () => {
-        this.callbacks.onUiInteract?.();
-        this.nextChapter();
-      });
-
-    root
-      .querySelector<HTMLButtonElement>('[data-action="stage-action"]')
-      ?.addEventListener('click', () => {
-        this.handleStageAction();
-      });
+    this.bindAction('replay-onboarding', () => this.triggerReplayOnboarding());
+    this.bindAction('prev-chapter', () => this.prevChapter(), this.callbacks.onUiInteract);
+    this.bindAction('next-chapter', () => this.nextChapter(), this.callbacks.onUiInteract);
+    this.bindAction('stage-action', () => this.handleStageAction());
 
     root.querySelectorAll<HTMLButtonElement>('[data-action="select-chapter"]').forEach((btn) => {
       btn.addEventListener('click', () => {

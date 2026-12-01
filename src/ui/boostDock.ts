@@ -7,7 +7,9 @@ import {
 import {
   GLOW_DESIGN_SYSTEM_CSS,
   GLOW_DESIGN_SYSTEM_STYLE_ID,
+  detachElement,
   injectStyleOnce,
+  resolveUiMountTarget,
 } from './designTokens.ts';
 
 export const BOOST_DOCK_STYLE_ID = 'glow-boost-dock-styles';
@@ -677,7 +679,7 @@ export class BoostDockOverlay {
     injectStyleOnce(GLOW_DESIGN_SYSTEM_STYLE_ID, GLOW_DESIGN_SYSTEM_CSS);
     injectStyleOnce(BOOST_DOCK_STYLE_ID, BOOST_DOCK_CSS);
 
-    const mountParent = container ?? document.getElementById('app') ?? document.body;
+    const mountParent = resolveUiMountTarget(container);
     if (!mountParent) {
       return;
     }
@@ -1157,9 +1159,7 @@ export class BoostDockOverlay {
     }
     this.cleanups.length = 0;
 
-    if (this.root && this.root.parentElement) {
-      this.root.parentElement.removeChild(this.root);
-    }
+    detachElement(this.root);
   }
 
   private setBoostHeld(held: boolean): void {
