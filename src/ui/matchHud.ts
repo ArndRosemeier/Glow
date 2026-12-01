@@ -591,7 +591,7 @@ export function projectMatchObjectiveWaypoint(
 ): ProjectedObjectiveWaypoint {
   const safeW = Math.max(1, viewportW);
   const safeH = Math.max(1, viewportH);
-  const padX = Math.min(82, safeW * 0.1);
+  const padX = Math.min(122, safeW * 0.14);
   const padTop = 76;
   const padBottom = 116;
 
@@ -636,6 +636,13 @@ export function projectMatchObjectiveWaypoint(
     const t = Math.min(scaleX, scaleY);
     screenX = cx + dirX * t;
     screenY = cy + dirY * t;
+  }
+
+  // Keep projected/clamped waypoint badges cleanly outside the top-right Match Scoreboard box
+  const scoreboardLeft = safeW - 280;
+  const scoreboardBottom = 212;
+  if (screenX > scoreboardLeft && screenY < scoreboardBottom && safeH > scoreboardBottom + padBottom) {
+    screenY = scoreboardBottom;
   }
 
   return {

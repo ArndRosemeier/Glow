@@ -295,7 +295,7 @@ const ONBOARDING_CSS = /* css */ `
   top: 52px;
   left: 50%;
   transform: translateX(-50%);
-  max-width: min(560px, calc(100vw - 440px));
+  max-width: min(700px, calc(100vw - 400px));
   width: max-content;
   z-index: 26;
   display: inline-flex;
@@ -329,7 +329,7 @@ const ONBOARDING_CSS = /* css */ `
 
 body.glow-touch-active .gvec-onb-banner,
 .gvec-onb-banner.glow-touch-active {
-  max-width: min(520px, calc(100vw - 380px));
+  max-width: min(620px, calc(100vw - 340px));
 }
 body.glow-touch-active .gvec-onb-banner .glow-kbd-hint,
 .gvec-onb-banner.glow-touch-active .glow-kbd-hint {

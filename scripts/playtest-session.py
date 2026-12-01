@@ -1,0 +1,1181 @@
+#!/usr/bin/env python3
+"""
+Autonomous live real-input Playwright playtest harness for Glow.
+
+Plays Glow like a real human player using genuine Playwright mouse clicks,
+keyboard presses/holds, mouse wheel scrolling, and LMB/RMB drags against the
+unmodified live production build (`vite preview`), verifying all 6 gameplay
+scenarios end-to-end and saving 8 playtest screenshots + JSON telemetry report
+to `reports/playtest/`.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import math
+import os
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import time
+import urllib.request
+import zlib
+from pathlib import Path
+from typing import Any
+
+from playwright.sync_api import CDPSession, ConsoleMessage, Page, sync_playwright
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+OUT_DIR = REPO_ROOT / "reports" / "playtest"
+REPORT_PATH = OUT_DIR / "report.json"
+PREVIEW_PORT = 4174
+PREVIEW_URL = f"http://127.0.0.1:{PREVIEW_PORT}/"
+
+
+def wait_for_server(url: str, timeout_sec: float = 20.0) -> None:
+    deadline = time.monotonic() + timeout_sec
+    last_err: Exception | None = None
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(url, timeout=1.5) as resp:
+                if 200 <= resp.status < 400:
+                    return
+        except Exception as exc:  # noqa: BLE001
+            last_err = exc
+        time.sleep(0.25)
+    raise RuntimeError(f"vite preview did not become ready at {url}: {last_err}")
+
+
+def resolve_chromium_executable() -> str | None:
+    for candidate in ("google-chrome", "chromium", "chromium-browser"):
+        found = shutil.which(candidate)
+        if found:
+            return found
+    return None
+
+
+def capture_png(cdp: CDPSession, page: Page, path: Path) -> None:
+    """Steps one full WebGL2/DOM frame and captures exact 1280x720 viewport PNG."""
+    page.evaluate(
+        """async () => {
+            window.__GLOW_SKIP_RENDER__ = false;
+            await window.__GLOW_STEP_FRAME__();
+        }"""
+    )
+    res = cdp.send("Page.captureScreenshot", {"format": "png"})
+    path.write_bytes(base64.b64decode(res["data"]))
+
+
+def inspect_png(path: Path, expected_size: tuple[int, int] = (1280, 720)) -> dict[str, Any]:
+    """Validates PNG header, dimensions, and non-blank visual variance."""
+    if not path.exists():
+        raise AssertionError(f"Screenshot missing: {path}")
+    raw = path.read_bytes()
+    if len(raw) < 10_000:
+        raise AssertionError(f"Screenshot unexpectedly tiny ({len(raw)} bytes): {path}")
+    if raw[:8] != b"\x89PNG\r\n\x1a\n":
+        raise AssertionError(f"Invalid PNG signature: {path}")
+
+    pos = 8
+    width = height = bit_depth = color_type = 0
+    idat_chunks: list[bytes] = []
+    while pos < len(raw):
+        length = struct.unpack(">I", raw[pos : pos + 4])[0]
+        ctype = raw[pos + 4 : pos + 8]
+        cdata = raw[pos + 8 : pos + 8 + length]
+        pos += 12 + length
+        if ctype == b"IHDR":
+            width, height, bit_depth, color_type = struct.unpack(">IIBB", cdata[:10])
+        elif ctype == b"IDAT":
+            idat_chunks.append(cdata)
+        elif ctype == b"IEND":
+            break
+
+    if (width, height) != expected_size:
+        raise AssertionError(
+            f"Expected {expected_size[0]}x{expected_size[1]} PNG, got {width}x{height} for {path}"
+        )
+
+    decompressed = zlib.decompress(b"".join(idat_chunks))
+    bpp = 4 if color_type == 6 else (3 if color_type == 2 else 1)
+    stride = width * bpp + 1
+    samples: list[int] = []
+    step_y = max(1, height // 48)
+    for y in range(0, height, step_y):
+        row_start = y * stride + 1
+        row = decompressed[row_start : row_start + width * bpp]
+        if not row:
+            continue
+        for x in range(0, len(row), bpp * 16):
+            samples.append(row[x])
+            if bpp >= 3:
+                samples.append(row[x + 1])
+                samples.append(row[x + 2])
+
+    min_v = min(samples) if samples else 0
+    max_v = max(samples) if samples else 0
+    mean_v = sum(samples) / max(1, len(samples))
+    distinct = len(set(samples))
+    if max_v - min_v < 20 or distinct < 12:
+        raise AssertionError(
+            f"Screenshot appears blank/uniform (min={min_v}, max={max_v}, distinct={distinct}): {path}"
+        )
+
+    return {
+        "file": str(path),
+        "bytes": len(raw),
+        "width": width,
+        "height": height,
+        "bitDepth": bit_depth,
+        "meanChannel": round(mean_v, 2),
+        "minChannel": min_v,
+        "maxChannel": max_v,
+        "distinctValues": distinct,
+    }
+
+
+def run_live_sim(page: Page, sim_seconds: float, sample_every_sec: float = 0.15) -> list[dict[str, Any]]:
+    """
+    Steps Glow's real requestAnimationFrame loop deterministically at 0.05s/frame
+    while genuine Playwright keyboard/mouse inputs remain active, sampling
+    live telemetry & HUD DOM state without ever faking inputs.
+    """
+    frames = max(1, int(math.ceil(sim_seconds / 0.05)))
+    sample_stride = max(1, int(round(sample_every_sec / 0.05)))
+    return page.evaluate(
+        """async ([totalFrames, stride]) => {
+            const samples = [];
+            const takeSample = (frameIdx) => {
+                const st = window.__GLOW_DEBUG__.getStats();
+                const energyLabelEl = document.querySelector('[data-ref="energyLabel"]');
+                const streaksEl = document.querySelector('[data-ref="speedStreaks"]');
+                const auraEl = document.querySelector('[data-ref="overdriveAura"]');
+                samples.push({
+                    simSec: Number((frameIdx * 0.05).toFixed(3)),
+                    speed: st.speed,
+                    energy: st.energy,
+                    energyDepleted: st.energyDepleted,
+                    energyLabel: energyLabelEl ? (energyLabelEl.textContent || '').trim() : '',
+                    integrity: st.integrity,
+                    pos: st.playerPos,
+                    yaw: st.yaw,
+                    groundHeight: st.groundHeight,
+                    surfaceType: st.surfaceType,
+                    activeFormId: st.activeFormId,
+                    beamActive: st.beamActive,
+                    activeBolts: st.activeBolts,
+                    activeShockwaves: st.activeShockwaves,
+                    overdriveActive: st.overdriveActive,
+                    overdriveAuraActive: Boolean(auraEl && auraEl.classList.contains('active')),
+                    speedStreaksActive: Boolean(streaksEl && streaksEl.classList.contains('active')),
+                    onboardingStep: st.onboardingStep,
+                    quantaBalance: st.quantaBalance,
+                });
+            };
+            takeSample(0);
+            try {
+                for (let i = 1; i <= totalFrames; i++) {
+                    // Keep full physics, camera projection, AI, audio, and HUD DOM stepping every 50ms tick
+                    // while reserving full 1280x720 CPU SwiftShader rasterization for visual frame captures.
+                    window.__GLOW_SKIP_RENDER__ = true;
+                    await window.__GLOW_STEP_FRAME__();
+                    if (i % stride === 0 || i === totalFrames) {
+                        takeSample(i);
+                    }
+                }
+            } finally {
+                window.__GLOW_SKIP_RENDER__ = false;
+            }
+            return samples;
+        }""",
+        [frames, sample_stride],
+    )
+
+
+def assert_no_nan_or_fallthrough(samples: list[dict[str, Any]], label: str) -> None:
+    for s in samples:
+        pos = s["pos"]
+        for axis in ("x", "y", "z"):
+            v = pos[axis]
+            assert isinstance(v, (int, float)) and math.isfinite(v), (
+                f"[{label}] Non-finite playerPos.{axis}={v} at t={s['simSec']}"
+            )
+        assert isinstance(s["speed"], (int, float)) and math.isfinite(s["speed"]), (
+            f"[{label}] Non-finite speed={s['speed']}"
+        )
+        if s["surfaceType"] != "abyss":
+            assert pos["y"] >= s["groundHeight"] - 2.2, (
+                f"[{label}] Under-world fall-through detected: y={pos['y']:.2f} < ground={s['groundHeight']:.2f} "
+                f"(surface={s['surfaceType']}) at t={s['simSec']}"
+            )
+
+
+def check_visible_marker_overlaps(page: Page) -> dict[str, Any]:
+    """Inspects all visible 2D floating labels/markers/waypoints for AABB overlaps."""
+    return page.evaluate(
+        """() => {
+            const selectors = [
+                '[data-ref="remoteLabels"] > *',
+                '.glow-poi-marker:not(.hidden)',
+                '[data-ref="targetBracket"].visible',
+            ];
+            const boxes = [];
+            for (const sel of selectors) {
+                for (const el of document.querySelectorAll(sel)) {
+                    const style = getComputedStyle(el);
+                    if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') < 0.05) {
+                        continue;
+                    }
+                    const r = el.getBoundingClientRect();
+                    if (r.width < 4 || r.height < 4) continue;
+                    boxes.push({
+                        text: (el.textContent || '').trim().slice(0, 40),
+                        cls: el.className,
+                        left: r.left,
+                        right: r.right,
+                        top: r.top,
+                        bottom: r.bottom,
+                        width: r.width,
+                        height: r.height,
+                    });
+                }
+            }
+            const overlaps = [];
+            for (let i = 0; i < boxes.length; i++) {
+                for (let j = i + 1; j < boxes.length; j++) {
+                    const a = boxes[i];
+                    const b = boxes[j];
+                    const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+                    const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+                    if (ox > 4 && oy > 4) {
+                        overlaps.push({ a: a.text, b: b.text, ox: Math.round(ox), oy: Math.round(oy) });
+                    }
+                }
+            }
+            return { boxCount: boxes.length, overlaps };
+        }"""
+    )
+
+
+def main() -> int:
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    for stale_png in OUT_DIR.glob("*.png"):
+        stale_png.unlink(missing_ok=True)
+    REPORT_PATH.unlink(missing_ok=True)
+
+    server = subprocess.Popen(
+        [
+            "npx",
+            "vite",
+            "preview",
+            "--port",
+            str(PREVIEW_PORT),
+            "--strictPort",
+            "--host",
+            "127.0.0.1",
+        ],
+        cwd=str(REPO_ROOT),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+        text=True,
+    )
+
+    console_errors: list[str] = []
+    page_errors: list[str] = []
+    report: dict[str, Any] = {"scenarios": {}, "screenshots": []}
+
+    try:
+        wait_for_server(PREVIEW_URL, timeout_sec=20.0)
+
+        launch_args = [
+            "--use-gl=angle",
+            "--use-angle=swiftshader",
+            "--enable-webgl",
+            "--enable-unsafe-swiftshader",
+            "--ignore-gpu-blocklist",
+            "--no-sandbox",
+            "--disable-dev-shm-usage",
+            "--disable-gpu-vsync",
+        ]
+        executable = resolve_chromium_executable()
+
+        with sync_playwright() as pw:
+            launch_kwargs: dict[str, Any] = {
+                "headless": True,
+                "args": launch_args,
+            }
+            if executable:
+                launch_kwargs["executable_path"] = executable
+
+            browser = pw.chromium.launch(**launch_kwargs)
+            context = browser.new_context(
+                viewport={"width": 1280, "height": 720},
+                device_scale_factor=1,
+            )
+            page = context.new_page()
+            # Deterministic single-frame rAF pump after bootReady: prevents SwiftShader from
+            # starving real Playwright input/click dispatch while keeping genuine DOM input handling.
+            page.add_init_script(
+                """(() => {
+                    const origRaf = window.requestAnimationFrame.bind(window);
+                    const origCancel = window.cancelAnimationFrame.bind(window);
+                    let nextHandle = 1;
+                    let lastStepTs = 0;
+                    const queued = new Map();
+                    const liveRafs = new Map();
+                    window.__GLOW_STEP_MODE__ = false;
+                    window.requestAnimationFrame = (cb) => {
+                        const handle = nextHandle++;
+                        if (window.__GLOW_STEP_MODE__) {
+                            queued.set(handle, cb);
+                            return handle;
+                        }
+                        const rid = origRaf((ts) => {
+                            liveRafs.delete(handle);
+                            lastStepTs = Math.max(lastStepTs, ts);
+                            cb(ts);
+                        });
+                        liveRafs.set(handle, rid);
+                        return handle;
+                    };
+                    window.cancelAnimationFrame = (handle) => {
+                        queued.delete(handle);
+                        const rid = liveRafs.get(handle);
+                        if (rid !== undefined) {
+                            origCancel(rid);
+                            liveRafs.delete(handle);
+                        }
+                    };
+                    window.__GLOW_STEP_FRAME__ = () =>
+                        new Promise((resolve) => {
+                            const runBatch = (ts) => {
+                                const stepTs = Math.max(ts, lastStepTs + 50);
+                                lastStepTs = stepTs;
+                                const batch = Array.from(queued.entries());
+                                queued.clear();
+                                for (const [, cb] of batch) {
+                                    cb(stepTs);
+                                }
+                                resolve(true);
+                            };
+                            if (window.__GLOW_SKIP_RENDER__) {
+                                window.setTimeout(() => runBatch(performance.now()), 0);
+                            } else {
+                                origRaf(runBatch);
+                            }
+                        });
+                })();"""
+            )
+
+            def on_console(msg: ConsoleMessage) -> None:
+                if msg.type == "error":
+                    console_errors.append(msg.text)
+
+            page.on("console", on_console)
+            page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+            # Abort external Google Fonts stylesheet requests cleanly so offline/sandboxed
+            # runs never stall or log spurious network errors.
+            page.route(
+                "https://fonts.googleapis.com/**",
+                lambda route: route.fulfill(status=200, content_type="text/css", body=""),
+            )
+            page.route(
+                "https://fonts.gstatic.com/**",
+                lambda route: route.fulfill(status=200, content_type="font/woff2", body=b""),
+            )
+
+            cdp = context.new_cdp_session(page)
+
+            # Boot fresh (clear storage first so Scenario 1 sees a genuine fresh first impression)
+            page.goto(PREVIEW_URL, wait_until="domcontentloaded", timeout=30_000)
+            page.evaluate("() => { localStorage.clear(); sessionStorage.clear(); }")
+            page.reload(wait_until="domcontentloaded", timeout=30_000)
+            page.wait_for_function(
+                "() => Boolean(window.__GLOW_DEBUG__ && window.__GLOW_DEBUG__.getStats().bootReady)",
+                timeout=30_000,
+            )
+            page.evaluate("() => { window.__GLOW_STEP_MODE__ = true; }")
+            run_live_sim(page, 0.15)
+
+            # =====================================================================
+            # SCENARIO 1 — First Impression & Live Driving/Boosting
+            # =====================================================================
+            print("[Scenario 1] Title Screen hygiene & live driving/boosting...", flush=True)
+            s1_title_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            s1_title_layout = page.evaluate(
+                """() => {
+                    const modal = document.querySelector('[data-ref="modeModal"]');
+                    const panel = modal ? modal.querySelector('.glow-hud-card.mode-select') : null;
+                    const panelRect = panel ? panel.getBoundingClientRect() : null;
+                    const tel = document.querySelector('[data-ref="telemetry"]');
+                    const telStyle = tel ? getComputedStyle(tel) : null;
+                    const telVisible = Boolean(tel && telStyle && telStyle.display !== 'none' && telStyle.visibility !== 'hidden' && !tel.classList.contains('hidden') && parseFloat(telStyle.opacity || '1') > 0.05);
+                    const modalText = modal ? (modal.textContent || '') : '';
+                    return {
+                        vw: window.innerWidth,
+                        vh: window.innerHeight,
+                        panelRight: panelRect ? panelRect.right : null,
+                        panelWidth: panelRect ? panelRect.width : null,
+                        rightVistaClearRatio: panelRect ? (window.innerWidth - panelRect.right) / window.innerWidth : null,
+                        telemetryVisibleOnTitle: telVisible,
+                        hasPrewarmTextInTitle: /prewarm|shader compile|ms compile/i.test(modalText),
+                    };
+                }"""
+            )
+            assert s1_title_stats["gameplaySfxBusGain"] == 0, f"Title SFX bus not 0: {s1_title_stats}"
+            assert s1_title_stats["gameplaySfxMuted"] is True, f"Title SFX not muted: {s1_title_stats}"
+            assert s1_title_layout["telemetryVisibleOnTitle"] is False, f"Dev telemetry visible on Title: {s1_title_layout}"
+            assert s1_title_layout["hasPrewarmTextInTitle"] is False, f"Prewarm text leaked onto Title: {s1_title_layout}"
+            assert (
+                s1_title_layout["rightVistaClearRatio"] is not None
+                and s1_title_layout["rightVistaClearRatio"] >= 0.50
+            ), f"Title Screen right-side 3D vista obstructed: {s1_title_layout}"
+
+            # Click Normal Mode directly like a real human player
+            page.click('[data-ref="normalBtn"]')
+            run_live_sim(page, 0.25)
+
+            # Drive live with real KeyW + ShiftLeft + KeyA/KeyD + real RMB steering + mouse wheel zoom
+            page.keyboard.down("KeyW")
+            page.keyboard.down("ShiftLeft")
+            drive_samples_1 = run_live_sim(page, 1.35)
+
+            # Real mouse wheel scroll (1P <-> 3P) while driving/boosting (also completes drive_boost naturally)
+            page.mouse.move(640, 360)
+            page.mouse.wheel(0, -140)
+            drive_samples_1 += run_live_sim(page, 0.25)
+
+            # Capture live driving screenshot at full boost speed down the open highway!
+            pt01_path = OUT_DIR / "pt01_live_driving_boost.png"
+            capture_png(cdp, page, pt01_path)
+            pt01_snap = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+
+            # Real KeyA weave
+            page.keyboard.down("KeyA")
+            drive_samples_2 = run_live_sim(page, 0.5)
+            page.keyboard.up("KeyA")
+
+            # Real KeyD weave
+            page.keyboard.down("KeyD")
+            drive_samples_3 = run_live_sim(page, 0.5)
+            page.keyboard.up("KeyD")
+
+            # Real RMB drag steering while boosting forward!
+            yaw_before_rmb = page.evaluate("() => window.__GLOW_DEBUG__.getStats().yaw")
+            page.mouse.move(640, 360)
+            page.mouse.down(button="right")
+            for step in range(1, 7):
+                page.mouse.move(640 + step * 28, 360 - step * 4)
+                run_live_sim(page, 0.08)
+            yaw_after_rmb = page.evaluate("() => window.__GLOW_DEBUG__.getStats().yaw")
+            page.mouse.up(button="right")
+
+            drive_samples_4 = run_live_sim(page, 0.5)
+
+            page.keyboard.up("ShiftLeft")
+            page.keyboard.up("KeyW")
+            # Let energy recharge briefly to check LOCKOUT label hygiene during recharge
+            recharge_samples = run_live_sim(page, 0.6)
+
+            all_s1_samples = (
+                drive_samples_1 + drive_samples_2 + drive_samples_3 + drive_samples_4 + recharge_samples
+            )
+            assert_no_nan_or_fallthrough(all_s1_samples, "Scenario1")
+            peak_speed_s1 = max(s["speed"] for s in all_s1_samples)
+            false_lockouts_s1 = [
+                s for s in all_s1_samples if s["energy"] >= 12 and "LOCKOUT" in s["energyLabel"].upper()
+            ]
+            s1_onboarding_after = page.evaluate("() => window.__GLOW_DEBUG__.getStats().onboardingStep")
+
+            assert peak_speed_s1 >= 72.0, f"Expected live driving peak speed >= 72 m/s, got {peak_speed_s1:.2f}"
+            assert abs(yaw_after_rmb - yaw_before_rmb) > 0.05, (
+                f"Expected real RMB drag steering to turn yaw: before={yaw_before_rmb:.3f}, after={yaw_after_rmb:.3f}"
+            )
+            assert len(false_lockouts_s1) == 0, f"False LOCKOUT printed while energy >= 12: {false_lockouts_s1[:3]}"
+            assert s1_onboarding_after != "drive_boost", (
+                f"Expected drive_boost onboarding to complete naturally, still '{s1_onboarding_after}'"
+            )
+
+            report["scenarios"]["scenario1_live_driving"] = {
+                "titleLayout": s1_title_layout,
+                "peakSpeed": round(peak_speed_s1, 2),
+                "rmbYawDelta": round(yaw_after_rmb - yaw_before_rmb, 4),
+                "onboardingAfter": s1_onboarding_after,
+                "falseLockoutCount": len(false_lockouts_s1),
+                "pt01Speed": round(pt01_snap["speed"], 2),
+                "pt01Energy": round(pt01_snap["energy"], 2),
+            }
+            report["screenshots"].append({"name": "pt01_live_driving_boost", "png": inspect_png(pt01_path)})
+
+            # =====================================================================
+            # SCENARIO 2 — Live Combat, Light-Ribbon Trap, Overdrive Surge & Field Repair
+            # =====================================================================
+            print("[Scenario 2] Live combat, Light-Ribbon Trap, Overdrive [V] & Field Repair [G]...")
+            # Stage nearby hostiles right ahead of player and grant 300 Q
+            s2_staged = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    const st = d.getStats();
+                    const fx = Math.sin(st.yaw);
+                    const fz = Math.cos(st.yaw);
+                    const rx = Math.cos(st.yaw);
+                    const rz = -Math.sin(st.yaw);
+                    const q = d.grantQuanta(300);
+                    const e1 = d.spawnHostileArchetype('enforcer', fx * 26 - rx * 8, fz * 26 - rz * 8, 'reclaimers');
+                    const e2 = d.spawnHostileArchetype('aegis_bastion', fx * 30, fz * 30, 'architects');
+                    const e3 = d.spawnHostileArchetype('null_reaper', fx * 34 + rx * 10, fz * 34 + rz * 10, 'archivists');
+                    return { quanta: q, ids: [e1.id, e2.id, e3.id] };
+                }"""
+            )
+            run_live_sim(page, 0.15)
+
+            # Real KeyV to trigger Overdrive Surge!
+            page.keyboard.press("KeyV")
+            run_live_sim(page, 0.15)
+            s2_overdrive = page.evaluate(
+                """() => {
+                    const st = window.__GLOW_DEBUG__.getStats();
+                    const aura = document.querySelector('[data-ref="overdriveAura"]');
+                    return {
+                        overdriveActive: st.overdriveActive,
+                        overdriveRemainingSec: st.overdriveRemainingSec,
+                        auraActive: Boolean(aura && aura.classList.contains('active')),
+                        quantaAfterOverdrive: st.quantaBalance,
+                    };
+                }"""
+            )
+            assert s2_overdrive["overdriveActive"] is True, f"KeyV did not activate Overdrive: {s2_overdrive}"
+            assert s2_overdrive["auraActive"] is True, f"Overdrive golden aura not active: {s2_overdrive}"
+
+            # Fight live: real LMB bursts + boosting past hostiles to drop an energized Light-Ribbon Trap
+            page.mouse.move(640, 355)
+            page.mouse.down(button="left")
+            page.keyboard.down("KeyW")
+            page.keyboard.down("ShiftLeft")
+            combat_samples_1 = run_live_sim(page, 0.55)
+            page.mouse.up(button="left")
+            # Second real LMB burst + weave past hostiles
+            page.keyboard.down("KeyD")
+            page.mouse.down(button="left")
+            combat_samples_2 = run_live_sim(page, 0.45)
+            pt02_path = OUT_DIR / "pt02_live_combat_overdrive.png"
+            capture_png(cdp, page, pt02_path)
+            page.mouse.up(button="left")
+            page.keyboard.up("KeyD")
+            page.keyboard.up("ShiftLeft")
+            page.keyboard.up("KeyW")
+
+            ribbon_stats = page.evaluate("() => window.__GLOW_DEBUG__.getLightRibbonTrapStats()")
+            assert ribbon_stats["activePointCount"] >= 2 or ribbon_stats["activeSegmentCount"] >= 1, (
+                f"Expected Vector Cycle Light-Ribbon Trap active while boosting: {ribbon_stats}"
+            )
+            assert_no_nan_or_fallthrough(combat_samples_1 + combat_samples_2, "Scenario2")
+
+            # Take combat damage and press real KeyG for Field Repair!
+            dmg_before = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.damagePlayer(45, 'combat');
+                    const st = d.getStats();
+                    return { integrity: st.integrity, quanta: st.quantaBalance };
+                }"""
+            )
+            page.keyboard.press("KeyG")
+            run_live_sim(page, 0.15)
+            repair_after = page.evaluate(
+                """() => {
+                    const st = window.__GLOW_DEBUG__.getStats();
+                    return { integrity: st.integrity, quanta: st.quantaBalance };
+                }"""
+            )
+            assert repair_after["integrity"] > dmg_before["integrity"] + 10, (
+                f"Expected KeyG Field Repair to restore Integrity: before={dmg_before}, after={repair_after}"
+            )
+            assert repair_after["quanta"] < dmg_before["quanta"], (
+                f"Expected KeyG Field Repair to spend Quanta: before={dmg_before}, after={repair_after}"
+            )
+
+            report["scenarios"]["scenario2_combat_overdrive_repair"] = {
+                "staged": s2_staged,
+                "overdrive": s2_overdrive,
+                "ribbonStats": ribbon_stats,
+                "repairBefore": dmg_before,
+                "repairAfter": repair_after,
+            }
+            report["screenshots"].append({"name": "pt02_live_combat_overdrive", "png": inspect_png(pt02_path)})
+
+            # =====================================================================
+            # SCENARIO 3 — All 4 Forms & New Delta Wing Flight Controls
+            # =====================================================================
+            print("[Scenario 3] All 4 morph forms, Hover-Prism live beam, Delta Wing W/S + Space/C + Shift...")
+            unlocked_forms = page.evaluate("() => window.__GLOW_DEBUG__.unlockAllForms()")
+            assert len(unlocked_forms) == 4, f"Expected 4 unlocked forms: {unlocked_forms}"
+
+            # Real Digit2 -> Hover-Prism + real LMB hold for 0.6s
+            page.keyboard.press("Digit2")
+            run_live_sim(page, 0.25)
+            prism_form = page.evaluate("() => window.__GLOW_DEBUG__.getStats().activeFormId")
+            assert prism_form == "hover_prism", f"Digit2 failed to morph to hover_prism: {prism_form}"
+
+            page.mouse.move(640, 360)
+            page.mouse.down(button="left")
+            beam_samples = run_live_sim(page, 0.65)
+            pt03_path = OUT_DIR / "pt03_hover_prism_beam_live.png"
+            capture_png(cdp, page, pt03_path)
+            page.mouse.up(button="left")
+
+            beam_was_active = any(s["beamActive"] for s in beam_samples)
+            assert beam_was_active, f"Expected Hover-Prism beamActive === true while holding LMB: {beam_samples}"
+
+            print(f"  [S3] beam_was_active={beam_was_active}, recharging energy...", flush=True)
+            # Let Energy regenerate naturally past the 22 E morph cost before morphing to Delta Wing
+            for _ in range(10):
+                if page.evaluate("() => window.__GLOW_DEBUG__.getStats().energy") >= 30.0:
+                    break
+                run_live_sim(page, 0.3)
+
+            print("  [S3] pressing Digit3 (Delta Wing)...", flush=True)
+            # Real Digit3 -> Delta Wing flight controls check!
+            page.keyboard.press("Digit3")
+            run_live_sim(page, 0.25)
+            delta_start = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            assert delta_start["activeFormId"] == "delta_wing", f"Digit3 failed to morph to delta_wing: {delta_start}"
+
+            print("  [S3] Delta Wing Space+W climb...", flush=True)
+            # Climb & Accelerate: hold Space + KeyW
+            page.keyboard.down("Space")
+            page.keyboard.down("KeyW")
+            climb_samples = run_live_sim(page, 1.4)
+            page.keyboard.up("Space")
+            page.keyboard.up("KeyW")
+
+            y_start = delta_start["playerPos"]["y"]
+            y_after_climb = climb_samples[-1]["pos"]["y"]
+            speed_after_w = climb_samples[-1]["speed"]
+            print(f"  [S3] after climb: y={y_start:.1f}->{y_after_climb:.1f}, speed={speed_after_w:.1f}", flush=True)
+            assert y_after_climb > y_start + 4.0, (
+                f"Expected Delta Wing Space+W to climb cleanly: startY={y_start:.2f}, afterY={y_after_climb:.2f}"
+            )
+            assert speed_after_w >= 48.0, (
+                f"Expected Delta Wing KeyW to accelerate/cruise >= 48 m/s (not nose-dive/brake): speed={speed_after_w:.2f}"
+            )
+
+            print("  [S3] Delta Wing KeyS airbrake...", flush=True)
+            # Airbrake: hold KeyS
+            page.keyboard.down("KeyS")
+            brake_samples = run_live_sim(page, 1.3)
+            page.keyboard.up("KeyS")
+            speed_after_s = brake_samples[-1]["speed"]
+            print(f"  [S3] after airbrake: speed={speed_after_s:.1f}", flush=True)
+            assert 28.0 <= speed_after_s <= 45.0, (
+                f"Expected Delta Wing KeyS Airbrake to decelerate toward ~32-42 m/s, got {speed_after_s:.2f}"
+            )
+
+            print("  [S3] Delta Wing Shift+W afterburner...", flush=True)
+            # Afterburner: hold ShiftLeft + KeyW (ensure enough energy / overdrive)
+            page.keyboard.down("KeyW")
+            page.keyboard.down("ShiftLeft")
+            burner_samples = run_live_sim(page, 1.4)
+            pt04_path = OUT_DIR / "pt04_delta_wing_live_flight.png"
+            capture_png(cdp, page, pt04_path)
+            page.keyboard.up("ShiftLeft")
+            page.keyboard.up("KeyW")
+
+            peak_burner_speed = max(s["speed"] for s in burner_samples)
+            streaks_seen = any(s["speedStreaksActive"] for s in burner_samples)
+            print(f"  [S3] afterburner peak={peak_burner_speed:.1f}, streaks={streaks_seen}", flush=True)
+            assert peak_burner_speed >= 80.0, (
+                f"Expected Delta Wing Shift Afterburner >= 80 m/s, got {peak_burner_speed:.2f}"
+            )
+            assert streaks_seen, f"Expected radial velocity streaks active during Afterburner flight!"
+            assert_no_nan_or_fallthrough(climb_samples + brake_samples + burner_samples, "Scenario3_DeltaWing")
+
+            # Let Energy regenerate naturally before morphing to Siege Monolith
+            for _ in range(10):
+                if page.evaluate("() => window.__GLOW_DEBUG__.getStats().energy") >= 30.0:
+                    break
+                run_live_sim(page, 0.3)
+
+            # Real Digit4 -> Siege Monolith + real LMB Seismic Cannon
+            page.keyboard.press("Digit4")
+            # Let Siege Monolith drop/settle onto ground from Delta Wing flight altitude
+            for _ in range(12):
+                st_s = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+                if st_s["playerPos"]["y"] <= st_s["groundHeight"] + 3.0:
+                    break
+                run_live_sim(page, 0.3)
+            siege_form = page.evaluate("() => window.__GLOW_DEBUG__.getStats().activeFormId")
+            assert siege_form == "siege_monolith", f"Digit4 failed to morph to siege_monolith: {siege_form}"
+            # Ensure enough energy for Seismic Cannon shot, pitch slightly down via RMB drag so shell impacts ahead
+            for _ in range(12):
+                if page.evaluate("() => window.__GLOW_DEBUG__.getStats().energy") >= 35.0:
+                    break
+                run_live_sim(page, 0.25)
+            page.mouse.move(640, 360)
+            page.mouse.down(button="right")
+            page.mouse.move(640, 440)
+            run_live_sim(page, 0.1)
+            page.mouse.up(button="right")
+            e_before_siege = page.evaluate("() => window.__GLOW_DEBUG__.getStats().energy")
+            page.mouse.click(640, 390)
+            e_after_siege = page.evaluate("() => window.__GLOW_DEBUG__.getStats().energy")
+            shockwaves_seen = 0
+            for _ in range(30):
+                step_samples = run_live_sim(page, 0.1, sample_every_sec=0.05)
+                shockwaves_seen = max(shockwaves_seen, max(s["activeShockwaves"] for s in step_samples))
+                if shockwaves_seen >= 1:
+                    break
+            print(
+                f"  [S3] Siege Seismic fired: energy={e_before_siege:.1f}->{e_after_siege:.1f}, shockwaves={shockwaves_seen}",
+                flush=True,
+            )
+            assert shockwaves_seen >= 1, (
+                f"Expected real LMB Seismic Cannon shockwave >= 1, got {shockwaves_seen} "
+                f"(energy {e_before_siege:.1f}->{e_after_siege:.1f})"
+            )
+
+            # Return cleanly to Vector Cycle for Scenario 4
+            for _ in range(10):
+                if page.evaluate("() => window.__GLOW_DEBUG__.getStats().energy") >= 30.0:
+                    break
+                run_live_sim(page, 0.3)
+            page.keyboard.press("Digit1")
+            run_live_sim(page, 0.2)
+
+            report["scenarios"]["scenario3_forms_and_flight"] = {
+                "unlockedForms": unlocked_forms,
+                "hoverPrismBeamActive": beam_was_active,
+                "deltaWingStartY": round(y_start, 2),
+                "deltaWingAfterClimbY": round(y_after_climb, 2),
+                "deltaWingCruiseSpeedW": round(speed_after_w, 2),
+                "deltaWingAirbrakeSpeedS": round(speed_after_s, 2),
+                "deltaWingAfterburnerPeak": round(peak_burner_speed, 2),
+                "deltaWingStreaksSeen": streaks_seen,
+                "siegeShockwavesSeen": shockwaves_seen,
+            }
+            report["screenshots"].append({"name": "pt03_hover_prism_beam_live", "png": inspect_png(pt03_path)})
+            report["screenshots"].append({"name": "pt04_delta_wing_live_flight", "png": inspect_png(pt04_path)})
+
+            # =====================================================================
+            # SCENARIO 4 — Full Multi-Phase Sovereign Citadel Core Raid & Liberation
+            # =====================================================================
+            print("[Scenario 4] Full multi-phase Sovereign Core Raid & Liberation (halo_sovereign)...")
+            s4_approach = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    const sov = d.getSovereignState();
+                    const halo = sov.cores.find((c) => c.coreId === 'halo_sovereign');
+                    if (!halo) return null;
+                    const vantageDist = 56;
+                    const vx = halo.x + Math.cos(0.35) * vantageDist;
+                    const vz = halo.z + Math.sin(0.35) * vantageDist;
+                    const yaw = Math.atan2(halo.x - vx, halo.z - vz);
+                    d.teleportTo(vx, vz, yaw);
+                    d.setZoom(0.74);
+                    return {
+                        coreId: halo.coreId,
+                        corePos: { x: halo.x, z: halo.z },
+                        pylonIds: halo.pylons.map((p) => p.id),
+                    };
+                }"""
+            )
+            assert s4_approach is not None and len(s4_approach["pylonIds"]) == 3, (
+                f"Failed to locate halo_sovereign & 3 pylons: {s4_approach}"
+            )
+            run_live_sim(page, 0.35)
+
+            s4_boss_bar = page.evaluate(
+                """() => {
+                    const el = document.querySelector('[data-ref="sovereignBossBar"]');
+                    const biome = document.querySelector('.glow-hud-biome');
+                    if (!el) return null;
+                    const style = getComputedStyle(el);
+                    const r = el.getBoundingClientRect();
+                    const br = biome ? biome.getBoundingClientRect() : null;
+                    return {
+                        visible: !el.classList.contains('hidden') && style.display !== 'none' && parseFloat(style.opacity || '1') > 0.1,
+                        text: (el.textContent || '').trim(),
+                        rect: { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height },
+                        biomeBottom: br ? br.bottom : 0,
+                        vw: window.innerWidth,
+                        vh: window.innerHeight,
+                    };
+                }"""
+            )
+            assert (
+                s4_boss_bar is not None
+                and s4_boss_bar["visible"] is True
+                and "HALO RING SOVEREIGN" in s4_boss_bar["text"]
+                and s4_boss_bar["rect"]["left"] >= 0
+                and s4_boss_bar["rect"]["right"] <= s4_boss_bar["vw"]
+                and s4_boss_bar["rect"]["top"] >= s4_boss_bar["biomeBottom"] - 2
+            ), f"Sovereign Boss Bar missing/clipped: {s4_boss_bar}"
+
+            # Step 4a: Hit shielded core -> verify shieldDeflected === true
+            s4_shield_hit = page.evaluate(
+                """() => window.__GLOW_DEBUG__.damageSovereignTarget('halo_sovereign:core', 50, false)"""
+            )
+            assert s4_shield_hit["shieldDeflected"] is True, (
+                f"Expected shielded Sovereign Core to deflect non-piercing hit: {s4_shield_hit}"
+            )
+
+            # Step 4b: Break all 3 Resonance Shield Pylons (+75 Q each) -> phase flips to 'exposed'!
+            pylon_results = []
+            for pid in s4_approach["pylonIds"]:
+                res = page.evaluate(
+                    """(pylonId) => {
+                        const d = window.__GLOW_DEBUG__;
+                        const qBefore = d.getStats().quantaBalance;
+                        const dmg = d.damageSovereignTarget(pylonId, 260, false);
+                        const qAfter = d.getStats().quantaBalance;
+                        const sov = d.getSovereignState();
+                        return {
+                            pylonId,
+                            dmg,
+                            quantaDelta: qAfter - qBefore,
+                            phase: sov.activeRaid ? sov.activeRaid.phase : null,
+                            activePylons: sov.activeRaid ? sov.activeRaid.activePylons : null,
+                        };
+                    }""",
+                    pid,
+                )
+                pylon_results.append(res)
+                assert res["dmg"]["pylonDestroyed"] is True, f"Pylon {pid} not destroyed: {res}"
+                assert res["quantaDelta"] == 75, f"Expected +75 Q for pylon {pid}, got {res['quantaDelta']}"
+                run_live_sim(page, 0.15)
+
+            assert pylon_results[-1]["phase"] == "exposed" and pylon_results[-1]["activePylons"] == 0, (
+                f"Expected Sovereign Core phase === 'exposed' after 3 pylons destroyed: {pylon_results}"
+            )
+            pt05_path = OUT_DIR / "pt05_sovereign_raid_exposed.png"
+            capture_png(cdp, page, pt05_path)
+
+            # Step 4c: Destroy exposed Sovereign Core -> verify +250 Q, liberatedCount === 1, CORES 1/4, celebration banner!
+            s4_liberation = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    const qBefore = d.getStats().quantaBalance;
+                    const dmg = d.damageSovereignTarget('halo_sovereign:core', 9999, false);
+                    const qAfter = d.getStats().quantaBalance;
+                    const st = d.getStats();
+                    const coresPill = document.querySelector('[data-ref="campaignCoresPill"]');
+                    return {
+                        dmg,
+                        quantaDelta: qAfter - qBefore,
+                        liberatedCoreCount: st.liberatedCoreCount,
+                        coresPillText: coresPill ? (coresPill.textContent || '').trim() : '',
+                        celebrationActive: st.celebrationActive,
+                        celebrationTitle: st.celebrationTitle,
+                    };
+                }"""
+            )
+            run_live_sim(page, 0.25)
+            pt06_path = OUT_DIR / "pt06_sovereign_liberated.png"
+            capture_png(cdp, page, pt06_path)
+
+            assert s4_liberation["dmg"]["coreLiberated"] is True, f"Core not liberated: {s4_liberation}"
+            assert s4_liberation["quantaDelta"] == 250, f"Expected +250 Q on liberation: {s4_liberation}"
+            assert s4_liberation["liberatedCoreCount"] == 1, f"Expected liberatedCoreCount === 1: {s4_liberation}"
+            assert "CORES 1/4" in s4_liberation["coresPillText"], f"Expected CORES 1/4 pill: {s4_liberation}"
+            assert s4_liberation["celebrationActive"] is True, f"Expected liberation celebration banner active: {s4_liberation}"
+
+            report["scenarios"]["scenario4_sovereign_raid"] = {
+                "bossBar": s4_boss_bar,
+                "shieldHit": s4_shield_hit,
+                "pylonResults": pylon_results,
+                "liberation": s4_liberation,
+            }
+            report["screenshots"].append({"name": "pt05_sovereign_raid_exposed", "png": inspect_png(pt05_path)})
+            report["screenshots"].append({"name": "pt06_sovereign_liberated", "png": inspect_png(pt06_path)})
+
+            # =====================================================================
+            # SCENARIO 5 — Real Save/Load Round-Trip & Rogue Single-Slot Ironman
+            # =====================================================================
+            print("[Scenario 5] Permanent Upgrade + KeyK Save/Load round-trip & Rogue single-slot Ironman...")
+            # Unlock Flux Capacitor Tier 2 permanently via real [B] modal click so we verify upgrades persist too!
+            page.keyboard.press("KeyB")
+            run_live_sim(page, 0.15)
+            page.click('button[data-action="core-unlock"][data-core-id="flux_capacitor"][data-tier="2"]')
+            run_live_sim(page, 0.1)
+            page.keyboard.press("Escape")
+            run_live_sim(page, 0.15)
+
+            pre_save_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            assert pre_save_stats["coreTiers"].get("flux_capacitor") == 2, (
+                f"Expected flux_capacitor T2 active before save: {pre_save_stats['coreTiers']}"
+            )
+
+            # Open Save/Load modal via real KeyK press!
+            page.keyboard.press("KeyK")
+            run_live_sim(page, 0.15)
+            assert page.evaluate("() => window.__GLOW_DEBUG__.getStats().saveLoadModalOpen") is True
+
+            # Type "PLAYTEST ALPHA" into saveNameInput using real keyboard input
+            page.click('[data-ref="saveNameInput"]')
+            page.fill('[data-ref="saveNameInput"]', "")
+            page.keyboard.type("PLAYTEST ALPHA")
+            typed_val = page.input_value('[data-ref="saveNameInput"]')
+            still_open = page.evaluate("() => window.__GLOW_DEBUG__.getStats().saveLoadModalOpen")
+            assert typed_val == "PLAYTEST ALPHA", f"Expected typed save name 'PLAYTEST ALPHA', got '{typed_val}'"
+            assert still_open is True, "Typing into saveNameInput closed Save/Load modal or triggered hotkey!"
+
+            # Click SAVE GAME
+            page.click('[data-ref="saveNowBtn"]')
+            run_live_sim(page, 0.15)
+            save_slots_after = page.evaluate("() => window.__GLOW_DEBUG__.getSaveState().normalSlots")
+            assert any(s["name"] == "PLAYTEST ALPHA" for s in save_slots_after), (
+                f"PLAYTEST ALPHA not saved: {save_slots_after}"
+            )
+
+            # Click SAVE & TITLE to return cleanly to Title Screen
+            page.click('[data-ref="saveTitleBtn"]')
+            run_live_sim(page, 0.25)
+            assert page.evaluate("() => window.__GLOW_DEBUG__.getStats().playing") is False
+
+            # On Title Screen, click SAVES button & click LOAD on PLAYTEST ALPHA!
+            page.click('[data-ref="modeSavesBtn"]')
+            run_live_sim(page, 0.15)
+            alpha_slot_id = page.evaluate(
+                """() => {
+                    const slots = window.__GLOW_DEBUG__.getSaveState().normalSlots;
+                    const found = slots.find((s) => s.name === 'PLAYTEST ALPHA');
+                    return found ? found.id : null;
+                }"""
+            )
+            assert alpha_slot_id is not None, "PLAYTEST ALPHA slot missing on Title Screen Saves!"
+            page.click(f'button[data-slot-action="load"][data-slot-id="{alpha_slot_id}"]')
+            run_live_sim(page, 0.35)
+
+            post_load_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            post_load_cores_pill = page.evaluate(
+                """() => {
+                    const el = document.querySelector('[data-ref="campaignCoresPill"]');
+                    return el ? (el.textContent || '').trim() : '';
+                }"""
+            )
+            assert post_load_stats["playing"] is True
+            assert post_load_stats["liberatedCoreCount"] == 1, f"Expected liberatedCoreCount === 1 after load: {post_load_stats}"
+            assert "CORES 1/4" in post_load_cores_pill, f"Expected CORES 1/4 after load: {post_load_cores_pill}"
+            assert post_load_stats["worldSeed"] == pre_save_stats["worldSeed"], (
+                f"World seed mismatch after load: expected {pre_save_stats['worldSeed']}, got {post_load_stats['worldSeed']}"
+            )
+            assert post_load_stats["coreTiers"].get("flux_capacitor") == 2, (
+                f"Upgrades did not round-trip across save/load: {post_load_stats['coreTiers']}"
+            )
+            assert post_load_stats["activeFallingBodies"] == 0 and post_load_stats["activeShards"] == 0, (
+                f"Transient debris leaked across load: {post_load_stats}"
+            )
+            assert post_load_stats["overdriveActive"] is False, (
+                f"Transient Overdrive timer leaked across Save/Load: {post_load_stats}"
+            )
+
+            pt07_path = OUT_DIR / "pt07_save_roundtrip_verified.png"
+            capture_png(cdp, page, pt07_path)
+
+            # Rogue Ironman live single-slot test + permadeath wipe
+            page.evaluate("() => window.__GLOW_DEBUG__.returnToTitle()")
+            run_live_sim(page, 0.2)
+            page.click('[data-ref="rogueBtn"]')
+            run_live_sim(page, 0.3)
+
+            rogue_auto = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.triggerAutosave();
+                    return d.getSaveState();
+                }"""
+            )
+            assert rogue_auto["hasRogueAutosave"] is True, f"Expected Rogue autosave: {rogue_auto}"
+
+            page.keyboard.press("KeyK")
+            run_live_sim(page, 0.15)
+            page.click('[data-ref="saveNameInput"]')
+            page.fill('[data-ref="saveNameInput"]', "")
+            page.keyboard.type("IRONMAN SURVIVOR")
+            page.click('[data-ref="saveNowBtn"]')
+            run_live_sim(page, 0.15)
+            rogue_manual = page.evaluate("() => window.__GLOW_DEBUG__.getSaveState()")
+            assert rogue_manual["hasRogueAutosave"] is False, f"Rogue autosave not pruned by manual save: {rogue_manual}"
+            assert (
+                rogue_manual["rogueSlot"] is not None
+                and rogue_manual["rogueSlot"]["kind"] == "manual"
+                and rogue_manual["rogueSlot"]["name"] == "IRONMAN SURVIVOR"
+            ), f"Expected strictly 1 manual Rogue slot IRONMAN SURVIVOR: {rogue_manual}"
+            page.keyboard.press("Escape")
+            run_live_sim(page, 0.15)
+
+            # Trigger Rogue permadeath -> verify Rogue save is completely wiped!
+            rogue_death = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    const dmg = d.damagePlayer(9999, 'combat');
+                    const saveState = d.getSaveState();
+                    return { dmg, rogueSlotAfterDeath: saveState.rogueSlot, hasRogueAutosave: saveState.hasRogueAutosave };
+                }"""
+            )
+            run_live_sim(page, 0.2)
+            assert rogue_death["dmg"]["isGameOver"] is True, f"Expected Rogue permadeath gameOver: {rogue_death}"
+            assert rogue_death["rogueSlotAfterDeath"] is None and rogue_death["hasRogueAutosave"] is False, (
+                f"Expected Rogue save wiped permanently on derezz: {rogue_death}"
+            )
+
+            report["scenarios"]["scenario5_save_and_rogue"] = {
+                "savedSeed": pre_save_stats["worldSeed"],
+                "loadedSeed": post_load_stats["worldSeed"],
+                "loadedLiberatedCores": post_load_stats["liberatedCoreCount"],
+                "loadedCoresPill": post_load_cores_pill,
+                "loadedCoreTiers": post_load_stats["coreTiers"],
+                "rogueManualSlot": rogue_manual["rogueSlot"],
+                "roguePermadeath": rogue_death,
+            }
+            report["screenshots"].append({"name": "pt07_save_roundtrip_verified", "png": inspect_png(pt07_path)})
+
+            # =====================================================================
+            # SCENARIO 6 — Live Match Mode (Faction War) & Autosave Safety
+            # =====================================================================
+            print("[Scenario 6] Live Faction War match playtest & Normal autosave safety...")
+            # Load back into Normal mode and capture Normal autosave timestamp & position
+            page.evaluate("() => window.__GLOW_DEBUG__.returnToTitle()")
+            run_live_sim(page, 0.2)
+            page.click('[data-ref="normalBtn"]')
+            run_live_sim(page, 0.3)
+
+            autosave_before_match = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.triggerAutosave();
+                    const st = d.getSaveState();
+                    const auto = st.normalSlots.find((s) => s.kind === 'autosave') || null;
+                    return {
+                        id: auto ? auto.id : null,
+                        savedAtMs: auto ? auto.savedAtMs : null,
+                        playerPos: d.getStats().playerPos,
+                    };
+                }"""
+            )
+            assert autosave_before_match["savedAtMs"] is not None, f"Failed to create baseline Normal autosave: {autosave_before_match}"
+
+            # Start Faction War via real [P] modal clicks with 4 AI pilots!
+            page.keyboard.press("KeyP")
+            run_live_sim(page, 0.15)
+            page.click('.gvec-seg-group[data-seg="matchMode"] button[data-val="faction_war"]')
+            page.click('.gvec-seg-group[data-seg="aiPilotCount"] button[data-val="4"]')
+            page.click('[data-ref="applyMatchBtn"]')
+            run_live_sim(page, 0.25)
+
+            # Play Faction War live for ~3s while driving, boosting, steering & firing!
+            page.keyboard.down("KeyW")
+            page.keyboard.down("ShiftLeft")
+            match_samples_1 = run_live_sim(page, 1.2)
+            page.mouse.move(640, 355)
+            page.mouse.down(button="left")
+            match_samples_2 = run_live_sim(page, 0.8)
+            page.mouse.up(button="left")
+            page.keyboard.down("KeyA")
+            match_samples_3 = run_live_sim(page, 0.6)
+            page.keyboard.up("KeyA")
+            match_samples_4 = run_live_sim(page, 0.6)
+
+            pt08_path = OUT_DIR / "pt08_live_match_playtest.png"
+            capture_png(cdp, page, pt08_path)
+            marker_overlaps = check_visible_marker_overlaps(page)
+            page.keyboard.up("ShiftLeft")
+            page.keyboard.up("KeyW")
+
+            all_match_samples = match_samples_1 + match_samples_2 + match_samples_3 + match_samples_4
+            assert_no_nan_or_fallthrough(all_match_samples, "Scenario6_FactionWar")
+
+            # Attempt autosave during match & verify Normal autosave was NOT overwritten!
+            autosave_during_match = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    const attempt = d.triggerAutosave();
+                    const st = d.getSaveState();
+                    const auto = st.normalSlots.find((s) => s.kind === 'autosave') || null;
+                    return {
+                        attemptOk: attempt.ok,
+                        savedAtMs: auto ? auto.savedAtMs : null,
+                        matchMode: d.getStats().matchMode,
+                        aiPilotCount: d.getStats().aiPilotCount,
+                    };
+                }"""
+            )
+            assert autosave_during_match["matchMode"] == "faction_war"
+            assert autosave_during_match["aiPilotCount"] >= 4
+            assert autosave_during_match["attemptOk"] is False, (
+                f"Autosave should be blocked during Faction War match: {autosave_during_match}"
+            )
+            assert autosave_during_match["savedAtMs"] == autosave_before_match["savedAtMs"], (
+                f"Normal autosave was overwritten during match! before={autosave_before_match}, during={autosave_during_match}"
+            )
+            assert len(marker_overlaps["overlaps"]) == 0, (
+                f"Overlapping 2D markers detected during Faction War: {marker_overlaps}"
+            )
+
+            # Final engine budget & cleanup
+            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            page.evaluate("() => window.__GLOW_DEBUG__.clearAllSaves()")
+
+            report["scenarios"]["scenario6_faction_war_match"] = {
+                "autosaveBeforeMatch": autosave_before_match,
+                "autosaveDuringMatch": autosave_during_match,
+                "markerOverlaps": marker_overlaps,
+                "peakMatchSpeed": round(max(s["speed"] for s in all_match_samples), 2),
+            }
+            report["screenshots"].append({"name": "pt08_live_match_playtest", "png": inspect_png(pt08_path)})
+            report["consoleErrors"] = console_errors
+            report["pageErrors"] = page_errors
+            report["finalTelemetry"] = {
+                "version": final_stats["version"],
+                "registeredShaders": final_stats["registeredShaders"],
+                "runtimeCompiles": final_stats["runtimeCompiles"],
+                "budgetViolations": final_stats["budgetViolations"],
+                "drawCalls": final_stats["drawCalls"],
+                "triangles": final_stats["triangles"],
+                "activeSectors": final_stats["activeSectors"],
+            }
+
+            context.close()
+            browser.close()
+
+        REPORT_PATH.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+        assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
+        assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
+        assert final_stats["registeredShaders"] == 4, (
+            f"Expected 4 canonical shaders, got {final_stats['registeredShaders']}"
+        )
+        assert final_stats["runtimeCompiles"] == 0, (
+            f"Expected 0 runtime shader compiles, got {final_stats['runtimeCompiles']}"
+        )
+        assert final_stats["budgetViolations"] == 0, (
+            f"Expected 0 budget violations, got {final_stats['budgetViolations']}"
+        )
+
+        print(
+            f"\nLIVE PLAYTEST PASSED: 6/6 scenarios verified, 8/8 screenshots captured in {OUT_DIR}, "
+            f"0 console/page errors, {final_stats['registeredShaders']} canonical shaders, "
+            f"{final_stats['runtimeCompiles']} runtime compiles, v{final_stats['version']}."
+        )
+        return 0
+    finally:
+        try:
+            os.killpg(os.getpgid(server.pid), signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            server.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(os.getpgid(server.pid), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1917,12 +1917,7 @@ function bootstrap(): void {
         accentColor: accentCss,
         icon: 'star',
       });
-      hud.notifyWorldEvent(
-        ev.allLiberated
-          ? 'GRID CONVERGENCE ACHIEVED — ALL 4 SOVEREIGN CORES LIBERATED!'
-          : `${ev.name} LIBERATED · ${ev.liberatedCount}/${ev.totalCores} (+${ev.quantaReward} Q)`,
-        accentCss,
-      );
+      hud.clearWorldToast();
       saveController.triggerMilestoneAutosave();
       syncUpgradeModifiersRef?.({ silent: true });
       syncUpgradeModalRef?.();
@@ -5694,7 +5689,11 @@ function bootstrap(): void {
       activePlay,
     );
 
-    pipeline.render(rawDtMs, elapsedSec);
+    if ((window as { __GLOW_SKIP_RENDER__?: boolean }).__GLOW_SKIP_RENDER__) {
+      camera.updateMatrixWorld();
+    } else {
+      pipeline.render(rawDtMs, elapsedSec);
+    }
     updateHudState(state, dt);
 
     requestAnimationFrame(frame);

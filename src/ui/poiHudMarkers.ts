@@ -669,7 +669,10 @@ export function projectPoiHudMarkers(
   for (let i = 0; i < resolved.length; i += 1) {
     const r = resolved[i]!;
     const entry = r.payload!;
-    const finalX = r.x;
+    const edgeMinX = Math.max(minX, r.halfW + 12);
+    const edgeMaxX = Math.min(maxX, viewportW - r.halfW - 12);
+    const finalX =
+      edgeMinX <= edgeMaxX ? Math.max(edgeMinX, Math.min(edgeMaxX, r.x)) : r.x;
     const finalY = r.y + r.halfH;
     output[i] = {
       ...entry.marker,

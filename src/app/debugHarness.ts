@@ -252,6 +252,11 @@ export interface GlowDebugStats {
   liberatedCoreCount: number;
   totalSovereignCores: number;
   activeSovereignCoreId: SovereignCoreId | null;
+  beamActive: boolean;
+  groundHeight: number;
+  isGameOver: boolean;
+  energyDepleted: boolean;
+  coreTiers: Record<string, number>;
 }
 
 export interface DebugDestructibleTarget {
@@ -530,6 +535,12 @@ export interface GlowDebugHook {
   ): SovereignDamageResult;
   triggerOverdrive(): OverdriveTriggerResult;
   triggerFieldRepair(): FieldRepairResult;
+  grantQuanta(amount: number): number;
+  damagePlayer(
+    amount: number,
+    source?: 'combat' | 'fall',
+  ): { integrity: number; isGameOver: boolean; reassembling: boolean };
+  unlockAllForms(): PlayerFormId[];
   getActorStats(): ActorSystemStats;
   getFactionStandings(): FactionStandingEntry[];
   getStats(): GlowDebugStats;
@@ -2935,6 +2946,28 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
       ctx.updateHudState(controller.getState());
       return res;
     },
+    grantQuanta: (amount: number) => {
+      upgradeStore.addQuanta(amount, controller.mode);
+      ctx.updateHudState(controller.getState());
+      return upgradeStore.getQuanta(controller.mode);
+    },
+    damagePlayer: (amount: number, source: 'combat' | 'fall' = 'combat') => {
+      controller.applyDamage(amount, source);
+      ctx.updateHudState(controller.getState());
+      return {
+        integrity: controller.integrity,
+        isGameOver: controller.isGameOver,
+        reassembling: controller.isReassembling,
+      };
+    },
+    unlockAllForms: () => {
+      const mode = controller.mode;
+      formUnlockStore.unlock('hover_prism', mode, 'relic_shrine', 'playtest_shrine_prism');
+      formUnlockStore.unlock('delta_wing', mode, 'blueprint_vault', 'playtest_vault_delta');
+      formUnlockStore.unlock('siege_monolith', mode, 'faction_gift', 'playtest_gift_siege');
+      ctx.updateHudState(controller.getState());
+      return formUnlockStore.getUnlockedList(mode);
+    },
     getActorStats: () => actorSystem.getStats(),
     getFactionStandings: () => factionSystem.getAllStandings(),
     getStats: (): GlowDebugStats => {
@@ -3076,6 +3109,15 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
         liberatedCoreCount: sovereignProgress.liberatedCount,
         totalSovereignCores: sovereignProgress.totalCores,
         activeSovereignCoreId: activeSovereignRaid?.coreId ?? null,
+        beamActive: beamCutterSystem.isActive,
+        groundHeight: sectorManager.sampleSurface(
+          state.position.x,
+          state.position.z,
+          state.position.y,
+        ).height,
+        isGameOver: controller.isGameOver,
+        energyDepleted: energyPool.isDepleted,
+        coreTiers: { ...upgradeStore.exportModeState(state.mode).coreTiers },
       };
     },
   };

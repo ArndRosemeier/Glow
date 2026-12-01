@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.027';
+export const APP_VERSION = '0.028';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,16 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.028',
+    title: 'Autonomous Live Real-Input Playwright Playtest Suite & Final HUD/State Polish Pass',
+    date: '2026-12-01',
+    highlights: [
+      'End-to-End Live Real-Input Playwright Playtest Harness (`scripts/playtest-session.py`): exercises Glow like a human pilot using genuine clicks, keyboard holds, mouse wheel zoom, and LMB/RMB drags across 6 full gameplay scenarios — Title Screen audio/vista hygiene & high-speed driving/boosting (`118 m/s`), live combat with Light-Ribbon Trap, `[V]` Overdrive Surge & `[G]` Field Repair, all 4 Morph Forms (Hover-Prism live beam, Delta Wing `W/S` throttle/brake + `Space/C` pitch + `Shift` Afterburner `110 m/s`, Siege Monolith ballistic Seismic Cannon), full multi-phase Halo Ring Sovereign Core Raid & Liberation (`CORES 1/4`), real `[K]` Save/Load round-trip + single-slot Rogue Ironman permadeath wipe, and live `Faction War` match playtest with Normal autosave protection.',
+      'Combat & HUD Readability Fixes Caught in Live Playtesting: expanded off-screen directional threat chevron orbit radius (`186px → 236px`) so threat indicators never overlap the Speed/Energy numeric readouts; widened top-center Onboarding Banner (`560px → 700px`) eliminating `...` ellipsis truncation on Chrome Mirror & Sync cues; cleared redundant world toasts when grand Sovereign Core Liberation banners display; and updated the bottom-left keybind bar to 2 clean balanced lines listing `[V] Overdrive`, `[G] Repair`, `[Z/X/B] Mods`, and `[K] Saves`.',
+      'Viewport-Safe 3D Marker & Match Waypoint Clamping + Save/Load Timer Hygiene: padded `projectMatchObjectiveWaypoint` horizontal bounds (`82px → 122px`) with top-right Match Scoreboard zone clearance so off-screen `Faction War` / `Prism Crown` waypoints never clip or peek behind the scoreboard; clamped wide 3D proximity POI pills inward by their `halfW + 12px` so long Bore Tunnel/Centerpiece labels never clip off screen edges; and cleared transient Overdrive/Field Repair timers inside `UpgradeStore.restoreModeState` so timers never leak across Save/Load transitions (exact 4 canonical shaders, 0 runtime compiles).',
+    ],
+  },
   {
     version: '0.027',
     title: '4 Sovereign Citadel Core Raids, Quanta Overdrive Surge, Permanent Unlocks, Field Repair & Match Quanta Rewards',

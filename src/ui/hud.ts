@@ -1038,12 +1038,12 @@ body.glow-touch-active .glow-hud-form-meta,
   position: absolute;
   left: 18px;
   bottom: 14px;
-  max-width: 368px;
+  max-width: 408px;
   padding: 5px 10px;
   border-left: 2px solid rgba(44, 246, 255, 0.55);
   background: rgba(3, 7, 16, 0.52);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 9px;
   line-height: 1.38;
   letter-spacing: 0.04em;
   color: rgba(210, 234, 246, 0.78);
@@ -2647,7 +2647,7 @@ export class GlowHud {
       <div class="glow-hud-sync-prompt" data-ref="syncPrompt"></div>
 
       <div class="glow-hud-hints" data-ref="hints">
-        1-4 Morph &middot; Dock / Z&middot;X&middot;V&middot;B Boost &amp; Mods &middot; RMB Steer &middot; MMB/Alt Look &middot; E Sync &middot; P Net &middot; M Map &middot; H Guide &middot; ESC
+        1-4 Morph &middot; V Overdrive &middot; G Repair &middot; Z/X/B Mods &middot; RMB Steer &middot; MMB/Alt Look &middot; E Sync &middot; K Saves &middot; M Map &middot; H Guide &middot; ESC
       </div>
 
       <div class="glow-hud-form-strip" data-ref="formStrip">
@@ -3161,6 +3161,11 @@ export class GlowHud {
     this.pulseClass('toast', this.toastEl, 'visible', 3200);
   }
 
+  clearWorldToast(): void {
+    if (!this.toastEl) return;
+    this.toastEl.classList.remove('visible');
+  }
+
   notifyBiome(biomeName: string): void {
     if (!this.biomeTitleEl) return;
     const formatted = formatBiomeTitle(biomeName);
@@ -3299,7 +3304,7 @@ export class GlowHud {
         this.lastThreatSignature = sig;
         this.threatRingEl.innerHTML = t.offscreenThreats
           .map((c) => {
-            const radiusPx = 186;
+            const radiusPx = 236;
             const ox = Math.cos(c.angleRad) * radiusPx;
             const oy = Math.sin(c.angleRad) * radiusPx;
             const deg = (c.angleRad * 180) / Math.PI + 90;

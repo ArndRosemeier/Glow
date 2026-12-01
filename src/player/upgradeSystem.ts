@@ -1501,6 +1501,7 @@ export class UpgradeStore {
       this.saveNormalToStorage();
     }
     this.lastActiveMode = mode;
+    this.clearActiveAbilityTimers();
     this.notify(mode);
   }
 
