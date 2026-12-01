@@ -424,7 +424,7 @@ const TOUCH_CONTROLS_CSS = /* css */ `
 .glow-touch-upper-stack {
   position: fixed;
   right: 14px;
-  bottom: 206px;
+  bottom: 192px;
   z-index: 24;
   display: flex;
   flex-direction: column;
@@ -662,10 +662,10 @@ body.${TOUCH_ACTIVE_BODY_CLASS} .glow-hud-hints {
 
 body.${TOUCH_ACTIVE_BODY_CLASS} .glow-minimap-widget {
   width: 156px;
-  height: 182px;
+  height: 168px;
   right: 14px;
   bottom: 14px;
-  padding: 5px 7px 4px;
+  padding: 5px 7px 5px;
 }
 
 body.${TOUCH_ACTIVE_BODY_CLASS} .glow-minimap-canvas {
@@ -673,24 +673,12 @@ body.${TOUCH_ACTIVE_BODY_CLASS} .glow-minimap-canvas {
   height: 140px;
 }
 
-body.${TOUCH_ACTIVE_BODY_CLASS} .glow-hud-biome {
-  top: 54px;
-}
-
-body.${TOUCH_ACTIVE_BODY_CLASS} .gvec-onb-banner {
-  bottom: 148px;
-  max-width: min(440px, calc(100vw - 568px));
-  padding: 4px 8px 4px 7px;
-  gap: 6px;
-  font-size: 10px;
-}
-
-body.${TOUCH_ACTIVE_BODY_CLASS} .gvec-onb-text {
-  font-size: 10px;
+body.${TOUCH_ACTIVE_BODY_CLASS} .glow-minimap-foot {
+  display: none !important;
 }
 
 body.${TOUCH_ACTIVE_BODY_CLASS} .glow-hud-sync-prompt {
-  bottom: 184px;
+  bottom: 146px;
 }
 
 body.${TOUCH_ACTIVE_BODY_CLASS} .glow-hud-integrity {
@@ -712,7 +700,7 @@ body.${TOUCH_ACTIVE_BODY_CLASS} .glow-form-slot {
 }
 
 body.${TOUCH_ACTIVE_BODY_CLASS} .glow-hud-top-actions .gvec-icon-btn {
-  padding: 6px 9px;
+  padding: 5px 8px;
 }
 
 @media (max-width: 960px) {
@@ -1099,7 +1087,7 @@ export class TouchControlsOverlay {
             data-ref="syncBtn"
             aria-label="Sync Interact"
           >
-            <span class="glow-touch-pad-label">[E] SYNC</span>
+            <span class="glow-touch-pad-label">SYNC</span>
             <span class="glow-touch-pad-sub" data-ref="syncSub">IDLE</span>
           </button>
         </div>

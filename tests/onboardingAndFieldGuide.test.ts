@@ -160,11 +160,20 @@ describe('OnboardingGuideOverlay & Contextual Priority', () => {
     overlay.dispose();
   });
 
-  it('prioritizes spatial proximity prompts ahead of baseline cues', () => {
+  it('keeps drive_boost first until completed, then prioritizes spatial proximity prompts ahead of remaining cues', () => {
     const store = new OnboardingStore(null);
     const overlay = new OnboardingGuideOverlay(null, store);
 
-    // Emerald bumper proximity takes top priority even before drive_boost completes
+    // Before drive_boost completes, spawn proximity (e.g. friendly actor or bumper) never jumps ahead
+    expect(overlay.update(makeCtx({ nearFriendlyActorOrGate: true }))).toBe('drive_boost');
+    expect(overlay.update(makeCtx({ nearElasticBumper: true }))).toBe('drive_boost');
+    expect(overlay.update(makeCtx({ nearRelicShrine: true }))).toBe('drive_boost');
+    expect(overlay.update(makeCtx({ nearMirrorMonolith: true }))).toBe('drive_boost');
+
+    // Once drive_boost is completed, spatial proximity prompts surface ahead of baseline cues
+    overlay.markCompleted('drive_boost');
+
+    // Emerald bumper proximity takes top proximity priority
     expect(overlay.update(makeCtx({ nearElasticBumper: true }))).toBe('elastic_slingshot');
 
     // Friendly actor / relay gate proximity surfaces actor_sync
@@ -174,12 +183,12 @@ describe('OnboardingGuideOverlay & Contextual Priority', () => {
     expect(overlay.update(makeCtx({ nearRelicShrine: true }))).toBe('morph_forms');
     expect(overlay.update(makeCtx({ unlockedFormCount: 2 }))).toBe('morph_forms');
 
-    // Chrome mirror proximity surfaces mirror_ricochet ahead of drive_boost
+    // Chrome mirror proximity surfaces mirror_ricochet
     expect(overlay.update(makeCtx({ nearMirrorMonolith: true }))).toBe('mirror_ricochet');
 
-    // Once completed, proximity no longer re-triggers that step
+    // Once elastic_slingshot is completed, bumper proximity falls back to next baseline step
     overlay.markCompleted('elastic_slingshot');
-    expect(overlay.update(makeCtx({ nearElasticBumper: true }))).toBe('drive_boost');
+    expect(overlay.update(makeCtx({ nearElasticBumper: true }))).toBe('mirror_ricochet');
   });
 
   it('auto-completes drive_boost and morph_forms from live player context', () => {
@@ -228,7 +237,7 @@ describe('OnboardingGuideOverlay & Contextual Priority', () => {
 
     overlay.replay();
     expect(store.isDismissed()).toBe(false);
-    expect(overlay.activeStep).toBe('elastic_slingshot');
+    expect(overlay.activeStep).toBe('drive_boost');
     expect(overlay.isVisible).toBe(true);
   });
 

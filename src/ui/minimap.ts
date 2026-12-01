@@ -12,12 +12,7 @@ import {
   drawActorSymbol,
   drawAnalyticalHighways,
   drawBlueprintVaultSymbol,
-  drawCenterpieceSymbol,
-  drawElasticBumperSymbol,
-  drawGrandPlanSymbol,
   drawLightRunCircuitOverlay,
-  drawMegastructureSymbol,
-  drawMountainTunnelSymbol,
   drawPingHighlightRing,
   drawPlayerArrow,
   drawPrismCrownSymbol,
@@ -303,17 +298,20 @@ export class VectorMinimap {
       ctx.stroke();
     }
 
-    // 4. Landmarks & Relay Gates (live, pulsing dispatching, or silenced)
+    // 4. High-signal tactical POIs only (Relic Shrines, Blueprint Vaults, active/locked Relay Gates).
+    // Low-priority scenery (bumpers, megastructures, tunnels, landmarks) stays on the full [M] World Map.
     const liveGateMap = indexRelayGateStates(state.gateStates);
     for (const sec of state.store.getExploredSectors()) {
       for (const marker of sec.markers) {
         const [mx, my] = worldToScreen(marker.x, marker.z);
         if (mx < -14 || mx > size + 14 || my < -14 || my > size + 14) continue;
 
+        const isLocked = state.lockedTargetId === marker.id;
         if (marker.kind === 'relay_gate' && marker.factionId) {
           const rt = liveGateMap.get(marker.id);
           const live = rt ? rt.live : marker.live;
           const dispatching = Boolean(rt?.dispatching);
+          if (!dispatching && !isLocked) continue;
           drawRelayGateSymbol(
             ctx,
             mx,
@@ -323,24 +321,9 @@ export class VectorMinimap {
             dispatching,
             state.elapsedSec,
             0.95,
-            state.lockedTargetId === marker.id,
+            isLocked,
           );
-        } else if (marker.kind === 'megastructure_interior') {
-          drawMegastructureSymbol(ctx, mx, my, BIOME_MAP_PALETTE[sec.biomeId].accent, 0.9);
-        } else if (marker.kind === 'grand_plan_site') {
-          const gpColor = marker.factionId
-            ? FACTION_DEFINITIONS[marker.factionId].cssColor
-            : '#ffbe2e';
-          drawGrandPlanSymbol(
-            ctx,
-            mx,
-            my,
-            gpColor,
-            state.elapsedSec,
-            0.95,
-            marker.grandPlanStatus !== 'grafted',
-          );
-        } else if (marker.kind === 'relic_shrine') {
+        } else if (marker.kind === 'relic_shrine' && marker.live) {
           drawRelicShrineSymbol(
             ctx,
             mx,
@@ -350,7 +333,7 @@ export class VectorMinimap {
             marker.live,
             0.92,
           );
-        } else if (marker.kind === 'blueprint_vault') {
+        } else if (marker.kind === 'blueprint_vault' && (marker.live || isLocked)) {
           const facColor = marker.factionId
             ? FACTION_DEFINITIONS[marker.factionId].cssColor
             : '#ffbe2e';
@@ -362,41 +345,17 @@ export class VectorMinimap {
             marker.rewardAccentCss ?? '#ffbe2e',
             marker.live,
             0.94,
-            state.lockedTargetId === marker.id,
+            isLocked,
           );
-        } else if (marker.kind === 'elastic_bumper') {
-          const rot = -(marker.yaw ?? 0) + (headingUp ? state.playerYaw : 0);
-          drawElasticBumperSymbol(ctx, mx, my, rot, 0.95);
-        } else if (marker.kind === 'mountain_tunnel') {
-          const rot = -(marker.yaw ?? 0) + (headingUp ? state.playerYaw : 0);
-          drawMountainTunnelSymbol(ctx, mx, my, rot, 0.95);
-        } else if (marker.kind === 'regional_centerpiece') {
-          drawCenterpieceSymbol(
-            ctx,
-            mx,
-            my,
-            marker.rewardAccentCss ?? '#ff3ea5',
-            state.elapsedSec,
-            1.02,
-          );
-        } else if (marker.kind === 'landmark') {
-          ctx.save();
-          ctx.translate(mx, my);
-          ctx.beginPath();
-          ctx.moveTo(0, -3.4);
-          ctx.lineTo(3.2, 2.6);
-          ctx.lineTo(-3.2, 2.6);
-          ctx.closePath();
-          ctx.strokeStyle = 'rgba(204, 242, 255, 0.62)';
-          ctx.lineWidth = 1;
-          ctx.stroke();
-          ctx.restore();
         }
       }
     }
 
-    // 5. Live autonomous actors (Builders, Harvesters, hostile crimson Enforcers)
+    // 5. High-signal actors (hostile Enforcers & currently locked targets; peaceful drones stay on [M] World Map)
     for (const actor of state.actors) {
+      if (!actor.hostile && actor.role !== 'enforcer' && state.lockedTargetId !== actor.id) {
+        continue;
+      }
       const [ax, ay] = worldToScreen(actor.x, actor.z);
       if (ax < -12 || ax > size + 12 || ay < -12 || ay > size + 12) continue;
       drawActorSymbol(ctx, ax, ay, actor, 0.92, state.lockedTargetId === actor.id);

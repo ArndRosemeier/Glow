@@ -3,12 +3,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GLOW_DESIGN_SYSTEM_STYLE_ID } from '../src/ui/designTokens.ts';
 import {
   DEFAULT_POI_HUD_SETTINGS,
+  POI_HUD_BADGE_HALF_H_PX,
+  POI_HUD_BADGE_HALF_W_PX,
   POI_HUD_BOTTOM_CLEARANCE_PX,
   POI_HUD_CATEGORY_MAP,
   POI_HUD_CATEGORY_META,
+  POI_HUD_CROSSHAIR_DIM_RADIUS_PX,
+  POI_HUD_CROSSHAIR_MIN_FACTOR,
   POI_HUD_DEFAULT_MAX_VISIBLE,
   POI_HUD_MARGIN_X_PX,
   POI_HUD_MARGIN_Y_PX,
+  POI_HUD_MARKER_GAP_PX,
   POI_HUD_MARKERS_STYLE_ID,
   POI_HUD_MIN_DISTANCE_M,
   POI_HUD_MIN_EDGE_OPACITY,
@@ -17,11 +22,13 @@ import {
   formatPoiHudMarkerText,
   isPoiHudCategory,
   projectPoiHudMarkers,
+  resolveMarkerRectCollisions,
   sanitizePoiHudSettings,
   type PoiHudCandidate,
   type PoiHudCategory,
   type PoiHudSettings,
   type ProjectedPoiHudMarker,
+  type ScreenMarkerRect,
 } from '../src/ui/poiHudMarkers.ts';
 
 class MockClassList {
@@ -414,7 +421,7 @@ describe('projectPoiHudMarkers', () => {
       { id: 'left-edge', category: 'relic_shrine', label: 'Left Edge', x: -98, y: 10, z: -100 },
       { id: 'top-edge', category: 'relic_shrine', label: 'Top Edge', x: 0, y: 10 + 52, z: -100 },
       { id: 'bottom-hud-overlap', category: 'relic_shrine', label: 'Bottom HUD', x: 0, y: 10 - 44, z: -100 },
-      { id: 'bottom-safe', category: 'relic_shrine', label: 'Bottom Safe', x: 0, y: 10 - 34, z: -100 },
+      { id: 'bottom-safe', category: 'relic_shrine', label: 'Bottom Safe', x: 0, y: 10 - 28, z: -100 },
     ];
 
     const projected = projectPoiHudMarkers(
@@ -434,10 +441,10 @@ describe('projectPoiHudMarkers', () => {
     expect(safe.screenY).toBeLessThanOrEqual(viewportH - POI_HUD_BOTTOM_CLEARANCE_PX);
   });
 
-  it('computes smooth distance fade (1.0 inside 65% -> 0.25 at 100%) and dims near crosshair', () => {
+  it('computes smooth distance fade (1.0 inside 65% -> 0.25 at 100%) and dims inside 118px crosshair cone down to 0.14', () => {
     const camera = createTestCamera(viewportW, viewportH);
     // Relic shrine range is 260m; 65% is 169m.
-    // Offset x = 35..60 keeps markers cleanly away from screen center crosshair (> 48px).
+    // Offset x = 30..60 keeps off-center markers outside the 118px crosshair clearance cone.
     const candidates: PoiHudCandidate[] = [
       { id: 'close-offcenter', category: 'relic_shrine', label: 'Close', x: 30, y: 10, z: -100 },
       { id: 'mid-fade', category: 'relic_shrine', label: 'Mid', x: 45, y: 10, z: -210 },
@@ -466,11 +473,100 @@ describe('projectPoiHudMarkers', () => {
     expect(edge.opacity).toBeLessThan(mid.opacity);
     expect(edge.opacity).toBeCloseTo(POI_HUD_MIN_EDGE_OPACITY, 2);
 
-    // Dead-center marker at 100m (inside 65% range) is dimmed for crosshair clarity.
+    // Dead-center marker at 100m (inside 65% range) is faded to 0.14 inside the 118px aim cone.
+    expect(POI_HUD_CROSSHAIR_DIM_RADIUS_PX).toBe(118);
+    expect(POI_HUD_CROSSHAIR_MIN_FACTOR).toBeCloseTo(0.14, 4);
     expect(center.screenX).toBeCloseTo(viewportW / 2, 1);
     expect(center.screenY).toBeCloseTo(viewportH / 2, 1);
-    expect(center.opacity).toBeLessThan(0.6);
-    expect(center.opacity).toBeGreaterThan(0.3);
+    expect(center.opacity).toBeCloseTo(0.14, 2);
+  });
+
+  it('repulses stacked 2D markers & avoidRects with ZERO overlapping badges and drops overcrowded low-priority items', () => {
+    const camera = createTestCamera(viewportW, viewportH);
+    // 6 markers all aiming into the exact same center aim lane at slightly different depths
+    const stacked: PoiHudCandidate[] = [
+      { id: 'poi-1', category: 'relic_shrine', label: 'Shrine Alpha', x: 0, y: 10, z: -60 },
+      { id: 'poi-2', category: 'blueprint_vault', label: 'Vault Beta', x: 0.4, y: 10, z: -72 },
+      { id: 'poi-3', category: 'grand_plan', label: 'Plan Gamma', x: -0.3, y: 10, z: -85 },
+      { id: 'poi-4', category: 'mountain_tunnel', label: 'Tunnel West', x: 0.2, y: 10, z: -96 },
+      { id: 'poi-5', category: 'regional_centerpiece', label: 'Spire Prime', x: -0.1, y: 10, z: -120 },
+      { id: 'poi-6', category: 'regional_centerpiece', label: 'Spire Echo', x: 0.3, y: 10, z: -140 },
+    ];
+    const avoidRects: ScreenMarkerRect[] = [
+      { x: viewportW * 0.5, y: viewportH * 0.5 - POI_HUD_BADGE_HALF_H_PX, halfW: 90, halfH: 18 },
+    ];
+
+    const run1 = projectPoiHudMarkers(
+      camera,
+      playerPos,
+      stacked,
+      { ...DEFAULT_POI_HUD_SETTINGS },
+      viewportW,
+      viewportH,
+      6,
+      avoidRects,
+    );
+    const run2 = projectPoiHudMarkers(
+      camera,
+      playerPos,
+      stacked,
+      { ...DEFAULT_POI_HUD_SETTINGS },
+      viewportW,
+      viewportH,
+      6,
+      avoidRects,
+    );
+
+    // Deterministic output & all 6 markers fit cleanly in 1280x720 without overlapping each other or avoidRects
+    expect(run1).toEqual(run2);
+    expect(run1.length).toBeGreaterThanOrEqual(4);
+
+    for (let i = 0; i < run1.length; i += 1) {
+      const m = run1[i]!;
+      expect(m.screenX).toBeGreaterThanOrEqual(POI_HUD_MARGIN_X_PX);
+      expect(m.screenX).toBeLessThanOrEqual(viewportW - POI_HUD_MARGIN_X_PX);
+      expect(m.screenY - 2 * POI_HUD_BADGE_HALF_H_PX).toBeGreaterThanOrEqual(POI_HUD_MARGIN_Y_PX - 0.01);
+      expect(m.screenY).toBeLessThanOrEqual(viewportH - POI_HUD_BOTTOM_CLEARANCE_PX + 0.01);
+
+      const mCy = m.screenY - POI_HUD_BADGE_HALF_H_PX;
+      for (const avoid of avoidRects) {
+        const overlapX = Math.abs(m.screenX - avoid.x) < POI_HUD_BADGE_HALF_W_PX + avoid.halfW + POI_HUD_MARKER_GAP_PX - 0.1;
+        const overlapY = Math.abs(mCy - avoid.y) < POI_HUD_BADGE_HALF_H_PX + avoid.halfH + POI_HUD_MARKER_GAP_PX - 0.1;
+        expect(overlapX && overlapY).toBe(false);
+      }
+      for (let j = i + 1; j < run1.length; j += 1) {
+        const n = run1[j]!;
+        const nCy = n.screenY - POI_HUD_BADGE_HALF_H_PX;
+        const overlapX = Math.abs(m.screenX - n.screenX) < 2 * POI_HUD_BADGE_HALF_W_PX + POI_HUD_MARKER_GAP_PX - 0.1;
+        const overlapY = Math.abs(mCy - nCy) < 2 * POI_HUD_BADGE_HALF_H_PX + POI_HUD_MARKER_GAP_PX - 0.1;
+        expect(overlapX && overlapY).toBe(false);
+      }
+    }
+
+    // Tight overcrowded bounds drop lowest-priority items via resolveMarkerRectCollisions so ZERO overlap remains
+    const tightResolved = resolveMarkerRectCollisions(
+      [
+        { id: 'p0', x: 120, y: 120, halfW: 86, halfH: 15 },
+        { id: 'p1', x: 120, y: 120, halfW: 86, halfH: 15 },
+        { id: 'p2', x: 120, y: 120, halfW: 86, halfH: 15 },
+        { id: 'p3', x: 120, y: 120, halfW: 86, halfH: 15 },
+      ],
+      {
+        bounds: { minX: 100, maxX: 140, minY: 100, maxY: 160 },
+        gapPx: 6,
+      },
+    );
+    expect(tightResolved.length).toBeLessThan(4);
+    expect(tightResolved[0]!.id).toBe('p0');
+    for (let i = 0; i < tightResolved.length; i += 1) {
+      for (let j = i + 1; j < tightResolved.length; j += 1) {
+        const a = tightResolved[i]!;
+        const b = tightResolved[j]!;
+        const overlapX = Math.abs(a.x - b.x) < a.halfW + b.halfW + 6 - 0.1;
+        const overlapY = Math.abs(a.y - b.y) < a.halfH + b.halfH + 6 - 0.1;
+        expect(overlapX && overlapY).toBe(false);
+      }
+    }
   });
 
   it('prioritizes relic shrines and blueprint vaults and enforces the maxVisible (6) clutter cap', () => {

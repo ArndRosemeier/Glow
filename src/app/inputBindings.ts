@@ -3,6 +3,7 @@ import { installGlobalMouseCapture, isEditableTextTarget } from '../ui/index.ts'
 
 export const MOUSE_STEER_YAW_SENS = 0.0042;
 export const MOUSE_STEER_PITCH_SENS = 0.0036;
+export const MMB_WHEEL_ZOOM_GUARD_MS = 220;
 
 const DIGIT_TO_FORM: Readonly<Record<string, PlayerFormId>> = {
   Digit1: 'cycle',
@@ -44,11 +45,14 @@ export interface InputBindingsContext {
   onCameraLookMove: (dx: number, dy: number, lockedOrDragging: boolean) => void;
   onCameraPitchDelta: (dy: number) => void;
   onWindowResize: () => void;
+  /** Optional monotonic clock in ms (defaults to performance.now / Date.now). */
+  now?: () => number;
 }
 
 export interface InputBindingHandle {
   isMouseFireHeld(): boolean;
   isMiddleDragging(): boolean;
+  isFreeLookActive(): boolean;
   isRmbSteeringHeld(): boolean;
   consumePendingSteerDeltas(): { yawDelta: number; pitchDelta: number };
   resetTransientState(): void;
@@ -57,11 +61,18 @@ export interface InputBindingHandle {
 
 /**
  * Installs Glow's keyboard, mouse, wheel, global right/middle-click capture, and resize listeners,
- * encapsulating RMB steering and MMB free-look state behind a clean disposable handle.
+ * encapsulating RMB steering, MMB + Alt free-look, and the 220ms MMB wheel-zoom guard behind a disposable handle.
  */
 export function installInputBindings(ctx: InputBindingsContext): InputBindingHandle {
+  const now =
+    ctx.now ??
+    (() => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now()));
+
   let mouseFireHeld = false;
   let middleDragging = false;
+  let altFreeLookHeld = false;
+  let altMouseDragging = false;
+  let mmbWheelGuardUntilMs = 0;
   let rmbSteeringHeld = false;
   let pendingSteerYawDelta = 0;
   let pendingSteerPitchDelta = 0;
@@ -107,6 +118,9 @@ export function installInputBindings(ctx: InputBindingsContext): InputBindingHan
   const resetTransientState = (): void => {
     mouseFireHeld = false;
     middleDragging = false;
+    altFreeLookHeld = false;
+    altMouseDragging = false;
+    mmbWheelGuardUntilMs = 0;
     rmbSteeringHeld = false;
     pendingSteerYawDelta = 0;
     pendingSteerPitchDelta = 0;
@@ -122,6 +136,13 @@ export function installInputBindings(ctx: InputBindingsContext): InputBindingHan
       return;
     }
     if (isEditableTextTarget(e.target)) {
+      return;
+    }
+    if (e.code === 'AltLeft' || e.code === 'AltRight') {
+      if (!ctx.isAnyModalOpen() && ctx.isPlaying()) {
+        e.preventDefault();
+        altFreeLookHeld = true;
+      }
       return;
     }
     if (e.code === 'KeyK') {
@@ -229,6 +250,11 @@ export function installInputBindings(ctx: InputBindingsContext): InputBindingHan
   };
 
   const onKeyUp = (e: KeyboardEvent): void => {
+    if (e.code === 'AltLeft' || e.code === 'AltRight') {
+      altFreeLookHeld = false;
+      altMouseDragging = false;
+      return;
+    }
     setKeyInput(e.code, false);
   };
 
@@ -239,12 +265,22 @@ export function installInputBindings(ctx: InputBindingsContext): InputBindingHan
   const onCanvasWheel = (e: WheelEvent): void => {
     if (ctx.isAnyModalOpen()) return;
     e.preventDefault();
+    if (middleDragging || now() < mmbWheelGuardUntilMs) {
+      return;
+    }
     ctx.onWheelZoom(e.deltaY);
   };
 
   const onCanvasMouseDown = (e: MouseEvent): void => {
     if (!ctx.isPlaying() || ctx.isAnyModalOpen()) return;
     if (e.button !== 0) return;
+    if (e.altKey || altFreeLookHeld) {
+      // Alt + Left drag enters ergonomic free-look instead of firing weapons
+      e.preventDefault();
+      ctx.unlockAudio();
+      altMouseDragging = true;
+      return;
+    }
     ctx.unlockAudio();
     mouseFireHeld = true;
     ctx.onFireWeapon();
@@ -257,6 +293,12 @@ export function installInputBindings(ctx: InputBindingsContext): InputBindingHan
       e.preventDefault();
       ctx.unlockAudio();
       middleDragging = true;
+      mmbWheelGuardUntilMs = now() + MMB_WHEEL_ZOOM_GUARD_MS;
+    } else if ((e.button === 0 || e.button === 2) && (e.altKey || altFreeLookHeld)) {
+      // Alt + Left/Right mouse drag: laptop/trackpad-friendly free camera look
+      e.preventDefault();
+      ctx.unlockAudio();
+      altMouseDragging = true;
     } else if (e.button === 2) {
       // Right Mouse Button: direct vehicle mouse steering (+ flyer vertical pitch / climb)
       e.preventDefault();
@@ -268,15 +310,21 @@ export function installInputBindings(ctx: InputBindingsContext): InputBindingHan
   const onWindowMouseUp = (e: MouseEvent): void => {
     if (e.button === 0) {
       mouseFireHeld = false;
+      altMouseDragging = false;
     } else if (e.button === 1) {
       middleDragging = false;
+      mmbWheelGuardUntilMs = now() + MMB_WHEEL_ZOOM_GUARD_MS;
     } else if (e.button === 2) {
       rmbSteeringHeld = false;
+      altMouseDragging = false;
     }
   };
 
   const onWindowMouseMove = (e: MouseEvent): void => {
     if (ctx.isAnyModalOpen()) return;
+    if (e.altKey === false) {
+      altFreeLookHeld = false;
+    }
     const rect = ctx.canvas.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
       const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -285,13 +333,18 @@ export function installInputBindings(ctx: InputBindingsContext): InputBindingHan
     }
 
     const pointerLocked = document.pointerLockElement === ctx.canvas;
-    if (pointerLocked || middleDragging) {
+    const altFreeLookActive =
+      ctx.isPlaying() && (altMouseDragging || altFreeLookHeld || Boolean(e.altKey));
+    if (pointerLocked || middleDragging || altFreeLookActive) {
       ctx.onCameraLookMove(e.movementX, e.movementY, true);
     } else if (rmbSteeringHeld && ctx.isPlaying()) {
       ctx.clearDebugForcedSpeed();
       pendingSteerYawDelta -= e.movementX * MOUSE_STEER_YAW_SENS;
       const activeFormId = ctx.getActiveFormId();
-      if (activeFormId === 'delta_wing' || activeFormId === 'hover_prism') {
+      if (activeFormId === 'delta_wing') {
+        // Canonical drag-up = positive pitch delta; CycleController.setInvertFlightPitch() applies flight inversion
+        pendingSteerPitchDelta += -e.movementY * MOUSE_STEER_PITCH_SENS;
+      } else if (activeFormId === 'hover_prism') {
         const ySign = ctx.getInvertLookY() ? 1 : -1;
         pendingSteerPitchDelta += e.movementY * MOUSE_STEER_PITCH_SENS * ySign;
       } else {
@@ -322,6 +375,7 @@ export function installInputBindings(ctx: InputBindingsContext): InputBindingHan
   return {
     isMouseFireHeld: () => mouseFireHeld,
     isMiddleDragging: () => middleDragging,
+    isFreeLookActive: () => middleDragging || altFreeLookHeld || altMouseDragging,
     isRmbSteeringHeld: () => rmbSteeringHeld,
     consumePendingSteerDeltas: () => {
       const yawDelta = pendingSteerYawDelta;

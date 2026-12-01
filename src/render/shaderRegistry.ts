@@ -295,7 +295,7 @@ void main() {
   float edgeWidth = clamp(vMatParams.w, 0.1, 4.0);
 
   // World-space triplanar beveled panels + PCB micro-circuitry with distance fade
-  float circuitFade = 1.0 - smoothstep(38.0, 165.0, camDist);
+  float circuitFade = 1.0 - smoothstep(32.0, 140.0, camDist);
   vec3 triW = pow8v3(abs(N));
   triW /= max(triW.x + triW.y + triW.z, 1e-5);
 
@@ -359,20 +359,33 @@ void main() {
   vec3 abyssBounce =
     uAbyssColor * uAbyssGlowIntensity * abyssAtten * downWeight * (0.14 + albedo * 0.65);
 
-  // Razor-thin anti-aliased vector edge trim (~0.85-1.35px) with selective HDR boost on hero accents
+  // Razor-thin anti-aliased vector edge trim (~0.85-1.35px) with distance-aware figure-ground separation:
+  // crisp 1.0 inside 95m, softening to ~0.38 beyond 280m while preserving glowing rim silhouettes & landmarks
   vec3 edgeFw = clamp(fwidth(vEdgeDist), vec3(1e-5), vec3(1e3));
   float pxWidth = clamp(edgeWidth * 0.72, 0.65, 1.38);
   vec3 edgePx = max(vEdgeDist, vec3(0.0)) / (edgeFw * pxWidth);
   float minEdgePx = min(edgePx.x, min(edgePx.y, edgePx.z));
   float edgeCore = 1.0 - smoothstep(0.2, 1.12, minEdgePx);
   float edgeHalo = (1.0 - smoothstep(0.35, 1.95, minEdgePx)) * 0.14;
-  float edgeDistAtten = mix(1.0, 0.36, smoothstep(55.0, 235.0, camDist));
+  float wireDistT = smoothstep(95.0, 280.0, camDist);
   float heroBoost = smoothstep(1.35, 2.2, emissiveStrength);
-  float edgeFactor = (edgeCore * (0.92 + heroBoost * 0.48) + edgeHalo * (0.45 + heroBoost * 0.85)) * edgeDistAtten;
+  float rimSil = pow(clamp(1.0 - NdotV, 1e-5, 1.0), 3.2);
+  float baseWireAtten = mix(1.0, 0.38, wireDistT);
+  float bgWireSuppress = mix(1.0, mix(0.58, 1.0, heroBoost), smoothstep(95.0, 310.0, camDist));
+  float landmarkRimPreserve = rimSil * (0.24 + heroBoost * 0.42) * wireDistT;
+  float edgeDistAtten = clamp(baseWireAtten * bgWireSuppress + landmarkRimPreserve, 0.22, 1.0);
+  float haloDistAtten = mix(1.0, 0.28, wireDistT);
+  float edgeFactor =
+    (edgeCore * (0.94 + heroBoost * 0.48) + edgeHalo * (0.45 + heroBoost * 0.85) * haloDistAtten) *
+    edgeDistAtten;
 
   vec3 safeGlow = max(vGlowColor, vec3(0.0));
   vec3 hotEdgeTint = mix(safeGlow, vec3(1.0), clamp((emissiveStrength - 1.75) * 0.28, 0.0, 0.32) * edgeCore);
   vec3 edgeEmission = hotEdgeTint * edgeFactor * emissiveStrength;
+
+  // Crisp foreground grazing rim silhouette lift (< 95m) so craft, roads & active targets pop against distant forms
+  float fgFocus = 1.0 - smoothstep(38.0, 98.0, camDist);
+  vec3 fgRimGlow = safeGlow * rimSil * (0.16 + heroBoost * 0.34) * fgFocus * clamp(emissiveStrength, 0.35, 1.75);
 
   // Subtle solid luminous core strictly for ultra-HDR hero accents (hollow wheel rings, thrusters, molten cores)
   vec3 coreGlow = safeGlow * smoothstep(1.95, 2.5, emissiveStrength) * 0.38;
@@ -391,6 +404,7 @@ void main() {
     reflection +
     abyssBounce +
     edgeEmission +
+    fgRimGlow +
     coreGlow +
     circuitEmission +
     fractureEmission;

@@ -68,6 +68,7 @@ export interface CycleControllerOptions {
   mode?: GameMode;
   spawnPosition?: THREE.Vector3;
   spawnYaw?: number;
+  invertFlightPitch?: boolean;
   callbacks?: CycleControllerCallbacks;
 }
 
@@ -225,9 +226,11 @@ const HOVER_FLOOR_CUSHION = 1.35;
 const HOVER_BOOST_ENERGY_RATE = 24;
 const HOVER_BOOST_LOCKOUT_SEC = 1.05;
 
-const DELTA_MIN_AIRSPEED = 42;
-const DELTA_CRUISE_SPEED = 56;
-const DELTA_BOOST_SPEED = 92;
+export const DELTA_AIRBRAKE_SPEED = 32;
+export const DELTA_GLIDE_SPEED = 46;
+export const DELTA_CRUISE_SPEED = 56;
+export const DELTA_BOOST_SPEED = 92;
+const DELTA_LAUNCH_AIRSPEED = 44;
 const DELTA_MAX_PITCH = 0.68;
 const DELTA_MAX_BANK = 0.72;
 const DELTA_FLOOR_CUSHION = 1.4;
@@ -257,6 +260,7 @@ export class CycleController {
   };
 
   private _mode: GameMode;
+  private _invertFlightPitch = false;
   private _activeFormId: PlayerFormId = 'cycle';
   private _morphCooldown = 0;
   private _morphFlash = 0;
@@ -315,6 +319,7 @@ export class CycleController {
   constructor(options: CycleControllerOptions = {}) {
     this.energyPool = options.energyPool ?? new EnergyPool();
     this._mode = options.mode ?? 'sandbox';
+    this._invertFlightPitch = Boolean(options.invertFlightPitch);
     this.callbacks = options.callbacks ?? {};
     if (options.spawnPosition) {
       this.spawnPosition.copy(options.spawnPosition);
@@ -446,6 +451,14 @@ export class CycleController {
     return this._overspeedTimer;
   }
 
+  get invertFlightPitch(): boolean {
+    return this._invertFlightPitch;
+  }
+
+  setInvertFlightPitch(invert: boolean): void {
+    this._invertFlightPitch = Boolean(invert);
+  }
+
   setMode(mode: GameMode): void {
     this._mode = mode;
   }
@@ -575,7 +588,7 @@ export class CycleController {
       const sinP = Math.sin(this._pitchAngle);
       this.forward.set(horizForwardX * cosP, sinP, horizForwardZ * cosP).normalize();
       this._forwardSpeed = Math.max(
-        DELTA_MIN_AIRSPEED,
+        DELTA_LAUNCH_AIRSPEED,
         clampScalar(Math.max(carriedHoriz, this.velocity.length()), 0, this.maxBoostSpeed),
       );
       this.position.y += 2.6;
@@ -743,7 +756,7 @@ export class CycleController {
 
   /** Directly sets forward cruising velocity along the current heading (useful for scripted demos & testing). */
   setForwardSpeed(speed: number): void {
-    const minSpeed = this._activeFormId === 'delta_wing' ? DELTA_MIN_AIRSPEED : -REVERSE_MAX_SPEED;
+    const minSpeed = this._activeFormId === 'delta_wing' ? DELTA_AIRBRAKE_SPEED : -REVERSE_MAX_SPEED;
     const maxSpeed = Math.max(this.maxBoostSpeed, this._overspeedCap);
     this._forwardSpeed = clampScalar(speed, minSpeed, maxSpeed);
     this.velocity.set(
@@ -1862,16 +1875,23 @@ export class CycleController {
     this._airtime += safeDt;
   }
 
-  /** Form 3 (Delta Wing): true 3D banked flight with safe floor/ceiling/wall deflection. */
+  /**
+   * Form 3 (Delta Wing): true 3D banked flight with intuitive controls —
+   * W forward throttle (56 m/s), S airbrake (32 m/s), Shift afterburner (92 m/s),
+   * Space climb / C-Ctrl dive, RMB mouse pitch (respecting `invertFlightPitch`),
+   * and safe floor/ceiling/wall deflection.
+   */
   private updateDeltaWing(safeDt: number, input: PlayerInputState, world: WorldQuery): void {
-    const climb = input.forward || input.jump;
-    const dive = input.backward || Boolean(input.descend);
+    const throttle = (input.forward ? 1 : 0) - (input.backward ? 1 : 0);
+    const climb = input.jump;
+    const dive = Boolean(input.descend);
     const pitchInput = (climb ? 1 : 0) - (dive ? 1 : 0);
     const steer = (input.left ? 1 : 0) - (input.right ? 1 : 0);
 
-    // Afterburner surge (56 -> 92 m/s * Kinetic Overdrive, up to overspeed on Elastic Bumper)
+    // Afterburner surge (56 -> 92 m/s * Kinetic Overdrive); airbrake S overrides boost cleanly
     const wasBoosting = this._boosting;
-    if (input.boost) {
+    const wantsBoost = input.boost && !input.backward;
+    if (wantsBoost) {
       this._boosting = this.energyPool.drainContinuous(
         DELTA_BOOST_ENERGY_RATE * this._boostDrainMultiplier,
         safeDt,
@@ -1884,30 +1904,45 @@ export class CycleController {
       this.callbacks.onBoostStart?.();
     }
 
-    // Maintain continuous forward airspeed in [42..92 m/s * boostSpeedMultiplier]
+    // Continuous forward airspeed: S airbrake (32 m/s), neutral glide (46 m/s), W cruise (56 m/s), Shift afterburner (92 m/s)
+    const airbraking = throttle < 0 && !this._boosting;
     const deltaBoostCap = DELTA_BOOST_SPEED * this._boostSpeedMultiplier;
     const deltaMaxCap = this.resolveOverspeedCap(deltaBoostCap);
-    const targetSpeed = this.resolveOverspeedCap(
-      this._boosting ? deltaBoostCap : DELTA_CRUISE_SPEED,
-    );
-    const speedLambda = this._overspeedTimer > 0 ? 1.8 : this._boosting ? 5.2 : 3.4;
+    const baseTargetSpeed = this._boosting
+      ? deltaBoostCap
+      : throttle > 0
+        ? DELTA_CRUISE_SPEED
+        : airbraking
+          ? DELTA_AIRBRAKE_SPEED
+          : DELTA_GLIDE_SPEED;
+    const targetSpeed = airbraking ? baseTargetSpeed : this.resolveOverspeedCap(baseTargetSpeed);
+    const speedLambda =
+      this._overspeedTimer > 0 && !airbraking
+        ? 1.8
+        : this._boosting
+          ? 5.2
+          : airbraking
+            ? 6.4
+            : throttle > 0
+              ? 4.8
+              : 2.4;
+    const currentSpeed = Math.max(DELTA_AIRBRAKE_SPEED, this._forwardSpeed);
     this._forwardSpeed = clampScalar(
-      Math.max(DELTA_MIN_AIRSPEED, this._forwardSpeed) +
-        (targetSpeed - Math.max(DELTA_MIN_AIRSPEED, this._forwardSpeed)) *
-          expDampFactor(speedLambda, safeDt),
-      DELTA_MIN_AIRSPEED,
+      currentSpeed + (targetSpeed - currentSpeed) * expDampFactor(speedLambda, safeDt),
+      DELTA_AIRBRAKE_SPEED,
       deltaMaxCap,
     );
 
-    // Smooth pitch climb/dive: direct RMB mouse pitch [-0.85..+0.85] overrides auto-level decay while actively pitching
+    // Smooth pitch climb/dive: direct RMB mouse pitch [-0.85..+0.85] respects invertFlightPitch
     const mouseYaw =
       typeof input.steerYawDelta === 'number' && Number.isFinite(input.steerYawDelta)
         ? clampScalar(input.steerYawDelta, -0.45, 0.45)
         : 0;
-    const mousePitch =
+    const rawMousePitch =
       typeof input.steerPitchDelta === 'number' && Number.isFinite(input.steerPitchDelta)
         ? clampScalar(input.steerPitchDelta, -0.45, 0.45)
         : 0;
+    const mousePitch = this._invertFlightPitch ? -rawMousePitch : rawMousePitch;
 
     if (Math.abs(mousePitch) > 1e-6) {
       this._pitchAngle = clampScalar(this._pitchAngle + mousePitch, -0.85, 0.85);
@@ -1920,12 +1955,18 @@ export class CycleController {
       this._pitchAngle = clampScalar(this._pitchAngle, -0.85, 0.85);
     }
 
-    // Banked aerodynamic turn (±0.72 rad roll) combining keyboard + RMB mouse steering
-    const mouseSteerNorm = clampScalar(mouseYaw / Math.max(0.01, 1.9 * safeDt), -1, 1);
+    // Banked aerodynamic turn (±0.72 rad roll) with tighter turn authority during S airbrake
+    const airbrakeTurnBonus = clampScalar(
+      (DELTA_CRUISE_SPEED - this._forwardSpeed) / (DELTA_CRUISE_SPEED - DELTA_AIRBRAKE_SPEED),
+      0,
+      1,
+    );
+    const yawTurnRate = 1.9 + airbrakeTurnBonus * 0.55;
+    const mouseSteerNorm = clampScalar(mouseYaw / Math.max(0.01, yawTurnRate * safeDt), -1, 1);
     const effectiveSteer = clampScalar(steer + mouseSteerNorm, -1, 1);
     const targetBank = effectiveSteer * DELTA_MAX_BANK;
     this._bankAngle += (targetBank - this._bankAngle) * expDampFactor(7.2, safeDt);
-    this._yaw += steer * 1.9 * safeDt + mouseYaw;
+    this._yaw += steer * yawTurnRate * safeDt + mouseYaw;
 
     const cosP = Math.cos(this._pitchAngle);
     const sinP = Math.sin(this._pitchAngle);
@@ -1947,6 +1988,7 @@ export class CycleController {
     const invSub = 1 / subSteps;
     const radius = FORM_COLLISION_RADIUS.delta_wing;
     const headClearance = FORM_HEAD_CLEARANCE.delta_wing;
+    const minWallSpeed = airbraking ? DELTA_AIRBRAKE_SPEED : DELTA_LAUNCH_AIRSPEED;
 
     let latestSurface = world.sampleSurface(this.position.x, this.position.z, this.position.y, 1.5);
     for (let s = 0; s < subSteps; s++) {
@@ -1985,7 +2027,7 @@ export class CycleController {
               Math.cos(tangentYaw - this._yaw),
             );
             this._yaw += deltaYaw * 0.45;
-            const scale = Math.max(DELTA_MIN_AIRSPEED, horizLen) / horizLen;
+            const scale = Math.max(minWallSpeed, horizLen) / horizLen;
             this.velocity.x *= scale;
             this.velocity.z *= scale;
           }

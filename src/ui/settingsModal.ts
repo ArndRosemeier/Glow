@@ -303,14 +303,25 @@ export class SettingsModal extends BaseModal {
             <span class="gvec-slider-val" data-ref="shakeVal">100%</span>
           </div>
         </div>
-        <div class="gvec-row">
-          <div class="gvec-row-meta">
-            <div class="gvec-row-label">Invert Orbit Y</div>
-            <div class="gvec-row-desc">Inverts vertical pitch during mouse-look / right-drag orbit.</div>
+        <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:5px 0;border-bottom:1px solid rgba(148,200,232,0.08);">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;">
+            <div class="gvec-row-meta">
+              <div class="gvec-row-label">Invert Look Y</div>
+              <div class="gvec-row-desc">Vertical orbit / mouse-look.</div>
+            </div>
+            <button type="button" class="gvec-toggle" data-toggle="invertLookY" style="min-width:66px;padding:5px 8px;">
+              <span data-label>OFF</span><span class="gvec-toggle-pip"></span>
+            </button>
           </div>
-          <button type="button" class="gvec-toggle" data-toggle="invertLookY">
-            <span data-label>OFF</span><span class="gvec-toggle-pip"></span>
-          </button>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;">
+            <div class="gvec-row-meta">
+              <div class="gvec-row-label">Invert Flight Pitch</div>
+              <div class="gvec-row-desc">Delta Wing RMB pitch axis.</div>
+            </div>
+            <button type="button" class="gvec-toggle" data-toggle="invertFlightPitch" style="min-width:66px;padding:5px 8px;">
+              <span data-label>OFF</span><span class="gvec-toggle-pip"></span>
+            </button>
+          </div>
         </div>
         <div class="gvec-row">
           <div class="gvec-row-meta">
@@ -442,6 +453,7 @@ export class SettingsModal extends BaseModal {
         | 'musicEnabled'
         | 'engineHumEnabled'
         | 'invertLookY'
+        | 'invertFlightPitch'
         | 'showMinimap'
         | 'showHints'
         | 'showTelemetry';
@@ -540,6 +552,7 @@ export class SettingsModal extends BaseModal {
     syncToggle('musicEnabled', s.musicEnabled);
     syncToggle('engineHumEnabled', s.engineHumEnabled);
     syncToggle('invertLookY', s.invertLookY);
+    syncToggle('invertFlightPitch', s.invertFlightPitch);
     syncToggle('showMinimap', s.showMinimap);
     syncToggle('showHints', s.showHints);
     syncToggle('showTelemetry', s.showTelemetry);

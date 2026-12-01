@@ -370,7 +370,10 @@ describe('v0.024 — BaseModal, SaveController & InputBindings architecture', ()
     expect(store.hasRogueAutosave()).toBe(true);
   });
 
-  it('installInputBindings handles keyboard controls, RMB steering accumulation, and clean disposal', () => {
+  function createInputBindingsHarness(opts: {
+    getActiveFormId?: () => PlayerFormId;
+    now?: () => number;
+  } = {}) {
     const windowListeners = new Map<string, Array<(ev: any) => void>>();
     const canvas = createMockElement('CANVAS') as any;
     canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1280, height: 720 });
@@ -421,14 +424,14 @@ describe('v0.024 — BaseModal, SaveController & InputBindings architecture', ()
     const onMorphForm = vi.fn();
     const onCameraLookMove = vi.fn();
     const onFireWeapon = vi.fn();
-    let activeForm: PlayerFormId = 'delta_wing';
+    const onWheelZoom = vi.fn();
 
     const handle = installInputBindings({
       canvas,
       input,
       isPlaying: () => true,
       isAnyModalOpen: () => false,
-      getActiveFormId: () => activeForm,
+      getActiveFormId: opts.getActiveFormId ?? (() => 'delta_wing'),
       getGameMode: () => 'normal',
       getInvertLookY: () => false,
       unlockAudio: () => {},
@@ -451,12 +454,30 @@ describe('v0.024 — BaseModal, SaveController & InputBindings architecture', ()
       onMorphForm,
       onRecompileSafeAnchor: () => {},
       onFireWeapon,
-      onWheelZoom: () => {},
+      onWheelZoom,
       onPointerNdc: () => {},
       onCameraLookMove,
       onCameraPitchDelta: () => {},
       onWindowResize: () => {},
+      now: opts.now,
     });
+
+    return {
+      canvas,
+      input,
+      emitWindow,
+      handle,
+      onEscapePressed,
+      onMorphForm,
+      onCameraLookMove,
+      onFireWeapon,
+      onWheelZoom,
+    };
+  }
+
+  it('installInputBindings handles keyboard controls, RMB steering accumulation, and clean disposal', () => {
+    const { input, emitWindow, handle, onEscapePressed, onMorphForm, onCameraLookMove } =
+      createInputBindingsHarness();
 
     // Keyboard movement & form morph
     emitWindow('keydown', { code: 'KeyW' });
@@ -495,7 +516,59 @@ describe('v0.024 — BaseModal, SaveController & InputBindings architecture', ()
     // Dispose detaches listeners and resets transient state
     handle.dispose();
     expect(handle.isMiddleDragging()).toBe(false);
+    expect(handle.isFreeLookActive()).toBe(false);
     emitWindow('keydown', { code: 'Escape' });
     expect(onEscapePressed).toHaveBeenCalledTimes(1);
+  });
+
+  it('supports Alt+mouse/drag ergonomic free-look and guards wheel zoom for 220ms after MMB press/release', () => {
+    let clockMs = 1000;
+    const { canvas, emitWindow, handle, onCameraLookMove, onFireWeapon, onWheelZoom } =
+      createInputBindingsHarness({ now: () => clockMs });
+
+    // 1. Holding Alt + moving mouse (trackpad hover) orbits camera smoothly
+    emitWindow('keydown', { code: 'AltLeft' });
+    expect(handle.isFreeLookActive()).toBe(true);
+    emitWindow('mousemove', { clientX: 640, clientY: 360, movementX: 15, movementY: -6, altKey: true });
+    expect(onCameraLookMove).toHaveBeenLastCalledWith(15, -6, true);
+
+    // 2. Alt + LMB drag does NOT fire weapon, and Alt + RMB drag does NOT steer vehicle
+    canvas.dispatch('mousedown', { button: 0, altKey: true });
+    expect(onFireWeapon).not.toHaveBeenCalled();
+    expect(handle.isMouseFireHeld()).toBe(false);
+    emitWindow('mousedown', { button: 2, altKey: true });
+    expect(handle.isRmbSteeringHeld()).toBe(false);
+    emitWindow('mousemove', { clientX: 645, clientY: 358, movementX: 5, movementY: -2, altKey: true });
+    expect(onCameraLookMove).toHaveBeenLastCalledWith(5, -2, true);
+    expect(handle.consumePendingSteerDeltas()).toEqual({ yawDelta: 0, pitchDelta: 0 });
+    emitWindow('mouseup', { button: 2 });
+    emitWindow('mouseup', { button: 0 });
+    emitWindow('keyup', { code: 'AltLeft' });
+    expect(handle.isFreeLookActive()).toBe(false);
+
+    // 3. Wheel zoom works normally before MMB click
+    canvas.dispatch('wheel', { deltaY: -100 });
+    expect(onWheelZoom).toHaveBeenCalledTimes(1);
+
+    // 4. MMB press guards wheel zoom while held and for 220ms after press/release
+    emitWindow('mousedown', { button: 1 });
+    canvas.dispatch('wheel', { deltaY: 120 });
+    clockMs += 300; // Still held down -> still guarded!
+    canvas.dispatch('wheel', { deltaY: 120 });
+    expect(onWheelZoom).toHaveBeenCalledTimes(1);
+
+    // Release MMB -> guarded for full 220ms window
+    emitWindow('mouseup', { button: 1 });
+    clockMs += 150;
+    canvas.dispatch('wheel', { deltaY: 120 });
+    expect(onWheelZoom).toHaveBeenCalledTimes(1);
+
+    // After 220ms elapses, wheel zoom resumes cleanly
+    clockMs += 80;
+    canvas.dispatch('wheel', { deltaY: 120 });
+    expect(onWheelZoom).toHaveBeenCalledTimes(2);
+    expect(onWheelZoom).toHaveBeenLastCalledWith(120);
+
+    handle.dispose();
   });
 });

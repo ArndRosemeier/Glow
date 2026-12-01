@@ -106,6 +106,7 @@ import {
   type MatchModeConfig,
   type MatchPilotInput,
   type PilotHitWeaponKind,
+  type ProjectedRemoteLabel,
   type RemoteMapPilot,
   type SerializedAiPilotMeta,
 } from './net/index.ts';
@@ -136,15 +137,18 @@ import {
   formatBoostDockCoreLabel,
   getActiveFormOverclockSlots,
   projectPoiHudMarkers,
+  resolveMarkerRectCollisions,
   type CelebrationEvent,
   type FormStripSlotHud,
   type GlowSettings,
   type HudMultiplayerRoomState,
+  type MarkerCollisionCandidate,
   type MatchHudWingmanInfo,
   type MatchObjectiveWaypointInput,
   type MatchSelectionConfig,
   type PoiHudCandidate,
   type PoiHudSettings,
+  type ScreenMarkerRect,
 } from './ui/index.ts';
 import {
   FORM_REWARD_META,
@@ -954,6 +958,16 @@ function bootstrap(): void {
   hudRef = hud;
   hud.setBootStatus(false, 'WARMING SECTORS & CANONICAL SHADERS...');
 
+  let controllerRef: CycleController | null = null;
+  let lastTouchActiveSynced: boolean | null = null;
+  const syncTouchUiState = (): void => {
+    const active = touchControls.isActive();
+    if (lastTouchActiveSynced === active) return;
+    lastTouchActiveSynced = active;
+    hud.setTouchActive(active);
+    onboardingGuide.setTouchActive(active);
+  };
+
   const applySettings = (s: Readonly<GlowSettings>): void => {
     targetingSystem.setOptions(s.targetingMode, s.autoLockMode);
     audio.setMasterVolume(s.masterVolume);
@@ -966,7 +980,9 @@ function bootstrap(): void {
     pipeline.setBloomMultiplier(BLOOM_PRESET_MULTIPLIER[s.bloomPreset]);
     cameraRig.setShakeScale(s.cameraShake);
     cameraRig.setInvertY(s.invertLookY);
+    controllerRef?.setInvertFlightPitch(s.invertFlightPitch);
     touchControls.setMode(s.touchControls);
+    syncTouchUiState();
     hud.setHintsVisible(s.showHints);
     hud.setTelemetryVisible(s.showTelemetry);
     minimap.setVisible(playing && s.showMinimap);
@@ -993,6 +1009,7 @@ function bootstrap(): void {
     mode: 'normal',
     spawnPosition: spawnPos,
     spawnYaw,
+    invertFlightPitch: settingsStore.get().invertFlightPitch,
     callbacks: {
       onBoostStart: () => {
         audio.playSfx('boost_surge', { volume: 0.78 });
@@ -1146,6 +1163,7 @@ function bootstrap(): void {
       },
     },
   });
+  controllerRef = controller;
 
   const playSpatialSfx = (
     sfxId: 'structure_collapse' | 'shard_shatter',
@@ -3510,7 +3528,119 @@ function bootstrap(): void {
     return demoRoomPillState;
   };
 
-  const updatePoiHudMarkers = (state: CycleMotionState): void => {
+  let latestPoiAvoidRects: ScreenMarkerRect[] = [];
+
+  const resolvePilotLabelsAndAvoidRects = (
+    rawLabels: readonly ProjectedRemoteLabel[],
+    viewportW: number,
+    viewportH: number,
+    matchScoreboardVisible: boolean,
+  ): { labels: ProjectedRemoteLabel[]; avoidRects: ScreenMarkerRect[] } => {
+    const fixedAvoid: ScreenMarkerRect[] = [];
+    const locked = latestTargetingHud.locked;
+    if (locked && locked.onScreen) {
+      fixedAvoid.push({
+        x: locked.screenX * viewportW,
+        y: locked.screenY * viewportH - 12,
+        halfW: 66,
+        halfH: 56,
+      });
+    }
+    for (const secLock of latestTargetingHud.secondaryLocks ?? []) {
+      fixedAvoid.push({
+        x: secLock.screenX * viewportW,
+        y: secLock.screenY * viewportH,
+        halfW: 20,
+        halfH: 20,
+      });
+    }
+    const wp = matchHud.getLastProjectedWaypoint();
+    if (wp && !wp.offScreen) {
+      fixedAvoid.push({
+        x: wp.screenX,
+        y: wp.screenY + 14,
+        halfW: 70,
+        halfH: 30,
+      });
+    }
+    if (matchScoreboardVisible) {
+      fixedAvoid.push({
+        x: viewportW - 132,
+        y: 136,
+        halfW: 122,
+        halfH: 82,
+      });
+    }
+
+    const visibleRaw = rawLabels.filter((lbl) => lbl.visible);
+    if (visibleRaw.length === 0 || viewportW <= 160 || viewportH <= 260) {
+      return { labels: [], avoidRects: fixedAvoid };
+    }
+
+    visibleRaw.sort((a, b) => {
+      if (a.hasCrown !== b.hasCrown) return a.hasCrown ? -1 : 1;
+      if (a.distanceMeters !== b.distanceMeters) return a.distanceMeters - b.distanceMeters;
+      return a.playerId - b.playerId;
+    });
+
+    const halfH = 13;
+    const candidates: MarkerCollisionCandidate<ProjectedRemoteLabel>[] = visibleRaw.map((lbl) => {
+      const tagChars =
+        (lbl.hasCrown ? 2 : 0) +
+        (lbl.isHost ? 7 : 0) +
+        (lbl.isAi ? 5 : 0) +
+        (lbl.isWingman ? 9 : 0) +
+        lbl.name.length +
+        `${Math.round(lbl.distanceMeters)}M`.length +
+        3;
+      const halfW = Math.max(48, Math.min(114, Math.round(tagChars * 3.8 + 16)));
+      return {
+        id: `pilot_${lbl.playerId}`,
+        x: lbl.screenX,
+        y: lbl.screenY - halfH,
+        halfW,
+        halfH,
+        payload: lbl,
+      };
+    });
+
+    const resolved = resolveMarkerRectCollisions(candidates, {
+      bounds: {
+        minX: 72,
+        maxX: viewportW - 72,
+        minY: 82,
+        maxY: viewportH - 178,
+      },
+      avoidRects: fixedAvoid,
+      gapPx: 6,
+      passes: 4,
+    });
+
+    const avoidRects: ScreenMarkerRect[] = [...fixedAvoid];
+    const resolvedLabels: ProjectedRemoteLabel[] = new Array(resolved.length);
+    for (let i = 0; i < resolved.length; i += 1) {
+      const r = resolved[i]!;
+      const orig = r.payload!;
+      resolvedLabels[i] = {
+        ...orig,
+        screenX: r.x,
+        screenY: r.y + r.halfH,
+        visible: true,
+      };
+      avoidRects.push({
+        x: r.x,
+        y: r.y,
+        halfW: r.halfW,
+        halfH: r.halfH,
+      });
+    }
+    return { labels: resolvedLabels, avoidRects };
+  };
+
+  const updatePoiHudMarkers = (
+    state: CycleMotionState,
+    avoidRects: readonly ScreenMarkerRect[] = latestPoiAvoidRects,
+  ): void => {
     if (!playing || controller.isGameOver || isAnyModalOpen() || state.reassembling) {
       poiHudOverlay.setVisible(false);
       return;
@@ -3534,6 +3664,7 @@ function bootstrap(): void {
       window.innerWidth,
       window.innerHeight,
       6,
+      avoidRects,
     );
     poiHudOverlay.setVisible(true);
     poiHudOverlay.update(projected);
@@ -3541,12 +3672,40 @@ function bootstrap(): void {
 
   const updateHudState = (state: CycleMotionState, hudDt = 0): void => {
     const m = sampleEngineMetrics(state);
-    const remoteLabels =
-      playing && !isAnyModalOpen()
-        ? remotePlayerManager.getProjectedLabels(camera, window.innerWidth, window.innerHeight)
-        : [];
+    const viewportW = window.innerWidth;
+    const viewportH = window.innerHeight;
     const matchSnap = matchModeController.exportSnapshot();
     const { waypoint: objectiveWaypoint } = resolveActiveMatchObjective(matchSnap, state);
+    const dockVisible =
+      playing && !controller.isGameOver && !isAnyModalOpen() && !state.reassembling;
+
+    matchHud.update({
+      visible: dockVisible,
+      telemetryOpen: hud.isTelemetryVisible,
+      snapshot: matchSnap,
+      localPilotId: getLocalPilotId(),
+      dt: hudDt,
+      pledgedFactionId,
+      activeWingmen: getActiveLocalWingmen(),
+      playerPos: state.position,
+      objectiveWaypoint,
+      camera,
+      viewportW,
+      viewportH,
+    });
+
+    const rawRemoteLabels =
+      playing && !isAnyModalOpen()
+        ? remotePlayerManager.getProjectedLabels(camera, viewportW, viewportH)
+        : [];
+    const { labels: remoteLabels, avoidRects } = resolvePilotLabelsAndAvoidRects(
+      rawRemoteLabels,
+      viewportW,
+      viewportH,
+      dockVisible && matchSnap.mode !== 'free_roam' && !hud.isTelemetryVisible,
+    );
+    latestPoiAvoidRects = avoidRects;
+
     const reactorLoad = upgradeStore.getReactorLoad(state.mode);
     hud.update({
       dt: hudDt,
@@ -3622,8 +3781,6 @@ function bootstrap(): void {
         netStatus: netSession.getStatus(),
       },
     });
-    const dockVisible =
-      playing && !controller.isGameOver && !isAnyModalOpen() && !state.reassembling;
     const upgSnap = upgradeStore.getModeSnapshot(state.mode);
     let activeCoreCount = 0;
     for (const id of ALL_CORE_SUBROUTINE_IDS) {
@@ -3643,21 +3800,7 @@ function bootstrap(): void {
       totalCoreTiers: reactorLoad.activeCoreTiers,
       activeOverclocks: upgSnap.overclocks,
     });
-    matchHud.update({
-      visible: dockVisible,
-      telemetryOpen: hud.isTelemetryVisible,
-      snapshot: matchSnap,
-      localPilotId: getLocalPilotId(),
-      dt: hudDt,
-      pledgedFactionId,
-      activeWingmen: getActiveLocalWingmen(),
-      playerPos: state.position,
-      objectiveWaypoint,
-      camera,
-      viewportW: window.innerWidth,
-      viewportH: window.innerHeight,
-    });
-    updatePoiHudMarkers(state);
+    updatePoiHudMarkers(state, avoidRects);
     renderTacticalMaps(state);
   };
 
@@ -3885,6 +4028,13 @@ function bootstrap(): void {
     syncInteractionState.reset();
     worldMapStore.setPingHighlight(null);
     targetingSystem.clearLock();
+    latestTargetingHud = {
+      mode: targetingSystem.mode,
+      autoLockMode: settingsStore.get().autoLockMode,
+      locked: null,
+      secondaryLocks: [],
+      offscreenThreats: [],
+    };
     cameraRig.reset();
 
     if (!options?.preserveNetSession && !netSession.isInRoom()) {
@@ -4267,6 +4417,7 @@ function bootstrap(): void {
       syncAvailable: activePlay && Boolean(latestSyncCandidate),
       syncLabel: latestSyncCandidate?.label,
     });
+    syncTouchUiState();
     const touch = touchControls.consumeSnapshot();
 
     const steer = inputBindingsRef?.consumePendingSteerDeltas() ?? { yawDelta: 0, pitchDelta: 0 };

@@ -247,20 +247,20 @@ export function terrainPaletteForBiome(biomeId: BiomeId): BiomeTerrainPalette {
   switch (biomeId) {
     case 'origamiReach':
       return {
-        base: [0.09, 0.11, 0.19],
-        altBase: [0.13, 0.14, 0.25],
-        glow: PALETTE_GLOW.violet,
-        rimGlow: PALETTE_GLOW.magenta,
-        roughness: 0.22,
-        circuitDensity: 0.44,
+        base: [0.055, 0.125, 0.165],
+        altBase: [0.09, 0.185, 0.235],
+        glow: [0.24, 0.96, 1.0],
+        rimGlow: [1.0, 0.84, 0.52],
+        roughness: 0.21,
+        circuitDensity: 0.42,
         emissiveStrength: 0.62,
       };
     case 'lattice':
       return {
-        base: [0.06, 0.09, 0.15],
-        altBase: [0.1, 0.15, 0.22],
-        glow: PALETTE_GLOW.cyan,
-        rimGlow: PALETTE_GLOW.iceWhite,
+        base: [0.055, 0.038, 0.105],
+        altBase: [0.095, 0.062, 0.165],
+        glow: [0.12, 0.66, 1.0],
+        rimGlow: [1.0, 0.14, 0.66],
         roughness: 0.16,
         circuitDensity: 0.52,
         emissiveStrength: 0.64,

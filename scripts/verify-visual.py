@@ -1549,8 +1549,8 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.024", (
-            f"Expected version === '0.024', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.025", (
+            f"Expected version === '0.025', got {final_stats.get('version')}"
         )
         assert (
             s1_stats.get("activeMusicTrack") == "ares_pulse"
@@ -1737,12 +1737,13 @@ def main() -> int:
             and s28_layout.get("boostDock") is not None
             and s28_layout.get("formStrip") is not None
             and s28_layout.get("integrityBar") is not None
-            and s28_layout["syncPrompt"]["bottom"] <= s28_layout["onboarding"]["top"]
-            and s28_layout["onboarding"]["bottom"] <= s28_layout["boostDock"]["top"]
+            and s28_layout["onboarding"]["top"] >= 40
+            and s28_layout["onboarding"]["bottom"] <= 110
+            and s28_layout["syncPrompt"]["bottom"] <= s28_layout["boostDock"]["top"]
             and s28_layout["boostDock"]["bottom"] <= s28_layout["formStrip"]["top"]
             and s28_layout["formStrip"]["bottom"] <= s28_layout["integrityBar"]["top"]
             and s28_layout["integrityBar"]["bottom"] <= s28_layout["vh"]
-        ), f"Expected live [E] Sync, Active Faction Signal, Onboarding & zero-overlap bottom stack + Integrity Bar in Shot 28: {s28_sync} / {s28_layout} / {s28_stats}"
+        ), f"Expected live [E] Sync, Active Faction Signal, Top-Center Onboarding & zero-overlap bottom stack + Integrity Bar in Shot 28: {s28_sync} / {s28_layout} / {s28_stats}"
         assert (
             s29_stats.get("fieldGuideOpen") is True
             and s29_stats.get("settingsOpen") is False
@@ -1944,7 +1945,7 @@ def main() -> int:
         assert len(shot_reports) == 47, f"Expected 47 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 47/47 screenshots captured, 0 errors, v0.024, 4 shaders, "
+            "\nVISUAL VERIFICATION PASSED: 47/47 screenshots captured, 0 errors, v0.025, 4 shaders, "
             "0 runtime compiles, strict Title Screen melody-only gameplaySfxBusGain === 0 verified."
         )
         return 0

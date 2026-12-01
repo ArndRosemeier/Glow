@@ -380,6 +380,15 @@ describe('CelebrationFx 3D pooled VFX & canonical shader invariants', () => {
     expect(fx.isActive()).toBe(true);
     expect(fx.getActiveMoteCount()).toBe(24);
 
+    // Verify razor-sharp hexagonal wireframe prism lattice + 3 hex rings + spiraling vector shards
+    const latticeMesh = fx.group.getObjectByName('CelebrationHexPrismLattice') as THREE.Mesh | undefined;
+    expect(latticeMesh).toBeDefined();
+    expect(latticeMesh!.geometry.getAttribute('position').count).toBeGreaterThanOrEqual(200);
+    for (const mat of tracked) {
+      expect(mat.name).toBe('tronRibbonEffect');
+      expect(mat.uniforms['uMode']?.value).toBe(1);
+    }
+
     fx.reset();
     expect(fx.isActive()).toBe(false);
     expect(defaultShaderRegistry.count).toBe(4);

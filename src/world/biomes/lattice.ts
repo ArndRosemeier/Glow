@@ -1,6 +1,5 @@
 import {
   PALETTE_BASE,
-  PALETTE_GLOW,
   createSurfaceStyle,
 } from '../../geometry/index.ts';
 import type { BiomeAtmosphereParams } from '../../render/index.ts';
@@ -22,107 +21,112 @@ import {
 
 export const LATTICE_ATMOSPHERE: BiomeAtmosphereParams = {
   keyDir: [0.35, 0.82, 0.44],
-  keyColor: 0xcaf4ff,
+  keyColor: 0xdcc8ff,
   keyIntensity: 1.54,
-  skyColor: 0x133862,
+  skyColor: 0x26104c,
   hemiIntensity: 0.4,
-  zenithColor: 0x020611,
-  midSkyColor: 0x081e3d,
-  horizonColor: 0x164a7a,
-  fogColor: 0x061224,
-  fogDensity: 0.0021,
+  zenithColor: 0x050210,
+  midSkyColor: 0x170933,
+  horizonColor: 0x431468,
+  fogColor: 0x110624,
+  fogDensity: 0.0022,
   fogHeightFalloff: 0.011,
-  abyssColor: 0x18eeff,
-  abyssPrimaryColor: 0x18eeff,
-  abyssSecondaryColor: 0x2a7fff,
+  abyssColor: 0xff1e96,
+  abyssPrimaryColor: 0xff1e96,
+  abyssSecondaryColor: 0x1c7cff,
   abyssY: ABYSS_Y,
-  abyssGlowIntensity: 0.82,
-  auroraColor: 0x2cf6ff,
-  auroraIntensity: 0.52,
-  bloomStrength: 0.35,
+  abyssGlowIntensity: 0.86,
+  auroraColor: 0xe632ff,
+  auroraIntensity: 0.56,
+  bloomStrength: 0.36,
   bloomThreshold: 1.15,
-  bloomRadius: 0.31,
+  bloomRadius: 0.32,
 };
 
+const OBSIDIAN_VIOLET_BASE = [0.045, 0.032, 0.088] as const;
+const TITANIUM_VIOLET_BASE = [0.095, 0.072, 0.158] as const;
+const ELECTRIC_MAGENTA_GLOW = [1.0, 0.14, 0.66] as const;
+const COBALT_CYAN_GLOW = [0.12, 0.66, 1.0] as const;
+
 const TOWER_OBSIDIAN_STYLE = createSurfaceStyle({
-  baseColor: PALETTE_BASE.obsidian,
-  glowColor: PALETTE_GLOW.cyan,
+  baseColor: OBSIDIAN_VIOLET_BASE,
+  glowColor: COBALT_CYAN_GLOW,
   circuitDensity: 0.62,
-  emissiveStrength: 0.68,
+  emissiveStrength: 0.72,
   roughness: 0.13,
-  edgeWidth: 0.9,
+  edgeWidth: 0.92,
 });
 
 const TOWER_TITANIUM_STYLE = createSurfaceStyle({
-  baseColor: [0.11, 0.14, 0.19],
-  glowColor: PALETTE_GLOW.iceWhite,
+  baseColor: TITANIUM_VIOLET_BASE,
+  glowColor: ELECTRIC_MAGENTA_GLOW,
   circuitDensity: 0.58,
-  emissiveStrength: 0.62,
+  emissiveStrength: 0.7,
   roughness: 0.18,
-  edgeWidth: 0.88,
+  edgeWidth: 0.9,
 });
 
 const TOWER_CROWN_STYLE = createSurfaceStyle({
-  baseColor: PALETTE_BASE.obsidian,
-  glowColor: PALETTE_GLOW.cyan,
+  baseColor: OBSIDIAN_VIOLET_BASE,
+  glowColor: ELECTRIC_MAGENTA_GLOW,
   circuitDensity: 0.65,
-  emissiveStrength: 1.45,
+  emissiveStrength: 1.52,
   roughness: 0.12,
-  edgeWidth: 1.15,
+  edgeWidth: 1.18,
 });
 
 const TRUSS_STYLE = createSurfaceStyle({
-  baseColor: PALETTE_BASE.obsidian,
-  glowColor: PALETTE_GLOW.cyan,
-  circuitDensity: 0.35,
-  emissiveStrength: 0.88,
+  baseColor: OBSIDIAN_VIOLET_BASE,
+  glowColor: COBALT_CYAN_GLOW,
+  circuitDensity: 0.36,
+  emissiveStrength: 0.92,
   roughness: 0.16,
-  edgeWidth: 0.95,
+  edgeWidth: 0.96,
 });
 
 const TRUSS_DECK_STYLE = createSurfaceStyle({
   baseColor: PALETTE_BASE.deepVoid,
-  glowColor: PALETTE_GLOW.iceWhite,
+  glowColor: ELECTRIC_MAGENTA_GLOW,
   circuitDensity: 0.45,
-  emissiveStrength: 0.75,
+  emissiveStrength: 0.82,
   roughness: 0.1,
-  edgeWidth: 0.9,
+  edgeWidth: 0.92,
 });
 
 const PLAZA_TOP_STYLE = createSurfaceStyle({
-  baseColor: PALETTE_BASE.obsidian,
-  glowColor: PALETTE_GLOW.cyan,
+  baseColor: OBSIDIAN_VIOLET_BASE,
+  glowColor: COBALT_CYAN_GLOW,
   circuitDensity: 0.52,
-  emissiveStrength: 0.72,
+  emissiveStrength: 0.74,
   roughness: 0.1,
   edgeWidth: 0.92,
 });
 
 const PLAZA_UNDER_STYLE = createSurfaceStyle({
   baseColor: PALETTE_BASE.deepVoid,
-  glowColor: PALETTE_GLOW.iceWhite,
+  glowColor: ELECTRIC_MAGENTA_GLOW,
   circuitDensity: 0.42,
-  emissiveStrength: 1.45,
+  emissiveStrength: 1.52,
   roughness: 0.2,
-  edgeWidth: 1.15,
+  edgeWidth: 1.18,
 });
 
 const GEODESIC_OUTER_STYLE = createSurfaceStyle({
-  baseColor: PALETTE_BASE.obsidian,
-  glowColor: PALETTE_GLOW.cyan,
+  baseColor: OBSIDIAN_VIOLET_BASE,
+  glowColor: ELECTRIC_MAGENTA_GLOW,
   circuitDensity: 0.5,
-  emissiveStrength: 1.55,
+  emissiveStrength: 1.62,
   roughness: 0.1,
-  edgeWidth: 1.25,
+  edgeWidth: 1.28,
 });
 
 const GEODESIC_RING_STYLE = createSurfaceStyle({
-  baseColor: PALETTE_BASE.slate,
-  glowColor: PALETTE_GLOW.iceWhite,
+  baseColor: TITANIUM_VIOLET_BASE,
+  glowColor: COBALT_CYAN_GLOW,
   circuitDensity: 0.45,
-  emissiveStrength: 1.45,
+  emissiveStrength: 1.52,
   roughness: 0.14,
-  edgeWidth: 1.15,
+  edgeWidth: 1.18,
 });
 
 interface PlacedTower {

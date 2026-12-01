@@ -23,6 +23,7 @@ export interface GlowSettings {
   bloomPreset: BloomPreset;
   cameraShake: number;
   invertLookY: boolean;
+  invertFlightPitch: boolean;
   touchControls: TouchControlsMode;
   showHints: boolean;
   showTelemetry: boolean;
@@ -43,6 +44,7 @@ export const DEFAULT_GLOW_SETTINGS: Readonly<GlowSettings> = Object.freeze({
   bloomPreset: 'medium',
   cameraShake: 1.0,
   invertLookY: false,
+  invertFlightPitch: false,
   touchControls: 'auto',
   showHints: true,
   showTelemetry: false,
@@ -114,6 +116,10 @@ function sanitizeSettings(raw: Partial<GlowSettings> | null | undefined): GlowSe
     cameraShake: clamp01(s.cameraShake, DEFAULT_GLOW_SETTINGS.cameraShake),
     invertLookY:
       typeof s.invertLookY === 'boolean' ? s.invertLookY : DEFAULT_GLOW_SETTINGS.invertLookY,
+    invertFlightPitch:
+      typeof s.invertFlightPitch === 'boolean'
+        ? s.invertFlightPitch
+        : DEFAULT_GLOW_SETTINGS.invertFlightPitch,
     touchControls,
     showHints: typeof s.showHints === 'boolean' ? s.showHints : DEFAULT_GLOW_SETTINGS.showHints,
     showTelemetry:

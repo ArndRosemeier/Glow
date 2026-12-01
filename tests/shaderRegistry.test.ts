@@ -146,4 +146,13 @@ describe('ShaderRegistry', () => {
     expect(ribbon.vertexShader).toContain('USE_INSTANCING');
     expect(ribbon.vertexShader).toContain('instanceMatrix');
   });
+
+  it('includes distance-aware wireframe attenuation (95m..280m) and foreground rim silhouette lift in tronVectorSurface', () => {
+    const surface = defaultShaderRegistry.get('tronVectorSurface');
+    expect(surface.fragmentShader).toContain('smoothstep(95.0, 280.0, camDist)');
+    expect(surface.fragmentShader).toContain('mix(1.0, 0.38, wireDistT)');
+    expect(surface.fragmentShader).toContain('landmarkRimPreserve');
+    expect(surface.fragmentShader).toContain('fgRimGlow');
+    expect(defaultShaderRegistry.count).toBe(4);
+  });
 });

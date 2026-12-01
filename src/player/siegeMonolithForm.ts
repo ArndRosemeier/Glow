@@ -540,7 +540,7 @@ const SIEGE_MONOLITH_FORM_SPEC: Omit<PlayerFormDefinition, 'createVisual'> = {
   displayName: 'Siege Monolith',
   description:
     'Monumental low-hovering armored Tron siege tank with 50% damage reduction, twin repulsor sponsons, slewing split-rail turret, 32° slope glide, and 16m-radius Seismic Cannon.',
-  controlHint: 'WASD Hover-Tank (50% Armor) · SHIFT Surge · LMB Seismic Cannon',
+  controlHint: 'WASD Hover · LMB Cannon · 50% Armor',
   weaponLabel: 'SEISMIC CANNON',
   unlockSource: 'factionGift',
   morphEnergyCost: 22,

@@ -27,6 +27,7 @@ export interface OnboardingStepDefinition {
   readonly id: OnboardingStepId;
   readonly plainText: string;
   readonly html: string;
+  readonly touchHtml: string;
   readonly accent: string;
 }
 
@@ -36,36 +37,42 @@ export const ONBOARDING_STEPS: Readonly<Record<OnboardingStepId, OnboardingStepD
       id: 'drive_boost',
       plainText: 'WASD Drive · SHIFT Boost · Scroll 1P↔3P',
       html: '<kbd class="gvec-onb-key">WASD</kbd> Drive <span class="gvec-onb-sep">·</span> <kbd class="gvec-onb-key">SHIFT</kbd> Boost <span class="gvec-onb-sep">·</span> <kbd class="gvec-onb-key">SCROLL</kbd> 1P↔3P',
+      touchHtml: 'Stick Drive <span class="gvec-onb-sep">·</span> <span class="gvec-onb-em-cyan">BOOST</span> Overdrive <span class="gvec-onb-sep">·</span> Pinch 1P↔3P',
       accent: '#2cf6ff',
     },
     mirror_ricochet: {
       id: 'mirror_ricochet',
       plainText: 'LMB Fire · TAB Lock · Bank shots off Chrome Mirrors (+25%)',
       html: '<kbd class="gvec-onb-key">LMB</kbd> Fire <span class="gvec-onb-sep">·</span> <kbd class="gvec-onb-key">TAB</kbd> Lock <span class="gvec-onb-sep">·</span> Bank shots off <span class="gvec-onb-em-chrome">Chrome Mirrors (+25%)</span>',
+      touchHtml: 'Tap FIRE <span class="gvec-onb-sep">·</span> LOCK Target <span class="gvec-onb-sep">·</span> Bank off <span class="gvec-onb-em-chrome">Chrome Mirrors (+25%)</span>',
       accent: '#e8f7ff',
     },
     elastic_slingshot: {
       id: 'elastic_slingshot',
       plainText: 'Slam Emerald Repulse Bumpers for zero-Energy overspeed',
       html: 'Slam <span class="gvec-onb-em-emerald">Emerald Repulse Bumpers</span> for zero-Energy overspeed',
+      touchHtml: 'Slam <span class="gvec-onb-em-emerald">Emerald Repulse Bumpers</span> for zero-Energy overspeed',
       accent: '#24ff9e',
     },
     morph_forms: {
       id: 'morph_forms',
       plainText: 'Press [1–4] to Morph · Absorb glowing Relic Shrines to unlock',
       html: 'Press <kbd class="gvec-onb-key">1–4</kbd> to Morph <span class="gvec-onb-sep">·</span> Absorb glowing <span class="gvec-onb-em-gold">Relic Shrines</span> to unlock',
+      touchHtml: 'Tap Form Strip to Morph <span class="gvec-onb-sep">·</span> Absorb <span class="gvec-onb-em-gold">Relic Shrines</span> to unlock',
       accent: '#ffbe2e',
     },
     actor_sync: {
       id: 'actor_sync',
       plainText: 'Press [E] near Builders or Relay Gates to Sync & Overcharge',
       html: 'Press <kbd class="gvec-onb-key">E</kbd> near Builders or Relay Gates to <span class="gvec-onb-em-cyan">Sync &amp; Overcharge</span>',
+      touchHtml: 'Tap <span class="gvec-onb-em-cyan">SYNC</span> near Builders or Relay Gates to Overcharge',
       accent: '#2cf6ff',
     },
     tactical_map: {
       id: 'tactical_map',
       plainText: 'Press [M] for Tactical Map · Press [H] for Field Guide',
       html: 'Press <kbd class="gvec-onb-key">M</kbd> for Tactical Map <span class="gvec-onb-sep">·</span> Press <kbd class="gvec-onb-key">H</kbd> for Field Guide',
+      touchHtml: 'Tap <span class="gvec-onb-em-cyan">MAP</span> for World Atlas <span class="gvec-onb-sep">·</span> <span class="gvec-onb-em-cyan">GUIDE</span> for Codex',
       accent: '#2cf6ff',
     },
   });
@@ -237,7 +244,8 @@ export class OnboardingStore {
 
 /**
  * Resolves the highest-priority contextual onboarding cue for the current world snapshot.
- * Spatial proximity cues always surface ahead of baseline sequential tips.
+ * Baseline movement (`drive_boost`) always leads until completed so spawn never jumps ahead
+ * to `[E] Sync`; afterwards spatial proximity cues surface ahead of remaining sequential tips.
  */
 export function selectOnboardingStep(
   store: OnboardingStore,
@@ -247,7 +255,12 @@ export function selectOnboardingStep(
     return null;
   }
 
-  // 1. Immediate spatial proximity triggers
+  // 1. Baseline drive & boost ALWAYS takes top priority until completed
+  if (!store.isCompleted('drive_boost')) {
+    return 'drive_boost';
+  }
+
+  // 2. Immediate spatial proximity triggers once baseline controls are learned
   if (ctx.nearElasticBumper && !store.isCompleted('elastic_slingshot')) {
     return 'elastic_slingshot';
   }
@@ -261,15 +274,12 @@ export function selectOnboardingStep(
     return 'mirror_ricochet';
   }
 
-  // 2. Sequential baseline progression
-  if (!store.isCompleted('drive_boost')) {
-    return 'drive_boost';
-  }
+  // 3. Remaining sequential baseline progression
   if (!store.isCompleted('mirror_ricochet')) {
     return 'mirror_ricochet';
   }
 
-  // 3. Tactical map & Field Guide cue once baseline cues have settled
+  // 4. Tactical map & Field Guide cue once baseline cues have settled
   if (!store.isCompleted('tactical_map')) {
     return 'tactical_map';
   }
@@ -282,29 +292,29 @@ const ONBOARDING_STYLE_ID = 'glow-onboarding-guide-styles';
 const ONBOARDING_CSS = /* css */ `
 .gvec-onb-banner {
   position: fixed;
-  bottom: 138px;
+  top: 52px;
   left: 50%;
   transform: translateX(-50%);
-  max-width: min(640px, calc(100vw - 32px));
+  max-width: min(560px, calc(100vw - 440px));
   width: max-content;
   z-index: 26;
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 5px 10px 5px 8px;
+  padding: 4px 9px 4px 7px;
   background:
-    linear-gradient(90deg, rgba(44, 246, 255, 0.08), rgba(5, 11, 22, 0.88) 28%, rgba(5, 11, 22, 0.90)),
-    var(--gvec-bg-deep, rgba(3, 7, 15, 0.90));
+    linear-gradient(90deg, rgba(44, 246, 255, 0.08), rgba(5, 11, 22, 0.86) 28%, rgba(5, 11, 22, 0.88)),
+    var(--gvec-bg-deep, rgba(3, 7, 15, 0.88));
   border: 1px solid var(--onb-accent, var(--gvec-border, rgba(44, 246, 255, 0.42)));
   clip-path: var(--gvec-chamfer-sm, polygon(7px 0, 100% 0, 100% calc(100% - 7px), calc(100% - 7px) 100%, 0 100%, 0 7px));
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
   box-shadow:
-    0 6px 24px rgba(0, 0, 0, 0.56),
-    0 0 16px rgba(44, 246, 255, 0.14);
+    0 6px 24px rgba(0, 0, 0, 0.52),
+    0 0 14px rgba(44, 246, 255, 0.14);
   color: var(--gvec-text, #e6f6ff);
   font-family: var(--font-sans, system-ui, sans-serif);
-  font-size: 11px;
+  font-size: 10.5px;
   line-height: 1.2;
   white-space: nowrap;
   pointer-events: auto;
@@ -314,7 +324,16 @@ const ONBOARDING_CSS = /* css */ `
 .gvec-onb-banner.hidden {
   opacity: 0;
   pointer-events: none;
-  transform: translateX(-50%) translateY(6px);
+  transform: translateX(-50%) translateY(-6px);
+}
+
+body.glow-touch-active .gvec-onb-banner,
+.gvec-onb-banner.glow-touch-active {
+  max-width: min(520px, calc(100vw - 380px));
+}
+body.glow-touch-active .gvec-onb-banner .glow-kbd-hint,
+.gvec-onb-banner.glow-touch-active .glow-kbd-hint {
+  display: none !important;
 }
 
 .gvec-onb-pill {
@@ -457,10 +476,12 @@ export class OnboardingGuideOverlay {
   private readonly textEl: HTMLSpanElement | null = null;
 
   private _visible = true;
+  private _touchActive = false;
   private _activeStep: OnboardingStepId | null = null;
   private lastCtx: OnboardingContext | null = null;
   private renderedStep: OnboardingStepId | null = null;
   private renderedCount = -1;
+  private renderedTouchActive = false;
 
   constructor(
     container: HTMLElement | null,
@@ -483,7 +504,7 @@ export class OnboardingGuideOverlay {
         <span class="gvec-onb-pill" data-ref="stepPill">GUIDE 1/6</span>
         <span class="gvec-onb-text" data-ref="stepText"></span>
         <span class="gvec-onb-actions">
-          <button type="button" class="gvec-onb-link" data-action="field-guide">[H] FIELD GUIDE</button>
+          <button type="button" class="gvec-onb-link" data-action="field-guide"><span class="glow-kbd-hint">[H] </span>FIELD GUIDE</button>
           <button type="button" class="gvec-onb-dismiss" data-action="dismiss" aria-label="Dismiss Onboarding Hints" title="Dismiss Hints">&#10005;</button>
         </span>
       `;
@@ -518,6 +539,15 @@ export class OnboardingGuideOverlay {
 
   get onboardingStore(): OnboardingStore {
     return this.store;
+  }
+
+  /** Switches between desktop keycap cues and clean touch-native cues on tablets. */
+  setTouchActive(active: boolean): void {
+    const next = Boolean(active);
+    if (this._touchActive === next) return;
+    this._touchActive = next;
+    this.root?.classList.toggle('glow-touch-active', next);
+    this.syncDom();
   }
 
   /**
@@ -598,7 +628,11 @@ export class OnboardingGuideOverlay {
     const totalCount = this.store.getTotalCount();
     const stepDisplayNum = Math.min(totalCount, completedCount + 1);
 
-    if (this.renderedStep !== step || this.renderedCount !== completedCount) {
+    if (
+      this.renderedStep !== step ||
+      this.renderedCount !== completedCount ||
+      this.renderedTouchActive !== this._touchActive
+    ) {
       const def = ONBOARDING_STEPS[step];
       root.style.setProperty('--onb-accent', def.accent);
       root.dataset['step'] = step;
@@ -606,10 +640,11 @@ export class OnboardingGuideOverlay {
         this.pillEl.textContent = `GUIDE ${stepDisplayNum}/${totalCount}`;
       }
       if (this.textEl) {
-        this.textEl.innerHTML = def.html;
+        this.textEl.innerHTML = this._touchActive ? def.touchHtml : def.html;
       }
       this.renderedStep = step;
       this.renderedCount = completedCount;
+      this.renderedTouchActive = this._touchActive;
     }
 
     root.classList.remove('hidden');

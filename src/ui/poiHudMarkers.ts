@@ -146,17 +146,52 @@ const CATEGORY_PRIORITY_BOOST_M: Readonly<Record<PoiHudCategory, number>> = Obje
 });
 
 export const POI_HUD_MIN_DISTANCE_M = 10;
-export const POI_HUD_MARGIN_X_PX = 64;
-export const POI_HUD_MARGIN_Y_PX = 64;
-export const POI_HUD_BOTTOM_CLEARANCE_PX = 146;
+export const POI_HUD_MARGIN_X_PX = 96;
+export const POI_HUD_MARGIN_Y_PX = 68;
+export const POI_HUD_BOTTOM_CLEARANCE_PX = 165;
 export const POI_HUD_FADE_START_RATIO = 0.65;
 export const POI_HUD_MIN_EDGE_OPACITY = 0.25;
-export const POI_HUD_CROSSHAIR_DIM_RADIUS_PX = 48;
-export const POI_HUD_CROSSHAIR_MIN_FACTOR = 0.45;
+export const POI_HUD_CROSSHAIR_DIM_RADIUS_PX = 118;
+export const POI_HUD_CROSSHAIR_MIN_FACTOR = 0.14;
+export const POI_HUD_BADGE_HALF_W_PX = 86;
+export const POI_HUD_BADGE_HALF_H_PX = 15;
+export const POI_HUD_MARKER_GAP_PX = 6;
+export const POI_HUD_REPULSION_PASSES = 3;
 export const POI_HUD_DEFAULT_MAX_VISIBLE = 6;
 export const POI_HUD_POOL_SIZE = 8;
 
 export const POI_HUD_MARKERS_STYLE_ID = 'glow-poi-hud-markers-styles';
+
+export interface ScreenMarkerRect {
+  readonly x: number;
+  readonly y: number;
+  readonly halfW: number;
+  readonly halfH: number;
+}
+
+export interface MarkerCollisionCandidate<T = unknown> extends ScreenMarkerRect {
+  readonly id: string;
+  readonly payload?: T;
+}
+
+export interface ResolvedMarkerRect<T = unknown> extends ScreenMarkerRect {
+  readonly id: string;
+  readonly payload?: T;
+}
+
+export interface MarkerRectCollisionBounds {
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minY: number;
+  readonly maxY: number;
+}
+
+export interface MarkerRectCollisionOptions {
+  readonly bounds: MarkerRectCollisionBounds;
+  readonly avoidRects?: readonly ScreenMarkerRect[];
+  readonly gapPx?: number;
+  readonly passes?: number;
+}
 
 export interface PoiHudCandidate {
   readonly id: string;
@@ -183,7 +218,19 @@ export interface ProjectedPoiHudMarker {
 
 interface RankedProjectedMarker {
   readonly marker: ProjectedPoiHudMarker;
+  readonly baseOpacity: number;
+  readonly halfW: number;
+  readonly halfH: number;
   readonly sortScore: number;
+}
+
+interface MutableMarkerBox<T> {
+  readonly id: string;
+  x: number;
+  y: number;
+  readonly halfW: number;
+  readonly halfH: number;
+  readonly payload?: T;
 }
 
 export function isPoiHudCategory(value: unknown): value is PoiHudCategory {
@@ -214,12 +261,254 @@ export function formatPoiHudMarkerText(label: string, distanceM: number): string
   return `${cleanLabel} · ${roundedM}M`;
 }
 
+function clampAxis(value: number, min: number, max: number): number {
+  return value < min ? min : value > max ? max : value;
+}
+
+function isValidScreenRect(rect: ScreenMarkerRect | null | undefined): rect is ScreenMarkerRect {
+  return (
+    !!rect &&
+    Number.isFinite(rect.x) &&
+    Number.isFinite(rect.y) &&
+    Number.isFinite(rect.halfW) &&
+    Number.isFinite(rect.halfH) &&
+    rect.halfW > 0 &&
+    rect.halfH > 0
+  );
+}
+
+function rectsOverlapWithGap(
+  ax: number,
+  ay: number,
+  aHalfW: number,
+  aHalfH: number,
+  bx: number,
+  by: number,
+  bHalfW: number,
+  bHalfH: number,
+  gapPx: number,
+): boolean {
+  const reqX = aHalfW + bHalfW + gapPx;
+  const reqY = aHalfH + bHalfH + gapPx;
+  return Math.abs(ax - bx) < reqX - 1e-4 && Math.abs(ay - by) < reqY - 1e-4;
+}
+
+function choosePushDirection(
+  delta: number,
+  fallbackDir: number,
+  pos: number,
+  pushMag: number,
+  minBound: number,
+  maxBound: number,
+): number {
+  const primary = Math.abs(delta) > 0.5 ? (delta < 0 ? -1 : 1) : fallbackDir;
+  const nextPos = pos + primary * pushMag;
+  const oppPos = pos - primary * pushMag;
+  const primaryFits = nextPos >= minBound && nextPos <= maxBound;
+  const oppFits = oppPos >= minBound && oppPos <= maxBound;
+  if (!primaryFits && oppFits) {
+    return -primary;
+  }
+  return primary;
+}
+
+function repulseBoxFromObstacle<T>(
+  obstacle: ScreenMarkerRect,
+  target: MutableMarkerBox<T>,
+  gapPx: number,
+  bounds: MarkerRectCollisionBounds,
+  fallbackIndex: number,
+): void {
+  const dx = target.x - obstacle.x;
+  const dy = target.y - obstacle.y;
+  const overlapX = obstacle.halfW + target.halfW + gapPx - Math.abs(dx);
+  const overlapY = obstacle.halfH + target.halfH + gapPx - Math.abs(dy);
+  if (overlapX <= 0 || overlapY <= 0) return;
+
+  if (overlapY <= overlapX) {
+    const push = overlapY + 0.5;
+    const dirY = choosePushDirection(
+      dy,
+      fallbackIndex % 2 === 1 ? -1 : 1,
+      target.y,
+      push,
+      bounds.minY,
+      bounds.maxY,
+    );
+    target.y = clampAxis(target.y + dirY * push, bounds.minY, bounds.maxY);
+  } else {
+    const push = overlapX + 0.5;
+    const dirX = choosePushDirection(
+      dx,
+      fallbackIndex % 2 === 1 ? 1 : -1,
+      target.x,
+      push,
+      bounds.minX,
+      bounds.maxX,
+    );
+    target.x = clampAxis(target.x + dirX * push, bounds.minX, bounds.maxX);
+  }
+}
+
+/**
+ * Deterministic multi-pass 2D screen-space box repulsion & overlap-drop solver.
+ * Preserves input priority order (index 0 = highest priority), pushes lower-priority markers
+ * cleanly away from higher-priority markers and fixed `avoidRects`, clamps strictly inside
+ * `bounds`, and drops overcrowded lowest-priority items so ZERO returned boxes ever overlap.
+ */
+export function resolveMarkerRectCollisions<T = unknown>(
+  items: readonly MarkerCollisionCandidate<T>[],
+  options: MarkerRectCollisionOptions,
+): ResolvedMarkerRect<T>[] {
+  const { bounds } = options;
+  if (
+    items.length === 0 ||
+    !Number.isFinite(bounds.minX) ||
+    !Number.isFinite(bounds.maxX) ||
+    !Number.isFinite(bounds.minY) ||
+    !Number.isFinite(bounds.maxY) ||
+    bounds.minX > bounds.maxX ||
+    bounds.minY > bounds.maxY
+  ) {
+    return [];
+  }
+
+  const gapPx =
+    typeof options.gapPx === 'number' && Number.isFinite(options.gapPx) && options.gapPx >= 0
+      ? options.gapPx
+      : POI_HUD_MARKER_GAP_PX;
+  const passes =
+    typeof options.passes === 'number' && Number.isFinite(options.passes)
+      ? Math.max(1, Math.min(8, Math.floor(options.passes)))
+      : POI_HUD_REPULSION_PASSES;
+
+  const avoidRects: ScreenMarkerRect[] = [];
+  if (options.avoidRects) {
+    for (let i = 0; i < options.avoidRects.length; i += 1) {
+      const rect = options.avoidRects[i];
+      if (isValidScreenRect(rect)) {
+        avoidRects.push(rect);
+      }
+    }
+  }
+
+  const boxes: MutableMarkerBox<T>[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    if (!item || !isValidScreenRect(item)) continue;
+    boxes.push({
+      id: item.id,
+      x: clampAxis(item.x, bounds.minX, bounds.maxX),
+      y: clampAxis(item.y, bounds.minY, bounds.maxY),
+      halfW: item.halfW,
+      halfH: item.halfH,
+      payload: item.payload,
+    });
+  }
+
+  for (let pass = 0; pass < passes; pass += 1) {
+    for (let i = 0; i < boxes.length; i += 1) {
+      const box = boxes[i]!;
+      for (let a = 0; a < avoidRects.length; a += 1) {
+        repulseBoxFromObstacle(avoidRects[a]!, box, gapPx, bounds, i + a + pass);
+      }
+      for (let prev = 0; prev < i; prev += 1) {
+        repulseBoxFromObstacle(boxes[prev]!, box, gapPx, bounds, i);
+      }
+    }
+  }
+
+  const accepted: MutableMarkerBox<T>[] = [];
+  const findFirstBlocker = (
+    x: number,
+    y: number,
+    halfW: number,
+    halfH: number,
+  ): ScreenMarkerRect | null => {
+    for (let a = 0; a < avoidRects.length; a += 1) {
+      const r = avoidRects[a]!;
+      if (rectsOverlapWithGap(x, y, halfW, halfH, r.x, r.y, r.halfW, r.halfH, gapPx)) {
+        return r;
+      }
+    }
+    for (let k = 0; k < accepted.length; k += 1) {
+      const r = accepted[k]!;
+      if (rectsOverlapWithGap(x, y, halfW, halfH, r.x, r.y, r.halfW, r.halfH, gapPx)) {
+        return r;
+      }
+    }
+    return null;
+  };
+
+  for (let i = 0; i < boxes.length; i += 1) {
+    const box = boxes[i]!;
+    box.x = clampAxis(box.x, bounds.minX, bounds.maxX);
+    box.y = clampAxis(box.y, bounds.minY, bounds.maxY);
+
+    const blocker = findFirstBlocker(box.x, box.y, box.halfW, box.halfH);
+    if (!blocker) {
+      accepted.push(box);
+      continue;
+    }
+
+    // Try deterministic escape slots around the blocking rect before dropping lowest-priority item.
+    const stepY = blocker.halfH + box.halfH + gapPx + 0.5;
+    const stepX = blocker.halfW + box.halfW + gapPx + 0.5;
+    const candidates: readonly (readonly [number, number])[] = [
+      [box.x, blocker.y - stepY],
+      [box.x, blocker.y + stepY],
+      [blocker.x - stepX, box.y],
+      [blocker.x + stepX, box.y],
+    ];
+
+    for (let c = 0; c < candidates.length; c += 1) {
+      const [rawX, rawY] = candidates[c]!;
+      const cx = clampAxis(rawX, bounds.minX, bounds.maxX);
+      const cy = clampAxis(rawY, bounds.minY, bounds.maxY);
+      if (!findFirstBlocker(cx, cy, box.halfW, box.halfH)) {
+        box.x = cx;
+        box.y = cy;
+        accepted.push(box);
+        break;
+      }
+    }
+  }
+
+  return accepted.map((b) => ({
+    id: b.id,
+    x: b.x,
+    y: b.y,
+    halfW: b.halfW,
+    halfH: b.halfH,
+    payload: b.payload,
+  }));
+}
+
+function applyCrosshairClearanceOpacity(
+  baseOpacity: number,
+  screenX: number,
+  screenY: number,
+  centerX: number,
+  centerY: number,
+): number {
+  let opacity = baseOpacity;
+  const centerDistPx = Math.hypot(screenX - centerX, screenY - centerY);
+  if (centerDistPx < POI_HUD_CROSSHAIR_DIM_RADIUS_PX) {
+    const centerRatio = centerDistPx / POI_HUD_CROSSHAIR_DIM_RADIUS_PX;
+    const centerFactor =
+      POI_HUD_CROSSHAIR_MIN_FACTOR + (1.0 - POI_HUD_CROSSHAIR_MIN_FACTOR) * centerRatio;
+    opacity *= centerFactor;
+  }
+  return Math.max(0.08, Math.min(1.0, opacity));
+}
+
 const _projVec = new THREE.Vector3();
 
 /**
  * Pure 3D-to-2D proximity HUD marker projection engine.
  * Filters by enabled category, range [10m, rangeM], camera frustum, and HUD margins,
- * computes smooth distance + crosshair-proximity opacity, prioritizes key POIs, and caps clutter.
+ * resolves 2D screen-space badge collisions against each other and optional `avoidRects`,
+ * applies distance + 118px crosshair-cone opacity fade, prioritizes key POIs, and caps clutter.
  */
 export function projectPoiHudMarkers(
   camera: THREE.Camera,
@@ -229,6 +518,7 @@ export function projectPoiHudMarkers(
   viewportW: number,
   viewportH: number,
   maxVisible = POI_HUD_DEFAULT_MAX_VISIBLE,
+  avoidRects?: readonly ScreenMarkerRect[],
 ): ProjectedPoiHudMarker[] {
   if (
     viewportW <= 0 ||
@@ -291,21 +581,12 @@ export function projectPoiHudMarkers(
     }
 
     const fadeStart = meta.rangeM * POI_HUD_FADE_START_RATIO;
-    let opacity = 1.0;
+    let baseOpacity = 1.0;
     if (dist > fadeStart) {
       const fadeSpan = Math.max(1e-6, meta.rangeM - fadeStart);
       const t = Math.max(0, Math.min(1, (dist - fadeStart) / fadeSpan));
-      opacity = 1.0 - t * (1.0 - POI_HUD_MIN_EDGE_OPACITY);
+      baseOpacity = 1.0 - t * (1.0 - POI_HUD_MIN_EDGE_OPACITY);
     }
-
-    const centerDistPx = Math.hypot(screenX - centerX, screenY - centerY);
-    if (centerDistPx < POI_HUD_CROSSHAIR_DIM_RADIUS_PX) {
-      const centerRatio = centerDistPx / POI_HUD_CROSSHAIR_DIM_RADIUS_PX;
-      const centerFactor =
-        POI_HUD_CROSSHAIR_MIN_FACTOR + (1.0 - POI_HUD_CROSSHAIR_MIN_FACTOR) * centerRatio;
-      opacity *= centerFactor;
-    }
-    opacity = Math.max(0.1, Math.min(1.0, opacity));
 
     const label = c.label.trim().length > 0 ? c.label.trim() : meta.shortLabel;
     const accentCss =
@@ -317,6 +598,10 @@ export function projectPoiHudMarkers(
         ? c.priorityBoost
         : 0;
 
+    const textLen = formatPoiHudMarkerText(label, dist).length;
+    const halfW = Math.max(POI_HUD_BADGE_HALF_W_PX, Math.min(136, Math.round(textLen * 3.7 + 22)));
+    const halfH = POI_HUD_BADGE_HALF_H_PX;
+
     ranked.push({
       marker: {
         id: c.id,
@@ -326,9 +611,12 @@ export function projectPoiHudMarkers(
         distanceM: dist,
         screenX,
         screenY,
-        opacity,
+        opacity: applyCrosshairClearanceOpacity(baseOpacity, screenX, screenY, centerX, centerY),
         accentCss,
       },
+      baseOpacity,
+      halfW,
+      halfH,
       sortScore: dist - categoryBoost - extraBoost,
     });
   }
@@ -344,9 +632,57 @@ export function projectPoiHudMarkers(
   });
 
   const cap = Math.min(ranked.length, Math.floor(maxVisible));
-  const output: ProjectedPoiHudMarker[] = new Array(cap);
+  if (cap <= 0) return [];
+
+  // Visual badge uses `translate(-50%, -100%)`, so box center Y is `screenY - halfH`.
+  const centerBounds: MarkerRectCollisionBounds = {
+    minX,
+    maxX,
+    minY: minY + POI_HUD_BADGE_HALF_H_PX,
+    maxY: maxY - POI_HUD_BADGE_HALF_H_PX,
+  };
+  if (centerBounds.minY > centerBounds.maxY) {
+    return [];
+  }
+
+  const collisionInput: MarkerCollisionCandidate<RankedProjectedMarker>[] = new Array(cap);
   for (let i = 0; i < cap; i += 1) {
-    output[i] = ranked[i]!.marker;
+    const entry = ranked[i]!;
+    collisionInput[i] = {
+      id: entry.marker.id,
+      x: entry.marker.screenX,
+      y: entry.marker.screenY - entry.halfH,
+      halfW: entry.halfW,
+      halfH: entry.halfH,
+      payload: entry,
+    };
+  }
+
+  const resolved = resolveMarkerRectCollisions(collisionInput, {
+    bounds: centerBounds,
+    avoidRects,
+    gapPx: POI_HUD_MARKER_GAP_PX,
+    passes: POI_HUD_REPULSION_PASSES,
+  });
+
+  const output: ProjectedPoiHudMarker[] = new Array(resolved.length);
+  for (let i = 0; i < resolved.length; i += 1) {
+    const r = resolved[i]!;
+    const entry = r.payload!;
+    const finalX = r.x;
+    const finalY = r.y + r.halfH;
+    output[i] = {
+      ...entry.marker,
+      screenX: finalX,
+      screenY: finalY,
+      opacity: applyCrosshairClearanceOpacity(
+        entry.baseOpacity,
+        finalX,
+        finalY,
+        centerX,
+        centerY,
+      ),
+    };
   }
   return output;
 }

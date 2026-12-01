@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.024';
+export const APP_VERSION = '0.025';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,16 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.025',
+    title: 'Visual Depth & Biome Separation, Unobstructed Left-Rail Title Screen, HUD Zen, 2D Marker Repulsion & Flight Controls',
+    date: '2026-12-01',
+    highlights: [
+      'Visual Depth, Distinct Biomes, Cathedral Ceilings & Hexagonal Celebration Lattice: added distance-aware wireframe attenuation (`uWireFadeStart`/`uWireFadeEnd`) in canonical `tronVectorSurface`, separated Origami Reach (glacier-teal/frost) from The Lattice (obsidian-violet/indigo) with stronger figure-ground contrast, enclosed indoor megastructures with dark-obsidian cathedral vault soffits, and upgraded unlock fanfares with a sharp hexagonal Tron wireframe celebration lattice (exact 4 canonical shaders, 0 runtime compiles).',
+      'Unobstructed Left-Anchored Title Command Rail & HUD Zen: moved the Title Screen into a sleek translucent left rail leaving ~64% of the right 3D Halo Ring & Origami Peaks vista wide open, removed dev shader-prewarm telemetry from Title (kept in `[F3]`), compacted the top-right toolbar (`NET`, `GUIDE`, `MODS`, `MAP`, `NEW`, `SAVES`, `⚙`), prioritized `drive_boost` first in top-center onboarding, added outer-edge radial velocity streaks above `65 m/s`, filtered the `280m` Radar to high-signal threats & POIs, and hid desktop keycaps and duplicate Map controls cleanly when Tablet Touch mode is active.',
+      '2D Screen-Space Marker Repulsion & Natural Flight/Camera Controls: wired `resolveMarkerRectCollisions` across AI/remote pilot nameplates, target brackets, match objective waypoints, and 3D proximity POI markers (with `118px` crosshair clearance) so labels never stack; upgraded Delta Wing to natural `W`/`S` throttle/brake + `Space`/`C` pitch with a new `INVERT FLIGHT PITCH` toggle in Settings, added `Alt`-drag free-look and `MMB` wheel-zoom guard, and eliminated Form Strip hint truncation.',
+    ],
+  },
   {
     version: '0.024',
     title: 'Architectural De-Monolith, Lazy-Loaded Debug Harness, Save/Input Controllers & Shared BaseModal',

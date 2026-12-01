@@ -18,7 +18,7 @@ import {
   type WorldQuery,
 } from '../src/player/index.ts';
 import { AudioEngine } from '../src/audio/index.ts';
-import { GlowHud } from '../src/ui/index.ts';
+import { GlowHud, SettingsStore } from '../src/ui/index.ts';
 
 function emptyInput(overrides: Partial<PlayerInputState> = {}): PlayerInputState {
   return {
@@ -579,6 +579,50 @@ describe('CycleController (Normal/Sandbox Recompile, Abyss Trampoline & Rogue Pe
       );
     }
     expect(controller.position.y).toBeLessThan(climbedY - 1.0);
+  });
+
+  it('respects invertFlightPitch on Delta Wing RMB pitch and sanitizes invertFlightPitch in SettingsStore', () => {
+    const world = createFlatWorld({ height: 6.0 });
+    const controller = new CycleController({
+      mode: 'sandbox',
+      spawnPosition: new THREE.Vector3(0, 20.0, 0),
+      spawnYaw: 0,
+    });
+    expect(controller.invertFlightPitch).toBe(false);
+    expect(controller.tryMorph('delta_wing', world, { free: true }).ok).toBe(true);
+
+    // Enable classic flight-stick pitch inversion: positive steerPitchDelta (drag up) now pitches DOWN
+    controller.setInvertFlightPitch(true);
+    expect(controller.invertFlightPitch).toBe(true);
+    let state = controller.getState();
+    for (let i = 0; i < 12; i++) {
+      state = controller.update(
+        0.02,
+        emptyInput({ forward: true, steerPitchDelta: 0.05, mouseSteerActive: true }),
+        world,
+      );
+    }
+    expect(state.pitchAngle).toBeLessThan(-0.35);
+
+    // Negative steerPitchDelta (drag down / pull back) now pitches UP
+    for (let i = 0; i < 24; i++) {
+      state = controller.update(
+        0.02,
+        emptyInput({ forward: true, steerPitchDelta: -0.06, mouseSteerActive: true }),
+        world,
+      );
+    }
+    expect(state.pitchAngle).toBeGreaterThan(0.35);
+
+    // SettingsStore default, update, corrupt sanitization, and reset for invertFlightPitch
+    const store = new SettingsStore();
+    expect(store.get().invertFlightPitch).toBe(false);
+    expect(store.update({ invertFlightPitch: true }).invertFlightPitch).toBe(true);
+    expect(
+      store.update({ invertFlightPitch: 'yes' as unknown as boolean }).invertFlightPitch,
+    ).toBe(false);
+    store.update({ invertFlightPitch: true });
+    expect(store.resetDefaults().invertFlightPitch).toBe(false);
   });
 
   it('decouples MMB free-look orbit from vehicle heading and decays yawOffset smoothly when RMB steering', () => {

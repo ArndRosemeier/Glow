@@ -312,8 +312,9 @@ describe('Phase 8A: True Non-Heightfield Mountain Bore Tunnels', () => {
       wing.update(
         0.025,
         emptyInput({
-          forward: wing.position.y < targetY - 0.8,
-          backward: wing.position.y > targetY + 0.8,
+          forward: true,
+          jump: wing.position.y < targetY - 0.8,
+          descend: wing.position.y > targetY + 0.8,
           left: yawErr > 0.03,
           right: yawErr < -0.03,
         }),

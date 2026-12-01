@@ -7,6 +7,7 @@ import { WorldMapStore } from '../src/ui/index.ts';
 import {
   SECTOR_SIZE,
   SectorManager,
+  blendBiomeAtmosphere,
   computeMeshWorldBounds,
   generateSectorData,
   getDominantBiome,
@@ -374,6 +375,62 @@ describe('Phase 3B — Combinatorial Parametric Megastructure Grammar, Drivabili
     expect(s0Mega!.topologyLabel).toBeTruthy();
     expect(s0Mega!.vaultLabel).toBeTruthy();
     expect(s0Mega!.live).toBe(true);
+
+    manager.dispose();
+    mat.dispose();
+  });
+
+  it('7. Enclosed Cathedral Ceilings & Biome Palette Identity: all vault bays emit downward-facing soffit ceilings and Origami Reach vs Lattice palettes are unmistakably distinct', () => {
+    const scene = new THREE.Scene();
+    const mat = createVectorSurfaceMaterial();
+    const manager = new SectorManager({
+      scene,
+      surfaceMaterial: mat,
+      seed: 42019,
+      streamRadius: 1,
+      moteCount: 0,
+    });
+    manager.warmupAround(0, 0, 1);
+
+    const megas = manager.getMegastructuresInActiveSectors();
+    expect(megas.length).toBeGreaterThanOrEqual(7);
+
+    // Every completed enterable megastructure (stage >= 3) must have solid downward-facing ceiling soffits
+    let checkedCompleted = 0;
+    for (const mega of megas) {
+      if (mega.currentStage < 3) continue;
+      checkedCompleted++;
+      const ceil = manager.sampleCeiling(
+        mega.center[0],
+        mega.center[1] + 0.5,
+        mega.center[2],
+        4.5,
+        36.0,
+      );
+      expect(
+        ceil,
+        `Missing enclosed overhead ceiling soffit in ${mega.id} (${mega.dna.vaultStyle})`,
+      ).not.toBeNull();
+      expect(ceil!.normal.y).toBeLessThanOrEqual(-0.45);
+      expect(ceil!.height - mega.center[1]).toBeGreaterThanOrEqual(8.0);
+    }
+    expect(checkedCompleted).toBeGreaterThanOrEqual(3);
+
+    // Origami Reach (glacier-teal + champagne-gold) vs The Lattice (obsidian-violet + magenta/cobalt)
+    const origamiAtmo = blendBiomeAtmosphere(0, 35, 42019);
+    const latticeAtmo = blendBiomeAtmosphere(50, -235, 42019);
+    const origamiHorizon = new THREE.Color(origamiAtmo.horizonColor);
+    const latticeHorizon = new THREE.Color(latticeAtmo.horizonColor);
+    // Glacier-teal horizon has higher green channel than red; obsidian-violet horizon has higher red/blue than green
+    expect(origamiHorizon.g).toBeGreaterThan(origamiHorizon.r);
+    expect(latticeHorizon.g).toBeLessThan(latticeHorizon.r);
+    expect(latticeHorizon.b).toBeGreaterThan(latticeHorizon.g);
+    const colorDist = Math.hypot(
+      origamiHorizon.r - latticeHorizon.r,
+      origamiHorizon.g - latticeHorizon.g,
+      origamiHorizon.b - latticeHorizon.b,
+    );
+    expect(colorDist).toBeGreaterThan(0.25);
 
     manager.dispose();
     mat.dispose();

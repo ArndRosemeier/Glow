@@ -1,6 +1,4 @@
 import {
-  PALETTE_BASE,
-  PALETTE_GLOW,
   createSurfaceStyle,
   type Vec3,
 } from '../../geometry/index.ts';
@@ -26,31 +24,37 @@ import {
 
 export const ORIGAMI_REACH_ATMOSPHERE: BiomeAtmosphereParams = {
   keyDir: [0.42, 0.76, 0.48],
-  keyColor: 0xd6ecff,
-  keyIntensity: 1.52,
-  skyColor: 0x261a4c,
-  hemiIntensity: 0.42,
-  zenithColor: 0x050412,
-  midSkyColor: 0x150d34,
-  horizonColor: 0x351c5c,
-  fogColor: 0x110924,
-  fogDensity: 0.0022,
-  fogHeightFalloff: 0.011,
-  abyssColor: 0xff2894,
-  abyssPrimaryColor: 0x9b30ff,
-  abyssSecondaryColor: 0xff2894,
+  keyColor: 0xfff0d2,
+  keyIntensity: 1.62,
+  skyColor: 0x1d586e,
+  hemiIntensity: 0.46,
+  zenithColor: 0x04121b,
+  midSkyColor: 0x0d3345,
+  horizonColor: 0x3a8899,
+  fogColor: 0x0e2a38,
+  fogDensity: 0.002,
+  fogHeightFalloff: 0.01,
+  abyssColor: 0x26f0e4,
+  abyssPrimaryColor: 0x26f0e4,
+  abyssSecondaryColor: 0xffd27a,
   abyssY: ABYSS_Y,
-  abyssGlowIntensity: 0.85,
-  auroraColor: 0xb64cff,
-  auroraIntensity: 0.56,
-  bloomStrength: 0.36,
-  bloomThreshold: 1.15,
-  bloomRadius: 0.32,
+  abyssGlowIntensity: 0.84,
+  auroraColor: 0x62f5ec,
+  auroraIntensity: 0.58,
+  bloomStrength: 0.35,
+  bloomThreshold: 1.16,
+  bloomRadius: 0.31,
 };
 
+const GLACIER_TEAL_BASE = [0.045, 0.115, 0.155] as const;
+const MIDNIGHT_SLATE_BASE = [0.075, 0.165, 0.215] as const;
+const FJORD_VOID_BASE = [0.02, 0.058, 0.085] as const;
+const ICE_CYAN_GLOW = [0.24, 0.96, 1.0] as const;
+const CHAMPAGNE_GOLD_GLOW = [1.0, 0.84, 0.52] as const;
+
 const WALL_STYLE = createSurfaceStyle({
-  baseColor: PALETTE_BASE.obsidian,
-  glowColor: PALETTE_GLOW.violet,
+  baseColor: GLACIER_TEAL_BASE,
+  glowColor: ICE_CYAN_GLOW,
   circuitDensity: 0.42,
   emissiveStrength: 0.65,
   roughness: 0.18,
@@ -58,17 +62,17 @@ const WALL_STYLE = createSurfaceStyle({
 });
 
 const WALL_ACCENT_STYLE = createSurfaceStyle({
-  baseColor: PALETTE_BASE.slate,
-  glowColor: PALETTE_GLOW.magenta,
-  circuitDensity: 0.55,
-  emissiveStrength: 0.95,
+  baseColor: MIDNIGHT_SLATE_BASE,
+  glowColor: CHAMPAGNE_GOLD_GLOW,
+  circuitDensity: 0.52,
+  emissiveStrength: 0.98,
   roughness: 0.14,
   edgeWidth: 1.05,
 });
 
 const PLATE_TOP_STYLE = createSurfaceStyle({
-  baseColor: PALETTE_BASE.obsidian,
-  glowColor: PALETTE_GLOW.cyan,
+  baseColor: GLACIER_TEAL_BASE,
+  glowColor: ICE_CYAN_GLOW,
   circuitDensity: 0.48,
   emissiveStrength: 0.72,
   roughness: 0.12,
@@ -76,64 +80,64 @@ const PLATE_TOP_STYLE = createSurfaceStyle({
 });
 
 const PLATE_UNDER_HOT_STYLE = createSurfaceStyle({
-  baseColor: PALETTE_BASE.deepVoid,
-  glowColor: PALETTE_GLOW.hotOrange,
+  baseColor: FJORD_VOID_BASE,
+  glowColor: CHAMPAGNE_GOLD_GLOW,
   circuitDensity: 0.42,
-  emissiveStrength: 1.85,
-  roughness: 0.24,
+  emissiveStrength: 1.78,
+  roughness: 0.22,
   edgeWidth: 1.2,
 });
 
 const PLATE_UNDER_CYAN_STYLE = createSurfaceStyle({
-  baseColor: PALETTE_BASE.deepVoid,
-  glowColor: PALETTE_GLOW.cyan,
+  baseColor: FJORD_VOID_BASE,
+  glowColor: ICE_CYAN_GLOW,
   circuitDensity: 0.45,
-  emissiveStrength: 1.75,
+  emissiveStrength: 1.72,
   roughness: 0.22,
   edgeWidth: 1.15,
 });
 
 const ARCH_OUTER_STYLE = createSurfaceStyle({
-  baseColor: PALETTE_BASE.obsidian,
-  glowColor: PALETTE_GLOW.violet,
-  circuitDensity: 0.5,
+  baseColor: GLACIER_TEAL_BASE,
+  glowColor: ICE_CYAN_GLOW,
+  circuitDensity: 0.48,
   emissiveStrength: 0.78,
   roughness: 0.15,
   edgeWidth: 0.95,
 });
 
 const ARCH_INNER_STYLE = createSurfaceStyle({
-  baseColor: PALETTE_BASE.deepVoid,
-  glowColor: PALETTE_GLOW.magenta,
-  circuitDensity: 0.58,
-  emissiveStrength: 1.65,
+  baseColor: FJORD_VOID_BASE,
+  glowColor: CHAMPAGNE_GOLD_GLOW,
+  circuitDensity: 0.56,
+  emissiveStrength: 1.68,
   roughness: 0.12,
   edgeWidth: 1.25,
 });
 
 const SPIRE_STYLE = createSurfaceStyle({
-  baseColor: PALETTE_BASE.obsidian,
-  glowColor: PALETTE_GLOW.magenta,
-  circuitDensity: 0.35,
-  emissiveStrength: 0.85,
+  baseColor: MIDNIGHT_SLATE_BASE,
+  glowColor: CHAMPAGNE_GOLD_GLOW,
+  circuitDensity: 0.36,
+  emissiveStrength: 0.92,
   roughness: 0.11,
-  edgeWidth: 0.95,
+  edgeWidth: 0.98,
 });
 
 const MENGER_OUTER_STYLE = createSurfaceStyle({
-  baseColor: PALETTE_BASE.obsidian,
-  glowColor: PALETTE_GLOW.violet,
-  circuitDensity: 0.45,
-  emissiveStrength: 0.75,
+  baseColor: GLACIER_TEAL_BASE,
+  glowColor: ICE_CYAN_GLOW,
+  circuitDensity: 0.44,
+  emissiveStrength: 0.76,
   roughness: 0.14,
   edgeWidth: 0.9,
 });
 
 const MENGER_INNER_STYLE = createSurfaceStyle({
-  baseColor: PALETTE_BASE.deepVoid,
-  glowColor: PALETTE_GLOW.magenta,
-  circuitDensity: 0.65,
-  emissiveStrength: 2.05,
+  baseColor: FJORD_VOID_BASE,
+  glowColor: CHAMPAGNE_GOLD_GLOW,
+  circuitDensity: 0.62,
+  emissiveStrength: 1.98,
   roughness: 0.12,
   edgeWidth: 1.3,
 });

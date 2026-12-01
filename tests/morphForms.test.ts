@@ -362,37 +362,67 @@ describe('Phase 6A: Four Form Movement Solvers & Siege Armor', () => {
     expect(controller.isGameOver).toBe(false);
   });
 
-  it('Delta Wing maintains 42..92 m/s 3D flight, climbs/dives, and deflects safely off floor/ceiling/walls', () => {
-    const world = createTestWorld({ floorY: 0, ceilingY: 40, wallAtZ: -35 });
+  it('Delta Wing uses W/S throttle & airbrake (32..56..92 m/s), Space/C climb & dive, and deflects safely off floor/ceiling/walls', () => {
+    const world = createTestWorld({ floorY: 0, ceilingY: 40, wallAtZ: -180 });
     const controller = new CycleController({ spawnPosition: new THREE.Vector3(0, 14, 0) });
     controller.tryMorph('delta_wing', world, { free: true });
 
-    // Auto-cruise speed in [42..60], climb raises Y
-    const yStart = controller.position.y;
-    for (let i = 0; i < 15; i++) {
+    // W forward throttle accelerates cleanly to ~56 m/s without unintended climb
+    for (let i = 0; i < 30; i++) {
       controller.update(0.03, emptyInput({ forward: true }), world);
     }
-    expect(controller.speed).toBeGreaterThanOrEqual(42);
-    expect(controller.speed).toBeLessThanOrEqual(92.5);
-    expect(controller.position.y).toBeGreaterThan(yStart + 4);
+    expect(controller.speed).toBeGreaterThan(53);
+    expect(controller.speed).toBeLessThanOrEqual(56.5);
+    expect(Math.abs(controller.getState().pitchAngle)).toBeLessThan(0.06);
 
-    // Afterburner surge approaches 92 m/s while diving
+    // S airbrake slows down tactically toward 32 m/s for tight turns without unintended dive
+    for (let i = 0; i < 40; i++) {
+      controller.update(0.03, emptyInput({ backward: true }), world);
+    }
+    expect(controller.speed).toBeLessThan(34);
+    expect(controller.speed).toBeGreaterThanOrEqual(31.5);
+    expect(Math.abs(controller.getState().pitchAngle)).toBeLessThan(0.06);
+
+    // Space climbs cleanly (pitch > 0, Y rises)
+    const yBeforeClimb = controller.position.y;
+    for (let i = 0; i < 15; i++) {
+      controller.update(0.03, emptyInput({ forward: true, jump: true }), world);
+    }
+    expect(controller.speed).toBeGreaterThanOrEqual(42);
+    expect(controller.position.y).toBeGreaterThan(yBeforeClimb + 4);
+
+    // Shift afterburner surges toward 92 m/s while C/Ctrl dives cleanly
     const yPeak = controller.position.y;
     for (let i = 0; i < 18; i++) {
-      controller.update(0.03, emptyInput({ backward: true, boost: true }), world);
+      controller.update(0.03, emptyInput({ descend: true, boost: true }), world);
     }
     expect(controller.speed).toBeGreaterThan(74);
     expect(controller.position.y).toBeLessThan(yPeak);
 
     // Dive into floor & fly into wall: floor skim cushion + glancing wall deflection keep Delta Wing alive & airborne
-    controller.position.set(0, 4, -30);
+    controller.position.set(0, 4, -175);
     for (let i = 0; i < 20; i++) {
       controller.update(0.03, emptyInput({ descend: true, left: true }), world);
     }
     expect(controller.position.y).toBeGreaterThanOrEqual(1.39);
-    expect(controller.position.z).toBeGreaterThanOrEqual(-35 + 1.84);
+    expect(controller.position.z).toBeGreaterThanOrEqual(-180 + 1.84);
     expect(controller.speed).toBeGreaterThanOrEqual(41.5);
     expect(controller.isGameOver).toBe(false);
+
+    // Verify all 4 Form Strip control hints stay crisp and compact with zero ellipsis truncation risk
+    const defs = [
+      createVectorCycleFormDefinition(),
+      createHoverPrismFormDefinition(),
+      createDeltaWingFormDefinition(),
+      createSiegeMonolithFormDefinition(),
+    ];
+    for (const def of defs) {
+      expect(def.controlHint.length).toBeLessThanOrEqual(48);
+      expect(def.weaponLabel.length + def.controlHint.length).toBeLessThanOrEqual(59);
+    }
+    const deltaDef = defs[2]!;
+    expect(deltaDef.controlHint).toContain('W/S Speed');
+    expect(deltaDef.controlHint).toContain('SPACE/C Pitch');
   });
 
   it('Siege Monolith climbs 32° slopes effortlessly and applies exact 50% damage reduction', () => {

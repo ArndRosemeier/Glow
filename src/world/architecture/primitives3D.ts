@@ -79,10 +79,23 @@ export interface MegastructurePalette {
   readonly wallTrim: SurfaceStyle;
   readonly vaultOuter: SurfaceStyle;
   readonly vaultInner: SurfaceStyle;
+  readonly vaultSoffit: SurfaceStyle;
   readonly coreGlow: SurfaceStyle;
 }
 
 const PALETTE_CACHE = new Map<BiomeId, MegastructurePalette>();
+
+const ORIGAMI_GLACIER_BASE = [0.045, 0.115, 0.155] as const;
+const ORIGAMI_SLATE_BASE = [0.075, 0.165, 0.215] as const;
+const ORIGAMI_FJORD_VOID = [0.018, 0.042, 0.062] as const;
+const ORIGAMI_ICE_CYAN = [0.24, 0.96, 1.0] as const;
+const ORIGAMI_CHAMPAGNE = [1.0, 0.84, 0.52] as const;
+
+const LATTICE_OBSIDIAN_VIOLET = [0.045, 0.032, 0.088] as const;
+const LATTICE_TITANIUM_VIOLET = [0.095, 0.072, 0.158] as const;
+const LATTICE_VOID_VIOLET = [0.022, 0.016, 0.044] as const;
+const LATTICE_COBALT_CYAN = [0.12, 0.66, 1.0] as const;
+const LATTICE_ELECTRIC_MAGENTA = [1.0, 0.14, 0.66] as const;
 
 export function getMegastructurePalette(biomeId: BiomeId): MegastructurePalette {
   const cached = PALETTE_CACHE.get(biomeId);
@@ -93,90 +106,98 @@ export function getMegastructurePalette(biomeId: BiomeId): MegastructurePalette 
     case 'origamiReach':
       pal = {
         deckTop: createSurfaceStyle({
-          baseColor: PALETTE_BASE.obsidian,
-          glowColor: PALETTE_GLOW.cyan,
+          baseColor: ORIGAMI_GLACIER_BASE,
+          glowColor: ORIGAMI_ICE_CYAN,
           circuitDensity: 0.48,
           emissiveStrength: 0.92,
           roughness: 0.14,
           edgeWidth: 1.05,
         }),
         deckUnder: createSurfaceStyle({
-          baseColor: PALETTE_BASE.deepVoid,
-          glowColor: PALETTE_GLOW.magenta,
+          baseColor: ORIGAMI_FJORD_VOID,
+          glowColor: ORIGAMI_CHAMPAGNE,
           circuitDensity: 0.44,
-          emissiveStrength: 1.45,
+          emissiveStrength: 1.42,
           roughness: 0.22,
           edgeWidth: 1.15,
         }),
         deckTrim: createSurfaceStyle({
-          baseColor: PALETTE_BASE.slate,
-          glowColor: PALETTE_GLOW.cyan,
-          circuitDensity: 0.55,
-          emissiveStrength: 1.55,
+          baseColor: ORIGAMI_SLATE_BASE,
+          glowColor: ORIGAMI_ICE_CYAN,
+          circuitDensity: 0.54,
+          emissiveStrength: 1.52,
           roughness: 0.12,
-          edgeWidth: 1.25,
+          edgeWidth: 1.22,
         }),
         rampTop: createSurfaceStyle({
-          baseColor: PALETTE_BASE.slate,
-          glowColor: PALETTE_GLOW.cyan,
-          circuitDensity: 0.62,
+          baseColor: ORIGAMI_SLATE_BASE,
+          glowColor: ORIGAMI_CHAMPAGNE,
+          circuitDensity: 0.6,
           emissiveStrength: 1.35,
           roughness: 0.12,
           edgeWidth: 1.2,
         }),
         columnMain: createSurfaceStyle({
-          baseColor: PALETTE_BASE.obsidian,
-          glowColor: PALETTE_GLOW.violet,
+          baseColor: ORIGAMI_GLACIER_BASE,
+          glowColor: ORIGAMI_ICE_CYAN,
           circuitDensity: 0.42,
           emissiveStrength: 0.88,
           roughness: 0.16,
           edgeWidth: 1.0,
         }),
         columnAccent: createSurfaceStyle({
-          baseColor: PALETTE_BASE.slate,
-          glowColor: PALETTE_GLOW.magenta,
-          circuitDensity: 0.56,
+          baseColor: ORIGAMI_SLATE_BASE,
+          glowColor: ORIGAMI_CHAMPAGNE,
+          circuitDensity: 0.54,
           emissiveStrength: 1.45,
           roughness: 0.12,
           edgeWidth: 1.2,
         }),
         wallMain: createSurfaceStyle({
-          baseColor: PALETTE_BASE.obsidian,
-          glowColor: PALETTE_GLOW.violet,
-          circuitDensity: 0.46,
+          baseColor: ORIGAMI_GLACIER_BASE,
+          glowColor: ORIGAMI_ICE_CYAN,
+          circuitDensity: 0.44,
           emissiveStrength: 0.82,
           roughness: 0.18,
           edgeWidth: 0.95,
         }),
         wallTrim: createSurfaceStyle({
-          baseColor: PALETTE_BASE.slate,
-          glowColor: PALETTE_GLOW.cyan,
+          baseColor: ORIGAMI_SLATE_BASE,
+          glowColor: ORIGAMI_CHAMPAGNE,
           circuitDensity: 0.52,
           emissiveStrength: 1.35,
           roughness: 0.14,
           edgeWidth: 1.15,
         }),
         vaultOuter: createSurfaceStyle({
-          baseColor: PALETTE_BASE.obsidian,
-          glowColor: PALETTE_GLOW.violet,
+          baseColor: ORIGAMI_GLACIER_BASE,
+          glowColor: ORIGAMI_ICE_CYAN,
           circuitDensity: 0.44,
-          emissiveStrength: 0.86,
+          emissiveStrength: 0.84,
           roughness: 0.16,
           edgeWidth: 1.0,
         }),
         vaultInner: createSurfaceStyle({
-          baseColor: PALETTE_BASE.deepVoid,
-          glowColor: PALETTE_GLOW.magenta,
-          circuitDensity: 0.62,
-          emissiveStrength: 1.75,
+          baseColor: ORIGAMI_FJORD_VOID,
+          glowColor: ORIGAMI_CHAMPAGNE,
+          circuitDensity: 0.6,
+          emissiveStrength: 1.68,
           roughness: 0.12,
-          edgeWidth: 1.35,
+          edgeWidth: 1.32,
+        }),
+        vaultSoffit: createSurfaceStyle({
+          baseColor: ORIGAMI_FJORD_VOID,
+          glowColor: ORIGAMI_ICE_CYAN,
+          circuitDensity: 0.34,
+          emissiveStrength: 0.46,
+          roughness: 0.24,
+          edgeWidth: 0.85,
         }),
         coreGlow: createSurfaceStyle({
-          baseColor: PALETTE_BASE.slate,
-          glowColor: PALETTE_GLOW.cyan,
+          baseColor: ORIGAMI_SLATE_BASE,
+          glowColor: ORIGAMI_ICE_CYAN,
           circuitDensity: 0.72,
-          emissiveStrength: 2.15,
+          emissiveStrength: 2.1,
           roughness: 0.08,
           edgeWidth: 1.45,
         }),
@@ -186,88 +207,96 @@ export function getMegastructurePalette(biomeId: BiomeId): MegastructurePalette 
     case 'lattice':
       pal = {
         deckTop: createSurfaceStyle({
-          baseColor: PALETTE_BASE.charcoal,
-          glowColor: PALETTE_GLOW.cyan,
+          baseColor: LATTICE_OBSIDIAN_VIOLET,
+          glowColor: LATTICE_COBALT_CYAN,
           circuitDensity: 0.54,
           emissiveStrength: 0.95,
           roughness: 0.14,
           edgeWidth: 1.05,
         }),
         deckUnder: createSurfaceStyle({
-          baseColor: PALETTE_BASE.deepVoid,
-          glowColor: PALETTE_GLOW.cyan,
+          baseColor: LATTICE_VOID_VIOLET,
+          glowColor: LATTICE_ELECTRIC_MAGENTA,
           circuitDensity: 0.48,
-          emissiveStrength: 1.45,
+          emissiveStrength: 1.48,
           roughness: 0.2,
           edgeWidth: 1.15,
         }),
         deckTrim: createSurfaceStyle({
-          baseColor: PALETTE_BASE.slate,
-          glowColor: PALETTE_GLOW.iceWhite,
+          baseColor: LATTICE_TITANIUM_VIOLET,
+          glowColor: LATTICE_ELECTRIC_MAGENTA,
           circuitDensity: 0.58,
           emissiveStrength: 1.55,
           roughness: 0.11,
           edgeWidth: 1.2,
         }),
         rampTop: createSurfaceStyle({
-          baseColor: PALETTE_BASE.slate,
-          glowColor: PALETTE_GLOW.iceWhite,
+          baseColor: LATTICE_TITANIUM_VIOLET,
+          glowColor: LATTICE_COBALT_CYAN,
           circuitDensity: 0.64,
           emissiveStrength: 1.38,
           roughness: 0.11,
           edgeWidth: 1.2,
         }),
         columnMain: createSurfaceStyle({
-          baseColor: PALETTE_BASE.charcoal,
-          glowColor: PALETTE_GLOW.cyan,
+          baseColor: LATTICE_OBSIDIAN_VIOLET,
+          glowColor: LATTICE_COBALT_CYAN,
           circuitDensity: 0.46,
           emissiveStrength: 0.9,
           roughness: 0.15,
           edgeWidth: 1.0,
         }),
         columnAccent: createSurfaceStyle({
-          baseColor: PALETTE_BASE.titanium,
-          glowColor: PALETTE_GLOW.iceWhite,
+          baseColor: LATTICE_TITANIUM_VIOLET,
+          glowColor: LATTICE_ELECTRIC_MAGENTA,
           circuitDensity: 0.52,
-          emissiveStrength: 1.4,
+          emissiveStrength: 1.45,
           roughness: 0.12,
-          edgeWidth: 1.15,
+          edgeWidth: 1.18,
         }),
         wallMain: createSurfaceStyle({
-          baseColor: PALETTE_BASE.charcoal,
-          glowColor: PALETTE_GLOW.cyan,
+          baseColor: LATTICE_OBSIDIAN_VIOLET,
+          glowColor: LATTICE_COBALT_CYAN,
           circuitDensity: 0.48,
           emissiveStrength: 0.85,
           roughness: 0.16,
           edgeWidth: 0.95,
         }),
         wallTrim: createSurfaceStyle({
-          baseColor: PALETTE_BASE.slate,
-          glowColor: PALETTE_GLOW.violet,
+          baseColor: LATTICE_TITANIUM_VIOLET,
+          glowColor: LATTICE_ELECTRIC_MAGENTA,
           circuitDensity: 0.54,
-          emissiveStrength: 1.3,
+          emissiveStrength: 1.36,
           roughness: 0.13,
           edgeWidth: 1.15,
         }),
         vaultOuter: createSurfaceStyle({
-          baseColor: PALETTE_BASE.charcoal,
-          glowColor: PALETTE_GLOW.cyan,
+          baseColor: LATTICE_OBSIDIAN_VIOLET,
+          glowColor: LATTICE_COBALT_CYAN,
           circuitDensity: 0.46,
           emissiveStrength: 0.9,
           roughness: 0.15,
           edgeWidth: 1.0,
         }),
         vaultInner: createSurfaceStyle({
-          baseColor: PALETTE_BASE.deepVoid,
-          glowColor: PALETTE_GLOW.iceWhite,
+          baseColor: LATTICE_VOID_VIOLET,
+          glowColor: LATTICE_ELECTRIC_MAGENTA,
           circuitDensity: 0.6,
-          emissiveStrength: 1.7,
+          emissiveStrength: 1.72,
           roughness: 0.11,
           edgeWidth: 1.3,
         }),
+        vaultSoffit: createSurfaceStyle({
+          baseColor: LATTICE_VOID_VIOLET,
+          glowColor: LATTICE_COBALT_CYAN,
+          circuitDensity: 0.36,
+          emissiveStrength: 0.46,
+          roughness: 0.24,
+          edgeWidth: 0.85,
+        }),
         coreGlow: createSurfaceStyle({
-          baseColor: PALETTE_BASE.slate,
-          glowColor: PALETTE_GLOW.violet,
+          baseColor: LATTICE_TITANIUM_VIOLET,
+          glowColor: LATTICE_ELECTRIC_MAGENTA,
           circuitDensity: 0.72,
           emissiveStrength: 2.1,
           roughness: 0.08,
@@ -357,6 +386,14 @@ export function getMegastructurePalette(biomeId: BiomeId): MegastructurePalette 
           emissiveStrength: 1.65,
           roughness: 0.12,
           edgeWidth: 1.3,
+        }),
+        vaultSoffit: createSurfaceStyle({
+          baseColor: [0.055, 0.065, 0.1],
+          glowColor: PALETTE_GLOW.gold,
+          circuitDensity: 0.34,
+          emissiveStrength: 0.48,
+          roughness: 0.22,
+          edgeWidth: 0.85,
         }),
         coreGlow: createSurfaceStyle({
           baseColor: PALETTE_BASE.alabaster,
@@ -450,6 +487,14 @@ export function getMegastructurePalette(biomeId: BiomeId): MegastructurePalette 
           emissiveStrength: 1.85,
           roughness: 0.13,
           edgeWidth: 1.35,
+        }),
+        vaultSoffit: createSurfaceStyle({
+          baseColor: [0.025, 0.018, 0.022],
+          glowColor: PALETTE_GLOW.amber,
+          circuitDensity: 0.38,
+          emissiveStrength: 0.48,
+          roughness: 0.24,
+          edgeWidth: 0.85,
         }),
         coreGlow: createSurfaceStyle({
           baseColor: PALETTE_BASE.obsidian,
@@ -1093,6 +1138,7 @@ export interface VaultBayOptions extends StructuralSupportLinks {
   readonly ribLean: number;
   readonly outerStyle: SurfaceStyle;
   readonly innerStyle: SurfaceStyle;
+  readonly soffitStyle?: SurfaceStyle;
   readonly accentStyle: SurfaceStyle;
   /** Optional flat drivable roof promenade deck on top of the vault bay. */
   readonly drivableRoofTopY?: number;
@@ -1100,7 +1146,8 @@ export interface VaultBayOptions extends StructuralSupportLinks {
 
 /**
  * Emits a closed-manifold overhead architectural vault bay implementing all 7 distinct
- * `VaultStyle` silhouettes with soaring interior ribs, skylight shafts, and ceiling colliders.
+ * `VaultStyle` silhouettes with solid dark-obsidian canopy soffits, upper enclosure friezes,
+ * illuminated interior rib light-strips, and exact matching ceiling colliders.
  */
 export function emitVaultBay(
   ctx: SectorGenContext,
@@ -1115,6 +1162,7 @@ export function emitVaultBay(
   const leanZ = opts.ribLean * depth * 0.45;
   const roofCenterY = opts.springY + peak * 0.45;
   const isDrivableRoof = opts.drivableRoofTopY !== undefined;
+  const soffitStyle = opts.soffitStyle ?? opts.outerStyle;
 
   const part = emitMegastructurePart(ctx, frame, {
     localId: opts.localId,
@@ -1131,50 +1179,113 @@ export function emitVaultBay(
       const localSpringY = opts.springY - roofCenterY;
       const localPeakY = localSpringY + peak;
 
-      switch (opts.vaultStyle) {
-        case 'origami_chevron': {
-          // Twin steep folded origami roof wings framing a glowing central skylight ridge slot
-          const slotHalf = Math.min(2.4, span * 0.08);
-          for (const side of [-1, 1] as const) {
-            const eaveX = side * (halfSpan + 1.2);
-            const ridgeX = asymShift + side * slotHalf;
-            const wingDx = ridgeX - eaveX;
-            const wingDy = localPeakY - localSpringY;
-            const wingLen = Math.hypot(wingDx, wingDy);
-            const tiltZ = Math.atan2(wingDy, Math.abs(wingDx)) * -side;
+      const emitPitchedCanopyWings = (
+        slotHalf: number,
+        shiftX: number,
+        eaveY: number,
+        ridgeY: number,
+        thick: number,
+        zShift: number,
+        withUnderRibs: boolean,
+      ): void => {
+        for (const side of [-1, 1] as const) {
+          const eaveX = side * (halfSpan + 1.1);
+          const ridgeX = shiftX + side * slotHalf;
+          const wingDx = ridgeX - eaveX;
+          const wingDy = ridgeY - eaveY;
+          const wingLen = Math.hypot(wingDx, wingDy);
+          const tiltZ = Math.atan2(wingDy, Math.abs(wingDx)) * -side;
+          b.addBox({
+            center: [(eaveX + ridgeX) * 0.5, (eaveY + ridgeY) * 0.5, zShift],
+            size: [wingLen, thick, depth * 0.98],
+            rotation: [0, 0, tiltZ],
+            style: opts.outerStyle,
+            faceStyles: { '-y': soffitStyle },
+          });
+          if (withUnderRibs) {
             b.addBox({
-              center: [(eaveX + ridgeX) * 0.5, (localSpringY + localPeakY) * 0.5, leanZ * 0.3],
-              size: [wingLen, 1.05, depth * 0.94],
-              rotation: [0, 0, tiltZ],
-              style: opts.outerStyle,
-              faceStyles: { '-y': opts.innerStyle },
-            });
-            // Glowing underside folded rib blade
-            b.addBox({
-              center: [(eaveX + ridgeX) * 0.5, (localSpringY + localPeakY) * 0.5 - 0.72, 0],
-              size: [wingLen * 0.92, 0.72, 1.35],
+              center: [(eaveX + ridgeX) * 0.5, (eaveY + ridgeY) * 0.5 - 0.68, 0],
+              size: [wingLen * 0.92, 0.58, 1.15],
               rotation: [0, 0, tiltZ],
               style: opts.innerStyle,
             });
           }
-          // Glowing central ridge bridge struts across the skylight slot
+        }
+      };
+
+      const emitSolidCanopySlab = (centerY: number, thick = 0.95): void => {
+        b.addBox({
+          center: [0, centerY, 0],
+          size: [span + 2.4, thick, depth * 0.99],
+          style: opts.outerStyle,
+          faceStyles: { '-y': soffitStyle },
+        });
+      };
+
+      // Architectural cathedral enclosure framing: upper haunch drop-friezes closing the side sky gap
+      // (descends to vaultSpringY - 3.5m >= tierH + 4.3m) + crisp glowing interior cornice & rib light-strips
+      const friezeH = 3.9;
+      for (const side of [-1, 1] as const) {
+        b.addBox({
+          center: [side * (halfSpan - 0.15), localSpringY - friezeH * 0.5 + 0.4, 0],
+          size: [1.15, friezeH, depth * 0.99],
+          style: soffitStyle,
+          faceStyles: { '+x': opts.outerStyle, '-x': opts.outerStyle },
+        });
+        // Glowing interior cornice light-strip framing the vaulted nave shoulder
+        b.addBox({
+          center: [side * (halfSpan - 0.82), localSpringY - friezeH + 0.55, 0],
+          size: [0.24, 0.24, depth * 0.98],
+          style: opts.accentStyle,
+        });
+        // Longitudinal recessed soffit rib accent light-strip
+        b.addBox({
+          center: [side * halfSpan * 0.62, localSpringY + peak * 0.3, 0],
+          size: [0.34, 0.22, depth * 0.98],
+          style: opts.innerStyle,
+        });
+      }
+      // Transverse bay-boundary luminous architrave rib
+      b.addBox({
+        center: [0, localSpringY + 0.24, -depth * 0.46],
+        size: [span - 1.4, 0.32, 0.36],
+        style: opts.accentStyle,
+      });
+
+      switch (opts.vaultStyle) {
+        case 'origami_chevron': {
+          // Twin steep folded dark-obsidian roof wings capped by a raised ridge louver hood
+          const slotHalf = Math.min(1.15, span * 0.045);
+          emitPitchedCanopyWings(
+            slotHalf,
+            asymShift,
+            localSpringY,
+            localPeakY,
+            1.05,
+            leanZ * 0.3,
+            true,
+          );
+          // Raised solid dark-obsidian ridge hood enclosing the clerestory spine overhead
           b.addBox({
-            center: [asymShift, localPeakY - 0.25, -depth * 0.35],
-            size: [slotHalf * 2.6, 0.85, 1.2],
-            style: opts.accentStyle,
+            center: [asymShift, localPeakY + 0.62, 0],
+            size: [slotHalf * 3.4, 0.72, depth * 0.99],
+            style: opts.outerStyle,
+            faceStyles: { '-y': soffitStyle },
           });
-          b.addBox({
-            center: [asymShift, localPeakY - 0.25, depth * 0.35],
-            size: [slotHalf * 2.6, 0.85, 1.2],
-            style: opts.accentStyle,
-          });
+          // Glowing central ridge bridge struts framing indirect clerestory light
+          for (const zFrac of [-0.35, 0.35]) {
+            b.addBox({
+              center: [asymShift, localPeakY - 0.22, depth * zFrac],
+              size: [slotHalf * 2.5, 0.62, 0.95],
+              style: opts.accentStyle,
+            });
+          }
           break;
         }
 
         case 'brutalist_coffer': {
-          // Deep geometric coffered canopy beams with luminous recessed coffers
+          // Deep geometric coffered ceiling beams capped by a solid dark-obsidian canopy deck
           const deckY = localSpringY + peak * 0.42;
-          // Transverse heavy spine girders
           for (const zFrac of [-0.38, 0.38]) {
             b.addBox({
               center: [0, deckY, depth * zFrac],
@@ -1183,7 +1294,6 @@ export function emitVaultBay(
               faceStyles: { '-y': opts.innerStyle },
             });
           }
-          // Longitudinal coffer ribs forming glowing skylight wells
           for (const xFrac of [-0.46, -0.16, 0.16, 0.46]) {
             b.addBox({
               center: [span * xFrac, deckY + 0.55, 0],
@@ -1192,20 +1302,12 @@ export function emitVaultBay(
               faceStyles: { '-y': opts.innerStyle },
             });
           }
-          // Crown slab cap over outer coffers (leaves bright center skylight strip)
-          for (const side of [-1, 1] as const) {
-            b.addBox({
-              center: [side * span * 0.31, deckY + 1.45, 0],
-              size: [span * 0.34, 0.85, depth * 0.92],
-              style: opts.outerStyle,
-              faceStyles: { '-y': opts.innerStyle },
-            });
-          }
+          emitSolidCanopySlab(deckY + 1.55, 0.95);
           break;
         }
 
         case 'splayed_rib_arches': {
-          // Twin soaring pointed segmented arch ribs + transverse purlins
+          // Twin soaring pointed segmented arch ribs sheathed in pitched dark-obsidian vault canopy panels
           const archOffsets = [-depth * 0.28, depth * 0.28];
           for (let i = 0; i < archOffsets.length; i++) {
             const zOff = archOffsets[i]!;
@@ -1222,25 +1324,19 @@ export function emitVaultBay(
               innerStyle: opts.innerStyle,
             });
           }
-          // Crown ridge spine & flanking lateral purlins connecting the splayed arches
+          emitPitchedCanopyWings(0.35, 0, localSpringY + 0.35, localPeakY + 0.85, 0.88, 0, false);
+          // Crown ridge luminous spine connecting the splayed arches
           b.addBox({
-            center: [0, localPeakY + 0.4, 0],
-            size: [1.6, 1.15, depth * 0.95],
+            center: [0, localPeakY + 0.3, 0],
+            size: [1.35, 0.95, depth * 0.98],
             style: opts.accentStyle,
           });
-          for (const side of [-1, 1] as const) {
-            b.addBox({
-              center: [side * halfSpan * 0.62, localSpringY + peak * 0.62, 0],
-              size: [1.2, 0.95, depth * 0.95],
-              style: opts.innerStyle,
-            });
-          }
           break;
         }
 
         case 'suspended_tension_rings': {
-          // Outer cantilevered cradle beams suspending a luminous octagonal tension halo overhead
-          const ringY = localSpringY + peak * 0.56;
+          // Solid dark-obsidian upper canopy housing a suspended luminous octagonal tension halo
+          const ringY = localSpringY + peak * 0.52;
           const ringR = Math.min(halfSpan * 0.66, depth * 0.46 + 3.2);
           b.addRingTruss({
             center: [asymShift * 0.5, ringY, 0],
@@ -1253,7 +1349,6 @@ export function emitVaultBay(
             style: opts.accentStyle,
             accentStyle: opts.innerStyle,
           });
-          // Twin lateral bridge beams cradling the ring from left & right walls
           for (const side of [-1, 1] as const) {
             const beamLen = Math.max(3.5, halfSpan - ringR * 0.68);
             b.addBox({
@@ -1263,25 +1358,18 @@ export function emitVaultBay(
               faceStyles: { '-y': opts.innerStyle },
             });
           }
-          // Overhead perimeter tie beams
-          for (const side of [-1, 1] as const) {
-            b.addBox({
-              center: [side * halfSpan * 0.92, localSpringY + 0.8, 0],
-              size: [1.6, 1.6, depth * 0.96],
-              style: opts.outerStyle,
-            });
-          }
+          emitSolidCanopySlab(ringY + 2.1, 0.95);
           break;
         }
 
         case 'staggered_diagonal_baffles': {
-          // Dramatic angled overhead louver baffles creating razor-sharp diagonal light slashes
+          // Dramatic angled interior louver baffles capped by a solid dark-obsidian upper canopy
           const baffleCount = 3;
           const diagYaw = (opts.ribLean >= 0 ? 1 : -1) * 0.28;
           for (let i = 0; i < baffleCount; i++) {
             const t = (i + 0.5) / baffleCount - 0.5;
             const bz = t * depth * 0.82;
-            const by = localSpringY + peak * (0.35 + (i % 2) * 0.26);
+            const by = localSpringY + peak * (0.35 + (i % 2) * 0.24);
             b.addBox({
               center: [asymShift * 0.35 * (i - 1), by, bz],
               size: [span + 1.8, 2.2, 1.15],
@@ -1290,20 +1378,14 @@ export function emitVaultBay(
               faceStyles: { '-y': opts.innerStyle },
             });
           }
-          // Flanking longitudinal collector girders
-          for (const side of [-1, 1] as const) {
-            b.addBox({
-              center: [side * halfSpan * 0.94, localSpringY + peak * 0.32, 0],
-              size: [1.7, 1.7, depth * 0.98],
-              style: opts.outerStyle,
-            });
-          }
+          emitSolidCanopySlab(localPeakY + 0.35, 0.95);
           break;
         }
 
         case 'open_oculus_dome': {
-          // Converging faceted dome ribs framing a soaring open polygonal sky oculus
-          const oculusR = Math.min(halfSpan * 0.38, depth * 0.34 + 1.8);
+          // Solid dark-obsidian coffered roof aprons framing a crisp central octagonal sky oculus
+          const oculusR = Math.min(halfSpan * 0.36, depth * 0.32 + 1.6);
+          const domeDeckY = localPeakY - 0.1;
           b.addRingTruss({
             center: [0, localPeakY - 0.4, 0],
             radius: oculusR,
@@ -1313,7 +1395,29 @@ export function emitVaultBay(
             rotation: [Math.PI * 0.5, 0, 0],
             style: opts.accentStyle,
           });
-          // 4 diagonal dome ribs rising from bay corners to the sky oculus ring
+          // Solid side canopy decks enclosing left & right shoulders around the central oculus
+          const sideDeckW = Math.max(2.0, halfSpan + 1.1 - oculusR * 0.85);
+          for (const side of [-1, 1] as const) {
+            b.addBox({
+              center: [side * (oculusR * 0.85 + sideDeckW * 0.5), domeDeckY, 0],
+              size: [sideDeckW, 0.92, depth * 0.99],
+              style: opts.outerStyle,
+              faceStyles: { '-y': soffitStyle },
+            });
+          }
+          // Solid fore & aft canopy aprons closing the ceiling in front/behind the oculus opening
+          const endDeckD = depth * 0.5 - oculusR * 0.86;
+          if (endDeckD > 0.75) {
+            for (const zSign of [-1, 1] as const) {
+              b.addBox({
+                center: [0, domeDeckY, zSign * (oculusR * 0.86 + endDeckD * 0.5)],
+                size: [oculusR * 1.9, 0.92, endDeckD],
+                style: opts.outerStyle,
+                faceStyles: { '-y': soffitStyle },
+              });
+            }
+          }
+          // 4 diagonal cathedral ribs rising from bay corners to the central oculus ring
           for (const sxSign of [-1, 1] as const) {
             for (const szSign of [-1, 1] as const) {
               const p0X = sxSign * halfSpan;
@@ -1344,27 +1448,27 @@ export function emitVaultBay(
         }
 
         case 'asymmetric_overhang_fins': {
-          // Sweeping asymmetrical stepped wing-fins creating a soaring lateral skylight cliff
+          // Overlapping stepped dark-obsidian canopy wings with illuminated underside clerestory reveals
           const highSide = opts.asymmetryRatio >= 1.0 ? 1 : -1;
           const stepCount = 3;
           for (let i = 0; i < stepCount; i++) {
             const frac = i / (stepCount - 1);
-            const finX = highSide * (-halfSpan * 0.52 + frac * halfSpan * 1.15);
-            const finY = localSpringY + peak * (0.24 + frac * 0.68);
-            const finW = span * (0.48 - frac * 0.06);
+            const finX = highSide * (-halfSpan * 0.48 + frac * halfSpan * 1.02);
+            const finY = localSpringY + peak * (0.28 + frac * 0.62);
+            const finW = span * (0.56 - frac * 0.04);
             b.addBox({
               center: [finX, finY, leanZ * (frac - 0.5)],
-              size: [finW, 1.15, depth * 0.94],
-              rotation: [0, 0, highSide * 0.16],
+              size: [finW, 1.12, depth * 0.99],
+              rotation: [0, 0, highSide * 0.14],
               style: i === stepCount - 1 ? opts.accentStyle : opts.outerStyle,
-              faceStyles: { '-y': opts.innerStyle },
+              faceStyles: { '-y': soffitStyle },
             });
           }
-          // Sweeping underside tie-rib anchoring the stepped cantilever fins
+          // Sweeping underside illuminated tie-rib anchoring the stepped canopy wings
           b.addBox({
-            center: [0, localSpringY + peak * 0.25, 0],
-            size: [span + 1.2, 0.95, 1.45],
-            rotation: [0, 0, highSide * 0.14],
+            center: [0, localSpringY + peak * 0.24, 0],
+            size: [span + 1.2, 0.88, 1.35],
+            rotation: [0, 0, highSide * 0.12],
             style: opts.innerStyle,
           });
           break;
@@ -1379,7 +1483,7 @@ export function emitVaultBay(
           center: [0, localRoofTopY - deckThick * 0.5, 0],
           size: [span * 0.86, deckThick, depth],
           style: opts.outerStyle,
-          faceStyles: { '+y': opts.accentStyle, '-y': opts.innerStyle },
+          faceStyles: { '+y': opts.accentStyle, '-y': soffitStyle },
         });
       }
     },
