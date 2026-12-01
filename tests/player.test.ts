@@ -135,6 +135,43 @@ describe('EnergyPool', () => {
     expect(pool.energy).toBe(100);
     expect(pool.isLockedOut).toBe(false);
   });
+
+  it('distinguishes healthy regen pause (isRegenPaused) from true critical depletion (isDepleted)', () => {
+    const pool = new EnergyPool({ maxEnergy: 100, regenRate: 24, defaultLockout: 1.15 });
+    expect(pool.isDepleted).toBe(false);
+    expect(pool.isRegenPaused).toBe(false);
+    expect(pool.isRegenLocked).toBe(false);
+
+    // Spend 2 energy -> 98/100: regen paused briefly, NOT depleted!
+    expect(pool.trySpend(2)).toBe(true);
+    expect(pool.energy).toBe(98);
+    expect(pool.isLockedOut).toBe(true);
+    expect(pool.isRegenLocked).toBe(true);
+    expect(pool.isRegenPaused).toBe(true);
+    expect(pool.isDepleted).toBe(false);
+
+    // Restoring back to full clears isRegenPaused even if lockout timer hasn't ticked down
+    pool.restore(2);
+    expect(pool.energy).toBe(100);
+    expect(pool.isRegenPaused).toBe(false);
+
+    // Drain down to 8 -> still not depleted (< 8 is depleted)
+    expect(pool.trySpend(92)).toBe(true);
+    expect(pool.energy).toBe(8);
+    expect(pool.isDepleted).toBe(false);
+    expect(pool.isRegenPaused).toBe(true);
+
+    // Drain 1 more -> 7 energy -> isDepleted = true
+    expect(pool.trySpend(1)).toBe(true);
+    expect(pool.energy).toBe(7);
+    expect(pool.isDepleted).toBe(true);
+
+    // After lockout expires, regeneration clears isRegenPaused and lifts out of isDepleted
+    pool.update(1.5);
+    expect(pool.isRegenPaused).toBe(false);
+    expect(pool.isDepleted).toBe(false);
+    expect(pool.energy).toBeGreaterThan(8);
+  });
 });
 
 describe('VectorCycleForm & FormRegistry', () => {
@@ -628,6 +665,208 @@ describe('Headless safety for AudioEngine & GlowHud', () => {
     const hud = new GlowHud();
     hud.setBootStatus(true, '4/4 SHADERS PRE-WARMED');
     hud.toggleTelemetry();
+    hud.notifyHitConfirmed('crit');
+    hud.notifyIncomingDamage(Math.PI * 0.5);
     hud.dispose();
+  });
+
+  it('never shows orange LOCKOUT at healthy energy and renders hit-markers, directional damage arc, and low-HP vignette', () => {
+    vi.useFakeTimers();
+
+    interface MockHudEl {
+      tagName: string;
+      id: string;
+      textContent: string;
+      style: Record<string, string>;
+      dataset: Record<string, string>;
+      offsetWidth: number;
+      children: unknown[];
+      classList: {
+        add: (...names: string[]) => void;
+        remove: (...names: string[]) => void;
+        toggle: (name: string, force?: boolean) => boolean;
+        contains: (name: string) => boolean;
+      };
+      className: string;
+      innerHTML: string;
+      querySelector: (selector: string) => MockHudEl | null;
+      appendChild: (c: unknown) => unknown;
+      append: (...cs: unknown[]) => void;
+      addEventListener: () => void;
+      setAttribute: (k: string, v: string) => void;
+      getAttribute: (k: string) => string | null;
+      remove: () => void;
+      _refs: Map<string, MockHudEl>;
+    }
+
+    const makeEl = (tag: string): MockHudEl => {
+      const classes = new Set<string>();
+      const attrs = new Map<string, string>();
+      const refs = new Map<string, MockHudEl>();
+      let html = '';
+      const el: MockHudEl = {
+        tagName: tag.toUpperCase(),
+        id: '',
+        textContent: '',
+        style: {},
+        dataset: {},
+        offsetWidth: 0,
+        children: [],
+        classList: {
+          add: (...names: string[]) => names.forEach((n) => classes.add(n)),
+          remove: (...names: string[]) => names.forEach((n) => classes.delete(n)),
+          toggle: (name: string, force?: boolean) => {
+            const next = force ?? !classes.has(name);
+            if (next) classes.add(name);
+            else classes.delete(name);
+            return next;
+          },
+          contains: (name: string) => classes.has(name),
+        },
+        set className(val: string) {
+          classes.clear();
+          val
+            .split(/\s+/)
+            .filter(Boolean)
+            .forEach((c) => classes.add(c));
+        },
+        get className(): string {
+          return Array.from(classes).join(' ');
+        },
+        set innerHTML(val: string) {
+          html = val;
+          refs.clear();
+          for (const m of val.matchAll(/data-ref="([^"]+)"/g)) {
+            const refName = m[1]!;
+            const child = makeEl('div');
+            if (refName === 'gameOverModal') child.classList.add('hidden');
+            refs.set(refName, child);
+          }
+        },
+        get innerHTML(): string {
+          return html;
+        },
+        querySelector: (selector: string) => {
+          const m = selector.match(/\[data-ref="([^"]+)"\]/);
+          return m ? (refs.get(m[1]!) ?? null) : null;
+        },
+        appendChild: (c: unknown) => {
+          el.children.push(c);
+          return c;
+        },
+        append: (...cs: unknown[]) => {
+          el.children.push(...cs);
+        },
+        addEventListener: () => {},
+        setAttribute: (k: string, v: string) => {
+          attrs.set(k, v);
+        },
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        remove: () => {},
+        _refs: refs,
+      };
+      return el;
+    };
+
+    const head = makeEl('head');
+    const body = makeEl('body');
+    const byId = new Map<string, MockHudEl>();
+    const mockDoc = {
+      head,
+      body,
+      getElementById: (id: string) => byId.get(id) ?? null,
+      createElement: (tag: string) => makeEl(tag),
+    };
+
+    try {
+      vi.stubGlobal('document', mockDoc);
+      const hud = new GlowHud(body as unknown as HTMLElement);
+      const root = body.children[0] as MockHudEl;
+      const energyArc = root._refs.get('energyArc')!;
+      const energyLabel = root._refs.get('energyLabel')!;
+      const energyHoldDot = root._refs.get('energyHoldDot')!;
+      const lowHpVignette = root._refs.get('lowHpVignette')!;
+      const hitMarker = root._refs.get('hitMarker')!;
+      const damageArc = root._refs.get('damageArc')!;
+
+      const baseHudState = {
+        speed: 32,
+        maxSpeed: 60,
+        boosting: false,
+        energy: 98,
+        maxEnergy: 100,
+        energyLockedOut: true,
+        lockoutRemaining: 1.15,
+        integrity: 100,
+        maxIntegrity: 100,
+        mode: 'normal' as const,
+        isFirstPerson: false,
+        muted: false,
+        reticleNdcX: 0,
+        reticleNdcY: 0,
+        biomeLabel: 'NEON ARTERY',
+      };
+
+      // Active gameplay
+      hud.hideModeSelect();
+
+      // 1. Healthy energy during post-spend regen pause: stays electric cyan ENERGY (NEVER LOCKOUT!)
+      hud.update(baseHudState);
+      expect(energyLabel.textContent).toBe('ENERGY');
+      expect(energyArc.classList.contains('regen-paused')).toBe(true);
+      expect(energyArc.classList.contains('low-energy')).toBe(false);
+      expect(energyArc.classList.contains('depleted')).toBe(false);
+      expect(energyHoldDot.classList.contains('active')).toBe(true);
+
+      // 2. Low energy (< 12) -> warning-orange LOW ENERGY
+      hud.update({ ...baseHudState, energy: 10 });
+      expect(energyLabel.textContent).toBe('LOW ENERGY');
+      expect(energyArc.classList.contains('low-energy')).toBe(true);
+      expect(energyArc.classList.contains('depleted')).toBe(false);
+      expect(energyHoldDot.classList.contains('active')).toBe(false);
+
+      // 3. Depleted energy (<= 1) -> crimson DEPLETED
+      hud.update({ ...baseHudState, energy: 0.5 });
+      expect(energyLabel.textContent).toBe('DEPLETED');
+      expect(energyArc.classList.contains('depleted')).toBe(true);
+
+      // 4. Low-HP tension vignette (< 30% while alive & playing)
+      expect(lowHpVignette.classList.contains('active')).toBe(false);
+      hud.update({ ...baseHudState, integrity: 24, maxIntegrity: 100 });
+      expect(lowHpVignette.classList.contains('active')).toBe(true);
+      // Hidden when dead (0 HP) or back on title screen
+      hud.update({ ...baseHudState, integrity: 0, maxIntegrity: 100 });
+      expect(lowHpVignette.classList.contains('active')).toBe(false);
+      hud.showModeSelect();
+      hud.update({ ...baseHudState, integrity: 20, maxIntegrity: 100 });
+      expect(lowHpVignette.classList.contains('active')).toBe(false);
+
+      // 5. Crosshair X hit-markers with per-kind duration
+      hud.notifyHitConfirmed('normal');
+      expect(hitMarker.classList.contains('active')).toBe(true);
+      expect(hitMarker.classList.contains('hit-normal')).toBe(true);
+      vi.advanceTimersByTime(145);
+      expect(hitMarker.classList.contains('active')).toBe(false);
+
+      hud.notifyHitConfirmed('kill');
+      expect(hitMarker.classList.contains('active')).toBe(true);
+      expect(hitMarker.classList.contains('hit-kill')).toBe(true);
+      vi.advanceTimersByTime(210);
+      expect(hitMarker.classList.contains('active')).toBe(true);
+      vi.advanceTimersByTime(60);
+      expect(hitMarker.classList.contains('active')).toBe(false);
+
+      // 6. Directional incoming damage arc rotates toward attacker and fades over 420ms
+      hud.notifyIncomingDamage(Math.PI * 0.5);
+      expect(damageArc.classList.contains('active')).toBe(true);
+      expect(damageArc.style['transform']).toBe('rotate(90.0deg)');
+      vi.advanceTimersByTime(425);
+      expect(damageArc.classList.contains('active')).toBe(false);
+
+      hud.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
   });
 });

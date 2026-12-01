@@ -112,13 +112,13 @@ function cinematicEase(t: number): number {
  * 4. `bore_tunnel` — Dramatic glide out of the 152m hexagonal Mountain Bore Tunnel east mouth in `(-1, 0)`
  */
 export class TitleCameraDirector {
-  private readonly seed: number;
-  private readonly spawnX: number;
-  private readonly spawnY: number;
-  private readonly spawnZ: number;
-  private readonly haloCenter: readonly [number, number, number];
-  private readonly haloYaw: number;
-  private readonly tunnelEndX: number;
+  private seed: number = 42019;
+  private spawnX: number = 0;
+  private spawnY: number = 0;
+  private spawnZ: number = 36;
+  private haloCenter: readonly [number, number, number] = [148, 33.15, -264];
+  private haloYaw: number = 0.42;
+  private tunnelEndX: number = -84;
 
   private tourTime = 0;
   private elapsedSinceJump = 0;
@@ -132,12 +132,17 @@ export class TitleCameraDirector {
   private readonly outPrewarm = new THREE.Vector3();
 
   constructor(options: TitleCameraDirectorOptions = {}) {
-    this.seed = options.seed ?? 42019;
+    this.setSeed(options.seed ?? 42019, options.spawnPos);
+  }
+
+  /** Re-anchors title vistas deterministically to a new world seed. */
+  setSeed(seed: number, spawnPos?: { readonly x: number; readonly y: number; readonly z: number }): void {
+    this.seed = Number.isFinite(seed) ? Math.trunc(seed) : 42019;
 
     const spawnHw = evaluateNSHighway(36, 0, this.seed);
-    this.spawnX = options.spawnPos?.x ?? spawnHw.offset;
-    this.spawnY = options.spawnPos?.y ?? spawnHw.height;
-    this.spawnZ = options.spawnPos?.z ?? 36;
+    this.spawnX = spawnPos?.x ?? spawnHw.offset;
+    this.spawnY = spawnPos?.y ?? spawnHw.height;
+    this.spawnZ = spawnPos?.z ?? 36;
 
     const cp = getRegionalCenterpieceForSector(1, -2, 'origamiReach', this.seed);
     this.haloCenter = cp ? cp.center : [148, 33.15, -264];

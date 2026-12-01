@@ -589,9 +589,13 @@ export class SectorManager {
   readonly moteMaterial: THREE.ShaderMaterial;
   readonly riftPlumesMaterial: THREE.ShaderMaterial;
   readonly deltaLog: SectorDeltaLog;
-  readonly seed: number;
+  private _seed: number;
   readonly streamRadius: number;
   readonly maxBuildsPerFrame: number;
+
+  get seed(): number {
+    return this._seed;
+  }
 
   private readonly ownsSurfaceMaterial: boolean;
   private readonly ownsAbyssMaterial: boolean;
@@ -624,7 +628,7 @@ export class SectorManager {
   constructor(options: SectorManagerOptions) {
     this.scene = options.scene;
     this.deltaLog = options.deltaLog ?? new SectorDeltaLog();
-    this.seed = options.seed ?? 4201;
+    this._seed = options.seed ?? 4201;
     this.streamRadius = Math.max(0, Math.floor(options.streamRadius ?? 2));
     this.maxBuildsPerFrame = Math.max(1, Math.floor(options.maxBuildsPerFrame ?? 2));
 
@@ -2921,6 +2925,34 @@ export class SectorManager {
 
   getBlendedAtmosphere(x: number, z: number): BiomeAtmosphereParams {
     return blendBiomeAtmosphere(x, z, this.seed);
+  }
+
+  /**
+   * Switches the deterministic world seed, unloads all active sectors, resets the far-horizon
+   * skirt and atmospheric motes, while preserving every pre-warmed shared material/shader
+   * (zero runtime shader compiles).
+   */
+  setSeed(newSeed: number): void {
+    const normalized = Number.isFinite(newSeed) ? Math.trunc(newSeed) : 42019;
+    if (normalized === this._seed) return;
+    this._seed = normalized;
+    this.unloadAll();
+    if (this.horizonMesh) {
+      this.worldRoot.remove(this.horizonMesh);
+      this.horizonMesh.geometry.dispose();
+      this.horizonMesh = null;
+    }
+    const moteRng = new SeededRandom(mixHash32(this._seed ^ 0x51a7c3));
+    for (let i = 0; i < this.motes.length; i++) {
+      this.motes[i] = {
+        ox: moteRng.range(-MOTE_VOLUME_XZ * 0.5, MOTE_VOLUME_XZ * 0.5),
+        oy: moteRng.range(-12, MOTE_VOLUME_Y - 12),
+        oz: moteRng.range(-MOTE_VOLUME_XZ * 0.5, MOTE_VOLUME_XZ * 0.5),
+        riseSpeed: moteRng.range(0.65, 2.3),
+        driftPhase: moteRng.range(0, Math.PI * 2),
+        scale: moteRng.range(0.45, 1.35),
+      };
+    }
   }
 
   /**

@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.022';
+export const APP_VERSION = '0.023';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,17 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.023',
+    title: 'Dynamic World Seeds, Dedicated Weapon & Beam Audio, Combat Hit-Markers, Per-Slot v2 Saves & Hardened AI/PvP Combat',
+    date: '2026-12-01',
+    highlights: [
+      'Dynamic World Seeds (`SectorManager.setSeed`) & Save Lifecycle Integrity: `+ NEW RUN` in Normal/Rogue now rolls a fresh `10000..99999` world seed with subtle `SEED #XXXXX` save card tags, loading any save restores its exact `worldSeed` 1:1 with zero runtime shader compiles, `performAutosave()` refuses to overwrite Normal saves during competitive Match Modes or Multiplayer rooms, `DestructionSystem.reset()` clears transient debris/partial hits cleanly across transitions, and unclaimed breached Blueprint Vaults automatically re-spawn their Blueprint Core on reload.',
+      'Dedicated Beam Cutter, Salvo, Seismic & Permadeath Web Audio + Isolated v2 Save Storage: added a continuous harmonic Hover-Prism Beam Cutter laser voice (with target sizzle and mirror-bounce crystalline lift), sub-bass Seismic Boom, staggered Delta Wing Shatter Salvo chirp bursts, Rogue Permadeath derezz collapse sweep, and crisp hit-confirm audio ticks — alongside `SaveSlotStore` v2 per-slot isolated storage (`glow.saves.index.v2` + `glow.saves.slot.<id>.v2`) with automatic v1 migration.',
+      'HUD Energy Readout Fix, Crosshair Hit-Markers, Directional Damage Arc & Low-HP Vignette: decoupled `EnergyPool.isDepleted` from `isRegenPaused` so the HUD displays clean cyan `ENERGY` while recharging instead of a false `LOCKOUT` warning, and added 4-tick vector crosshair hit-markers (`normal`, `crit`, `kill`, `armor`), a directional crimson incoming-damage arc around the crosshair, and a subtle pulsing low-integrity screen vignette.',
+      'Hardened AI Pilot LOS/Obstacles & Multiplayer PvP / Faction War / Prism Crown Sync: wired real terrain-and-wall `hasLineOfSight`, solid-building `resolveObstaclePush`, and AI Faction War siege damage onto live Relay Gates & structures; added host-side `pilot_hit` sender/range (`<= 120m`) & damage (`<= 120`) validation with real local integrity damage on PvP/Faction War hits; and replicated human `pledgedFactionId` and real scalar velocity `speed` for fair Faction War scoring and Prism Crown fast-carry bonuses.',
+    ],
+  },
   {
     version: '0.022',
     title: 'Strict Title Screen Melody-Only Audio Bus & Complete Elimination of Glassy Background SFX Leaks',

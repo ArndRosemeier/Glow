@@ -529,3 +529,238 @@ describe('AiPilotSystem tunnel safety, elastic bumper slingshot, wingman escort 
     }
   });
 });
+
+describe('AiPilotSystem LOS gating, obstacle push-out & Faction War structure damage intents', () => {
+  it('blocks firing & hits through walls when hasLineOfSight returns false, enforces reaction window, and scales accuracy against fast juking', () => {
+    const seed = 2026;
+    const ai = new AiPilotSystem(seed);
+    ai.setPilotCount(1, { x: 0, z: 0 }, seed);
+    const vex = ai.getPilot(10000)!;
+    ai.assignWingman(10000, 1, 45);
+
+    const owner = {
+      pilotId: 1,
+      name: 'OWNER',
+      isAi: false,
+      x: 0,
+      y: 7,
+      z: 0,
+      yaw: 0,
+      formId: 'cycle' as const,
+      factionId: 'weavers' as const,
+    };
+    const hostileStationary = {
+      pilotId: 2,
+      name: 'HOSTILE',
+      isAi: false,
+      x: 0,
+      y: 7,
+      z: -24,
+      vx: 0,
+      vz: 0,
+      yaw: 0,
+      formId: 'cycle' as const,
+      factionId: 'reclaimers' as const,
+    };
+
+    // 1. Blocked LOS -> ZERO weaponFires and ZERO pilotHits across repeated ticks!
+    vex.x = 0;
+    vex.y = 7;
+    vex.z = 0;
+    vex.fireCooldownSec = 0;
+    for (let i = 0; i < 12; i++) {
+      vex.x = 0;
+      vex.z = 0;
+      vex.fireCooldownSec = 0;
+      const ev = ai.update(0.1, {
+        seed,
+        humanPilots: [owner, hostileStationary],
+        sampleGroundY: () => 6,
+        hasLineOfSight: () => false,
+      });
+      expect(ev.weaponFires).toHaveLength(0);
+      expect(ev.pilotHits).toHaveLength(0);
+    }
+
+    // 2. Clear LOS -> respects reaction window (~0.35s) before opening fire
+    vex.x = 0;
+    vex.z = 0;
+    vex.fireCooldownSec = 0;
+    const earlyEv = ai.update(0.1, {
+      seed,
+      humanPilots: [owner, hostileStationary],
+      sampleGroundY: () => 6,
+      hasLineOfSight: () => true,
+    });
+    expect(earlyEv.weaponFires).toHaveLength(0);
+
+    // Accumulate past reaction window -> fires cleanly!
+    let firedAfterReaction = 0;
+    for (let i = 0; i < 6; i++) {
+      vex.x = 0;
+      vex.z = 0;
+      const ev = ai.update(0.1, {
+        seed,
+        humanPilots: [owner, hostileStationary],
+        sampleGroundY: () => 6,
+        hasLineOfSight: () => true,
+      });
+      firedAfterReaction += ev.weaponFires.length;
+    }
+    expect(firedAfterReaction).toBeGreaterThan(0);
+
+    // 3. Fast laterally juking distant target suffers far fewer hits than stationary close target (never 100% hitscan!)
+    const runTrial = (target: typeof hostileStationary, shots: number) => {
+      const trialAi = new AiPilotSystem(seed);
+      trialAi.setPilotCount(1, { x: 0, z: 0 }, seed);
+      const p = trialAi.getPilot(10000)!;
+      trialAi.assignWingman(10000, 1, 45);
+      p.trackedTargetId = target.pilotId;
+      p.targetTrackSec = 1.0;
+
+      let fires = 0;
+      let hits = 0;
+      for (let i = 0; i < shots; i++) {
+        p.x = 0;
+        p.y = 7;
+        p.z = 0;
+        p.fireCooldownSec = 0;
+        const ev = trialAi.update(0.05, {
+          seed,
+          humanPilots: [owner, target],
+          sampleGroundY: () => 6,
+          hasLineOfSight: () => true,
+        });
+        fires += ev.weaponFires.length;
+        hits += ev.pilotHits.length;
+      }
+      return { fires, hits };
+    };
+
+    const closeStill = runTrial(hostileStationary, 40);
+    const farJuking = runTrial(
+      {
+        ...hostileStationary,
+        x: 0,
+        z: -62,
+        vx: 65,
+        vz: 0,
+      },
+      40,
+    );
+    expect(closeStill.fires).toBe(40);
+    expect(farJuking.fires).toBe(40);
+    expect(closeStill.hits).toBeGreaterThan(farJuking.hits);
+    expect(farJuking.hits).toBeLessThan(farJuking.fires);
+  });
+
+  it('pushes AI pilots cleanly out of solid obstacle colliders and steers laterally around towers', () => {
+    const seed = 1337;
+    const ai = new AiPilotSystem(seed);
+    ai.setPilotCount(1, { x: 0, z: 0 }, seed);
+    const vex = ai.getPilot(10000)!;
+    vex.activeFormId = 'cycle';
+    vex.x = 0;
+    vex.y = 7;
+    vex.z = 12;
+    vex.yaw = 0; // heading straight toward -Z tower at (0, -8)
+
+    const towerX = 0;
+    const towerZ = -8;
+    const towerRadius = 8.0;
+
+    // 1. Test explicit resolveObstaclePush callback
+    const resolvePush = (x: number, _y: number, z: number, radius: number) => {
+      const dx = x - towerX;
+      const dz = z - towerZ;
+      const dist = Math.hypot(dx, dz);
+      const minDist = towerRadius + radius;
+      if (dist < minDist) {
+        const nx = dist > 1e-4 ? dx / dist : 1;
+        const nz = dist > 1e-4 ? dz / dist : 0;
+        return { x: towerX + nx * minDist, z: towerZ + nz * minDist, blocked: true };
+      }
+      return { x, z, blocked: false };
+    };
+
+    for (let i = 0; i < 45; i++) {
+      ai.update(0.05, {
+        seed,
+        sampleGroundY: () => 6,
+        resolveObstaclePush: resolvePush,
+      });
+      const distToTower = Math.hypot(vex.x - towerX, vex.z - towerZ);
+      expect(distToTower).toBeGreaterThanOrEqual(towerRadius + 2.15);
+    }
+
+    // 2. Test fallback solid push-out when structures are passed without resolveObstaclePush
+    const ai2 = new AiPilotSystem(seed);
+    ai2.setPilotCount(1, { x: 0, z: 0 }, seed);
+    const p2 = ai2.getPilot(10000)!;
+    p2.activeFormId = 'cycle';
+    p2.x = 0;
+    p2.y = 7;
+    p2.z = 2;
+    p2.yaw = 0;
+
+    for (let i = 0; i < 25; i++) {
+      ai2.update(0.05, {
+        seed,
+        sampleGroundY: () => 6,
+        structures: [{ id: 'neutral_skyscraper', x: 0, y: 6, z: -8, radius: 7.5, factionId: null }],
+      });
+      const distToStruct = Math.hypot(p2.x - 0, p2.z - -8);
+      expect(distToStruct).toBeGreaterThanOrEqual(7.5 + 2.15);
+    }
+  });
+
+  it('emits real Faction War structure attack damage intents (targetStructureId, damage 14..28, attackerFactionId) gated by LOS', () => {
+    const seed = 1337;
+    const ai = new AiPilotSystem(seed);
+    ai.setPilotCount(1, { x: 0, z: 0 }, seed);
+    const vex = ai.getPilot(10000)!; // factionId: 'weavers'
+    vex.x = 0;
+    vex.y = 7;
+    vex.z = 0;
+    vex.fireCooldownSec = 0;
+
+    const fwCtrl = new MatchModeController(seed, { mode: 'faction_war', seed });
+    const fwSnap = fwCtrl.exportSnapshot();
+
+    const structures = [
+      // Neutral skyscraper right next to AI -> must NOT be targeted
+      { id: 'neutral_tower', x: 12, y: 6, z: 0, radius: 5, factionId: null },
+      // Own-faction structure -> must NOT be targeted
+      { id: 'ally_spire', x: 16, y: 6, z: 0, radius: 5, factionId: 'weavers' as const },
+      // Hostile faction Relay Gate / structure within range
+      { id: 'hostile_gate_struct', x: 0, y: 6, z: -36, radius: 6, factionId: 'architects' as const },
+    ];
+
+    // Blocked LOS -> zero structure attacks
+    const blockedEv = ai.update(0.05, {
+      seed,
+      matchState: fwSnap,
+      structures,
+      sampleGroundY: () => 6,
+      hasLineOfSight: () => false,
+    });
+    expect(blockedEv.weaponFires).toHaveLength(0);
+
+    // Clear LOS -> fires with targetStructureId, balanced damage (14..28), and attackerFactionId
+    vex.fireCooldownSec = 0;
+    const siegeEv = ai.update(0.05, {
+      seed,
+      matchState: fwSnap,
+      structures,
+      sampleGroundY: () => 6,
+      hasLineOfSight: () => true,
+    });
+    expect(siegeEv.weaponFires).toHaveLength(1);
+    const fire = siegeEv.weaponFires[0]!;
+    expect(fire.targetStructureId).toBe('hostile_gate_struct');
+    expect(fire.attackerFactionId).toBe('weavers');
+    expect(fire.damage).toBeDefined();
+    expect(fire.damage!).toBeGreaterThanOrEqual(14);
+    expect(fire.damage!).toBeLessThanOrEqual(28);
+  });
+});

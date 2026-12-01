@@ -308,4 +308,43 @@ describe('SectorManager streaming, surface sampling & raycasting', () => {
     manager.dispose();
     sharedMat.dispose();
   });
+
+  it('switches world seeds via setSeed(), unloads active sectors, and preserves shared prewarmed materials', () => {
+    const scene = new THREE.Scene();
+    const sharedMat = createVectorSurfaceMaterial();
+    const manager = new SectorManager({
+      scene,
+      surfaceMaterial: sharedMat,
+      seed: 42019,
+      streamRadius: 1,
+      moteCount: 16,
+    });
+
+    manager.warmupAround(0, 0, 1);
+    expect(manager.seed).toBe(42019);
+    expect(manager.getActiveSectorCount()).toBe(9);
+    const heightA = manager.sampleSurface(48, -64).height;
+    const origMat = manager.surfaceMaterial;
+    const origAbyssMat = manager.abyssMaterial;
+
+    // Switching to a different seed unloads active sectors and preserves material instances (0 shader compiles)
+    manager.setSeed(77777);
+    expect(manager.seed).toBe(77777);
+    expect(manager.getActiveSectorCount()).toBe(0);
+    expect(manager.surfaceMaterial).toBe(origMat);
+    expect(manager.abyssMaterial).toBe(origAbyssMat);
+
+    manager.warmupAround(0, 0, 1);
+    expect(manager.getActiveSectorCount()).toBe(9);
+    const heightB = manager.sampleSurface(48, -64).height;
+    expect(heightB).not.toBeCloseTo(heightA, 2);
+
+    // Switching back to 42019 reproduces the exact original height deterministically
+    manager.setSeed(42019);
+    manager.warmupAround(0, 0, 1);
+    expect(manager.sampleSurface(48, -64).height).toBeCloseTo(heightA, 4);
+
+    manager.dispose();
+    sharedMat.dispose();
+  });
 });

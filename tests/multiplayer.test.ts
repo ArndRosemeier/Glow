@@ -1031,4 +1031,51 @@ describe('Phase 12A AI pose batch codec, host-only security, 13-slot RemotePlaye
     expect(deltaBatch.matchDelta?.snapshot.mode).toBe('faction_war');
     expect(deltaBatch.aiPilots).toHaveLength(1);
   });
+
+  it('replicates humanFactions in GlowWorldDelta and exposes real scalar speed on RemotePlayerManager', () => {
+    const emptyDelta: GlowWorldDelta = {};
+    expect(isWorldDeltaEmpty(emptyDelta)).toBe(true);
+    expect(mergeWorldDeltas(emptyDelta, { humanFactions: { 2: 'architects', 3: 'reclaimers' } })).toBe(
+      true,
+    );
+    expect(isWorldDeltaEmpty(emptyDelta)).toBe(false);
+    expect(emptyDelta.humanFactions).toEqual({ 2: 'architects', 3: 'reclaimers' });
+
+    const scene = new THREE.Scene();
+    const surfaceMaterial = createVectorSurfaceMaterial();
+    let clockMs = 1000;
+    const manager = new RemotePlayerManager({
+      scene,
+      surfaceMaterial,
+      now: () => clockMs,
+    });
+
+    manager.onPlayerJoined(2, 'NOVA', false);
+    manager.setSlotMeta(2, { factionId: 'architects' });
+    manager.onPoseReceived(
+      2,
+      makePose({ x: 0, y: 2, z: 0, vx: 30, vy: 0, vz: 40, boosting: false }),
+      clockMs,
+    );
+    clockMs += 100;
+    manager.onPoseReceived(
+      2,
+      makePose({ x: 3, y: 2, z: 4, vx: 30, vy: 0, vz: 40, boosting: false }),
+      clockMs,
+    );
+    manager.update(0.016, 1.0, clockMs);
+
+    const pilot = manager.getRemoteMapPilots().find((p) => p.playerId === 2)!;
+    expect(pilot).toBeDefined();
+    expect(pilot.factionId).toBe('architects');
+    expect(pilot.speed).toBeCloseTo(50, 1);
+    expect(pilot.vx).toBeCloseTo(30, 1);
+    expect(pilot.vz).toBeCloseTo(40, 1);
+
+    const snap = manager.getRemotePlayerState(2)!;
+    expect(snap.speed).toBeCloseTo(50, 1);
+
+    manager.dispose();
+    surfaceMaterial.dispose();
+  });
 });

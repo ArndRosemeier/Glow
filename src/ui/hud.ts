@@ -73,6 +73,8 @@ export interface HudTelemetrySnapshot {
   netStatus?: string;
 }
 
+export type HitConfirmKind = 'normal' | 'crit' | 'kill' | 'armor';
+
 export interface HudUpdateState {
   dt?: number;
   speed: number;
@@ -82,6 +84,10 @@ export interface HudUpdateState {
   maxEnergy: number;
   energyLockedOut: boolean;
   lockoutRemaining: number;
+  /** Optional explicit depleted state from EnergyPool.isDepleted (auto-derived if omitted). */
+  energyDepleted?: boolean;
+  /** Optional explicit regen-pause state from EnergyPool.isRegenPaused (auto-derived if omitted). */
+  energyRegenPaused?: boolean;
   activeFormId?: PlayerFormId;
   formSlots?: readonly FormStripSlotHud[];
   morphCooldownRatio?: number;
@@ -197,6 +203,35 @@ const HUD_CSS = /* css */ `
 .glow-hud-damage-flash.active {
   opacity: 1;
   transition: opacity 0.04s ease-in;
+}
+
+@keyframes glowLowHpPulse {
+  0%, 100% {
+    opacity: 0.62;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+.glow-hud-low-hp-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(
+    ellipse at center,
+    transparent 56%,
+    rgba(255, 20, 62, 0.14) 82%,
+    rgba(255, 16, 56, 0.34) 100%
+  );
+  opacity: 0;
+  transition: opacity 0.32s ease;
+}
+.glow-hud-low-hp-vignette.active {
+  opacity: 1;
+  animation: glowLowHpPulse 1.35s ease-in-out infinite;
+}
+.glow-hud-root.title-active .glow-hud-low-hp-vignette {
+  display: none;
 }
 
 .glow-hud-status {
@@ -646,15 +681,40 @@ const HUD_CSS = /* css */ `
   stroke: #2cf6ff;
   stroke-width: 2.8;
   stroke-linecap: round;
-  transition: stroke 0.12s ease;
+  transition: stroke 0.12s ease, opacity 0.14s ease;
 }
-@keyframes glowLockoutPulse {
-  0%, 100% { stroke: #ff8c1a; opacity: 1; }
-  50% { stroke: #ff3e14; opacity: 0.52; }
+@keyframes glowRegenHoldPulse {
+  0%, 100% { stroke: #2cf6ff; opacity: 0.94; }
+  50% { stroke: #20cde0; opacity: 0.72; }
 }
-.glow-arc-energy.locked-out {
-  stroke: #ff7b14;
-  animation: glowLockoutPulse 0.42s ease-in-out infinite;
+@keyframes glowLowEnergyPulse {
+  0%, 100% { stroke: #ff9224; opacity: 1; }
+  50% { stroke: #ff5818; opacity: 0.6; }
+}
+@keyframes glowDepletedPulse {
+  0%, 100% { stroke: #ff2a55; opacity: 1; }
+  50% { stroke: #ff6b86; opacity: 0.48; }
+}
+.glow-arc-energy.regen-paused {
+  stroke: #2cf6ff;
+  animation: glowRegenHoldPulse 0.9s ease-in-out infinite;
+}
+.glow-arc-energy.low-energy {
+  stroke: #ff8c1a;
+  animation: glowLowEnergyPulse 0.52s ease-in-out infinite;
+}
+.glow-arc-energy.depleted {
+  stroke: #ff2a55;
+  animation: glowDepletedPulse 0.4s ease-in-out infinite;
+}
+.glow-arc-hold-dot {
+  fill: #2cf6ff;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+  filter: drop-shadow(0 0 4px rgba(44, 246, 255, 0.85));
+}
+.glow-arc-hold-dot.active {
+  opacity: 0.86;
 }
 .glow-arc-label {
   fill: rgba(206, 240, 252, 0.88);
@@ -666,6 +726,12 @@ const HUD_CSS = /* css */ `
   stroke-width: 3px;
   stroke-linejoin: round;
 }
+.glow-arc-label.low-energy {
+  fill: #ffb35c;
+}
+.glow-arc-label.depleted {
+  fill: #ff6c89;
+}
 .glow-arc-value {
   fill: #f0fdff;
   font-family: var(--font-mono);
@@ -676,8 +742,11 @@ const HUD_CSS = /* css */ `
   stroke-width: 3.6px;
   stroke-linejoin: round;
 }
-.glow-arc-value.locked-out {
-  fill: #ff9c3b;
+.glow-arc-value.low-energy {
+  fill: #ffad47;
+}
+.glow-arc-value.depleted {
+  fill: #ff5c7c;
 }
 
 .glow-hud-crosshair {
@@ -690,14 +759,103 @@ const HUD_CSS = /* css */ `
   margin-top: -15px;
   transition: transform 0.04s linear;
 }
-.glow-hud-crosshair.fired svg {
+.glow-hud-crosshair.fired > svg {
   transform: scale(1.32);
 }
-.glow-hud-crosshair svg {
+.glow-hud-crosshair > svg {
   width: 100%;
   height: 100%;
   transition: transform 0.12s ease-out;
   filter: drop-shadow(0 0 2px rgba(2, 6, 14, 0.95)) drop-shadow(0 0 5px rgba(44, 246, 255, 0.82));
+}
+
+@keyframes glowHitMarkerPop {
+  0% { opacity: 1; transform: translate(-50%, -50%) scale(0.84); }
+  30% { opacity: 1; transform: translate(-50%, -50%) scale(1.06); }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(1.0); }
+}
+@keyframes glowHitMarkerKill {
+  0% { opacity: 1; transform: translate(-50%, -50%) scale(0.86); }
+  35% { opacity: 1; transform: translate(-50%, -50%) scale(1.32); }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(1.48); }
+}
+.glow-hud-hitmarker {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 38px;
+  height: 38px;
+  transform: translate(-50%, -50%);
+  opacity: 0;
+  pointer-events: none;
+}
+.glow-hud-hitmarker svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.glow-hud-hitmarker line {
+  stroke: #2cf6ff;
+  stroke-width: 1.9;
+  stroke-linecap: square;
+}
+.glow-hud-hitmarker.active.hit-normal {
+  animation: glowHitMarkerPop 140ms ease-out forwards;
+  filter: drop-shadow(0 0 5px rgba(44, 246, 255, 0.92));
+}
+.glow-hud-hitmarker.active.hit-normal line {
+  stroke: #2cf6ff;
+}
+.glow-hud-hitmarker.active.hit-crit {
+  animation: glowHitMarkerPop 200ms ease-out forwards;
+  filter: drop-shadow(0 0 7px rgba(255, 210, 74, 0.96));
+}
+.glow-hud-hitmarker.active.hit-crit line {
+  stroke: #ffd24a;
+  stroke-width: 2.3;
+}
+.glow-hud-hitmarker.active.hit-kill {
+  animation: glowHitMarkerKill 260ms ease-out forwards;
+  filter: drop-shadow(0 0 6px rgba(255, 79, 162, 0.95)) drop-shadow(0 0 10px rgba(255, 210, 74, 0.85));
+}
+.glow-hud-hitmarker.active.hit-kill line {
+  stroke: #ff4fa2;
+  stroke-width: 2.6;
+}
+.glow-hud-hitmarker.active.hit-armor {
+  animation: glowHitMarkerPop 140ms ease-out forwards;
+  filter: drop-shadow(0 0 3px rgba(142, 164, 184, 0.6));
+}
+.glow-hud-hitmarker.active.hit-armor line {
+  stroke: #8ea4b8;
+  stroke-width: 1.7;
+}
+
+@keyframes glowDmgArcFade {
+  0% { opacity: 1; }
+  25% { opacity: 0.92; }
+  100% { opacity: 0; }
+}
+.glow-hud-dmg-arc {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 152px;
+  height: 152px;
+  margin-left: -76px;
+  margin-top: -76px;
+  opacity: 0;
+  pointer-events: none;
+  will-change: opacity, transform;
+}
+.glow-hud-dmg-arc svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  filter: drop-shadow(0 0 6px rgba(255, 30, 72, 0.95)) drop-shadow(0 0 12px rgba(255, 30, 72, 0.55));
+}
+.glow-hud-dmg-arc.active {
+  animation: glowDmgArcFade 420ms ease-out forwards;
 }
 
 .glow-hud-hints {
@@ -1749,6 +1907,7 @@ export class GlowHud {
 
   private flashEl: HTMLDivElement | null = null;
   private damageFlashEl: HTMLDivElement | null = null;
+  private lowHpVignetteEl: HTMLDivElement | null = null;
   private statusModeEl: HTMLSpanElement | null = null;
   private statusCamEl: HTMLSpanElement | null = null;
   private statusAudioEl: HTMLSpanElement | null = null;
@@ -1803,10 +1962,13 @@ export class GlowHud {
 
   private speedArcEl: SVGPathElement | null = null;
   private energyArcEl: SVGPathElement | null = null;
+  private energyHoldDotEl: SVGCircleElement | null = null;
   private speedValueEl: SVGTextElement | null = null;
   private energyValueEl: SVGTextElement | null = null;
   private energyLabelEl: SVGTextElement | null = null;
   private crosshairEl: HTMLDivElement | null = null;
+  private hitMarkerEl: HTMLDivElement | null = null;
+  private damageArcEl: HTMLDivElement | null = null;
 
   private hintsEl: HTMLDivElement | null = null;
   private formSlotsEl: HTMLDivElement | null = null;
@@ -1866,10 +2028,13 @@ export class GlowHud {
     const leftArc = buildArcPath(cx, cy, ARC_RADIUS, 139, 221, 1);
     // Right arc sweeps upward from bottom-right (41°) to top-right (-41°)
     const rightArc = buildArcPath(cx, cy, ARC_RADIUS, 41, -41, 0);
+    // Top-centered curved crimson directional damage arc (rotates clockwise around crosshair)
+    const dmgArc = buildArcPath(76, 76, 58, -118, -62, 1);
 
     return /* html */ `
       <div class="glow-hud-flash" data-ref="flash"></div>
       <div class="glow-hud-damage-flash" data-ref="damageFlash"></div>
+      <div class="glow-hud-low-hp-vignette" data-ref="lowHpVignette" aria-hidden="true"></div>
 
       <div class="glow-hud-status-wrap">
         <div class="glow-hud-status">
@@ -1990,9 +2155,17 @@ export class GlowHud {
           <path class="glow-arc-track" d="${rightArc}" />
           <path class="glow-arc-energy" data-ref="energyArc" d="${rightArc}"
             stroke-dasharray="${ARC_LENGTH.toFixed(2)}" stroke-dashoffset="0" />
+          <circle class="glow-arc-hold-dot" data-ref="energyHoldDot" cx="368" cy="224" r="2.1" />
           <text class="glow-arc-value" data-ref="energyValue" x="374" y="212" text-anchor="start">100</text>
           <text class="glow-arc-label" data-ref="energyLabel" x="374" y="227" text-anchor="start">ENERGY</text>
         </svg>
+
+        <div class="glow-hud-dmg-arc" data-ref="damageArc" aria-hidden="true">
+          <svg viewBox="0 0 152 152" aria-hidden="true">
+            <path d="${dmgArc}" fill="none" stroke="#ff264e" stroke-width="3.2" stroke-linecap="round" />
+            <polygon points="76,10 81,18 71,18" fill="#ff476c" />
+          </svg>
+        </div>
 
         <div class="glow-hud-crosshair" data-ref="crosshair">
           <svg viewBox="0 0 32 32" aria-hidden="true">
@@ -2002,6 +2175,14 @@ export class GlowHud {
             <line x1="22" y1="16" x2="29" y2="16" stroke="#2cf6ff" stroke-width="1.3" />
             <circle cx="16" cy="16" r="1.4" fill="#e9fdff" />
           </svg>
+          <div class="glow-hud-hitmarker" data-ref="hitMarker" aria-hidden="true">
+            <svg viewBox="0 0 36 36" aria-hidden="true">
+              <line x1="5" y1="5" x2="12" y2="12" />
+              <line x1="31" y1="5" x2="24" y2="12" />
+              <line x1="5" y1="31" x2="12" y2="24" />
+              <line x1="31" y1="31" x2="24" y2="24" />
+            </svg>
+          </div>
         </div>
       </div>
 
@@ -2110,6 +2291,7 @@ export class GlowHud {
 
     this.flashEl = q<HTMLDivElement>('flash');
     this.damageFlashEl = q<HTMLDivElement>('damageFlash');
+    this.lowHpVignetteEl = q<HTMLDivElement>('lowHpVignette');
     this.statusModeEl = q<HTMLSpanElement>('statusMode');
     this.statusCamEl = q<HTMLSpanElement>('statusCam');
     this.statusAudioEl = q<HTMLSpanElement>('statusAudio');
@@ -2168,10 +2350,13 @@ export class GlowHud {
 
     this.speedArcEl = q<SVGPathElement>('speedArc');
     this.energyArcEl = q<SVGPathElement>('energyArc');
+    this.energyHoldDotEl = q<SVGCircleElement>('energyHoldDot');
     this.speedValueEl = q<SVGTextElement>('speedValue');
     this.energyValueEl = q<SVGTextElement>('energyValue');
     this.energyLabelEl = q<SVGTextElement>('energyLabel');
     this.crosshairEl = q<HTMLDivElement>('crosshair');
+    this.hitMarkerEl = q<HTMLDivElement>('hitMarker');
+    this.damageArcEl = q<HTMLDivElement>('damageArc');
 
     this.hintsEl = q<HTMLDivElement>('hints');
     this.formSlotsEl = q<HTMLDivElement>('formSlots');
@@ -2455,9 +2640,43 @@ export class GlowHud {
     this.pulseClass('flash', this.flashEl, 'active', 140);
   }
 
-  triggerDamageFlash(): void {
+  triggerDamageFlash(directionRad?: number | null): void {
     this.pulseClass('damage', this.damageFlashEl, 'active', 180);
     this.pulseClass('integrityDamage', this.integrityBoxEl, 'damage-hit', 220);
+    if (this.damageArcEl && typeof directionRad === 'number' && Number.isFinite(directionRad)) {
+      const deg = (directionRad * 180) / Math.PI;
+      this.damageArcEl.style.transform = `rotate(${deg.toFixed(1)}deg)`;
+      this.damageArcEl.dataset['angleDeg'] = deg.toFixed(1);
+      this.damageArcEl.classList.remove('active');
+      void this.damageArcEl.offsetWidth;
+      this.pulseClass('damageArc', this.damageArcEl, 'active', 420);
+    }
+  }
+
+  /**
+   * Triggers incoming damage feedback with an optional directional crimson arc around the crosshair.
+   * `directionRad`: relative angle from player forward (`0` = front, `+PI/2` = right, `PI` = rear).
+   */
+  notifyIncomingDamage(directionRad?: number | null): void {
+    this.triggerDamageFlash(directionRad);
+  }
+
+  /** Backwards-compatible alias for `notifyIncomingDamage(directionRad)`. */
+  notifyDamage(directionRad?: number | null): void {
+    this.notifyIncomingDamage(directionRad);
+  }
+
+  /**
+   * Flashes a crisp 4-tick vector X hit-marker centered on the crosshair (`normal`, `crit`, `kill`, `armor`).
+   */
+  notifyHitConfirmed(kind: HitConfirmKind = 'normal'): void {
+    if (!this.hitMarkerEl) return;
+    const durationMs = kind === 'kill' ? 260 : kind === 'crit' ? 200 : 140;
+    this.hitMarkerEl.classList.remove('active', 'hit-normal', 'hit-crit', 'hit-kill', 'hit-armor');
+    this.hitMarkerEl.classList.add(`hit-${kind}`);
+    this.hitMarkerEl.dataset['hitKind'] = kind;
+    void this.hitMarkerEl.offsetWidth;
+    this.pulseClass('hitMarker', this.hitMarkerEl, 'active', durationMs);
   }
 
   notifyWorldEvent(message: string, accentColor = '#2cf6ff'): void {
@@ -2734,16 +2953,36 @@ export class GlowHud {
       this.speedValueEl.textContent = String(Math.round(state.speed));
     }
 
+    const isDepleted = state.energy <= 1;
+    const isLowEnergy = !isDepleted && (state.energy < 12 || Boolean(state.energyDepleted));
+    const isRegenPaused =
+      !isDepleted &&
+      !isLowEnergy &&
+      (state.energyRegenPaused ??
+        ((state.energyLockedOut || state.lockoutRemaining > 0) && state.energy < state.maxEnergy));
+
     if (this.energyArcEl) {
       this.energyArcEl.style.strokeDashoffset = (ARC_LENGTH * (1 - energyRatio)).toFixed(2);
-      this.energyArcEl.classList.toggle('locked-out', state.energyLockedOut);
+      this.energyArcEl.classList.toggle('regen-paused', isRegenPaused);
+      this.energyArcEl.classList.toggle('low-energy', isLowEnergy);
+      this.energyArcEl.classList.toggle('depleted', isDepleted);
+    }
+    if (this.energyHoldDotEl) {
+      this.energyHoldDotEl.classList.toggle('active', isRegenPaused);
     }
     if (this.energyValueEl) {
       this.energyValueEl.textContent = String(Math.round(state.energy));
-      this.energyValueEl.classList.toggle('locked-out', state.energyLockedOut);
+      this.energyValueEl.classList.toggle('low-energy', isLowEnergy);
+      this.energyValueEl.classList.toggle('depleted', isDepleted);
     }
     if (this.energyLabelEl) {
-      this.energyLabelEl.textContent = state.energyLockedOut ? 'LOCKOUT' : 'ENERGY';
+      this.energyLabelEl.textContent = isDepleted
+        ? 'DEPLETED'
+        : isLowEnergy
+          ? 'LOW ENERGY'
+          : 'ENERGY';
+      this.energyLabelEl.classList.toggle('low-energy', isLowEnergy);
+      this.energyLabelEl.classList.toggle('depleted', isDepleted);
     }
 
     if (this.crosshairEl) {
@@ -2790,8 +3029,9 @@ export class GlowHud {
 
     const rawMaxIntegrity = Math.max(1, state.maxIntegrity ?? 100);
     const rawIntegrity = clampScalar(state.integrity ?? rawMaxIntegrity, 0, rawMaxIntegrity);
+    const integrityRatio = rawIntegrity / rawMaxIntegrity;
     if (this.integrityBoxEl) {
-      const pct = clampScalar((rawIntegrity / rawMaxIntegrity) * 100, 0, 100);
+      const pct = clampScalar(integrityRatio * 100, 0, 100);
       const curRounded = Math.round(rawIntegrity);
       const maxRounded = Math.round(rawMaxIntegrity);
       this.integrityBoxEl.classList.toggle('state-caution', pct >= 30 && pct < 60);
@@ -2810,6 +3050,16 @@ export class GlowHud {
           this.integrityFillEl.style.width = nextWidth;
         }
       }
+    }
+    if (this.lowHpVignetteEl) {
+      const isOverlayActive =
+        this.root.classList.contains('title-active') ||
+        Boolean(this.gameOverModalEl && !this.gameOverModalEl.classList.contains('hidden')) ||
+        Boolean(state.reassembly?.active);
+      this.lowHpVignetteEl.classList.toggle(
+        'active',
+        !isOverlayActive && rawIntegrity > 0 && integrityRatio < 0.3,
+      );
     }
 
     if (state.factionStandings) {

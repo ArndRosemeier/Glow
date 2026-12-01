@@ -140,6 +140,8 @@ def resolve_chromium_executable() -> str | None:
 
 def main() -> int:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
+    for stale_png in OUT_DIR.glob("*.png"):
+        stale_png.unlink(missing_ok=True)
 
     server = subprocess.Popen(
         [
@@ -1547,8 +1549,8 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.022", (
-            f"Expected version === '0.022', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.023", (
+            f"Expected version === '0.023', got {final_stats.get('version')}"
         )
         assert (
             s1_stats.get("activeMusicTrack") == "ares_pulse"
@@ -1942,7 +1944,7 @@ def main() -> int:
         assert len(shot_reports) == 47, f"Expected 47 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 47/47 screenshots captured, 0 errors, v0.022, 4 shaders, "
+            "\nVISUAL VERIFICATION PASSED: 47/47 screenshots captured, 0 errors, v0.023, 4 shaders, "
             "0 runtime compiles, strict Title Screen melody-only gameplaySfxBusGain === 0 verified."
         )
         return 0

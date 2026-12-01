@@ -1,3 +1,4 @@
+import * as THREE from 'three';
 import type { FactionId } from '../factions/index.ts';
 import {
   AI_PILOT_ID_BASE,
@@ -57,6 +58,15 @@ export const AI_LONG_RANGE_FLIGHT_DIST = 150.0;
 /** Height above terrain triggering `delta_wing` aerial checkpoint flight (e.g. 208m Halo Ring). */
 export const AI_AERIAL_CHECKPOINT_ALT = 14.0;
 
+/** Reaction window (seconds) required after acquiring clear LOS on a new pilot target before opening fire. */
+export const AI_TARGET_REACTION_SEC = 0.35;
+
+/** Default collision radius (meters) when a structure target does not declare an explicit radius. */
+export const AI_DEFAULT_STRUCTURE_RADIUS = 6.5;
+
+/** Maximum combat engagement range (meters) for AI Faction War siege fire on structures and Relay Gates. */
+export const AI_STRUCTURE_ENGAGE_RANGE = 76.0;
+
 export interface AiPilotRosterEntry {
   readonly pilotId: number;
   readonly name: string;
@@ -114,7 +124,14 @@ export interface AiStructureTarget {
   readonly x: number;
   readonly y: number;
   readonly z: number;
+  readonly radius?: number;
   readonly factionId?: FactionId | null;
+}
+
+export interface AiObstaclePushResult {
+  readonly x: number;
+  readonly z: number;
+  readonly blocked: boolean;
 }
 
 export interface AiUpdateContext {
@@ -128,7 +145,19 @@ export interface AiUpdateContext {
   readonly megastructures?: ReadonlyArray<MegastructureMeta>;
   /** Optional surface sampler overriding base terrain height (e.g. SectorManager.sampleSurface). */
   readonly sampleGroundY?: (x: number, z: number) => number;
+  /** Optional world line-of-sight query; returns false if buildings, terrain, or walls obstruct the shot. */
+  readonly hasLineOfSight?: (from: THREE.Vector3, to: THREE.Vector3) => boolean;
+  /** Optional horizontal obstacle push-out query preventing AI pilots from phasing through buildings/towers. */
+  readonly resolveObstaclePush?: (
+    x: number,
+    y: number,
+    z: number,
+    radius: number,
+  ) => AiObstaclePushResult | null;
 }
+
+/** Alias for `AiUpdateContext`. */
+export type AiPilotUpdateContext = AiUpdateContext;
 
 export interface AiMorphEvent {
   readonly pilotId: number;
@@ -145,6 +174,10 @@ export interface AiWeaponFireEvent {
   readonly dir: [number, number, number];
   readonly targetPilotId?: number;
   readonly targetStructureId?: string;
+  /** Structure/Relay Gate siege damage intent (`14..28` balanced per form). */
+  readonly damage?: number;
+  /** Attacker's faction ID for Faction War gate/structure scoring & standing resolution. */
+  readonly attackerFactionId?: FactionId;
 }
 
 export interface AiBumperHitEvent {
@@ -233,6 +266,11 @@ export interface AiPilotState {
   watchdogBreakoutSec: number;
   watchdogTargetX: number;
   watchdogTargetZ: number;
+  obstacleAvoidSec: number;
+  obstacleAvoidDir: -1 | 0 | 1;
+  trackedTargetId: number | null;
+  targetTrackSec: number;
+  shotSeq: number;
 }
 
 const FORM_SPEEDS: Readonly<Record<PlayerFormId, { cruise: number; boost: number; turnRate: number }>> = {
@@ -356,6 +394,8 @@ function isInsideAnyMegastructure(
  */
 export class AiPilotSystem {
   private readonly pilots = new Map<number, AiPilotState>();
+  private readonly losFrom = new THREE.Vector3();
+  private readonly losTo = new THREE.Vector3();
   private seed: number;
 
   constructor(seed = 1337) {
@@ -503,6 +543,10 @@ export class AiPilotSystem {
       pilot.watchdogBreakoutSec = 0;
       pilot.watchdogTargetX = px;
       pilot.watchdogTargetZ = pz;
+      pilot.obstacleAvoidSec = 0;
+      pilot.obstacleAvoidDir = 0;
+      pilot.trackedTargetId = null;
+      pilot.targetTrackSec = 0;
     }
   }
 
@@ -708,6 +752,11 @@ export class AiPilotSystem {
       watchdogBreakoutSec: 0,
       watchdogTargetX: init.x,
       watchdogTargetZ: init.z,
+      obstacleAvoidSec: 0,
+      obstacleAvoidDir: 0,
+      trackedTargetId: null,
+      targetTrackSec: 0,
+      shotSeq: 0,
     };
   }
 
@@ -766,6 +815,12 @@ export class AiPilotSystem {
       }
       if (pilot.fireCooldownSec > 0) {
         pilot.fireCooldownSec = Math.max(0, pilot.fireCooldownSec - safeDt);
+      }
+      if (pilot.obstacleAvoidSec > 0) {
+        pilot.obstacleAvoidSec = Math.max(0, pilot.obstacleAvoidSec - safeDt);
+        if (pilot.obstacleAvoidSec === 0) {
+          pilot.obstacleAvoidDir = 0;
+        }
       }
       if (pilot.wingmanOwnerId !== null) {
         pilot.wingmanRemainingSec = Math.max(0, pilot.wingmanRemainingSec - safeDt);
@@ -845,11 +900,11 @@ export class AiPilotSystem {
         pilot.abyssSlingshotActive = overAbyss && pilot.activeFormId === 'delta_wing';
       }
 
-      // 3. Kinematic integration, tunnel bore locking/clamping, turn damping & anti-circle watchdog
+      // 3. Kinematic integration, obstacle avoidance/push-out, tunnel bore clamping & watchdog
       this.stepKinematics(pilot, goal, safeDt, ctx, activeTunnel, lockedTunnel, events);
 
-      // 4. Combat & wingman firing (strictly never harms wingmanOwnerId!)
-      this.stepCombat(pilot, goal, ctx, allPilots, wingmanOwner, events);
+      // 4. LOS-gated combat, realistic accuracy, structure sieges & wingman firing
+      this.stepCombat(pilot, goal, safeDt, ctx, allPilots, wingmanOwner, events);
     }
 
     return events;
@@ -961,21 +1016,36 @@ export class AiPilotSystem {
       };
     }
 
-    // Priority 4: Faction War — raid closest live rival Relay Gate or rival structure
+    // Priority 4: Faction War — raid closest live rival Relay Gate or hostile faction structure
     if (mode === 'faction_war') {
       let bestGate: RelayGateSnapshot | null = null;
-      let bestDistSq = Infinity;
+      let bestGateDistSq = Infinity;
       for (const gate of ctx.relayGates ?? []) {
         if (!gate.live || gate.factionId === pilot.factionId) continue;
         const dx = gate.position[0] - pilot.x;
         const dz = gate.position[2] - pilot.z;
         const d2 = dx * dx + dz * dz;
-        if (d2 < bestDistSq) {
-          bestDistSq = d2;
+        if (d2 < bestGateDistSq) {
+          bestGateDistSq = d2;
           bestGate = gate;
         }
       }
-      if (bestGate) {
+
+      let bestStruct: AiStructureTarget | null = null;
+      let bestStructDistSq = Infinity;
+      for (const st of ctx.structures ?? []) {
+        if (!st.factionId || st.factionId === pilot.factionId) continue;
+        const dx = st.x - pilot.x;
+        const dz = st.z - pilot.z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < bestStructDistSq) {
+          bestStructDistSq = d2;
+          bestStruct = st;
+        }
+      }
+
+      // Prefer live rival Relay Gates with a slight tactical priority bonus, else attack closer hostile structure
+      if (bestGate && (!bestStruct || bestGateDistSq * 0.64 <= bestStructDistSq)) {
         return {
           kind: 'relay_gate',
           x: bestGate.position[0],
@@ -983,19 +1053,6 @@ export class AiPilotSystem {
           z: bestGate.position[2],
           targetStructureId: bestGate.gateId,
         };
-      }
-
-      let bestStruct: AiStructureTarget | null = null;
-      bestDistSq = Infinity;
-      for (const st of ctx.structures ?? []) {
-        if (st.factionId === pilot.factionId) continue;
-        const dx = st.x - pilot.x;
-        const dz = st.z - pilot.z;
-        const d2 = dx * dx + dz * dz;
-        if (d2 < bestDistSq) {
-          bestDistSq = d2;
-          bestStruct = st;
-        }
       }
       if (bestStruct) {
         return {
@@ -1200,6 +1257,8 @@ export class AiPilotSystem {
       pilot.watchdogElapsedSec = 0;
     }
 
+    const pilotRadius = pilotRadiusForForm(pilot.activeFormId);
+
     // Inside a Mountain Bore Tunnel (or clearing its 10m portal lip), steer strictly along locked tunnelExitDir!
     if (lockedTunnel && pilot.tunnelExitDir !== 0) {
       const along = lockedTunnel.axis === 'ew' ? pilot.x : pilot.z;
@@ -1215,6 +1274,54 @@ export class AiPilotSystem {
     } else if (pilot.watchdogBreakoutSec > 0) {
       dx = pilot.watchdogTargetX - pilot.x;
       dz = pilot.watchdogTargetZ - pilot.z;
+    } else {
+      // Proactive obstacle look-ahead around skyscrapers, towers, and solid colliders
+      const curFwdX = -Math.sin(pilot.yaw);
+      const curFwdZ = -Math.cos(pilot.yaw);
+      const curRightX = Math.cos(pilot.yaw);
+      const curRightZ = -Math.sin(pilot.yaw);
+      const lookAhead = pilot.activeFormId === 'delta_wing' ? 16 : 11;
+
+      if (ctx.resolveObstaclePush) {
+        const probeX = pilot.x + curFwdX * lookAhead;
+        const probeZ = pilot.z + curFwdZ * lookAhead;
+        const probe = ctx.resolveObstaclePush(probeX, pilot.y, probeZ, pilotRadius);
+        if (probe && probe.blocked) {
+          if (pilot.obstacleAvoidDir === 0) {
+            const pushDotRight = (probe.x - probeX) * curRightX + (probe.z - probeZ) * curRightZ;
+            pilot.obstacleAvoidDir = pushDotRight >= 0 ? 1 : -1;
+          }
+          pilot.obstacleAvoidSec = Math.max(pilot.obstacleAvoidSec, 0.7);
+        }
+      } else if (ctx.structures && ctx.structures.length > 0) {
+        for (let i = 0; i < ctx.structures.length; i++) {
+          const st = ctx.structures[i]!;
+          if (pilot.activeFormId === 'delta_wing' && pilot.y > st.y + 28) continue;
+          const toX = st.x - pilot.x;
+          const toZ = st.z - pilot.z;
+          const alongFwd = toX * curFwdX + toZ * curFwdZ;
+          const clearance = (st.radius ?? AI_DEFAULT_STRUCTURE_RADIUS) + pilotRadius + 1.8;
+          if (alongFwd <= 0 || alongFwd > lookAhead + clearance) continue;
+          const lat = toX * curRightX + toZ * curRightZ;
+          if (Math.abs(lat) < clearance) {
+            if (pilot.obstacleAvoidDir === 0) {
+              pilot.obstacleAvoidDir = lat >= 0 ? -1 : 1;
+            }
+            pilot.obstacleAvoidSec = Math.max(pilot.obstacleAvoidSec, 0.7);
+            break;
+          }
+        }
+      }
+
+      if (pilot.obstacleAvoidSec > 0 && pilot.obstacleAvoidDir !== 0) {
+        const baseDist = Math.hypot(dx, dz) || 1;
+        // Perpendicular tangent to the goal vector (right-hand normal in XZ)
+        const perpX = (-dz / baseDist) * pilot.obstacleAvoidDir;
+        const perpZ = (dx / baseDist) * pilot.obstacleAvoidDir;
+        const steerMag = Math.min(Math.max(baseDist, 14), 28) * 1.15;
+        dx += perpX * steerMag;
+        dz += perpZ * steerMag;
+      }
     }
 
     const horizDist = Math.hypot(dx, dz);
@@ -1233,7 +1340,7 @@ export class AiPilotSystem {
       goal.kind === 'crown_pickup' ||
       goal.kind === 'bumper_slingshot' ||
       horizDist > 45;
-    const wantsBoost = rawBoost && absYawDiff <= 0.85;
+    const wantsBoost = rawBoost && absYawDiff <= 0.85 && pilot.obstacleAvoidSec <= 0;
     pilot.boosting = wantsBoost;
 
     let targetSpeed = wantsBoost ? spec.boost : spec.cruise;
@@ -1244,6 +1351,9 @@ export class AiPilotSystem {
       targetSpeed = Math.max(targetSpeed, 46);
     } else if (goal.kind === 'wingman_escort' && horizDist < 8) {
       targetSpeed = Math.min(targetSpeed, horizDist * 3.5);
+    } else if ((goal.kind === 'relay_gate' || goal.kind === 'structure') && goalDistBeforeSteer < 24) {
+      // Hold siege standoff outside the target structure instead of nose-ramming it
+      targetSpeed = Math.min(targetSpeed, 14);
     }
 
     // Damp speed cleanly during sharp turns so turning radius never exceeds the tunnel width
@@ -1262,6 +1372,11 @@ export class AiPilotSystem {
 
     pilot.x += pilot.vx * dt;
     pilot.z += pilot.vz * dt;
+
+    // Hard solid-obstacle push-out (prevents AI pilots from phasing through skyscrapers & towers)
+    if (!activeTunnel) {
+      this.applySolidObstaclePushOut(pilot, ctx, pilotRadius, goal);
+    }
 
     // Strictly clamp lateral offset inside active tunnel bore walls (±(width*0.5 - 2.2) = ±9.8m)
     if (activeTunnel) {
@@ -1370,29 +1485,107 @@ export class AiPilotSystem {
     }
   }
 
+  private applySolidObstaclePushOut(
+    pilot: AiPilotState,
+    ctx: AiUpdateContext,
+    pilotRadius: number,
+    goal: AiGoal,
+  ): void {
+    const goalDx = goal.x - pilot.x;
+    const goalDz = goal.z - pilot.z;
+
+    if (ctx.resolveObstaclePush) {
+      const pushed = ctx.resolveObstaclePush(pilot.x, pilot.y, pilot.z, pilotRadius);
+      if (pushed && pushed.blocked) {
+        const pushDx = pushed.x - pilot.x;
+        const pushDz = pushed.z - pilot.z;
+        const pushLen = Math.hypot(pushDx, pushDz);
+        pilot.x = pushed.x;
+        pilot.z = pushed.z;
+        if (pushLen > 1e-4) {
+          const nx = pushDx / pushLen;
+          const nz = pushDz / pushLen;
+          const vn = pilot.vx * nx + pilot.vz * nz;
+          if (vn < 0) {
+            pilot.vx -= vn * nx;
+            pilot.vz -= vn * nz;
+          }
+          // Pick tangent side around obstacle normal aligned with goal direction
+          const rightTanDot = -nz * goalDx + nx * goalDz;
+          pilot.obstacleAvoidDir = rightTanDot >= 0 ? 1 : -1;
+        } else if (pilot.obstacleAvoidDir === 0) {
+          pilot.obstacleAvoidDir = pilot.rosterIndex % 2 === 0 ? 1 : -1;
+        }
+        pilot.obstacleAvoidSec = Math.max(pilot.obstacleAvoidSec, 0.85);
+      }
+    }
+
+    if (ctx.structures && ctx.structures.length > 0) {
+      for (let i = 0; i < ctx.structures.length; i++) {
+        const st = ctx.structures[i]!;
+        if (pilot.activeFormId === 'delta_wing' && pilot.y > st.y + 28) continue;
+        const minClear = (st.radius ?? AI_DEFAULT_STRUCTURE_RADIUS) + pilotRadius;
+        const sdx = pilot.x - st.x;
+        const sdz = pilot.z - st.z;
+        const dist = Math.hypot(sdx, sdz);
+        if (dist < minClear) {
+          const nx = dist > 1e-4 ? sdx / dist : -Math.cos(pilot.yaw);
+          const nz = dist > 1e-4 ? sdz / dist : Math.sin(pilot.yaw);
+          pilot.x = st.x + nx * minClear;
+          pilot.z = st.z + nz * minClear;
+          const vn = pilot.vx * nx + pilot.vz * nz;
+          if (vn < 0) {
+            pilot.vx -= vn * nx;
+            pilot.vz -= vn * nz;
+          }
+          const rightTanDot = -nz * goalDx + nx * goalDz;
+          pilot.obstacleAvoidDir = rightTanDot >= 0 ? 1 : -1;
+          pilot.obstacleAvoidSec = Math.max(pilot.obstacleAvoidSec, 0.75);
+        }
+      }
+    }
+  }
+
+  private hasClearLos(
+    ctx: AiUpdateContext,
+    fx: number,
+    fy: number,
+    fz: number,
+    tx: number,
+    ty: number,
+    tz: number,
+  ): boolean {
+    if (!ctx.hasLineOfSight) return true;
+    this.losFrom.set(fx, fy, fz);
+    this.losTo.set(tx, ty, tz);
+    return ctx.hasLineOfSight(this.losFrom, this.losTo);
+  }
+
   private stepCombat(
     pilot: AiPilotState,
     goal: AiGoal,
+    dt: number,
     ctx: AiUpdateContext,
     allPilots: ReadonlyArray<AiWorldPilotTarget>,
     wingmanOwner: AiWorldPilotTarget | null,
     events: AiPilotFrameEvents,
   ): void {
     pilot.firingBeam = false;
-    if (pilot.fireCooldownSec > 0) return;
-
     const mode = ctx.matchState?.mode ?? 'free_roam';
+    const originY = pilot.y + 1.4;
 
-    // Select hostile pilot target (NEVER wingmanOwnerId and NEVER self!)
+    // Select hostile pilot target with real LOS check (NEVER wingmanOwnerId and NEVER self!)
     let targetPilot: AiWorldPilotTarget | null = null;
     if (wingmanOwner && pilot.wingmanRemainingSec > 0) {
-      // Escort Wingman engages nearest hostile pilot within 85m (strictly excluding owner!)
       let bestDist = AI_WINGMAN_ENGAGE_RADIUS;
       for (const other of allPilots) {
         if (other.pilotId === pilot.pilotId || other.pilotId === wingmanOwner.pilotId) continue;
         if (other.factionId && other.factionId === pilot.factionId && mode === 'faction_war') continue;
         const dist = Math.hypot(other.x - pilot.x, other.y - pilot.y, other.z - pilot.z);
-        if (dist <= bestDist) {
+        if (
+          dist <= bestDist &&
+          this.hasClearLos(ctx, pilot.x, originY, pilot.z, other.x, other.y + 1.2, other.z)
+        ) {
           bestDist = dist;
           targetPilot = other;
         }
@@ -1401,7 +1594,10 @@ export class AiPilotSystem {
       const candidate = allPilots.find((p) => p.pilotId === goal.targetPilotId);
       if (candidate) {
         const dist = Math.hypot(candidate.x - pilot.x, candidate.y - pilot.y, candidate.z - pilot.z);
-        if (dist <= 90) {
+        if (
+          dist <= 90 &&
+          this.hasClearLos(ctx, pilot.x, originY, pilot.z, candidate.x, candidate.y + 1.2, candidate.z)
+        ) {
           targetPilot = candidate;
         }
       }
@@ -1414,7 +1610,10 @@ export class AiPilotSystem {
       const attacker = allPilots.find((p) => p.pilotId === pilot.lastAttackerId);
       if (attacker) {
         const dist = Math.hypot(attacker.x - pilot.x, attacker.y - pilot.y, attacker.z - pilot.z);
-        if (dist <= 95) {
+        if (
+          dist <= 95 &&
+          this.hasClearLos(ctx, pilot.x, originY, pilot.z, attacker.x, attacker.y + 1.2, attacker.z)
+        ) {
           targetPilot = attacker;
         }
       }
@@ -1424,12 +1623,63 @@ export class AiPilotSystem {
       // Final ironclad wingman-owner safety guard
       if (targetPilot.pilotId === pilot.wingmanOwnerId) return;
 
+      // Track LOS acquisition time for realistic human-like reaction window
+      if (pilot.trackedTargetId === targetPilot.pilotId) {
+        pilot.targetTrackSec += dt;
+      } else {
+        pilot.trackedTargetId = targetPilot.pilotId;
+        pilot.targetTrackSec = dt;
+      }
+
+      if (pilot.fireCooldownSec > 0) return;
+      if (ctx.hasLineOfSight && pilot.targetTrackSec < AI_TARGET_REACTION_SEC) return;
+
       const dx = targetPilot.x - pilot.x;
-      const dy = targetPilot.y - pilot.y;
+      const dy = targetPilot.y + 1.2 - originY;
       const dz = targetPilot.z - pilot.z;
       const dist = Math.hypot(dx, dy, dz) || 1;
-      const dir: [number, number, number] = [dx / dist, dy / dist, dz / dist];
-      const origin: [number, number, number] = [pilot.x, pilot.y + 1.4, pilot.z];
+      const horizDist = Math.hypot(dx, dz) || 1;
+
+      const tvx = targetPilot.vx ?? 0;
+      const tvz = targetPilot.vz ?? 0;
+      const targetSpeed = Math.hypot(tvx, tvz);
+      const latSpeed = Math.abs((tvx * dz - tvz * dx) / horizDist);
+
+      const hitChance = computeAiHitProbability(
+        dist,
+        targetSpeed,
+        latSpeed,
+        pilot.targetTrackSec,
+        pilot.activeFormId,
+      );
+      const shotRoll = deterministicShotUnit(
+        this.seed,
+        pilot.pilotId,
+        pilot.shotSeq,
+        targetPilot.pilotId,
+      );
+      pilot.shotSeq += 1;
+      const didHit = dist <= 75 && shotRoll < hitChance;
+
+      let dirX = dx / dist;
+      let dirY = dy / dist;
+      let dirZ = dz / dist;
+      if (!didHit) {
+        // Visually offset missed tracer past the evading target
+        const missSide = pilot.shotSeq % 2 === 0 ? 1 : -1;
+        const spread = 0.055 + shotRoll * 0.045;
+        const rightX = -dirZ;
+        const rightZ = dirX;
+        dirX += rightX * missSide * spread;
+        dirZ += rightZ * missSide * spread;
+        const norm = Math.hypot(dirX, dirY, dirZ) || 1;
+        dirX /= norm;
+        dirY /= norm;
+        dirZ /= norm;
+      }
+
+      const dir: [number, number, number] = [dirX, dirY, dirZ];
+      const origin: [number, number, number] = [pilot.x, originY, pilot.z];
 
       const { netWeapon, hitWeapon, damage, cooldown } = weaponProfileForForm(pilot.activeFormId);
       pilot.aimYaw = Math.atan2(-dx, -dz);
@@ -1443,9 +1693,10 @@ export class AiPilotSystem {
         origin,
         dir,
         targetPilotId: targetPilot.pilotId,
+        attackerFactionId: pilot.factionId,
       });
 
-      if (dist <= 75) {
+      if (didHit) {
         events.pilotHits.push({
           attackerPilotId: pilot.pilotId,
           targetPilotId: targetPilot.pilotId,
@@ -1458,46 +1709,185 @@ export class AiPilotSystem {
       return;
     }
 
-    // Faction War structure / Relay Gate siege fire
-    if (goal.targetStructureId) {
-      const dx = goal.x - pilot.x;
-      const dy = goal.y - pilot.y;
-      const dz = goal.z - pilot.z;
-      const dist = Math.hypot(dx, dy, dz) || 1;
-      if (dist <= 72) {
-        const dir: [number, number, number] = [dx / dist, dy / dist, dz / dist];
-        const { netWeapon, hitWeapon, cooldown } = weaponProfileForForm(pilot.activeFormId);
-        pilot.aimYaw = Math.atan2(-dx, -dz);
-        pilot.firingBeam = hitWeapon === 'beam';
-        pilot.fireCooldownSec = cooldown;
+    // Lost LOS or no pilot in range -> reset reaction window
+    pilot.trackedTargetId = null;
+    pilot.targetTrackSec = 0;
 
-        events.weaponFires.push({
-          pilotId: pilot.pilotId,
-          weapon: netWeapon,
-          formId: pilot.activeFormId,
-          origin: [pilot.x, pilot.y + 1.4, pilot.z],
-          dir,
-          targetStructureId: goal.targetStructureId,
-        });
+    if (pilot.fireCooldownSec > 0) return;
+
+    // Faction War structure / Relay Gate siege fire (requires range & real LOS!)
+    let structTarget: { id: string; x: number; y: number; z: number; dist: number } | null = null;
+    if (goal.targetStructureId) {
+      const dist = Math.hypot(goal.x - pilot.x, goal.y - pilot.y, goal.z - pilot.z);
+      if (
+        dist <= AI_STRUCTURE_ENGAGE_RANGE &&
+        this.hasClearLos(ctx, pilot.x, originY, pilot.z, goal.x, goal.y + 2.0, goal.z)
+      ) {
+        structTarget = {
+          id: goal.targetStructureId,
+          x: goal.x,
+          y: goal.y,
+          z: goal.z,
+          dist: dist || 1,
+        };
       }
     }
+
+    if (!structTarget && mode === 'faction_war') {
+      let bestDist = AI_STRUCTURE_ENGAGE_RANGE;
+      for (const gate of ctx.relayGates ?? []) {
+        if (!gate.live || gate.factionId === pilot.factionId) continue;
+        const dist = Math.hypot(
+          gate.position[0] - pilot.x,
+          gate.position[1] - pilot.y,
+          gate.position[2] - pilot.z,
+        );
+        if (
+          dist <= bestDist &&
+          this.hasClearLos(
+            ctx,
+            pilot.x,
+            originY,
+            pilot.z,
+            gate.position[0],
+            gate.position[1] + 2.0,
+            gate.position[2],
+          )
+        ) {
+          bestDist = dist;
+          structTarget = {
+            id: gate.gateId,
+            x: gate.position[0],
+            y: gate.position[1],
+            z: gate.position[2],
+            dist: dist || 1,
+          };
+        }
+      }
+      for (const st of ctx.structures ?? []) {
+        if (!st.factionId || st.factionId === pilot.factionId) continue;
+        const dist = Math.hypot(st.x - pilot.x, st.y - pilot.y, st.z - pilot.z);
+        if (
+          dist <= bestDist &&
+          this.hasClearLos(ctx, pilot.x, originY, pilot.z, st.x, st.y + 2.0, st.z)
+        ) {
+          bestDist = dist;
+          structTarget = {
+            id: st.id,
+            x: st.x,
+            y: st.y,
+            z: st.z,
+            dist: dist || 1,
+          };
+        }
+      }
+    }
+
+    if (structTarget) {
+      const dx = structTarget.x - pilot.x;
+      const dy = structTarget.y + 2.0 - originY;
+      const dz = structTarget.z - pilot.z;
+      const dist = Math.hypot(dx, dy, dz) || 1;
+      const dir: [number, number, number] = [dx / dist, dy / dist, dz / dist];
+      const { netWeapon, hitWeapon, structureDamage, cooldown } = weaponProfileForForm(
+        pilot.activeFormId,
+      );
+      pilot.aimYaw = Math.atan2(-dx, -dz);
+      pilot.firingBeam = hitWeapon === 'beam';
+      pilot.fireCooldownSec = cooldown;
+
+      events.weaponFires.push({
+        pilotId: pilot.pilotId,
+        weapon: netWeapon,
+        formId: pilot.activeFormId,
+        origin: [pilot.x, originY, pilot.z],
+        dir,
+        targetStructureId: structTarget.id,
+        damage: structureDamage,
+        attackerFactionId: pilot.factionId,
+      });
+    }
   }
+}
+
+function pilotRadiusForForm(formId: PlayerFormId): number {
+  if (formId === 'siege_monolith') return 3.0;
+  if (formId === 'delta_wing') return 2.6;
+  return 2.2;
+}
+
+function computeAiHitProbability(
+  dist: number,
+  targetSpeed: number,
+  lateralSpeed: number,
+  trackSec: number,
+  formId: PlayerFormId,
+): number {
+  const distFactor = clampScalar(1.0 - (dist - 12) / 88, 0.18, 0.9);
+  const evasionFactor = clampScalar(1.0 - (targetSpeed * 0.0055 + lateralSpeed * 0.009), 0.28, 1.0);
+  const trackFactor = clampScalar(0.62 + trackSec * 0.35, 0.62, 1.0);
+  const formBias =
+    formId === 'hover_prism'
+      ? 0.08
+      : formId === 'siege_monolith'
+        ? -0.1
+        : formId === 'delta_wing'
+          ? -0.04
+          : 0;
+  return clampScalar(distFactor * evasionFactor * trackFactor + formBias, 0.08, 0.85);
+}
+
+function deterministicShotUnit(
+  seed: number,
+  pilotId: number,
+  shotSeq: number,
+  targetId: number,
+): number {
+  let h = (seed ^ Math.imul(pilotId + 17, 0x45d9f3b) ^ Math.imul(shotSeq + 1, 0x27d4eb2d)) | 0;
+  h = Math.imul(h ^ (h >>> 15) ^ targetId, 0x165667b1);
+  h = (h ^ (h >>> 13)) >>> 0;
+  return h / 4294967296;
 }
 
 function weaponProfileForForm(formId: PlayerFormId): {
   netWeapon: GlowWeaponKind;
   hitWeapon: PilotHitWeaponKind;
   damage: number;
+  structureDamage: number;
   cooldown: number;
 } {
   if (formId === 'siege_monolith') {
-    return { netWeapon: 'seismic', hitWeapon: 'seismic', damage: 60, cooldown: 1.6 };
+    return {
+      netWeapon: 'seismic',
+      hitWeapon: 'seismic',
+      damage: 60,
+      structureDamage: 28,
+      cooldown: 1.6,
+    };
   }
   if (formId === 'hover_prism') {
-    return { netWeapon: 'beam_start', hitWeapon: 'beam', damage: 25, cooldown: 0.75 };
+    return {
+      netWeapon: 'beam_start',
+      hitWeapon: 'beam',
+      damage: 25,
+      structureDamage: 18,
+      cooldown: 0.75,
+    };
   }
   if (formId === 'delta_wing') {
-    return { netWeapon: 'salvo', hitWeapon: 'salvo', damage: 30, cooldown: 1.1 };
+    return {
+      netWeapon: 'salvo',
+      hitWeapon: 'salvo',
+      damage: 30,
+      structureDamage: 22,
+      cooldown: 1.1,
+    };
   }
-  return { netWeapon: 'bolt', hitWeapon: 'bolt', damage: 22, cooldown: 0.85 };
+  return {
+    netWeapon: 'bolt',
+    hitWeapon: 'bolt',
+    damage: 22,
+    structureDamage: 14,
+    cooldown: 0.85,
+  };
 }

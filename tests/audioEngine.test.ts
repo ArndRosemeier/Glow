@@ -907,6 +907,14 @@ describe('Title Screen Audio Hygiene & Independent Music/FX Volume Sliders', () 
     audio.playFallImpact(0.8);
     audio.playSyncPulse('overcharge');
     audio.playCelebrationFanfare('grand');
+    audio.updateBeamCutterAudio(true, true, 3, 1 / 60);
+    audio.playSeismicBoom(true);
+    audio.playSalvoBurst(4);
+    audio.playHitConfirm('normal');
+    audio.playHitConfirm('crit');
+    audio.playHitConfirm('kill');
+    audio.playHitConfirm('armor');
+    audio.playPermadeathDerez();
     expect(ctx.oscillators.length).toBe(oscBefore);
     expect(ctx.bufferSources.length).toBe(bufBefore);
 
@@ -1038,6 +1046,11 @@ describe('Title Screen Audio Hygiene & Independent Music/FX Volume Sliders', () 
     audio.playRicochetChime(3, 1.0);
     audio.playSyncPulse('signal_complete');
     audio.playCelebrationFanfare('grand');
+    audio.updateBeamCutterAudio(true, true, 2, 1 / 60);
+    audio.playSeismicBoom(false);
+    audio.playSalvoBurst(3);
+    audio.playHitConfirm('kill');
+    audio.playPermadeathDerez();
 
     expect(audio.getGameplaySfxBusGain()).toBe(0);
     expect(gameplaySfxGateGain.gain.value).toBe(0);
@@ -1135,5 +1148,211 @@ describe('Title Screen Audio Hygiene & Independent Music/FX Volume Sliders', () 
     audio.dispose();
   });
 });
+
+describe('Hover-Prism Beam Cutter & Dedicated Combat Synths', () => {
+  const originalWindow = globalThis.window;
+
+  afterEach(() => {
+    if (originalWindow === undefined) {
+      delete (globalThis as Record<string, unknown>).window;
+    } else {
+      globalThis.window = originalWindow;
+    }
+  });
+
+  it('operates safely with zero throws in headless Node without AudioContext', () => {
+    delete (globalThis as Record<string, unknown>).window;
+    const audio = new AudioEngine();
+    expect(() => audio.updateBeamCutterAudio(true, true, 2, 1 / 60)).not.toThrow();
+    expect(() => audio.updateBeamCutterAudio(false, false, 0, 1 / 60)).not.toThrow();
+    expect(() => audio.playSeismicBoom(false)).not.toThrow();
+    expect(() => audio.playSeismicBoom(true)).not.toThrow();
+    expect(() => audio.playSalvoBurst(1)).not.toThrow();
+    expect(() => audio.playSalvoBurst(6)).not.toThrow();
+    expect(() => audio.playHitConfirm('normal')).not.toThrow();
+    expect(() => audio.playHitConfirm('crit')).not.toThrow();
+    expect(() => audio.playHitConfirm('kill')).not.toThrow();
+    expect(() => audio.playHitConfirm('armor')).not.toThrow();
+    expect(() => audio.playPermadeathDerez()).not.toThrow();
+    audio.dispose();
+  });
+
+  it('lazily initializes Beam Cutter voice routed strictly through gameplaySfxGateGain, modulates pitch/sizzle with bounces & target contact, and hard-zeroes on mute', () => {
+    let createdCtx: MockAudioContext | null = null;
+    class CapturingMockAudioContext extends MockAudioContext {
+      constructor() {
+        super();
+        createdCtx = this;
+      }
+    }
+    (globalThis as unknown as { window: Record<string, unknown> }).window = {
+      AudioContext: CapturingMockAudioContext,
+    };
+
+    const audio = new AudioEngine({ masterVolume: 0.9, sfxVolume: 1.0 });
+    audio.unlock();
+    const ctx = createdCtx!;
+    const masterGain = ctx.gains[0]!;
+    const sfxMasterGain = ctx.gains[1]!;
+    const gameplaySfxGateGain = ctx.gains[2]!;
+
+    const oscBefore = ctx.oscillators.length;
+    const bufBefore = ctx.bufferSources.length;
+
+    // Inactive call does NOT allocate beam cutter nodes
+    audio.updateBeamCutterAudio(false, false, 0, 1 / 60);
+    expect(ctx.oscillators.length).toBe(oscBefore);
+    expect(ctx.bufferSources.length).toBe(bufBefore);
+
+    // First active call lazily allocates twin oscillators (sine ~520Hz + triangle ~780Hz) + looped noise source
+    audio.updateBeamCutterAudio(true, false, 0, 1 / 60);
+    expect(ctx.oscillators.length).toBe(oscBefore + 2);
+    expect(ctx.bufferSources.length).toBe(bufBefore + 1);
+
+    const beamVoice = (
+      audio as unknown as {
+        beamCutterVoice: {
+          coreOsc: MockOscillatorNode;
+          harmonicOsc: MockOscillatorNode;
+          noiseSource: MockBufferSourceNode | null;
+          sizzleFilter: MockBiquadFilterNode;
+          sizzleGain: MockGainNode;
+          beamFilter: MockBiquadFilterNode;
+          busGain: MockGainNode;
+        } | null;
+      }
+    ).beamCutterVoice!;
+    expect(beamVoice).not.toBeNull();
+    expect(beamVoice.coreOsc.type).toBe('sine');
+    expect(beamVoice.harmonicOsc.type).toBe('triangle');
+    expect(beamVoice.noiseSource?.loop).toBe(true);
+    expect(beamVoice.sizzleFilter.type).toBe('bandpass');
+    expect(beamVoice.busGain.connections.includes(gameplaySfxGateGain)).toBe(true);
+    expect(beamVoice.busGain.connections.includes(masterGain)).toBe(false);
+    expect(beamVoice.busGain.connections.includes(ctx.destination)).toBe(false);
+
+    // Smooth 40ms fade-in on ignition; no sizzle when not hitting target
+    expect(beamVoice.busGain.gain.ramps.at(-1)?.timeConstant).toBeCloseTo(0.04, 4);
+    expect(beamVoice.busGain.gain.value).toBeGreaterThan(0.1);
+    expect(beamVoice.sizzleGain.gain.value).toBe(0);
+    const baseCoreFreq = beamVoice.coreOsc.frequency.value;
+    const baseHarmFreq = beamVoice.harmonicOsc.frequency.value;
+
+    // Hitting a target + mirror bounces engages bandpass sizzle and raises crystalline pitch
+    ctx.currentTime += 0.1;
+    audio.updateBeamCutterAudio(true, true, 3, 1 / 60);
+    expect(beamVoice.sizzleGain.gain.value).toBeGreaterThan(0.1);
+    expect(beamVoice.coreOsc.frequency.value).toBeGreaterThan(baseCoreFreq);
+    expect(beamVoice.harmonicOsc.frequency.value).toBeGreaterThan(baseHarmFreq);
+
+    // Releasing beam smoothly decays with crisp 80ms release timeConstant
+    ctx.currentTime += 0.1;
+    audio.updateBeamCutterAudio(false, false, 0, 1 / 60);
+    expect(beamVoice.busGain.gain.ramps.at(-1)?.value).toBe(0);
+    expect(beamVoice.busGain.gain.ramps.at(-1)?.timeConstant).toBeCloseTo(0.08, 4);
+    expect(beamVoice.sizzleGain.gain.value).toBe(0);
+
+    // Re-igniting then engaging Title Screen mute immediately hard-zeroes beam bus & sizzle
+    ctx.currentTime += 0.1;
+    audio.updateBeamCutterAudio(true, true, 2, 1 / 60);
+    expect(beamVoice.busGain.gain.value).toBeGreaterThan(0);
+    audio.setGameplaySfxMuted(true);
+    expect(beamVoice.busGain.gain.value).toBe(0);
+    expect(beamVoice.sizzleGain.gain.value).toBe(0);
+    expect(audio.getGameplaySfxBusGain()).toBe(0);
+
+    // Active updates while muted keep beam pinned at 0
+    ctx.currentTime += 0.1;
+    audio.updateBeamCutterAudio(true, true, 4, 1 / 60);
+    expect(beamVoice.busGain.gain.value).toBe(0);
+    expect(beamVoice.sizzleGain.gain.value).toBe(0);
+
+    // Verify strict bus topology: only sfxMasterGain feeds masterGain
+    expect(ctx.gains.filter((g) => g.connections.includes(masterGain))).toEqual([sfxMasterGain]);
+
+    audio.dispose();
+    expect(beamVoice.coreOsc.stopped).toBe(true);
+    expect(beamVoice.harmonicOsc.stopped).toBe(true);
+    expect(beamVoice.noiseSource?.stopped).toBe(true);
+  });
+
+  it('spawns distinct weapon, hit-confirm, and permadeath synths routed strictly through gameplaySfxGateGain when unmuted', () => {
+    let createdCtx: MockAudioContext | null = null;
+    class CapturingMockAudioContext extends MockAudioContext {
+      constructor() {
+        super();
+        createdCtx = this;
+      }
+    }
+    (globalThis as unknown as { window: Record<string, unknown> }).window = {
+      AudioContext: CapturingMockAudioContext,
+    };
+
+    const audio = new AudioEngine({ masterVolume: 1.0, sfxVolume: 1.0 });
+    audio.unlock();
+    const ctx = createdCtx!;
+    const masterGain = ctx.gains[0]!;
+    const sfxMasterGain = ctx.gains[1]!;
+    const gameplaySfxGateGain = ctx.gains[2]!;
+
+    // 1. Seismic Boom (standard vs overclocked)
+    const osc0 = ctx.oscillators.length;
+    const buf0 = ctx.bufferSources.length;
+    audio.playSeismicBoom(false);
+    const standardBoomOscs = ctx.oscillators.length - osc0;
+    expect(standardBoomOscs).toBe(2);
+    expect(ctx.bufferSources.length).toBe(buf0 + 1);
+
+    const osc1 = ctx.oscillators.length;
+    audio.playSeismicBoom(true);
+    const overclockBoomOscs = ctx.oscillators.length - osc1;
+    expect(overclockBoomOscs).toBe(3);
+
+    // 2. Salvo Burst (scales pitch upward with lockCount)
+    const osc2 = ctx.oscillators.length;
+    audio.playSalvoBurst(1);
+    const singleLockFirstFreq = ctx.oscillators[osc2]!.frequency.value;
+    expect(ctx.oscillators.length - osc2).toBe(4);
+
+    const osc3 = ctx.oscillators.length;
+    audio.playSalvoBurst(5);
+    const multiLockFirstFreq = ctx.oscillators[osc3]!.frequency.value;
+    expect(multiLockFirstFreq).toBeGreaterThan(singleLockFirstFreq);
+
+    // 3. Hit Confirm across all 4 combat kinds
+    const oscNormal = ctx.oscillators.length;
+    audio.playHitConfirm('normal');
+    expect(ctx.oscillators.length - oscNormal).toBe(1);
+
+    const oscCrit = ctx.oscillators.length;
+    audio.playHitConfirm('crit');
+    expect(ctx.oscillators.length - oscCrit).toBe(2);
+
+    const oscKill = ctx.oscillators.length;
+    audio.playHitConfirm('kill');
+    expect(ctx.oscillators.length - oscKill).toBe(4);
+
+    const oscArmor = ctx.oscillators.length;
+    audio.playHitConfirm('armor');
+    expect(ctx.oscillators.length - oscArmor).toBe(2);
+
+    // 4. Permadeath Derez cascade + shatter shimmer + sub-thud
+    const oscDerez = ctx.oscillators.length;
+    const bufDerez = ctx.bufferSources.length;
+    audio.playPermadeathDerez();
+    expect(ctx.oscillators.length - oscDerez).toBe(6);
+    expect(ctx.bufferSources.length - bufDerez).toBe(1);
+
+    // Strict routing guarantee: EVERY new voice routes through gameplaySfxGateGain; ZERO bypass to masterGain or destination
+    const allNodes = [...ctx.gains, ...ctx.filters, ...ctx.oscillators, ...ctx.bufferSources];
+    expect(allNodes.filter((n) => n.connections.includes(ctx.destination))).toEqual([masterGain]);
+    expect(allNodes.filter((n) => n.connections.includes(masterGain))).toEqual([sfxMasterGain]);
+    const routedToGate = ctx.gains.filter((g) => g.connections.includes(gameplaySfxGateGain));
+    expect(routedToGate.length).toBeGreaterThanOrEqual(20);
+
+    audio.dispose();
+  });
+});
+
 
 

@@ -937,9 +937,14 @@ export class DestructionSystem {
     }
   }
 
-  dispose(): void {
+  /** Fully resets transient debris, shards, hit recoil, and partial node HP across save/mode transitions. */
+  reset(): void {
     this.clearTransientDebris();
     this.nodeHp.clear();
+  }
+
+  dispose(): void {
+    this.reset();
     this.group.removeFromParent();
     this.shardLibrary.dispose();
   }

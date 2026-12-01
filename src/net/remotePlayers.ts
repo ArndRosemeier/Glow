@@ -57,6 +57,9 @@ export interface RemoteMapPilot {
   readonly x: number;
   readonly y: number;
   readonly z: number;
+  readonly vx: number;
+  readonly vz: number;
+  readonly speed: number;
   readonly yaw: number;
   readonly boosting: boolean;
   readonly accentCss: string;
@@ -88,6 +91,7 @@ export interface RemotePlayerSnapshot {
   readonly hasCrown: boolean;
   readonly formId: PlayerFormId;
   readonly position: THREE.Vector3;
+  readonly speed: number;
   readonly yaw: number;
   readonly boosting: boolean;
 }
@@ -531,6 +535,7 @@ export class RemotePlayerManager {
       hasCrown: slot.hasCrown,
       formId: slot.activeFormId,
       position: slot.position.clone(),
+      speed: slot.velocity.length(),
       yaw: slot.yaw,
       boosting: slot.boosting,
     };
@@ -553,6 +558,9 @@ export class RemotePlayerManager {
         x: slot.position.x,
         y: slot.position.y,
         z: slot.position.z,
+        vx: slot.velocity.x,
+        vz: slot.velocity.z,
+        speed: slot.velocity.length(),
         yaw: slot.yaw,
         boosting: slot.boosting,
         accentCss: FORM_ACCENT_CSS[slot.activeFormId],

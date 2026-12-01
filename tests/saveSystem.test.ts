@@ -2,10 +2,13 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   MAX_NORMAL_MANUAL_SAVES,
   MAX_SAVE_NAME_LENGTH,
+  SAVE_INDEX_STORAGE_KEY,
   SAVE_SLOTS_STORAGE_KEY,
+  SAVE_SLOT_KEY_PREFIX,
   SaveSlotStore,
   createEmptyOverclockMap,
   createNeutralFactionStandings,
+  getSaveSlotStorageKey,
   overclockListToRecord,
   overclockRecordToList,
   sanitizeSaveName,
@@ -34,6 +37,14 @@ class MemoryStorage implements SaveStorageLike {
   failWithGenericError = false;
   setCalls = 0;
 
+  totalBytes(): number {
+    let total = 0;
+    for (const value of this.map.values()) {
+      total += value.length;
+    }
+    return total;
+  }
+
   getItem(key: string): string | null {
     return this.map.get(key) ?? null;
   }
@@ -43,7 +54,12 @@ class MemoryStorage implements SaveStorageLike {
     if (this.failWithGenericError) {
       throw new Error('SecurityError: storage disabled');
     }
-    if (this.alwaysFailQuota || (this.quotaLimitBytes !== null && value.length > this.quotaLimitBytes)) {
+    const existingLen = this.map.get(key)?.length ?? 0;
+    const projectedBytes = this.totalBytes() - existingLen + value.length;
+    if (
+      this.alwaysFailQuota ||
+      (this.quotaLimitBytes !== null && projectedBytes > this.quotaLimitBytes)
+    ) {
       const err = new Error('QuotaExceededError');
       err.name = 'QuotaExceededError';
       throw err;
@@ -517,7 +533,7 @@ describe('SaveSlotStore — Sanitization, Corrupt Storage & Quota Resilience', (
     let clock = 1000;
     const store = new SaveSlotStore({ storage, now: () => (clock += 1000) });
 
-    // Create 2 manual saves with bulky deltaLog
+    // Create a manual save with bulky deltaLog
     const bulky = makePayload();
     for (let i = 0; i < 15; i++) {
       bulky.world.deltaLog.sectors.push({
@@ -540,19 +556,42 @@ describe('SaveSlotStore — Sanitization, Corrupt Storage & Quota Resilience', (
     }
     const s1 = store.saveManual('normal', 'Oldest Heavy', bulky);
     expect(s1.ok).toBe(true);
-    const firstSize = storage.getItem(SAVE_SLOTS_STORAGE_KEY)!.length;
+    const firstTotalBytes = storage.totalBytes();
 
-    // Limit quota so adding a 2nd bulky save fails initially, but succeeds after evicting Oldest Heavy + compacting
-    storage.quotaLimitBytes = Math.floor(firstSize * 1.15);
+    // Limit quota so adding a 2nd save fails initially, then succeeds after evicting Oldest Heavy's per-slot key
+    storage.quotaLimitBytes = Math.floor(firstTotalBytes * 1.15);
     const s2 = store.saveManual('normal', 'Newest Save', makePayload());
     expect(s2.ok).toBe(true);
     expect(s2.slot?.name).toBe('Newest Save');
     expect(store.loadSlot(s2.slot!.id)).not.toBeNull();
     expect(store.loadSlot(s1.slot!.id)).toBeNull();
+    expect(storage.getItem(getSaveSlotStorageKey(s1.slot!.id))).toBeNull();
 
-    // Unrecoverable quota error rolls back in-memory state cleanly
-    storage.alwaysFailQuota = true;
+    // Unrecoverable finite-quota overflow (incoming slot alone exceeds entire quota) rolls back BOTH memory AND storage keys!
     const beforeCount = store.listSlots('normal').length;
+    const beforeS2Raw = storage.getItem(getSaveSlotStorageKey(s2.slot!.id));
+    const beforeIndexRaw = storage.getItem(SAVE_INDEX_STORAGE_KEY);
+    storage.quotaLimitBytes = storage.totalBytes() + 200;
+    const oversized = makePayload();
+    for (let i = 0; i < 60; i++) {
+      oversized.world.deltaLog.sectors.push({
+        sx: i + 100,
+        sz: i,
+        destroyedNodes: [`huge_node_a_${i}`, `huge_node_b_${i}`, `huge_node_c_${i}`],
+        destroyedPlates: [`huge_plate_${i}`],
+        clearedParcels: [`huge_parcel_${i}`],
+        builtStructures: [],
+      });
+    }
+    const tooBig = store.saveManual('normal', 'Oversized Write', oversized);
+    expect(tooBig.ok).toBe(false);
+    expect(tooBig.error).toBe('quota_exceeded');
+    expect(store.listSlots('normal')).toHaveLength(beforeCount);
+    expect(storage.getItem(getSaveSlotStorageKey(s2.slot!.id))).toBe(beforeS2Raw);
+    expect(storage.getItem(SAVE_INDEX_STORAGE_KEY)).toBe(beforeIndexRaw);
+
+    // Unrecoverable alwaysFailQuota returns quota_exceeded and rolls back in-memory state cleanly
+    storage.alwaysFailQuota = true;
     const failed = store.saveManual('normal', 'Doomed Write', makePayload());
     expect(failed.ok).toBe(false);
     expect(failed.error).toBe('quota_exceeded');
@@ -565,6 +604,272 @@ describe('SaveSlotStore — Sanitization, Corrupt Storage & Quota Resilience', (
     expect(unavail.ok).toBe(false);
     expect(unavail.error).toBe('storage_unavailable');
     expect(store.listSlots('normal')).toHaveLength(beforeCount);
+  });
+});
+
+describe('SaveSlotStore — v2 Per-Slot Storage, Migration & Lossless Quota Eviction', () => {
+  it('stores lightweight v2 index (< 4 KB) + isolated per-slot keys and cleans up keys on delete, consume, wipe, cap eviction, and clearAll', () => {
+    const storage = new MemoryStorage();
+    let clock = 10_000;
+    const store = new SaveSlotStore({ storage, now: () => (clock += 1000) });
+
+    const auto = store.saveAutosave('normal', makePayload(), 'GRID');
+    const m1 = store.saveManual('normal', 'Slot One', makePayload());
+    const rAuto = store.saveAutosave('rogue', makePayload(), 'IRON');
+    expect(auto.ok && m1.ok && rAuto.ok).toBe(true);
+
+    // Never writes legacy monolithic glow.saves.v1 key
+    expect(storage.getItem(SAVE_SLOTS_STORAGE_KEY)).toBeNull();
+
+    // Index exists under glow.saves.index.v2, is schemaVersion 2, and stays tiny (< 4 KB)
+    const indexRaw = storage.getItem(SAVE_INDEX_STORAGE_KEY);
+    expect(indexRaw).not.toBeNull();
+    expect(indexRaw!.length).toBeLessThan(4096);
+    const parsedIndex = JSON.parse(indexRaw!) as { schemaVersion: number; slots: unknown[] };
+    expect(parsedIndex.schemaVersion).toBe(2);
+    expect(parsedIndex.slots).toHaveLength(3);
+
+    // Each slot is isolated under glow.saves.slot.<id>.v2
+    const autoKey = getSaveSlotStorageKey(auto.slot!.id);
+    const m1Key = getSaveSlotStorageKey(m1.slot!.id);
+    const rAutoKey = getSaveSlotStorageKey(rAuto.slot!.id);
+    expect(m1Key.startsWith(SAVE_SLOT_KEY_PREFIX)).toBe(true);
+    expect(storage.getItem(autoKey)).not.toBeNull();
+    expect(storage.getItem(m1Key)).not.toBeNull();
+    expect(storage.getItem(rAutoKey)).not.toBeNull();
+
+    // Rogue manual save removes old rogue-autosave key cleanly
+    const rManual = store.saveManual('rogue', 'IRON MANUAL', makePayload());
+    expect(rManual.ok).toBe(true);
+    const rManualKey = getSaveSlotStorageKey(rManual.slot!.id);
+    expect(storage.getItem(rAutoKey)).toBeNull();
+    expect(storage.getItem(rManualKey)).not.toBeNull();
+
+    // consumeRogueSave deletes the per-slot Rogue key cleanly
+    const consumed = store.consumeRogueSave();
+    expect(consumed?.name).toBe('IRON MANUAL');
+    expect(storage.getItem(rManualKey)).toBeNull();
+
+    // wipeRogueSave deletes the per-slot Rogue key cleanly
+    store.saveAutosave('rogue', makePayload(), 'DOOMED');
+    expect(storage.getItem(rAutoKey)).not.toBeNull();
+    store.wipeRogueSave();
+    expect(storage.getItem(rAutoKey)).toBeNull();
+
+    // deleteSlot deletes the per-slot key cleanly
+    expect(store.deleteSlot(m1.slot!.id)).toBe(true);
+    expect(storage.getItem(m1Key)).toBeNull();
+
+    // Exceeding MAX_NORMAL_MANUAL_SAVES deletes evicted manual slot key cleanly
+    const manualIds: string[] = [];
+    for (let i = 1; i <= MAX_NORMAL_MANUAL_SAVES + 1; i++) {
+      const r = store.saveManual('normal', `Cap Slot ${i}`, makePayload());
+      expect(r.ok).toBe(true);
+      manualIds.push(r.slot!.id);
+    }
+    expect(storage.getItem(getSaveSlotStorageKey(manualIds[0]!))).toBeNull();
+    expect(storage.getItem(getSaveSlotStorageKey(manualIds[1]!))).not.toBeNull();
+
+    // clearAll removes every per-slot key and the v2 index leaving 0 orphaned blobs
+    store.clearAll();
+    expect(storage.map.size).toBe(0);
+  });
+
+  it('automatically migrates legacy monolithic glow.saves.v1 into v2 per-slot keys and removes glow.saves.v1', () => {
+    const storage = new MemoryStorage();
+    const baseA = makePayload({ biomeLabel: 'ORIGAMI REACH' });
+    const baseB = makePayload({ biomeLabel: 'OVERCLOCK FORGE' });
+    const legacyV1 = {
+      schemaVersion: 1,
+      nextSeq: 7,
+      normalAutosave: {
+        schemaVersion: 1,
+        id: 'normal-autosave',
+        name: 'LEGACY AUTO',
+        mode: 'normal',
+        kind: 'autosave',
+        savedAtMs: 1000,
+        ...baseA,
+      },
+      normalManuals: [
+        {
+          schemaVersion: 1,
+          id: 'normal-manual-alpha-3',
+          name: 'Legacy Alpha',
+          mode: 'normal',
+          kind: 'manual',
+          savedAtMs: 2000,
+          ...baseB,
+        },
+      ],
+      rogueSlot: {
+        schemaVersion: 1,
+        id: 'rogue-manual',
+        name: 'Legacy Ironman',
+        mode: 'rogue',
+        kind: 'manual',
+        savedAtMs: 3000,
+        ...baseA,
+      },
+    };
+    storage.setItem(SAVE_SLOTS_STORAGE_KEY, JSON.stringify(legacyV1));
+
+    const migratedStore = new SaveSlotStore({ storage });
+    expect(migratedStore.listSlots()).toHaveLength(3);
+
+    // Monolithic v1 key removed; v2 index + 3 per-slot keys written
+    expect(storage.getItem(SAVE_SLOTS_STORAGE_KEY)).toBeNull();
+    expect(storage.getItem(SAVE_INDEX_STORAGE_KEY)).not.toBeNull();
+    expect(storage.getItem(getSaveSlotStorageKey('normal-autosave'))).not.toBeNull();
+    expect(storage.getItem(getSaveSlotStorageKey('normal-manual-alpha-3'))).not.toBeNull();
+    expect(storage.getItem(getSaveSlotStorageKey('rogue-manual'))).not.toBeNull();
+
+    // Reload from fresh store instance and verify full snapshot fidelity including graftedAdditions
+    const reloaded = new SaveSlotStore({ storage });
+    expect(reloaded.listSlots()).toHaveLength(3);
+    const loadedManual = reloaded.loadSlot('normal-manual-alpha-3');
+    expect(loadedManual?.name).toBe('Legacy Alpha');
+    expect(loadedManual?.world.deltaLog.sectors[0]?.graftedAdditions).toEqual(
+      baseB.world.deltaLog.sectors[0]?.graftedAdditions,
+    );
+    const loadedRogue = reloaded.loadSlot('rogue-manual', { consumeIfRogue: false });
+    expect(loadedRogue?.name).toBe('Legacy Ironman');
+  });
+
+  it('preserves graftedAdditions, grandPlans, and relayGatesSilenced during normal saves and QuotaExceededError compaction', () => {
+    const storage = new MemoryStorage();
+    const store = new SaveSlotStore({ storage, now: () => 50_000 });
+
+    const heavyPayload = makePayload();
+    // Add a sector that ONLY contains graftedAdditions + builtStructures (no destroyedNodes/Plates/Parcels)
+    heavyPayload.world.deltaLog.sectors.push({
+      sx: 5,
+      sz: 5,
+      destroyedNodes: [],
+      destroyedPlates: [],
+      clearedParcels: [],
+      builtStructures: Array.from({ length: 18 }, (_, i) => ({
+        id: `redundant_bld_${i}`,
+        parcelId: `parcel_heavy_${i}`,
+        kind: 'relay_dome',
+        position: [i * 4, 0, i * 4] as [number, number, number],
+        rotation: [0, 0, 0] as [number, number, number],
+        scale: [1, 1, 1] as [number, number, number],
+      })),
+      graftedAdditions: [
+        {
+          graftId: 'graft_preserved_only',
+          hostNodeId: 'spire_graft_only',
+          hostMegastructureId: 'mega_09',
+          factionId: 'architects',
+          graftKind: 'faction_spire_crown',
+          position: [50, 30, 50],
+          yaw: 1.1,
+          scale: 1.5,
+          timestamp: 9000,
+        },
+      ],
+    });
+
+    // Measure uncompacted size vs compacted size so first write throws QuotaExceededError and Step 1 compaction succeeds
+    const probe = new SaveSlotStore({ storage: new MemoryStorage(), now: () => 50_000 });
+    probe.saveManual('normal', 'Probe', heavyPayload);
+    const uncompactedSlotLen = JSON.stringify(probe.loadSlot(probe.listSlots('normal')[0]!.id)).length;
+
+    // Quota slightly below uncompacted size, comfortably above compacted size (without builtStructures)
+    storage.quotaLimitBytes = uncompactedSlotLen - 300;
+    const res = store.saveManual('normal', 'Compacted Grafts', heavyPayload);
+    expect(res.ok).toBe(true);
+
+    const loaded = store.loadSlot(res.slot!.id)!;
+    expect(loaded.world.deltaLog.grandPlans).toEqual(heavyPayload.world.deltaLog.grandPlans);
+    expect(loaded.world.deltaLog.relayGatesSilenced).toEqual(
+      heavyPayload.world.deltaLog.relayGatesSilenced,
+    );
+    const graftOnlySector = loaded.world.deltaLog.sectors.find((s) => s.sx === 5 && s.sz === 5);
+    expect(graftOnlySector).toBeDefined();
+    expect(graftOnlySector!.builtStructures).toEqual([]);
+    expect(graftOnlySector!.graftedAdditions).toHaveLength(1);
+    expect(graftOnlySector!.graftedAdditions![0]!.graftId).toBe('graft_preserved_only');
+    // Original sector's graftedAdditions are also preserved!
+    const firstSector = loaded.world.deltaLog.sectors.find((s) => s.sx === 1 && s.sz === -2);
+    expect(firstSector?.graftedAdditions?.[0]?.graftId).toBe('graft_9');
+  });
+
+  it('loop-evicts multiple oldest Normal manual slots on QuotaExceededError without corrupting surviving Rogue or Normal slots deltaLog', () => {
+    const storage = new MemoryStorage();
+    let clock = 100_000;
+    const store = new SaveSlotStore({ storage, now: () => (clock += 1000) });
+
+    const makeHeavyPayload = (tag: string, sectorCount: number): SaveSnapshotPayload => {
+      const p = makePayload({ biomeLabel: tag });
+      for (let i = 0; i < sectorCount; i++) {
+        p.world.deltaLog.sectors.push({
+          sx: i + 20,
+          sz: i,
+          destroyedNodes: [`${tag}_node_a_${i}`, `${tag}_node_b_${i}`],
+          destroyedPlates: [`${tag}_plate_${i}`],
+          clearedParcels: [`${tag}_parcel_${i}`],
+          builtStructures: [
+            {
+              id: `${tag}_bld_${i}`,
+              parcelId: `${tag}_parcel_${i}`,
+              kind: 'relay_dome',
+              position: [i, 0, i],
+              rotation: [0, 0, 0],
+              scale: [1, 1, 1],
+            },
+          ],
+        });
+      }
+      return p;
+    };
+
+    // Save a Rogue slot (must NEVER be evicted or have its sectors wiped!)
+    const rogueOriginal = makeHeavyPayload('ROGUE', 4);
+    const rogueRes = store.saveManual('rogue', 'IRON SURVIVOR', rogueOriginal);
+    expect(rogueRes.ok).toBe(true);
+
+    // Save 3 Normal manual slots (oldest -> newest)
+    const m1 = store.saveManual('normal', 'Manual One', makeHeavyPayload('M1', 10));
+    const m2 = store.saveManual('normal', 'Manual Two', makeHeavyPayload('M2', 10));
+    const m3 = store.saveManual('normal', 'Manual Three', makeHeavyPayload('M3', 4));
+    expect(m1.ok && m2.ok && m3.ok).toBe(true);
+
+    const rogueBytes = storage.getItem(getSaveSlotStorageKey('rogue-manual'))!.length;
+    const m3Bytes = storage.getItem(getSaveSlotStorageKey(m3.slot!.id))!.length;
+    const indexBytes = storage.getItem(SAVE_INDEX_STORAGE_KEY)!.length;
+
+    // Incoming 4th Normal manual save requires evicting BOTH Manual One AND Manual Two to fit alongside Rogue + Manual Three!
+    const incomingPayload = makeHeavyPayload('M4', 4);
+    const probeStore = new SaveSlotStore({ storage: new MemoryStorage(), now: () => 200_000 });
+    probeStore.saveManual('normal', 'Manual Four', incomingPayload);
+    const incomingSize = JSON.stringify(probeStore.loadSlot(probeStore.listSlots('normal')[0]!.id)).length;
+
+    storage.quotaLimitBytes = rogueBytes + m3Bytes + incomingSize + indexBytes + 600;
+    const m4 = store.saveManual('normal', 'Manual Four', incomingPayload);
+    expect(m4.ok).toBe(true);
+
+    // Both oldest manuals (m1 & m2) were evicted in the loop and their per-slot keys deleted
+    expect(store.loadSlot(m1.slot!.id)).toBeNull();
+    expect(store.loadSlot(m2.slot!.id)).toBeNull();
+    expect(storage.getItem(getSaveSlotStorageKey(m1.slot!.id))).toBeNull();
+    expect(storage.getItem(getSaveSlotStorageKey(m2.slot!.id))).toBeNull();
+
+    // Surviving Manual Three AND Rogue slot retained 100% intact deltaLog (including sectors & builtStructures!)
+    const survivingM3 = store.loadSlot(m3.slot!.id);
+    expect(survivingM3).not.toBeNull();
+    expect(survivingM3!.world.deltaLog.sectors).toHaveLength(5);
+    expect(survivingM3!.world.deltaLog.sectors[1]!.builtStructures).toHaveLength(1);
+
+    const survivingRogue = store.loadSlot('rogue-manual', { consumeIfRogue: false });
+    expect(survivingRogue).not.toBeNull();
+    expect(survivingRogue!.world.deltaLog).toEqual(rogueOriginal.world.deltaLog);
+
+    // Reloading from storage confirms exact v2 persistence integrity
+    const reloaded = new SaveSlotStore({ storage });
+    expect(reloaded.listSlots('normal').map((s) => s.name)).toEqual(['Manual Four', 'Manual Three']);
+    expect(reloaded.listSlots('rogue').map((s) => s.name)).toEqual(['IRON SURVIVOR']);
   });
 });
 

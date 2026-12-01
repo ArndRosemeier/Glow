@@ -589,6 +589,37 @@ export class GlowNetSession {
     });
   }
 
+  /** Host-only: delivers authoritative incoming PvP/Faction War hit damage to a remote human victim. */
+  sendHostPilotHit(
+    targetPilotId: number,
+    attackerPilotId: number,
+    weapon: PilotHitWeaponKind,
+    damage: number,
+    point: [number, number, number],
+    dir: [number, number, number],
+    bankShot = false,
+  ): boolean {
+    if (!this.isHost() || !this.hub) return false;
+    this.hub.send(
+      {
+        type: 'pilot_hit',
+        targetPilotId,
+        attackerPilotId,
+        weapon,
+        damage,
+        ...(bankShot ? { bankShot: true } : {}),
+        point,
+        dir,
+      },
+      targetPilotId,
+    );
+    return true;
+  }
+
+  broadcastFactionPledge(factionId: import('../factions/index.ts').FactionId): boolean {
+    return this.broadcastRoomMsg({ type: 'faction_pledge', factionId });
+  }
+
   sendAiWingmanPing(pilotId: number, durationSec?: number): boolean {
     return this.sendToHost({
       type: 'ai_wingman_ping',

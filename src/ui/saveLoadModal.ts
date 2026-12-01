@@ -1096,7 +1096,11 @@ export class SaveLoadModal {
             <span class="gvec-sl-stat-sep">·</span>
             <span>${integrityPct}% HP</span>
             <span class="gvec-sl-stat-sep">·</span>
-            <span>${formatPlaytime(slot.elapsedSeconds)}</span>
+            <span>${formatPlaytime(slot.elapsedSeconds)}</span>${
+              slot.worldSeed && slot.worldSeed > 0
+                ? `\n            <span class="gvec-sl-stat-sep">·</span>\n            <span>SEED #${Math.trunc(slot.worldSeed)}</span>`
+                : ''
+            }
           </div>
           <div class="gvec-sl-actions">
             <button type="button" class="gvec-btn gvec-sl-act-btn" data-slot-action="load" data-slot-id="${escapedId}">${loadLabel}</button>

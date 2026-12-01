@@ -12,9 +12,19 @@ import {
   type FormOverclockId,
 } from '../player/upgradeSystem.ts';
 
+/** Legacy monolithic v1 storage key retained for automatic one-time migration. */
 export const SAVE_SLOTS_STORAGE_KEY = 'glow.saves.v1';
+/** Lightweight v2 index key storing only slot summaries & sequence counter (< 4 KB). */
+export const SAVE_INDEX_STORAGE_KEY = 'glow.saves.index.v2';
+/** Per-slot v2 payload key prefix (`glow.saves.slot.<id>.v2`). */
+export const SAVE_SLOT_KEY_PREFIX = 'glow.saves.slot.';
 export const MAX_NORMAL_MANUAL_SAVES = 12;
 export const MAX_SAVE_NAME_LENGTH = 32;
+
+/** Builds the canonical v2 localStorage key for an individual save slot snapshot. */
+export function getSaveSlotStorageKey(slotId: string): string {
+  return `${SAVE_SLOT_KEY_PREFIX}${slotId}.v2`;
+}
 
 const NORMAL_AUTOSAVE_ID = 'normal-autosave';
 const ROGUE_MANUAL_ID = 'rogue-manual';
@@ -37,6 +47,7 @@ export interface SaveStorageLike {
 export interface SaveSlotStoreOptions {
   storage?: SaveStorageLike | null;
   storageKey?: string;
+  legacyStorageKey?: string;
   legacyRogueKey?: string;
   now?: () => number;
 }
@@ -103,6 +114,7 @@ export interface SaveSlotSummary {
   readonly quanta: number;
   readonly integrity: number;
   readonly elapsedSeconds: number;
+  readonly worldSeed?: number;
 }
 
 export interface SaveWriteResult {
@@ -122,6 +134,12 @@ interface PersistedSaveEnvelope {
   normalAutosave: GameSaveSnapshot | null;
   normalManuals: GameSaveSnapshot[];
   rogueSlot: GameSaveSnapshot | null;
+}
+
+interface PersistedSaveIndexV2 {
+  schemaVersion: 2;
+  nextSeq: number;
+  slots: SaveSlotSummary[];
 }
 
 const VALID_FORMS = new Set<string>(ALL_PLAYER_FORM_IDS);
@@ -658,6 +676,7 @@ export function toSaveSlotSummary(snapshot: GameSaveSnapshot): SaveSlotSummary {
     quanta: snapshot.progression.quanta,
     integrity: snapshot.player.integrity,
     elapsedSeconds: snapshot.telemetry.elapsedSeconds,
+    worldSeed: snapshot.world.worldSeed,
   };
 }
 
@@ -682,10 +701,14 @@ function compactSnapshotDeltaLog(snapshot: GameSaveSnapshot, stripSectors: boole
       clearedParcels: sector.clearedParcels,
       builtStructures: [],
     };
+    if (sector.graftedAdditions && sector.graftedAdditions.length > 0) {
+      entry.graftedAdditions = sector.graftedAdditions;
+    }
     if (
       entry.destroyedNodes.length > 0 ||
       entry.destroyedPlates.length > 0 ||
-      entry.clearedParcels.length > 0
+      entry.clearedParcels.length > 0 ||
+      (entry.graftedAdditions !== undefined && entry.graftedAdditions.length > 0)
     ) {
       compacted.push(entry);
     }
@@ -694,7 +717,10 @@ function compactSnapshotDeltaLog(snapshot: GameSaveSnapshot, stripSectors: boole
 }
 
 /**
- * Unified persistence store for Glow saves:
+ * Unified persistence store for Glow saves (v2 per-slot storage architecture):
+ * - Lightweight index (`glow.saves.index.v2`, < 4 KB) tracks slot summaries & sequence counter.
+ * - Each save slot snapshot lives under its own isolated key (`glow.saves.slot.<id>.v2`).
+ * - Automatically migrates legacy monolithic `glow.saves.v1` and `glow.rogueRun.v1` keys once.
  * - Normal mode: up to `MAX_NORMAL_MANUAL_SAVES` (12) named manual saves + 1 dedicated autosave.
  * - Rogue mode: strict Ironman single active save invariant (`listSlots('rogue').length <= 1`),
  *   where manual save replaces/removes any Rogue autosave, autosave replaces the single slot
@@ -702,7 +728,8 @@ function compactSnapshotDeltaLog(snapshot: GameSaveSnapshot, stripSectors: boole
  */
 export class SaveSlotStore {
   private readonly storage: SaveStorageLike | null;
-  private readonly storageKey: string;
+  private readonly indexKey: string;
+  private readonly legacyStorageKey: string | null;
   private readonly legacyRogueKey: string;
   private readonly now: () => number;
 
@@ -714,18 +741,26 @@ export class SaveSlotStore {
   constructor(storageOrOptions?: SaveStorageLike | SaveSlotStoreOptions | null) {
     if (storageOrOptions === null) {
       this.storage = null;
-      this.storageKey = SAVE_SLOTS_STORAGE_KEY;
+      this.indexKey = SAVE_INDEX_STORAGE_KEY;
+      this.legacyStorageKey = SAVE_SLOTS_STORAGE_KEY;
       this.legacyRogueKey = ROGUE_IRONMAN_STORAGE_KEY;
       this.now = () => Date.now();
     } else if (isSaveStorageLike(storageOrOptions)) {
       this.storage = storageOrOptions;
-      this.storageKey = SAVE_SLOTS_STORAGE_KEY;
+      this.indexKey = SAVE_INDEX_STORAGE_KEY;
+      this.legacyStorageKey = SAVE_SLOTS_STORAGE_KEY;
       this.legacyRogueKey = ROGUE_IRONMAN_STORAGE_KEY;
       this.now = () => Date.now();
     } else {
       const opts = storageOrOptions ?? {};
       this.storage = opts.storage === undefined ? resolveBrowserStorage() : opts.storage;
-      this.storageKey = opts.storageKey ?? SAVE_SLOTS_STORAGE_KEY;
+      this.indexKey = opts.storageKey ?? SAVE_INDEX_STORAGE_KEY;
+      this.legacyStorageKey =
+        opts.legacyStorageKey !== undefined
+          ? opts.legacyStorageKey
+          : this.indexKey === SAVE_INDEX_STORAGE_KEY
+            ? SAVE_SLOTS_STORAGE_KEY
+            : null;
       this.legacyRogueKey = opts.legacyRogueKey ?? ROGUE_IRONMAN_STORAGE_KEY;
       this.now = opts.now ?? (() => Date.now());
     }
@@ -740,12 +775,7 @@ export class SaveSlotStore {
    */
   migrateLegacyRogueIfPresent(): boolean {
     if (!this.storage || this.rogueSlot !== null) return false;
-    let raw: string | null = null;
-    try {
-      raw = this.storage.getItem(this.legacyRogueKey);
-    } catch {
-      return false;
-    }
+    const raw = this.safeGetItem(this.legacyRogueKey);
     if (!raw) return false;
 
     let parsed: unknown;
@@ -765,9 +795,8 @@ export class SaveSlotStore {
     const rawActive = parsed['activeFormId'];
     const activeFormId: MorphFormId =
       isFormId(rawActive) && unlockedForms.includes(rawActive) ? rawActive : 'cycle';
-    const savedAtMs = isFiniteNumber(parsed['savedAt']) && parsed['savedAt'] >= 0
-      ? parsed['savedAt']
-      : this.now();
+    const savedAtMs =
+      isFiniteNumber(parsed['savedAt']) && parsed['savedAt'] >= 0 ? parsed['savedAt'] : this.now();
 
     const migrated: GameSaveSnapshot = {
       schemaVersion: 1,
@@ -810,17 +839,13 @@ export class SaveSlotStore {
 
     const prevState = this.captureStateBackup();
     this.rogueSlot = migrated;
-    const err = this.persistState(ROGUE_AUTOSAVE_ID);
+    const err = this.persistSlotWrite(migrated, []);
     if (err) {
       this.restoreStateBackup(prevState);
       return false;
     }
 
-    try {
-      this.storage.removeItem(this.legacyRogueKey);
-    } catch {
-      // Ignore restricted storage removal failure
-    }
+    this.safeRemoveItem(this.legacyRogueKey);
     return true;
   }
 
@@ -843,6 +868,8 @@ export class SaveSlotStore {
 
     if (mode === 'rogue') {
       const hadRogueAutosave = this.rogueSlot !== null && this.rogueSlot.kind === 'autosave';
+      const removedIds =
+        this.rogueSlot && this.rogueSlot.id !== ROGUE_MANUAL_ID ? [this.rogueSlot.id] : [];
       const cleanName = sanitizeSaveName(name, 'IRONMAN RUN');
       const snapshot: GameSaveSnapshot = {
         schemaVersion: 1,
@@ -855,7 +882,7 @@ export class SaveSlotStore {
       };
       this.rogueSlot = snapshot;
 
-      const err = this.persistState(ROGUE_MANUAL_ID);
+      const err = this.persistSlotWrite(snapshot, removedIds);
       if (err) {
         this.restoreStateBackup(prevState);
         return { ok: false, error: err };
@@ -901,11 +928,13 @@ export class SaveSlotStore {
     }
 
     this.normalManuals.sort(sortNewestFirst);
-    if (this.normalManuals.length > MAX_NORMAL_MANUAL_SAVES) {
-      this.normalManuals.length = MAX_NORMAL_MANUAL_SAVES;
+    const evictedIds: string[] = [];
+    while (this.normalManuals.length > MAX_NORMAL_MANUAL_SAVES) {
+      const removed = this.normalManuals.pop();
+      if (removed) evictedIds.push(removed.id);
     }
 
-    const err = this.persistState(slotId);
+    const err = this.persistSlotWrite(snapshot, evictedIds);
     if (err) {
       this.restoreStateBackup(prevState);
       return { ok: false, error: err };
@@ -942,6 +971,8 @@ export class SaveSlotStore {
           : this.rogueSlot
             ? this.rogueSlot.name
             : 'IRONMAN AUTOSAVE';
+      const removedIds =
+        this.rogueSlot && this.rogueSlot.id !== ROGUE_AUTOSAVE_ID ? [this.rogueSlot.id] : [];
 
       const snapshot: GameSaveSnapshot = {
         schemaVersion: 1,
@@ -954,7 +985,7 @@ export class SaveSlotStore {
       };
       this.rogueSlot = snapshot;
 
-      const err = this.persistState(ROGUE_AUTOSAVE_ID);
+      const err = this.persistSlotWrite(snapshot, removedIds);
       if (err) {
         this.restoreStateBackup(prevState);
         return { ok: false, error: err };
@@ -976,7 +1007,7 @@ export class SaveSlotStore {
     };
     this.normalAutosave = snapshot;
 
-    const err = this.persistState(NORMAL_AUTOSAVE_ID);
+    const err = this.persistSlotWrite(snapshot, []);
     if (err) {
       this.restoreStateBackup(prevState);
       return { ok: false, error: err };
@@ -1003,47 +1034,51 @@ export class SaveSlotStore {
 
   /**
    * Authentic Ironman delete-on-load: returns a deep clone of the single active Rogue save
-   * and immediately deletes it from storage.
+   * and immediately deletes its per-slot key from storage.
    */
   consumeRogueSave(): GameSaveSnapshot | null {
     if (!this.rogueSlot) return null;
+    const id = this.rogueSlot.id;
     const copy = cloneSnapshot(this.rogueSlot);
     this.rogueSlot = null;
-    this.persistBestEffort();
+    this.safeRemoveItem(getSaveSlotStorageKey(id));
+    this.persistIndexBestEffort();
     return copy;
   }
 
-  /** Immediately deletes the single Rogue save (manual or autosave) on permadeath or fresh restart. */
+  /** Immediately deletes the single Rogue save (manual or autosave) and its storage keys on permadeath or fresh restart. */
   wipeRogueSave(): void {
-    const changed = this.rogueSlot !== null;
+    const prevId = this.rogueSlot?.id ?? null;
     this.rogueSlot = null;
-    if (changed) {
-      this.persistBestEffort();
+    this.safeRemoveItem(getSaveSlotStorageKey(ROGUE_MANUAL_ID));
+    this.safeRemoveItem(getSaveSlotStorageKey(ROGUE_AUTOSAVE_ID));
+    if (prevId && prevId !== ROGUE_MANUAL_ID && prevId !== ROGUE_AUTOSAVE_ID) {
+      this.safeRemoveItem(getSaveSlotStorageKey(prevId));
     }
-    if (this.storage) {
-      try {
-        this.storage.removeItem(this.legacyRogueKey);
-      } catch {
-        // Ignore storage errors cleanly
-      }
+    if (prevId !== null) {
+      this.persistIndexBestEffort();
     }
+    this.safeRemoveItem(this.legacyRogueKey);
   }
 
   deleteSlot(id: string): boolean {
     if (this.rogueSlot && this.rogueSlot.id === id) {
       this.rogueSlot = null;
-      this.persistBestEffort();
+      this.safeRemoveItem(getSaveSlotStorageKey(id));
+      this.persistIndexBestEffort();
       return true;
     }
     if (this.normalAutosave && this.normalAutosave.id === id) {
       this.normalAutosave = null;
-      this.persistBestEffort();
+      this.safeRemoveItem(getSaveSlotStorageKey(id));
+      this.persistIndexBestEffort();
       return true;
     }
     const idx = this.normalManuals.findIndex((slot) => slot.id === id);
     if (idx >= 0) {
       this.normalManuals.splice(idx, 1);
-      this.persistBestEffort();
+      this.safeRemoveItem(getSaveSlotStorageKey(id));
+      this.persistIndexBestEffort();
       return true;
     }
     return false;
@@ -1089,16 +1124,61 @@ export class SaveSlotStore {
   }
 
   clearAll(): void {
+    const keysToRemove = new Set<string>([
+      getSaveSlotStorageKey(NORMAL_AUTOSAVE_ID),
+      getSaveSlotStorageKey(ROGUE_MANUAL_ID),
+      getSaveSlotStorageKey(ROGUE_AUTOSAVE_ID),
+    ]);
+    for (const slot of this.getAllSlotRefs()) {
+      keysToRemove.add(getSaveSlotStorageKey(slot.id));
+    }
+
     this.normalAutosave = null;
     this.normalManuals = [];
     this.rogueSlot = null;
     this.nextSeq = 1;
-    if (this.storage) {
-      try {
-        this.storage.removeItem(this.storageKey);
-      } catch {
-        // Ignore restricted storage errors
-      }
+
+    for (const key of keysToRemove) {
+      this.safeRemoveItem(key);
+    }
+    this.safeRemoveItem(this.indexKey);
+    if (this.legacyStorageKey) {
+      this.safeRemoveItem(this.legacyStorageKey);
+    }
+  }
+
+  private getAllSlotRefs(): GameSaveSnapshot[] {
+    const out: GameSaveSnapshot[] = [];
+    if (this.normalAutosave) out.push(this.normalAutosave);
+    out.push(...this.normalManuals);
+    if (this.rogueSlot) out.push(this.rogueSlot);
+    return out;
+  }
+
+  private safeGetItem(key: string): string | null {
+    if (!this.storage) return null;
+    try {
+      return this.storage.getItem(key);
+    } catch {
+      return null;
+    }
+  }
+
+  private safeSetItem(key: string, value: string): void {
+    if (!this.storage) return;
+    try {
+      this.storage.setItem(key, value);
+    } catch {
+      // Ignore best-effort rollback/cleanup errors
+    }
+  }
+
+  private safeRemoveItem(key: string): void {
+    if (!this.storage) return;
+    try {
+      this.storage.removeItem(key);
+    } catch {
+      // Ignore restricted storage removal errors
     }
   }
 
@@ -1130,68 +1210,116 @@ export class SaveSlotStore {
     this.rogueSlot = backup.rogueSlot;
   }
 
-  private serializeEnvelope(): string {
-    const envelope: PersistedSaveEnvelope = {
-      schemaVersion: 1,
+  private serializeIndex(): string {
+    const index: PersistedSaveIndexV2 = {
+      schemaVersion: 2,
       nextSeq: this.nextSeq,
-      normalAutosave: this.normalAutosave,
-      normalManuals: this.normalManuals,
-      rogueSlot: this.rogueSlot,
+      slots: this.listSlots(),
     };
-    return JSON.stringify(envelope);
+    return JSON.stringify(index);
   }
 
-  private persistBestEffort(): void {
+  private persistIndexBestEffort(): void {
     if (!this.storage) return;
-    try {
-      this.storage.setItem(this.storageKey, this.serializeEnvelope());
-    } catch {
-      // Deletion/wipe best-effort persistence
-    }
+    this.safeSetItem(this.indexKey, this.serializeIndex());
   }
 
-  private persistState(protectedSlotId: string): SaveWriteError | null {
+  private writeTargetAndIndex(targetSlot: GameSaveSnapshot): SaveWriteError | null {
     if (!this.storage) return null;
-
     try {
-      this.storage.setItem(this.storageKey, this.serializeEnvelope());
+      this.storage.setItem(getSaveSlotStorageKey(targetSlot.id), JSON.stringify(targetSlot));
+      this.storage.setItem(this.indexKey, this.serializeIndex());
       return null;
     } catch (err) {
-      if (!isQuotaError(err)) {
-        return 'storage_unavailable';
+      return isQuotaError(err) ? 'quota_exceeded' : 'storage_unavailable';
+    }
+  }
+
+  /**
+   * Persists a single slot under its dedicated `v2` key + updates the lightweight index.
+   * On `QuotaExceededError`:
+   *   1. Never wipes or mutates other slots' `sectors`!
+   *   2. First compacts ONLY the incoming slot (preserving `graftedAdditions`, `grandPlans`, `relayGatesSilenced`).
+   *   3. If still over quota, loop-evicts the oldest Normal manual slot (never the target slot or Rogue slot),
+   *      removing its per-slot key and retrying after each eviction.
+   *   4. If still over quota after evicting all other Normal manuals, rolls back storage cleanly.
+   */
+  private persistSlotWrite(
+    targetSlot: GameSaveSnapshot,
+    removedSlotIds: readonly string[],
+  ): SaveWriteError | null {
+    if (!this.storage) return null;
+
+    const targetKey = getSaveSlotStorageKey(targetSlot.id);
+    const prevIndexRaw = this.safeGetItem(this.indexKey);
+    const prevTargetRaw = this.safeGetItem(targetKey);
+    const removedBackups: Array<[string, string | null]> = [];
+
+    for (const rid of removedSlotIds) {
+      if (rid === targetSlot.id) continue;
+      const rKey = getSaveSlotStorageKey(rid);
+      removedBackups.push([rKey, this.safeGetItem(rKey)]);
+      this.safeRemoveItem(rKey);
+    }
+
+    const rollbackStorage = (): void => {
+      if (prevTargetRaw === null) {
+        this.safeRemoveItem(targetKey);
+      }
+      for (const [key, value] of removedBackups) {
+        if (value !== null) {
+          this.safeSetItem(key, value);
+        }
+      }
+      if (prevTargetRaw !== null) {
+        this.safeSetItem(targetKey, prevTargetRaw);
+      }
+      if (prevIndexRaw !== null) {
+        this.safeSetItem(this.indexKey, prevIndexRaw);
+      } else {
+        this.safeRemoveItem(this.indexKey);
+      }
+    };
+
+    const firstErr = this.writeTargetAndIndex(targetSlot);
+    if (firstErr === null) return null;
+    if (firstErr !== 'quota_exceeded') {
+      rollbackStorage();
+      return firstErr;
+    }
+
+    // Step 1: Compact ONLY the incoming slot's redundant data (preserving graftedAdditions, grandPlans, relayGatesSilenced)
+    compactSnapshotDeltaLog(targetSlot, false);
+    const compactErr = this.writeTargetAndIndex(targetSlot);
+    if (compactErr === null) return null;
+    if (compactErr !== 'quota_exceeded') {
+      rollbackStorage();
+      return compactErr;
+    }
+
+    // Step 2: Evict oldest Normal manual slots in a loop (never evicting targetSlot or Rogue slot)
+    while (true) {
+      const oldestIdx = this.findOldestNormalManualIndex(targetSlot.id);
+      if (oldestIdx < 0) break;
+
+      const [evicted] = this.normalManuals.splice(oldestIdx, 1);
+      if (evicted) {
+        const eKey = getSaveSlotStorageKey(evicted.id);
+        removedBackups.push([eKey, this.safeGetItem(eKey)]);
+        this.safeRemoveItem(eKey);
+      }
+
+      const retryErr = this.writeTargetAndIndex(targetSlot);
+      if (retryErr === null) return null;
+      if (retryErr !== 'quota_exceeded') {
+        rollbackStorage();
+        return retryErr;
       }
     }
 
-    // QuotaExceededError recovery: compact bulky deltaLogs & evict oldest non-protected Normal manual, then retry once.
-    const removableManualIdx = this.findOldestNormalManualIndex(protectedSlotId);
-    if (removableManualIdx >= 0) {
-      this.normalManuals.splice(removableManualIdx, 1);
-    }
-
-    if (this.normalAutosave) {
-      compactSnapshotDeltaLog(this.normalAutosave, this.normalAutosave.id !== protectedSlotId);
-    }
-    for (const slot of this.normalManuals) {
-      compactSnapshotDeltaLog(slot, slot.id !== protectedSlotId);
-    }
-    if (this.rogueSlot) {
-      compactSnapshotDeltaLog(this.rogueSlot, this.rogueSlot.id !== protectedSlotId);
-    }
-
-    // If no other slots existed to trim, compact the protected slot's sector list as last-resort before retry.
-    if (removableManualIdx < 0) {
-      const protectedSlot = this.findSlotRef(protectedSlotId);
-      if (protectedSlot && protectedSlot.world.deltaLog.sectors.length > 0) {
-        compactSnapshotDeltaLog(protectedSlot, true);
-      }
-    }
-
-    try {
-      this.storage.setItem(this.storageKey, this.serializeEnvelope());
-      return null;
-    } catch (retryErr) {
-      return isQuotaError(retryErr) ? 'quota_exceeded' : 'storage_unavailable';
-    }
+    // Step 3: Still over quota — roll back storage cleanly so no prior slots are lost
+    rollbackStorage();
+    return 'quota_exceeded';
   }
 
   private findOldestNormalManualIndex(excludeId: string): number {
@@ -1219,19 +1347,103 @@ export class SaveSlotStore {
     return this.normalManuals.find((s) => s.id === id) ?? null;
   }
 
+  private applyLoadedSlots(
+    normalAutoCandidates: GameSaveSnapshot[],
+    manuals: GameSaveSnapshot[],
+    rogueCandidates: GameSaveSnapshot[],
+  ): void {
+    if (normalAutoCandidates.length > 0) {
+      normalAutoCandidates.sort(sortNewestFirst);
+      const winner = normalAutoCandidates[0]!;
+      winner.id = NORMAL_AUTOSAVE_ID;
+      this.normalAutosave = winner;
+    }
+
+    manuals.sort(sortNewestFirst);
+    if (manuals.length > MAX_NORMAL_MANUAL_SAVES) {
+      manuals.length = MAX_NORMAL_MANUAL_SAVES;
+    }
+    this.normalManuals = manuals;
+
+    if (rogueCandidates.length > 0) {
+      rogueCandidates.sort(sortNewestFirst);
+      const winner = rogueCandidates[0]!;
+      winner.id = winner.kind === 'manual' ? ROGUE_MANUAL_ID : ROGUE_AUTOSAVE_ID;
+      this.rogueSlot = winner;
+    }
+  }
+
   private loadFromStorage(): void {
     if (!this.storage) return;
-    let raw: string | null = null;
+
+    const indexRaw = this.safeGetItem(this.indexKey);
+    if (indexRaw !== null) {
+      this.loadV2IndexAndSlots(indexRaw);
+      return;
+    }
+
+    if (this.legacyStorageKey) {
+      const legacyRaw = this.safeGetItem(this.legacyStorageKey);
+      if (legacyRaw !== null) {
+        this.loadAndMigrateLegacyV1(legacyRaw);
+      }
+    }
+  }
+
+  private loadV2IndexAndSlots(indexRaw: string): void {
+    let parsed: unknown;
     try {
-      raw = this.storage.getItem(this.storageKey);
+      parsed = JSON.parse(indexRaw) as unknown;
     } catch {
       return;
     }
-    if (!raw) return;
+    if (!isRecord(parsed) || parsed['schemaVersion'] !== 2) return;
 
+    const nextSeqRaw = parsed['nextSeq'];
+    if (isFiniteNumber(nextSeqRaw) && nextSeqRaw >= 1) {
+      this.nextSeq = Math.floor(nextSeqRaw);
+    }
+
+    const normalAutoCandidates: GameSaveSnapshot[] = [];
+    const manuals: GameSaveSnapshot[] = [];
+    const rogueCandidates: GameSaveSnapshot[] = [];
+    const seenIds = new Set<string>();
+
+    if (Array.isArray(parsed['slots'])) {
+      for (const entry of parsed['slots']) {
+        if (!isRecord(entry) || typeof entry['id'] !== 'string') continue;
+        const id = entry['id'].trim();
+        if (!id || seenIds.has(id)) continue;
+        seenIds.add(id);
+
+        const slotRaw = this.safeGetItem(getSaveSlotStorageKey(id));
+        if (!slotRaw) continue;
+        let slotParsed: unknown;
+        try {
+          slotParsed = JSON.parse(slotRaw) as unknown;
+        } catch {
+          continue;
+        }
+        const clean = sanitizeSnapshot(slotParsed);
+        if (!clean) continue;
+
+        if (clean.mode === 'rogue') {
+          rogueCandidates.push(clean);
+        } else if (clean.kind === 'autosave') {
+          normalAutoCandidates.push(clean);
+        } else {
+          manuals.push(clean);
+        }
+      }
+    }
+
+    this.applyLoadedSlots(normalAutoCandidates, manuals, rogueCandidates);
+  }
+
+  private loadAndMigrateLegacyV1(legacyRaw: string): void {
     let parsed: unknown;
     try {
-      parsed = JSON.parse(raw) as unknown;
+      parsed = JSON.parse(legacyRaw) as unknown;
     } catch {
       return;
     }
@@ -1242,10 +1454,10 @@ export class SaveSlotStore {
       this.nextSeq = Math.floor(nextSeqRaw);
     }
 
+    const normalAutoCandidates: GameSaveSnapshot[] = [];
     const normalAuto = sanitizeSnapshot(parsed['normalAutosave']);
     if (normalAuto && normalAuto.mode === 'normal' && normalAuto.kind === 'autosave') {
-      normalAuto.id = NORMAL_AUTOSAVE_ID;
-      this.normalAutosave = normalAuto;
+      normalAutoCandidates.push(normalAuto);
     }
 
     const manuals: GameSaveSnapshot[] = [];
@@ -1259,11 +1471,6 @@ export class SaveSlotStore {
         manuals.push(clean);
       }
     }
-    manuals.sort(sortNewestFirst);
-    if (manuals.length > MAX_NORMAL_MANUAL_SAVES) {
-      manuals.length = MAX_NORMAL_MANUAL_SAVES;
-    }
-    this.normalManuals = manuals;
 
     const rogueCandidates: GameSaveSnapshot[] = [];
     const singleRogue = sanitizeSnapshot(parsed['rogueSlot']);
@@ -1278,11 +1485,42 @@ export class SaveSlotStore {
         }
       }
     }
-    if (rogueCandidates.length > 0) {
-      rogueCandidates.sort(sortNewestFirst);
-      const winner = rogueCandidates[0]!;
-      winner.id = winner.kind === 'manual' ? ROGUE_MANUAL_ID : ROGUE_AUTOSAVE_ID;
-      this.rogueSlot = winner;
+
+    this.applyLoadedSlots(normalAutoCandidates, manuals, rogueCandidates);
+    this.migrateLoadedV1ToV2(legacyRaw);
+  }
+
+  private migrateLoadedV1ToV2(legacyRaw: string): void {
+    if (!this.storage || !this.legacyStorageKey) return;
+    const allSlots = this.getAllSlotRefs();
+
+    const writeAllV2 = (): boolean => {
+      try {
+        for (const slot of allSlots) {
+          this.storage!.setItem(getSaveSlotStorageKey(slot.id), JSON.stringify(slot));
+        }
+        this.storage!.setItem(this.indexKey, this.serializeIndex());
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    if (writeAllV2()) {
+      this.safeRemoveItem(this.legacyStorageKey);
+      return;
     }
+
+    // If monolithic v1 blob itself crowded the quota, remove v1 and retry; restore v1 on failure.
+    this.safeRemoveItem(this.legacyStorageKey);
+    if (writeAllV2()) {
+      return;
+    }
+
+    for (const slot of allSlots) {
+      this.safeRemoveItem(getSaveSlotStorageKey(slot.id));
+    }
+    this.safeRemoveItem(this.indexKey);
+    this.safeSetItem(this.legacyStorageKey, legacyRaw);
   }
 }

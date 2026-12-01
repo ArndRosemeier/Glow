@@ -53,6 +53,21 @@ export class EnergyPool {
     return this._lockoutRemaining > 0;
   }
 
+  /** Backwards-compatible alias for `isLockedOut` (true while post-spend regen delay is active). */
+  get isRegenLocked(): boolean {
+    return this._lockoutRemaining > 0;
+  }
+
+  /** True when energy is critically depleted (`< 8`) and actions may be unavailable. */
+  get isDepleted(): boolean {
+    return this._energy < 8;
+  }
+
+  /** True when passive regeneration is paused after spending energy while below capacity. */
+  get isRegenPaused(): boolean {
+    return this._lockoutRemaining > 0 && this._energy < this._maxEnergy;
+  }
+
   /** Applies live Flux Capacitor capacity & passive regeneration scaling cleanly. */
   setFluxModifiers(maxEnergy: number, regenMultiplier: number): void {
     const nextMax = Math.max(1, Number.isFinite(maxEnergy) ? maxEnergy : 100);

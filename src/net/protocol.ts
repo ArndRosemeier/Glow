@@ -449,6 +449,7 @@ export interface GlowWorldSnapshot {
   deltas: SerializedSectorDeltaLog;
   matchState?: MatchModeSnapshot;
   aiPilots?: SerializedAiPilotMeta[];
+  humanFactions?: Record<number, FactionId>;
 }
 
 /** Incremental world mutation batch emitted by the host at up to 10 Hz. */
@@ -462,6 +463,7 @@ export interface GlowWorldDelta {
   relayGatesSilenced?: string[];
   matchDelta?: MatchModeDelta;
   aiPilots?: SerializedAiPilotMeta[];
+  humanFactions?: Record<number, FactionId>;
 }
 
 export type GlowWeaponKind = 'bolt' | 'salvo' | 'seismic' | 'beam_start' | 'beam_stop';
@@ -511,6 +513,10 @@ export type GlowClientMsg =
       type: 'ai_wingman_ping';
       pilotId: number;
       durationSec?: number;
+    }
+  | {
+      type: 'faction_pledge';
+      factionId: FactionId;
     }
   | {
       type: 'match_intent';
@@ -771,7 +777,8 @@ export function isWorldDeltaEmpty(delta: GlowWorldDelta): boolean {
     (!delta.grafts || delta.grafts.length === 0) &&
     (!delta.relayGatesSilenced || delta.relayGatesSilenced.length === 0) &&
     delta.matchDelta === undefined &&
-    delta.aiPilots === undefined
+    delta.aiPilots === undefined &&
+    (!delta.humanFactions || Object.keys(delta.humanFactions).length === 0)
   );
 }
 
@@ -880,6 +887,17 @@ export function mergeWorldDeltas(target: GlowWorldDelta, patch: GlowWorldDelta):
   if (patch.aiPilots !== undefined) {
     target.aiPilots = patch.aiPilots.map(cloneAiPilotMeta);
     added = true;
+  }
+
+  if (patch.humanFactions !== undefined) {
+    const map = (target.humanFactions ??= {});
+    for (const [idKey, factionId] of Object.entries(patch.humanFactions)) {
+      const pid = Number(idKey);
+      if (Number.isInteger(pid) && factionId) {
+        map[pid] = factionId;
+        added = true;
+      }
+    }
   }
 
   return added;

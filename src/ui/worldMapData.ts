@@ -319,6 +319,7 @@ export class WorldMapStore {
   private readonly sectors = new Map<string, ExploredSectorSnapshot>();
   private readonly riftCache = new Map<string, readonly (readonly [number, number])[]>();
   private readonly topoCache = new Map<string, SectorTopographyCache>();
+  private cachedSeed: number | null = null;
   private activeSignalWaypoint: ActiveSignalWaypoint | null = null;
   private pingHighlight: MapPingHighlight | null = null;
 
@@ -360,6 +361,12 @@ export class WorldMapStore {
     sectorManager: SectorManager,
     isSiteClaimed?: (siteId: string) => boolean,
   ): void {
+    if (this.cachedSeed !== null && this.cachedSeed !== sectorManager.seed) {
+      this.riftCache.clear();
+      this.topoCache.clear();
+    }
+    this.cachedSeed = sectorManager.seed;
+
     const gatesBySector = new Map<string, WorldMapMarker[]>();
     for (const gate of sectorManager.getRelayGatesInActiveSectors()) {
       const key = sectorKey(gate.sx, gate.sz);
@@ -567,6 +574,7 @@ export class WorldMapStore {
    */
   restoreExploredKeys(keys: readonly string[], worldSeed = 42019): void {
     this.clear();
+    this.cachedSeed = worldSeed;
     for (const rawKey of keys) {
       if (typeof rawKey !== 'string') continue;
       const parts = rawKey.split(',');
@@ -606,6 +614,7 @@ export class WorldMapStore {
     this.sectors.clear();
     this.riftCache.clear();
     this.topoCache.clear();
+    this.cachedSeed = null;
     this.activeSignalWaypoint = null;
     this.pingHighlight = null;
   }

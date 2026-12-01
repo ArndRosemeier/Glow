@@ -17,6 +17,8 @@ export interface PlaySfxOptions {
   playbackRate?: number;
 }
 
+export type HitConfirmKind = 'normal' | 'crit' | 'kill' | 'armor';
+
 export interface VehicleHumState {
   speed: number;
   maxSpeed: number;
@@ -526,6 +528,32 @@ interface RiftHumVoice {
   busGain: GainNode;
 }
 
+interface BeamCutterVoice {
+  coreOsc: OscillatorNode;
+  harmonicOsc: OscillatorNode;
+  noiseSource: AudioBufferSourceNode | null;
+  sizzleFilter: BiquadFilterNode;
+  sizzleGain: GainNode;
+  beamFilter: BiquadFilterNode;
+  busGain: GainNode;
+}
+
+interface ToneVoiceSpec {
+  wave: OscillatorType;
+  startTime: number;
+  startFreq: number;
+  endFreq?: number;
+  attack: number;
+  duration: number;
+  peakGain: number;
+  filter?: {
+    type: BiquadFilterType;
+    startFreq: number;
+    endFreq?: number;
+    q?: number;
+  };
+}
+
 interface MusicDeck {
   readonly id: MusicTrackId;
   readonly el: HTMLAudioElement;
@@ -555,6 +583,8 @@ export class AudioEngine {
   private gameplaySfxGateGain: GainNode | null = null;
   private humVoice: VehicleHumVoice | null = null;
   private riftHumVoice: RiftHumVoice | null = null;
+  private beamCutterVoice: BeamCutterVoice | null = null;
+  private sharedNoiseBuffer: AudioBuffer | null = null;
 
   private readonly sfxBuffers = new Map<SfxId, AudioBuffer>();
   private readonly rawSfxBytes = new Map<SfxId, ArrayBuffer>();
@@ -620,8 +650,8 @@ export class AudioEngine {
 
   /**
    * Architecturally silences ALL non-music Web Audio SFX, chimes, procedural synths, vehicle hum,
-   * and rift thermal hum (e.g. while on the Title Screen) by hard-zeroing `gameplaySfxGateGain`
-   * and `sfxMasterGain` while preserving streaming soundtrack music decks cleanly.
+   * beam cutter hum, and rift thermal hum (e.g. while on the Title Screen) by hard-zeroing
+   * `gameplaySfxGateGain` and `sfxMasterGain` while preserving streaming soundtrack music decks cleanly.
    */
   setGameplaySfxMuted(muted: boolean): void {
     this._gameplaySfxMuted = Boolean(muted);
@@ -639,6 +669,10 @@ export class AudioEngine {
       }
       if (this.riftHumVoice) {
         hardZeroParam(this.riftHumVoice.busGain.gain, now);
+      }
+      if (this.beamCutterVoice) {
+        hardZeroParam(this.beamCutterVoice.busGain.gain, now);
+        hardZeroParam(this.beamCutterVoice.sizzleGain.gain, now);
       }
     } else {
       if (this.gameplaySfxGateGain) {
@@ -780,6 +814,7 @@ export class AudioEngine {
 
       // Shared looped pink/white noise source for ionized air & aerodynamic jet-wind
       const noiseBuffer = createAirNoiseBuffer(ctx);
+      this.sharedNoiseBuffer = noiseBuffer;
       if (noiseBuffer) {
         noiseSource = ctx.createBufferSource();
         noiseSource.buffer = noiseBuffer;
@@ -1553,6 +1588,500 @@ export class AudioEngine {
     setParamSmooth(voice.busGain.gain, gain, now, 0.12);
   }
 
+  private getOrCreateNoiseBuffer(): AudioBuffer | null {
+    if (!this.ctx) return null;
+    if (!this.sharedNoiseBuffer) {
+      this.sharedNoiseBuffer = createAirNoiseBuffer(this.ctx);
+    }
+    return this.sharedNoiseBuffer;
+  }
+
+  private getReadySfxBus(): { ctx: AudioContext; outBus: GainNode; now: number } | null {
+    if (this._muted || this._gameplaySfxMuted || !this.ctx) return null;
+    const outBus = this.getSfxOutputBus();
+    if (!outBus) return null;
+    const now = this.ctx.currentTime;
+    if (!Number.isFinite(now)) return null;
+    return { ctx: this.ctx, outBus, now };
+  }
+
+  private scheduleToneVoice(ctx: AudioContext, dest: AudioNode, spec: ToneVoiceSpec): void {
+    const startFreq = clampFinite(spec.startFreq, 20, MAX_CEILING_FREQ_HZ, 440);
+    const endFreq = clampFinite(spec.endFreq ?? startFreq, 20, MAX_CEILING_FREQ_HZ, startFreq);
+    const dur = Math.max(0.015, spec.duration);
+    const attack = clampFinite(spec.attack, 0.002, dur * 0.5, 0.008);
+    const peak = clampFinite(spec.peakGain, 0.0005, 0.6, 0.12);
+    const t0 = spec.startTime;
+
+    const osc = ctx.createOscillator();
+    osc.type = spec.wave;
+    osc.frequency.setValueAtTime(startFreq, t0);
+    if (endFreq !== startFreq) {
+      osc.frequency.exponentialRampToValueAtTime(endFreq, t0 + dur);
+    }
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, t0);
+    env.gain.linearRampToValueAtTime(peak, t0 + attack);
+    env.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+    if (spec.filter) {
+      const flt = ctx.createBiquadFilter();
+      const fStart = clampFinite(spec.filter.startFreq, 40, MAX_CEILING_FREQ_HZ, 1200);
+      const fEnd = clampFinite(spec.filter.endFreq ?? fStart, 40, MAX_CEILING_FREQ_HZ, fStart);
+      flt.type = spec.filter.type;
+      flt.frequency.setValueAtTime(fStart, t0);
+      if (fEnd !== fStart) {
+        flt.frequency.exponentialRampToValueAtTime(fEnd, t0 + dur);
+      }
+      if (spec.filter.q !== undefined) {
+        flt.Q.value = clampFinite(spec.filter.q, 0.5, 12, 1.5);
+      }
+      osc.connect(flt);
+      flt.connect(env);
+    } else {
+      osc.connect(env);
+    }
+
+    env.connect(dest);
+    osc.start(t0);
+    osc.stop(t0 + dur + 0.025);
+  }
+
+  private scheduleNoiseBurst(
+    ctx: AudioContext,
+    dest: AudioNode,
+    startTime: number,
+    duration: number,
+    peakGain: number,
+    filterType: BiquadFilterType,
+    startFreq: number,
+    endFreq: number,
+    q: number,
+  ): void {
+    const buffer = this.getOrCreateNoiseBuffer();
+    if (!buffer || typeof ctx.createBufferSource !== 'function') return;
+
+    const dur = Math.max(0.02, duration);
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.loop = false;
+
+    const flt = ctx.createBiquadFilter();
+    flt.type = filterType;
+    flt.frequency.setValueAtTime(clampFinite(startFreq, 40, MAX_CEILING_FREQ_HZ, 400), startTime);
+    flt.frequency.exponentialRampToValueAtTime(
+      clampFinite(endFreq, 40, MAX_CEILING_FREQ_HZ, 120),
+      startTime + dur,
+    );
+    flt.Q.value = clampFinite(q, 0.5, 10, 1.5);
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, startTime);
+    env.gain.linearRampToValueAtTime(clampFinite(peakGain, 0.001, 0.5, 0.14), startTime + 0.012);
+    env.gain.exponentialRampToValueAtTime(0.0001, startTime + dur);
+
+    src.connect(flt);
+    flt.connect(env);
+    env.connect(dest);
+    src.start(startTime);
+    src.stop(startTime + dur + 0.025);
+  }
+
+  /**
+   * Drives the continuous Hover-Prism crystalline Beam Cutter voice (lazily allocated on first
+   * audible ignition): twin detuned sine/triangle laser hum (~520 Hz & ~780 Hz) plus bandpass
+   * burn/sizzle noise while `hittingTarget` is true, shifting subtly upward with `mirrorBounces`.
+   * Smooth 40ms fade-in on ignition, crisp 80ms decay on release, and hard-zeroed when muted.
+   */
+  updateBeamCutterAudio(
+    active: boolean,
+    hittingTarget: boolean,
+    mirrorBounces: number,
+    _dt = 1 / 60,
+  ): void {
+    const outBus = this.getSfxOutputBus();
+    if (!this.ctx || !outBus) return;
+    const now = this.ctx.currentTime;
+    if (!Number.isFinite(now)) return;
+
+    if (this._gameplaySfxMuted) {
+      if (this.beamCutterVoice) {
+        hardZeroParam(this.beamCutterVoice.busGain.gain, now);
+        hardZeroParam(this.beamCutterVoice.sizzleGain.gain, now);
+      }
+      return;
+    }
+
+    const audible = active && !this._muted;
+    if (!this.beamCutterVoice) {
+      if (!audible) return;
+      try {
+        const beamFilter = this.ctx.createBiquadFilter();
+        beamFilter.type = 'lowpass';
+        beamFilter.frequency.value = 2400;
+        beamFilter.Q.value = 1.2;
+
+        const busGain = this.ctx.createGain();
+        busGain.gain.value = 0.0;
+        beamFilter.connect(busGain);
+        busGain.connect(outBus);
+
+        const coreOsc = this.ctx.createOscillator();
+        coreOsc.type = 'sine';
+        coreOsc.frequency.value = 520;
+        const coreGain = this.ctx.createGain();
+        coreGain.gain.value = 0.16;
+        coreOsc.connect(coreGain);
+        coreGain.connect(beamFilter);
+
+        const harmonicOsc = this.ctx.createOscillator();
+        harmonicOsc.type = 'triangle';
+        harmonicOsc.frequency.value = 780;
+        harmonicOsc.detune.value = 7;
+        const harmonicGain = this.ctx.createGain();
+        harmonicGain.gain.value = 0.095;
+        harmonicOsc.connect(harmonicGain);
+        harmonicGain.connect(beamFilter);
+
+        const sizzleFilter = this.ctx.createBiquadFilter();
+        sizzleFilter.type = 'bandpass';
+        sizzleFilter.frequency.value = 1850;
+        sizzleFilter.Q.value = 3.2;
+
+        const sizzleGain = this.ctx.createGain();
+        sizzleGain.gain.value = 0.0;
+        sizzleFilter.connect(sizzleGain);
+        sizzleGain.connect(busGain);
+
+        let noiseSource: AudioBufferSourceNode | null = null;
+        const noiseBuffer = this.getOrCreateNoiseBuffer();
+        if (noiseBuffer && typeof this.ctx.createBufferSource === 'function') {
+          noiseSource = this.ctx.createBufferSource();
+          noiseSource.buffer = noiseBuffer;
+          noiseSource.loop = true;
+          noiseSource.connect(sizzleFilter);
+          noiseSource.start();
+        }
+
+        coreOsc.start();
+        harmonicOsc.start();
+
+        this.beamCutterVoice = {
+          coreOsc,
+          harmonicOsc,
+          noiseSource,
+          sizzleFilter,
+          sizzleGain,
+          beamFilter,
+          busGain,
+        };
+      } catch {
+        this.beamCutterVoice = null;
+        return;
+      }
+    }
+
+    const voice = this.beamCutterVoice;
+    if (!audible) {
+      setParamSmooth(voice.busGain.gain, 0.0, now, 0.08);
+      setParamSmooth(voice.sizzleGain.gain, 0.0, now, 0.04);
+      return;
+    }
+
+    const bounces = clampFinite(mirrorBounces, 0, 8, 0);
+    const bounceLift = 1 + bounces * 0.065;
+    const contactLift = hittingTarget ? 1.035 : 1.0;
+    const coreHz = clampFinite(520 * bounceLift * contactLift, 480, 1100, 520);
+    const harmHz = clampFinite(780 * bounceLift * contactLift, 720, 1680, 780);
+    const filterHz = clampFinite(
+      2200 + bounces * 220 + (hittingTarget ? 550 : 0),
+      1600,
+      MAX_CEILING_FREQ_HZ,
+      2200,
+    );
+    const sizzleFreq = clampFinite(1800 + bounces * 260, 1500, 3200, 1800);
+    const sizzleLevel = hittingTarget
+      ? clampFinite(0.14 + bounces * 0.025, 0.1, 0.28, 0.14)
+      : 0.0;
+    const busLevel = clampFinite(
+      0.18 + bounces * 0.015 + (hittingTarget ? 0.03 : 0),
+      0.12,
+      0.3,
+      0.18,
+    );
+
+    setParamSmooth(voice.coreOsc.frequency, coreHz, now, 0.03);
+    setParamSmooth(voice.harmonicOsc.frequency, harmHz, now, 0.03);
+    setParamSmooth(voice.beamFilter.frequency, filterHz, now, 0.04);
+    setParamSmooth(voice.sizzleFilter.frequency, sizzleFreq, now, 0.04);
+    setParamSmooth(voice.sizzleGain.gain, sizzleLevel, now, hittingTarget ? 0.025 : 0.05);
+    setParamSmooth(voice.busGain.gain, busLevel, now, 0.04);
+  }
+
+  /**
+   * Dedicated Siege Monolith seismic cannon discharge: deep sub-bass drop (130 -> 34 Hz),
+   * resonant plasma shockwave crack, and filtered sub-rumble over 0.65s.
+   */
+  playSeismicBoom(overclocked = false): void {
+    const ready = this.getReadySfxBus();
+    if (!ready) return;
+    const { ctx, outBus, now } = ready;
+
+    try {
+      this.scheduleToneVoice(ctx, outBus, {
+        wave: 'sine',
+        startTime: now,
+        startFreq: 130,
+        endFreq: 34,
+        attack: 0.01,
+        duration: 0.65,
+        peakGain: overclocked ? 0.42 : 0.36,
+      });
+
+      this.scheduleToneVoice(ctx, outBus, {
+        wave: 'triangle',
+        startTime: now,
+        startFreq: 380,
+        endFreq: 72,
+        attack: 0.006,
+        duration: 0.28,
+        peakGain: overclocked ? 0.24 : 0.19,
+        filter: { type: 'bandpass', startFreq: 1120, endFreq: 240, q: 2.6 },
+      });
+
+      this.scheduleNoiseBurst(
+        ctx,
+        outBus,
+        now,
+        0.65,
+        overclocked ? 0.28 : 0.22,
+        'lowpass',
+        290,
+        65,
+        2.0,
+      );
+
+      if (overclocked) {
+        this.scheduleToneVoice(ctx, outBus, {
+          wave: 'sine',
+          startTime: now + 0.14,
+          startFreq: 108,
+          endFreq: 28,
+          attack: 0.014,
+          duration: 0.5,
+          peakGain: 0.22,
+        });
+      }
+    } catch {
+      // Never throw on Web Audio synthesis errors.
+    }
+  }
+
+  /**
+   * Dedicated Delta Wing micro-missile salvo release: razor-sharp triple-harmonic dart burst
+   * (680 -> 1320 Hz arpeggiated pulse) scaling pitch subtly with active target `lockCount`.
+   */
+  playSalvoBurst(lockCount = 1): void {
+    const ready = this.getReadySfxBus();
+    if (!ready) return;
+    const { ctx, outBus, now } = ready;
+
+    const locks = clampFinite(lockCount, 1, 6, 1);
+    const pitchScale = 1 + (locks - 1) * 0.055;
+    const dartFreqs = [680, 960, 1320] as const;
+
+    try {
+      for (let i = 0; i < dartFreqs.length; i++) {
+        const hz = dartFreqs[i]! * pitchScale;
+        this.scheduleToneVoice(ctx, outBus, {
+          wave: 'triangle',
+          startTime: now + i * 0.028,
+          startFreq: hz,
+          endFreq: hz * 1.18,
+          attack: 0.004,
+          duration: 0.075,
+          peakGain: 0.15,
+          filter: { type: 'bandpass', startFreq: hz * 1.5, q: 2.2 },
+        });
+      }
+
+      const shimmerHz = Math.min(MAX_CEILING_FREQ_HZ, 1320 * 1.5 * pitchScale);
+      this.scheduleToneVoice(ctx, outBus, {
+        wave: 'sine',
+        startTime: now + 0.052,
+        startFreq: shimmerHz,
+        endFreq: Math.min(MAX_CEILING_FREQ_HZ, shimmerHz * 1.06),
+        attack: 0.005,
+        duration: 0.09,
+        peakGain: 0.08,
+      });
+    } catch {
+      // Never throw on Web Audio synthesis errors.
+    }
+  }
+
+  /**
+   * Dedicated crisp electronic hit-confirmation cue:
+   * - `'normal'`: tight 1180 -> 1480 Hz 45ms hit-tick
+   * - `'crit'`: shimmering dual-tone 1320 + 1980 Hz 85ms resonance ping
+   * - `'kill'`: punchy descending-then-ascending confirmation chord (880 -> 1320 -> 1760 Hz, 160ms)
+   * - `'armor'`: metallic dull deflection clink (420 -> 280 Hz, 75ms)
+   */
+  playHitConfirm(kind: HitConfirmKind = 'normal'): void {
+    const ready = this.getReadySfxBus();
+    if (!ready) return;
+    const { ctx, outBus, now } = ready;
+
+    try {
+      if (kind === 'crit') {
+        this.scheduleToneVoice(ctx, outBus, {
+          wave: 'sine',
+          startTime: now,
+          startFreq: 1320,
+          endFreq: 1360,
+          attack: 0.004,
+          duration: 0.085,
+          peakGain: 0.17,
+        });
+        this.scheduleToneVoice(ctx, outBus, {
+          wave: 'sine',
+          startTime: now,
+          startFreq: 1980,
+          endFreq: 2040,
+          attack: 0.004,
+          duration: 0.085,
+          peakGain: 0.12,
+        });
+        return;
+      }
+
+      if (kind === 'kill') {
+        this.scheduleToneVoice(ctx, outBus, {
+          wave: 'triangle',
+          startTime: now,
+          startFreq: 260,
+          endFreq: 110,
+          attack: 0.005,
+          duration: 0.085,
+          peakGain: 0.15,
+        });
+        const chord = [880, 1320, 1760] as const;
+        for (let i = 0; i < chord.length; i++) {
+          this.scheduleToneVoice(ctx, outBus, {
+            wave: 'sine',
+            startTime: now + i * 0.032,
+            startFreq: chord[i]!,
+            attack: 0.005,
+            duration: 0.16 - i * 0.025,
+            peakGain: i === 2 ? 0.16 : 0.13,
+          });
+        }
+        return;
+      }
+
+      if (kind === 'armor') {
+        this.scheduleToneVoice(ctx, outBus, {
+          wave: 'triangle',
+          startTime: now,
+          startFreq: 420,
+          endFreq: 280,
+          attack: 0.004,
+          duration: 0.075,
+          peakGain: 0.15,
+          filter: { type: 'bandpass', startFreq: 620, endFreq: 340, q: 4.2 },
+        });
+        this.scheduleToneVoice(ctx, outBus, {
+          wave: 'sine',
+          startTime: now,
+          startFreq: 615,
+          endFreq: 490,
+          attack: 0.003,
+          duration: 0.055,
+          peakGain: 0.07,
+        });
+        return;
+      }
+
+      this.scheduleToneVoice(ctx, outBus, {
+        wave: 'sine',
+        startTime: now,
+        startFreq: 1180,
+        endFreq: 1480,
+        attack: 0.004,
+        duration: 0.045,
+        peakGain: 0.16,
+      });
+    } catch {
+      // Never throw on Web Audio synthesis errors.
+    }
+  }
+
+  /**
+   * Dramatic Tron de-resolution power-down synth for Rogue permadeath / hull collapse:
+   * descending harmonic cascade (640 -> 55 Hz over 1.1s), crystalline shatter shimmer,
+   * and deep sub-bass power-off thud.
+   */
+  playPermadeathDerez(): void {
+    const ready = this.getReadySfxBus();
+    if (!ready) return;
+    const { ctx, outBus, now } = ready;
+
+    try {
+      this.scheduleToneVoice(ctx, outBus, {
+        wave: 'triangle',
+        startTime: now,
+        startFreq: 640,
+        endFreq: 55,
+        attack: 0.015,
+        duration: 1.1,
+        peakGain: 0.28,
+        filter: { type: 'lowpass', startFreq: 2400, endFreq: 160, q: 2.4 },
+      });
+
+      this.scheduleToneVoice(ctx, outBus, {
+        wave: 'sine',
+        startTime: now,
+        startFreq: 960,
+        endFreq: 82.5,
+        attack: 0.02,
+        duration: 0.95,
+        peakGain: 0.14,
+      });
+
+      const shatterPartials: ReadonlyArray<readonly [number, number]> = [
+        [0.02, 2180],
+        [0.09, 2640],
+        [0.17, 1760],
+      ];
+      for (const [offset, hz] of shatterPartials) {
+        this.scheduleToneVoice(ctx, outBus, {
+          wave: 'sine',
+          startTime: now + offset,
+          startFreq: hz,
+          endFreq: hz * 0.72,
+          attack: 0.006,
+          duration: 0.36,
+          peakGain: 0.09,
+        });
+      }
+
+      this.scheduleNoiseBurst(ctx, outBus, now + 0.02, 0.48, 0.12, 'bandpass', 2800, 640, 3.4);
+
+      this.scheduleToneVoice(ctx, outBus, {
+        wave: 'sine',
+        startTime: now + 0.22,
+        startFreq: 98,
+        endFreq: 28,
+        attack: 0.015,
+        duration: 0.75,
+        peakGain: 0.34,
+      });
+    } catch {
+      // Never throw on Web Audio synthesis errors.
+    }
+  }
+
   private computeMusicDeckVolume(deckGain: number): number {
     if (this._muted || !this._musicEnabled) return 0;
     return clampFinite(
@@ -1830,6 +2359,13 @@ export class AudioEngine {
       stoppables.push(this.riftHumVoice.lowOsc, this.riftHumVoice.shimmerOsc);
       this.riftHumVoice = null;
     }
+    if (this.beamCutterVoice) {
+      stoppables.push(this.beamCutterVoice.coreOsc, this.beamCutterVoice.harmonicOsc);
+      if (this.beamCutterVoice.noiseSource) {
+        stoppables.push(this.beamCutterVoice.noiseSource);
+      }
+      this.beamCutterVoice = null;
+    }
     for (const node of stoppables) {
       try {
         node.stop();
@@ -1849,6 +2385,7 @@ export class AudioEngine {
     this.masterGain = null;
     this.sfxMasterGain = null;
     this.gameplaySfxGateGain = null;
+    this.sharedNoiseBuffer = null;
     this.sfxBuffers.clear();
     this.rawSfxBytes.clear();
   }

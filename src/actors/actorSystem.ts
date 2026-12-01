@@ -176,7 +176,12 @@ export interface ActorSystemOptions {
   onGrandPlanProgress?: (event: GrandPlanProgressEvent) => void;
   onDataStreamEmit?: (kind: DataStreamKind, from: THREE.Vector3, to: THREE.Vector3) => void;
   onActorDestroyed?: (event: ActorDestroyedEvent) => void;
-  onPlayerHit?: (damage: number, factionId: FactionId, point: THREE.Vector3) => void;
+  onPlayerHit?: (
+    damage: number,
+    factionId: FactionId,
+    point: THREE.Vector3,
+    incomingDir?: THREE.Vector3,
+  ) => void;
   onGateDispatchStart?: (event: GateDispatchEvent) => void;
   maxHarvesters?: number;
   maxBuilders?: number;
@@ -300,7 +305,12 @@ export class ActorSystem {
     to: THREE.Vector3,
   ) => void;
   private readonly onActorDestroyed?: (event: ActorDestroyedEvent) => void;
-  private readonly onPlayerHit?: (damage: number, factionId: FactionId, point: THREE.Vector3) => void;
+  private readonly onPlayerHit?: (
+    damage: number,
+    factionId: FactionId,
+    point: THREE.Vector3,
+    incomingDir?: THREE.Vector3,
+  ) => void;
   private readonly onGateDispatchStart?: (event: GateDispatchEvent) => void;
 
   private readonly maxHarvesters: number;
@@ -1713,7 +1723,12 @@ export class ActorSystem {
       if (allowPlayerDamage && hitDist <= 2.65) {
         bolt.active = false;
         bolt.mesh.visible = false;
-        this.onPlayerHit?.(HOSTILE_BOLT_DAMAGE, bolt.factionId, bolt.position.clone());
+        this.onPlayerHit?.(
+          HOSTILE_BOLT_DAMAGE,
+          bolt.factionId,
+          bolt.position.clone(),
+          bolt.velocity.lengthSq() > 1e-6 ? bolt.velocity.clone().normalize() : undefined,
+        );
         continue;
       }
 
