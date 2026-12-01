@@ -73,10 +73,10 @@ const ALL_UNLOCKABLE_FORMS: readonly UnlockableFormRewardId[] = [
   'siege_monolith',
 ];
 
-const CURATED_RELIC_SHRINES: Readonly<Record<string, UnlockableFormRewardId>> = {
-  '0,0': 'hover_prism',
-  '1,0': 'delta_wing',
-  '-1,0': 'siege_monolith',
+export const CURATED_RELIC_SHRINES: Readonly<Record<string, UnlockableFormRewardId>> = {
+  '0,1': 'hover_prism',
+  '2,-2': 'delta_wing',
+  '-3,1': 'siege_monolith',
 };
 
 const CURATED_BLUEPRINT_VAULTS: Readonly<Record<string, UnlockableFormRewardId>> = {
@@ -92,9 +92,13 @@ function resolveSectorUnlockForm(
   spawnRate: number,
   salt: number,
   shiftBits: number,
+  minRandomSectorRadius = 0,
 ): UnlockableFormRewardId | null {
   const curated = curatedMap[`${sx},${sz}`];
   if (curated) return curated;
+  if (minRandomSectorRadius > 0 && Math.hypot(sx, sz) < minRandomSectorRadius) {
+    return null;
+  }
 
   const h = mixHash32(
     Math.imul(sx | 0, 51923117 ^ salt) ^
@@ -111,14 +115,15 @@ function resolveSectorUnlockForm(
 
 /**
  * Resolves whether sector `(sx, sz)` should host a Relic Shrine and which form it rewards.
- * Curated near-origin shrines live in (0, 0), (1, 0), and (-1, 0); ~12% of outer sectors spawn one.
+ * Curated discovery-arc shrines live in `(0, 1)` (Hover-Prism), `(2, -2)` (Delta-Wing),
+ * and `(-3, 1)` (Siege Monolith); outer sectors (`>= 1.5` sectors from origin) roll ~12%.
  */
 export function resolveSectorRelicShrineForm(
   sx: number,
   sz: number,
   seed: number,
 ): UnlockableFormRewardId | null {
-  return resolveSectorUnlockForm(sx, sz, seed, CURATED_RELIC_SHRINES, 0.12, 0x52454c49, 8);
+  return resolveSectorUnlockForm(sx, sz, seed, CURATED_RELIC_SHRINES, 0.12, 0x52454c49, 8, 1.5);
 }
 
 /**
@@ -375,8 +380,8 @@ export function buildBlueprintVaultGeometry(
 }
 
 /**
- * Deterministically emits a floating world Relic Shrine in curated near-origin sectors
- * `(0, 0)`, `(1, 0)`, `(-1, 0)` and ~12% of outer sectors.
+ * Deterministically emits a floating world Relic Shrine in curated discovery-arc sectors
+ * `(0, 1)`, `(2, -2)`, `(-3, 1)` and ~12% of outer sectors (`>= 1.5` sectors from origin).
  */
 export function emitSectorRelicShrine(
   ctx: SectorGenContext,
@@ -393,8 +398,12 @@ export function emitSectorRelicShrine(
   );
   const rng = new SeededRandom(shrineSeed);
 
+  // Keep the early (0, 1) Hover-Prism shrine >= 180m north of spawn along the opening vista
+  const searchCtx =
+    ctx.sx === 0 && ctx.sz === 1 ? { ...ctx, minZ: Math.max(ctx.minZ, 165) } : ctx;
   const site =
-    findClearGroundedSite(ctx, rng, 15, 16, 4.2, [], 64) ??
+    findClearGroundedSite(searchCtx, rng, 15, 16, 4.2, [], 64) ??
+    findClearGroundedSite(searchCtx, rng, 11, 10, 3.2, [], 64) ??
     findClearGroundedSite(ctx, rng, 11, 10, 3.2, [], 64);
   if (!site) return null;
 

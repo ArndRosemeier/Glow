@@ -5,6 +5,19 @@ import type { EnergyPool } from './energyPool.ts';
 import { resolveAimWorldPoint } from './formShared.ts';
 import { clampScalar, type WorldHit, type WorldQuery } from './types.ts';
 
+export interface BeamDamageMeta {
+  readonly bounces: number;
+  readonly shieldPiercing: boolean;
+  readonly shieldDamageMultiplier: number;
+}
+
+export interface BeamCutterPerkModifiers {
+  /** Energy cost discount fraction `0..0.5` (e.g. Axiom Allied perk). */
+  readonly energyDiscount?: number;
+  /** Outgoing beam damage multiplier `>= 1` (e.g. Forge Allied perk). */
+  readonly damageMultiplier?: number;
+}
+
 export interface BeamCutterSystemOptions {
   energyPool: EnergyPool;
   /** Energy drained per second while firing (default 24). */
@@ -19,12 +32,17 @@ export interface BeamCutterSystemOptions {
   tickIntervalSec?: number;
   /** Bank-shot mirror reflection DPS multiplier (default 1.25 -> +25%). */
   bankBonusMultiplier?: number;
+  /** Optional energy discount `0..0.5` (Axiom Allied perk). */
+  energyDiscount?: number;
+  /** Optional outgoing damage multiplier `>= 1.0` (Forge Allied perk). */
+  damageMultiplier?: number;
   /** Invoked on each damage tick against a terminal target/world hit. */
   onBeamDamage?: (
     hit: WorldHit,
     direction: THREE.Vector3,
     damage: number,
     bounces: number,
+    meta?: BeamDamageMeta,
   ) => void;
   /** Invoked when beam reflects off a mirror surface (throttled to >= 0.35s). */
   onMirrorReflect?: (point: THREE.Vector3, bounceIndex: number) => void;
@@ -40,17 +58,36 @@ export interface BeamCutterFrameResult {
   readonly bounces: number;
   readonly hit: WorldHit | null;
   readonly damageApplied: number;
+  readonly shieldPiercing: boolean;
+  readonly shieldDamageMultiplier: number;
 }
 
 const MAX_SEGMENTS = 4;
 const REFLECT_CHIME_COOLDOWN_SEC = 0.35;
 export const BEAM_MIRROR_PULSE_COOLDOWN_SEC = 0.4;
+export const BEAM_MIRROR_SHIELD_PIERCE_MULTIPLIER = 2.2;
 const REFLECT_OFFSET = 0.14;
 
 /**
+ * Resolves effective Beam Cutter damage against a target, applying the `2.2x`
+ * mirror-resonance shield-piercing bonus whenever `bounces > 0` and `targetShielded` is true.
+ */
+export function resolveBeamDamageAgainstTarget(
+  baseDamage: number,
+  bounces: number,
+  targetShielded: boolean,
+): number {
+  if (!Number.isFinite(baseDamage) || baseDamage <= 0) return 0;
+  return targetShielded && bounces > 0
+    ? baseDamage * BEAM_MIRROR_SHIELD_PIERCE_MULTIPLIER
+    : baseDamage;
+}
+
+/**
  * Pooled 4-segment continuous mirror-reflecting Beam Cutter weapon for Form 2 (Hover Prism).
- * Drains 24 E/s, reflects off 'mirror' surfaces (d' = d - 2(d·n)n), and applies crisp
- * 72 DPS (+25%..+100% bank-shot bonus when bounces > 0) using strictly `tronRibbonEffect`.
+ * Drains 24 E/s, reflects off 'mirror' surfaces (d' = d - 2(d·n)n), flags mirror-bounced beams
+ * as `shieldPiercing` (`2.2x` vs shields), and applies crisp 72 DPS (+25%..+100% bank-shot bonus
+ * when bounces > 0) using strictly `tronRibbonEffect`.
  */
 export class BeamCutterSystem {
   readonly group = new THREE.Group();
@@ -62,11 +99,14 @@ export class BeamCutterSystem {
   private readonly baseDps: number;
   private readonly tickIntervalSec: number;
   private bankBonusMultiplier: number;
+  private energyDiscount = 0;
+  private damageMultiplier = 1.0;
   private readonly onBeamDamage?: (
     hit: WorldHit,
     direction: THREE.Vector3,
     damage: number,
     bounces: number,
+    meta?: BeamDamageMeta,
   ) => void;
   private readonly onMirrorReflect?: (point: THREE.Vector3, bounceIndex: number) => void;
   private readonly onMirrorPulse?: (point: THREE.Vector3, bounceIndex: number) => void;
@@ -102,6 +142,12 @@ export class BeamCutterSystem {
     this.baseDps = options.baseDps ?? 72;
     this.tickIntervalSec = options.tickIntervalSec ?? 0.12;
     this.bankBonusMultiplier = options.bankBonusMultiplier ?? 1.25;
+    if (options.energyDiscount !== undefined && Number.isFinite(options.energyDiscount)) {
+      this.energyDiscount = clampScalar(options.energyDiscount, 0, 0.5);
+    }
+    if (options.damageMultiplier !== undefined && Number.isFinite(options.damageMultiplier)) {
+      this.damageMultiplier = clampScalar(options.damageMultiplier, 1.0, 4.0);
+    }
     this.onBeamDamage = options.onBeamDamage;
     this.onMirrorReflect = options.onMirrorReflect;
     this.onMirrorPulse = options.onMirrorPulse;
@@ -170,6 +216,30 @@ export class BeamCutterSystem {
     }
   }
 
+  /** Applies live energy cost discount fraction (`0..0.5`, e.g. Axiom Allied perk). */
+  setEnergyDiscount(discount: number): void {
+    if (Number.isFinite(discount)) {
+      this.energyDiscount = clampScalar(discount, 0, 0.5);
+    }
+  }
+
+  /** Applies live outgoing beam damage multiplier (`>= 1.0`, e.g. Forge Allied perk). */
+  setDamageMultiplier(mult: number): void {
+    if (Number.isFinite(mult)) {
+      this.damageMultiplier = clampScalar(mult, 1.0, 4.0);
+    }
+  }
+
+  /** Applies optional Allied perk modifiers cleanly in one call. */
+  setPerkModifiers(modifiers: BeamCutterPerkModifiers): void {
+    if (modifiers.energyDiscount !== undefined) {
+      this.setEnergyDiscount(modifiers.energyDiscount);
+    }
+    if (modifiers.damageMultiplier !== undefined) {
+      this.setDamageMultiplier(modifiers.damageMultiplier);
+    }
+  }
+
   private hideAllSegments(): void {
     for (let i = 0; i < MAX_SEGMENTS; i++) {
       this.beamMeshes[i]!.visible = false;
@@ -182,7 +252,8 @@ export class BeamCutterSystem {
 
   /**
    * Updates continuous Beam Cutter raycasting, mirror reflections, beam geometry,
-   * throttled Mirror Resonance AoE pulses, and 0.12s-ticked continuous DPS delivery.
+   * throttled Mirror Resonance AoE pulses, shield-piercing flags (`2.2x` on bounce),
+   * and 0.12s-ticked continuous DPS delivery.
    */
   update(
     dt: number,
@@ -193,6 +264,7 @@ export class BeamCutterSystem {
     world: WorldQuery,
     cameraPosition?: THREE.Vector3,
     elapsedSec?: number,
+    modifiers?: BeamCutterPerkModifiers,
   ): BeamCutterFrameResult {
     const safeDt = clampScalar(dt, 0, 0.05);
     if (this.chimeCooldown > 0) {
@@ -205,13 +277,39 @@ export class BeamCutterSystem {
     if (!firing || safeDt <= 0) {
       this.damageTickAccum = 0;
       this.hideAllSegments();
-      return { active: false, segmentCount: 0, bounces: 0, hit: null, damageApplied: 0 };
+      return {
+        active: false,
+        segmentCount: 0,
+        bounces: 0,
+        hit: null,
+        damageApplied: 0,
+        shieldPiercing: false,
+        shieldDamageMultiplier: 1.0,
+      };
     }
 
-    if (!this.energyPool.drainContinuous(this.energyRatePerSec, safeDt, this.lockoutSec)) {
+    const activeDiscount =
+      modifiers?.energyDiscount !== undefined && Number.isFinite(modifiers.energyDiscount)
+        ? clampScalar(modifiers.energyDiscount, 0, 0.5)
+        : this.energyDiscount;
+    const activeDamageMult =
+      modifiers?.damageMultiplier !== undefined && Number.isFinite(modifiers.damageMultiplier)
+        ? clampScalar(modifiers.damageMultiplier, 1.0, 4.0)
+        : this.damageMultiplier;
+    const effectiveEnergyRate = this.energyRatePerSec * (1 - activeDiscount);
+
+    if (!this.energyPool.drainContinuous(effectiveEnergyRate, safeDt, this.lockoutSec)) {
       this.damageTickAccum = 0;
       this.hideAllSegments();
-      return { active: false, segmentCount: 0, bounces: 0, hit: null, damageApplied: 0 };
+      return {
+        active: false,
+        segmentCount: 0,
+        bounces: 0,
+        hit: null,
+        damageApplied: 0,
+        shieldPiercing: false,
+        shieldDamageMultiplier: 1.0,
+      };
     }
 
     // Resolve initial beam aim point so 3P crosshair aligns cleanly with muzzle beam
@@ -310,16 +408,20 @@ export class BeamCutterSystem {
     this._lastSegmentCount = segmentCount;
     this._lastBounceCount = bounces;
 
+    const shieldPiercing = bounces > 0;
+    const shieldDamageMultiplier = shieldPiercing ? BEAM_MIRROR_SHIELD_PIERCE_MULTIPLIER : 1.0;
+
     // Continuous 72 DPS delivered in crisp 0.12s ticks (+25%..+100% bank-shot bonus when reflected)
     let damageApplied = 0;
     if (terminalHit) {
       this.damageTickAccum += safeDt;
-      const mult = bounces > 0 ? this.bankBonusMultiplier : 1.0;
+      const mult = (bounces > 0 ? this.bankBonusMultiplier : 1.0) * activeDamageMult;
       const tickDamage = this.baseDps * this.tickIntervalSec * mult;
+      const meta: BeamDamageMeta = { bounces, shieldPiercing, shieldDamageMultiplier };
       while (this.damageTickAccum >= this.tickIntervalSec) {
         this.damageTickAccum -= this.tickIntervalSec;
         damageApplied += tickDamage;
-        this.onBeamDamage?.(terminalHit, this.tmpTerminalDir.clone(), tickDamage, bounces);
+        this.onBeamDamage?.(terminalHit, this.tmpTerminalDir.clone(), tickDamage, bounces, meta);
       }
     } else {
       this.damageTickAccum = 0;
@@ -331,6 +433,8 @@ export class BeamCutterSystem {
       bounces,
       hit: terminalHit,
       damageApplied,
+      shieldPiercing,
+      shieldDamageMultiplier,
     };
   }
 

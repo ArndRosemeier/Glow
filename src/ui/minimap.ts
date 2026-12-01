@@ -1,4 +1,8 @@
-import type { MapActorSnapshot, RelayGateRuntimeState } from '../actors/actorSystem.ts';
+import {
+  isHostileActorRole,
+  type MapActorSnapshot,
+  type RelayGateRuntimeState,
+} from '../actors/actorSystem.ts';
 import { FACTION_DEFINITIONS } from '../factions/index.ts';
 import type { MatchModeSnapshot } from '../net/protocol.ts';
 import type { RemoteMapPilot } from '../net/remotePlayers.ts';
@@ -351,9 +355,9 @@ export class VectorMinimap {
       }
     }
 
-    // 5. High-signal actors (hostile Enforcers & currently locked targets; peaceful drones stay on [M] World Map)
+    // 5. High-signal actors (all 4 hostile combat archetypes & currently locked targets; peaceful drones stay on [M] World Map)
     for (const actor of state.actors) {
-      if (!actor.hostile && actor.role !== 'enforcer' && state.lockedTargetId !== actor.id) {
+      if (!actor.hostile && !isHostileActorRole(actor.role) && state.lockedTargetId !== actor.id) {
         continue;
       }
       const [ax, ay] = worldToScreen(actor.x, actor.z);

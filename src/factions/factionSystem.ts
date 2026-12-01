@@ -150,6 +150,66 @@ export interface FactionStandingEntry {
   readonly stance: FactionStance;
 }
 
+/**
+ * Live gameplay bonuses unlocked by reaching Allied (+35) standing with each Glow faction:
+ * - Architects (ARC / Lattice): `-22%` Beam energy drain (`beamEnergyDiscount = 0.22`)
+ * - Weavers (WVR / Origami Reach): `+25%` Boost & energy regeneration (`boostEnergyRegenBonus = 0.25`)
+ * - Reclaimers (REC / Overclock Forge): `+18%` weapon damage & `-18%` Seismic reload (`weaponDamageBonus = 0.18`, `seismicReloadDiscount = 0.18`)
+ * - Archivists (ARV / Alabaster Archive): `+12%` Vector Cycle top speed & `1.8x` Grid Heat cooldown (`cycleTopSpeedBonus = 0.12`, `heatCooldownMultiplier = 1.8`)
+ */
+export interface AlliedFactionPerks {
+  readonly activeAllies: FactionId[];
+  readonly beamEnergyDiscount: number;
+  readonly boostEnergyRegenBonus: number;
+  readonly weaponDamageBonus: number;
+  readonly seismicReloadDiscount: number;
+  readonly cycleTopSpeedBonus: number;
+  readonly heatCooldownMultiplier: number;
+  readonly perkLabels: string[];
+}
+
+export type FactionStandingsSource =
+  | Readonly<Partial<Record<FactionId, number>>>
+  | ReadonlyMap<FactionId, number>;
+
+/** Pure helper computing active Allied faction perks from any standing map or record. */
+export function computeAlliedFactionPerks(standings: FactionStandingsSource): AlliedFactionPerks {
+  const readStanding = (id: FactionId): number => {
+    const val = standings instanceof Map ? standings.get(id) : (standings as Record<string, number | undefined>)[id];
+    return typeof val === 'number' && Number.isFinite(val) ? val : 0;
+  };
+
+  const activeAllies: FactionId[] = [];
+  const perkLabels: string[] = [];
+
+  for (const id of ALL_FACTION_IDS) {
+    if (computeFactionStance(readStanding(id)) === 'allied') {
+      activeAllies.push(id);
+    }
+  }
+
+  const hasArchitects = activeAllies.includes('architects');
+  const hasWeavers = activeAllies.includes('weavers');
+  const hasReclaimers = activeAllies.includes('reclaimers');
+  const hasArchivists = activeAllies.includes('archivists');
+
+  if (hasArchitects) perkLabels.push('ARC: -22% BEAM E');
+  if (hasWeavers) perkLabels.push('WVR: +25% E REGEN');
+  if (hasReclaimers) perkLabels.push('REC: +18% DMG / -18% SEISMIC');
+  if (hasArchivists) perkLabels.push('ARV: +12% SPD / 1.8x COOL');
+
+  return {
+    activeAllies,
+    beamEnergyDiscount: hasArchitects ? 0.22 : 0,
+    boostEnergyRegenBonus: hasWeavers ? 0.25 : 0,
+    weaponDamageBonus: hasReclaimers ? 0.18 : 0,
+    seismicReloadDiscount: hasReclaimers ? 0.18 : 0,
+    cycleTopSpeedBonus: hasArchivists ? 0.12 : 0,
+    heatCooldownMultiplier: hasArchivists ? 1.8 : 1.0,
+    perkLabels,
+  };
+}
+
 export interface FactionSystemOptions {
   onStanceChange?: (event: FactionStanceChangeEvent) => void;
 }
@@ -186,6 +246,15 @@ export class FactionSystem {
 
   getHostileFactions(): FactionId[] {
     return ALL_FACTION_IDS.filter((id) => this.getStance(id) === 'hostile');
+  }
+
+  getAlliedFactions(): FactionId[] {
+    return ALL_FACTION_IDS.filter((id) => this.getStance(id) === 'allied');
+  }
+
+  /** Returns live gameplay perks unlocked by currently Allied (+35) factions. */
+  getAlliedPerks(): AlliedFactionPerks {
+    return computeAlliedFactionPerks(this.standings);
   }
 
   getAllStandings(): FactionStandingEntry[] {

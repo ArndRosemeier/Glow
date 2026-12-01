@@ -4,6 +4,8 @@ import {
   AiPilotSystem,
   QUANTA_TIER_SPECS,
   QuantaSystem,
+  formatActorRoleLabel,
+  isHostileActorRole,
   type AiStructureTarget,
   type AiWorldPilotTarget,
 } from './actors/index.ts';
@@ -41,6 +43,9 @@ import {
   CourierPacketFx,
   DataStreamSystem,
   ElasticSlingshotFx,
+  LIGHT_RIBBON_TRAP_DAMAGE,
+  LIGHT_RIBBON_TRAP_STUN_SEC,
+  LightRibbonTrap,
   SyncRingFx,
 } from './fx/index.ts';
 import {
@@ -70,6 +75,7 @@ import {
   createHoverPrismFormDefinition,
   createSiegeMonolithFormDefinition,
   createVectorCycleFormDefinition,
+  type BeamDamageMeta,
   type CoreSubroutineId,
   type CycleMotionState,
   type FormOverclockId,
@@ -352,6 +358,10 @@ function bootstrap(): void {
   let reassemblyScanTimer = 0;
   let lastBuilderOverchargeAt = -999;
   let lastCombatEventAt = -999;
+  let lastStructureDamageHeatAt = -999;
+  let lastSyncedModifierSig = '';
+  const lightRibbonTrap = new LightRibbonTrap();
+  const ribbonTrapActorCooldowns = new Map<string, number>();
   let returnToTitleScreenRef: ((opts?: { skipAutosave?: boolean }) => void) | null = null;
   let syncUpgradeModifiersRef: ((opts?: { silent?: boolean }) => void) | null = null;
   let syncUpgradeModalRef: (() => void) | null = null;
@@ -1248,6 +1258,7 @@ function bootstrap(): void {
 
   const factionSystem = new FactionSystem({
     onStanceChange: (event) => {
+      syncUpgradeModifiersRef?.({ silent: true });
       if (!playing) return;
       const def = FACTION_DEFINITIONS[event.factionId];
       if (event.stance === 'allied') {
@@ -1419,6 +1430,10 @@ function bootstrap(): void {
   };
 
   let actorSystemRef: ActorSystem | null = null;
+  const escalateGridHeat = (delta: number, sourcePos?: THREE.Vector3): void => {
+    if (!playing || controller.mode === 'sandbox') return;
+    actorSystemRef?.addHeat(delta, sourcePos);
+  };
 
   const destruction = new DestructionSystem({
     scene,
@@ -1470,6 +1485,7 @@ function bootstrap(): void {
         );
         saveController.triggerMilestoneAutosave();
       } else if (event.kind === 'blueprint_vault') {
+        escalateGridHeat(22, event.point);
         const vault = sectorManager
           .getBlueprintVaultsInActiveSectors()
           .find((v) => v.vaultId === event.structureId);
@@ -1482,8 +1498,11 @@ function bootstrap(): void {
             meta.accentCss,
           );
         }
-      } else if (isMatchAuthority() && matchModeController.getMode() === 'faction_war') {
-        matchModeController.recordStructureDestroyed(creditFaction);
+      } else {
+        escalateGridHeat(8, event.point);
+        if (isMatchAuthority() && matchModeController.getMode() === 'faction_war') {
+          matchModeController.recordStructureDestroyed(creditFaction);
+        }
       }
       handleSignalCompletion(
         factionSignalSystem.notifyStructureDestroyed(event.structureId, worldMapStore),
@@ -1641,29 +1660,31 @@ function bootstrap(): void {
     onActorDestroyed: (event) => {
       if (!playing) return;
       const def = FACTION_DEFINITIONS[event.factionId];
+      const hostileRole = isHostileActorRole(event.role);
+      escalateGridHeat(hostileRole ? 14 : 16, event.position);
       playSpatialSfx('shard_shatter', event.position, 0.85, 140, 0.2, 0.95);
       if (
         isMatchAuthority() &&
         matchModeController.getMode() === 'faction_war' &&
-        event.role === 'enforcer' &&
+        hostileRole &&
         event.factionId !== pledgedFactionId
       ) {
         matchModeController.recordCombatKill(pledgedFactionId);
       }
       hud.notifyWorldEvent(
-        `${def.shortCode} ${event.role.toUpperCase()} DEREZZED · +3 QUANTA`,
+        `${def.shortCode} ${formatActorRoleLabel(event.role)} DEREZZED · +QUANTA`,
         def.cssColor,
       );
     },
     onGateDispatchStart: (event) => {
       if (!playing) return;
-      if (event.role !== 'enforcer') return;
+      if (!isHostileActorRole(event.role)) return;
       const def = FACTION_DEFINITIONS[event.factionId];
       const dist = controller.getState().position.distanceTo(event.position);
       const proximity = Math.max(0.25, 1 - dist / 180);
       audio.playRelayWarning(proximity);
       hud.notifyWorldEvent(
-        `${def.shortCode} RELAY GATE DISPATCHING ENFORCER`,
+        `${def.shortCode} RELAY GATE DISPATCHING ${formatActorRoleLabel(event.role)}`,
         '#ff3a5c',
       );
     },
@@ -1990,6 +2011,7 @@ function bootstrap(): void {
           distance: actorHit.distance,
           structureId: `${ACTOR_HIT_PREFIX}${actorHit.actorId}`,
           actorId: actorHit.actorId,
+          actorRole: actorHit.role,
           surfaceClass: 'actor',
         };
       }
@@ -2015,6 +2037,7 @@ function bootstrap(): void {
     bounces: number,
     announceBankShot: boolean,
     weapon: PilotHitWeaponKind = 'bolt',
+    beamMeta?: BeamDamageMeta,
   ): void => {
     if (!hit.structureId) return;
     const isBeam = weapon === 'beam';
@@ -2037,16 +2060,28 @@ function bootstrap(): void {
 
     if (hit.structureId.startsWith(ACTOR_HIT_PREFIX)) {
       const actorId = hit.structureId.slice(ACTOR_HIT_PREFIX.length);
-      const actorRes = actorSystem.damageActor(actorId, damage, hit.point, direction);
+      const shieldPiercing = isBeam ? Boolean(beamMeta?.shieldPiercing) : false;
+      const effectiveDamage =
+        isBeam && hit.actorRole === 'aegis_bastion' && beamMeta
+          ? damage * (beamMeta.shieldDamageMultiplier ?? 1)
+          : damage;
+      const actorRes = actorSystem.damageActor(actorId, effectiveDamage, hit.point, direction, {
+        hitFromPos: controller.getState().position,
+        shieldPiercing,
+      });
       if (actorRes.handled) {
-        triggerHitConfirm(
-          actorRes.destroyed ? 'kill' : bounces > 0 ? 'crit' : 'normal',
-          isBeam,
-        );
+        if (actorRes.shieldDeflected) {
+          triggerHitConfirm('armor', isBeam);
+        } else {
+          triggerHitConfirm(
+            actorRes.destroyed ? 'kill' : bounces > 0 ? 'crit' : 'normal',
+            isBeam,
+          );
+        }
       }
       if (announceBankShot && bounces > 0 && actorRes.handled) {
         hud.notifyWorldEvent(
-          `BANK SHOT +25% · ${Math.round(damage)} DMG (${bounces}X RICOCHET)`,
+          `BANK SHOT +25% · ${Math.round(effectiveDamage)} DMG (${bounces}X RICOCHET)`,
           '#7efaff',
         );
       }
@@ -2066,6 +2101,14 @@ function bootstrap(): void {
         res.destroyed ? 'kill' : bounces > 0 ? 'crit' : 'normal',
         isBeam,
       );
+      if (
+        !res.destroyed &&
+        found?.part.spec.kind !== 'relay_gate' &&
+        elapsedSec - lastStructureDamageHeatAt >= 3.5
+      ) {
+        lastStructureDamageHeatAt = elapsedSec;
+        escalateGridHeat(8, hit.point);
+      }
     }
     if (!isApplyingRemoteDelta && netSessionRef?.isInRoom() && !netSessionRef.isHost()) {
       const sx = found?.sector.sx ?? worldToSectorCoord(hit.point.x);
@@ -2097,11 +2140,13 @@ function bootstrap(): void {
     bankShot: boolean;
     includeDestructibles: boolean;
     knockbackSpeed?: number;
+    shieldPiercing?: boolean;
     computeDamage: (distance: number) => number;
   }): { kills: number; hits: number } => {
     const blastDir = new THREE.Vector3();
     let kills = 0;
     let hits = 0;
+    let anyShieldDeflected = false;
 
     if (opts.includeDestructibles) {
       const hitDestructibles = sectorManager.getDestructiblesInRadius(opts.origin, opts.radius);
@@ -2138,6 +2183,7 @@ function bootstrap(): void {
     }
 
     const hitActors = actorSystem.getActorsInRadius(opts.origin, opts.radius);
+    const playerPos = controller.getState().position;
     for (const a of hitActors) {
       const dmg = opts.computeDamage(a.distance);
       if (dmg <= 0) continue;
@@ -2151,7 +2197,11 @@ function bootstrap(): void {
           blastDir.clone().multiplyScalar(opts.knockbackSpeed).add(new THREE.Vector3(0, 8, 0)),
         );
       }
-      const actorRes = actorSystem.damageActor(a.actorId, dmg, a.position, blastDir);
+      const actorRes = actorSystem.damageActor(a.actorId, dmg, a.position, blastDir, {
+        hitFromPos: playerPos,
+        shieldPiercing: Boolean(opts.shieldPiercing),
+      });
+      if (actorRes.shieldDeflected) anyShieldDeflected = true;
       if (actorRes.destroyed) kills++;
     }
 
@@ -2181,6 +2231,8 @@ function bootstrap(): void {
 
     if (kills > 0) {
       triggerHitConfirm('kill', false);
+    } else if (anyShieldDeflected) {
+      triggerHitConfirm('armor', opts.weapon === 'beam');
     } else if (hits > 0) {
       triggerHitConfirm(opts.bankShot ? 'crit' : 'normal', opts.weapon === 'beam');
     }
@@ -2322,8 +2374,8 @@ function bootstrap(): void {
     onMirrorPulse: (point) => {
       triggerMirrorResonancePulse(point, 'beam');
     },
-    onBeamDamage: (hit, direction, damage, bounces) => {
-      applyWeaponHitDamage(hit, direction, damage, bounces, false, 'beam');
+    onBeamDamage: (hit, direction, damage, bounces, meta) => {
+      applyWeaponHitDamage(hit, direction, damage, bounces, false, 'beam', meta);
       triggerPrismRefractionSplit(hit.point);
     },
     onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
@@ -2364,6 +2416,7 @@ function bootstrap(): void {
         weapon: 'seismic',
         bankShot: false,
         includeDestructibles: true,
+        shieldPiercing: false,
         computeDamage: (d) =>
           computeSeismicFalloffDamage(d, event.radius, event.maxDamage, event.minDamage),
       });
@@ -2375,18 +2428,55 @@ function bootstrap(): void {
   const syncUpgradeModifiers = (opts?: { silent?: boolean }): void => {
     const mode = controller.mode;
     const mods = upgradeStore.getModifiers(mode);
-    energyPool.setFluxModifiers(mods.maxEnergy, mods.energyRegenMultiplier);
-    controller.setUpgradeModifiers(mods);
-    boltSystem.setUpgradeModifiers({
-      maxBounces: mods.maxRicochets,
-      ricochetBonusMultiplier: mods.mirrorRicochetMultiplier,
-    });
-    beamCutterSystem.setBankBonusMultiplier(mods.mirrorRicochetMultiplier);
-    seismicCannonSystem.setUpgradeConfig({
-      blastRadius: mods.siegeSeismicRadius,
-      aftershockEnabled: mods.siegeSeismicAftershock,
-      aftershockDelaySec: mods.siegeAftershockDelaySec,
-    });
+    const perks = factionSystem.getAlliedPerks();
+    const modSig = [
+      mode,
+      mods.powered ? 1 : 0,
+      mods.maxEnergy,
+      mods.energyRegenMultiplier,
+      mods.maxIntegrity,
+      mods.maxRicochets,
+      mods.mirrorRicochetMultiplier,
+      mods.siegeSeismicRadius,
+      mods.siegeSeismicAftershock ? 1 : 0,
+      mods.siegeAftershockDelaySec,
+      mods.boostSpeedMultiplier,
+      mods.boostDrainMultiplier,
+      mods.morphLockoutSec,
+      mods.fallDamageMultiplier,
+      mods.enforcerDamageMultiplier,
+      mods.elasticLaunchMultiplier,
+      perks.activeAllies.join(','),
+    ].join('|');
+
+    if (modSig !== lastSyncedModifierSig) {
+      lastSyncedModifierSig = modSig;
+      const weaponDamageMultiplier = 1 + perks.weaponDamageBonus;
+      energyPool.setFluxModifiers(
+        mods.maxEnergy,
+        mods.energyRegenMultiplier * (1 + perks.boostEnergyRegenBonus),
+      );
+      controller.setUpgradeModifiers(mods);
+      controller.setCycleTopSpeedMultiplier(1 + perks.cycleTopSpeedBonus);
+      boltSystem.setUpgradeModifiers({
+        maxBounces: mods.maxRicochets,
+        ricochetBonusMultiplier: mods.mirrorRicochetMultiplier,
+        damageMultiplier: weaponDamageMultiplier,
+      });
+      beamCutterSystem.setBankBonusMultiplier(mods.mirrorRicochetMultiplier);
+      beamCutterSystem.setPerkModifiers({
+        energyDiscount: perks.beamEnergyDiscount,
+        damageMultiplier: weaponDamageMultiplier,
+      });
+      seismicCannonSystem.setUpgradeConfig({
+        blastRadius: mods.siegeSeismicRadius,
+        aftershockEnabled: mods.siegeSeismicAftershock,
+        aftershockDelaySec: mods.siegeAftershockDelaySec,
+        cooldownMultiplier: 1 - perks.seismicReloadDiscount,
+        damageMultiplier: weaponDamageMultiplier,
+      });
+      actorSystem.setHeatCooldownMultiplier(perks.heatCooldownMultiplier);
+    }
 
     if (!opts?.silent && playing) {
       if (prevReactorPowered && !mods.powered) {
@@ -3735,6 +3825,8 @@ function bootstrap(): void {
           }
         : null,
       factionStandings: factionSystem.getAllStandings(),
+      gridHeat: actorSystem.getGridHeat(),
+      alliedPerkLabels: factionSystem.getAlliedPerks().perkLabels,
       targeting: latestTargetingHud,
       syncCandidate: playing && !isAnyModalOpen() && !state.reassembling ? latestSyncCandidate : null,
       signalHud: factionSignalSystem.getHudSnapshot(state.position),
@@ -3861,6 +3953,9 @@ function bootstrap(): void {
     resetInputs();
     debugForcedSpeed = null;
     lastCombatEventAt = -999;
+    lastStructureDamageHeatAt = -999;
+    lightRibbonTrap.reset();
+    ribbonTrapActorCooldowns.clear();
     playing = false;
     audio.updateBeamCutterAudio(false, false, 0, 0);
     audio.setGameplaySfxMuted(true);
@@ -3902,6 +3997,10 @@ function bootstrap(): void {
     prevJumpHeld = false;
     reassemblyScanTimer = 0;
     lastCombatEventAt = -999;
+    lastStructureDamageHeatAt = -999;
+    lastSyncedModifierSig = '';
+    lightRibbonTrap.reset();
+    ribbonTrapActorCooldowns.clear();
     resetInputs();
     settingsModal.setGameMode(mode);
     closeOtherModals();
@@ -4293,6 +4392,8 @@ function bootstrap(): void {
       syncRingFx,
       courierPacketFx,
       celebrationFx,
+      lightRibbonTrap,
+      ribbonTrapActorCooldowns,
       remotePlayerManager,
       aiPilotSystem,
       matchModeController,
@@ -4500,11 +4601,19 @@ function bootstrap(): void {
             const wakeOrigin = state.position.clone().addScaledVector(state.forward, -3.5);
             const wakeActors = actorSystem.getActorsInRadius(wakeOrigin, 5.0);
             let zapped = false;
+            let wakeDeflected = false;
             for (const a of wakeActors) {
-              if (a.role !== 'enforcer') continue;
+              if (!isHostileActorRole(a.role)) continue;
               const toTarget = a.position.clone().sub(state.position);
               if (toTarget.length() > 7.2 || toTarget.dot(state.forward) > 0.5) continue;
-              actorSystem.damageActor(a.actorId, wakeDamage, a.position, toTarget.normalize());
+              const wakeRes = actorSystem.damageActor(
+                a.actorId,
+                wakeDamage,
+                a.position,
+                toTarget.normalize(),
+                { hitFromPos: state.position, shieldPiercing: false },
+              );
+              if (wakeRes.shieldDeflected) wakeDeflected = true;
               syncRingFx.triggerWakeSpark(a.position);
               zapped = true;
             }
@@ -4528,12 +4637,48 @@ function bootstrap(): void {
               }
             }
             if (zapped) {
-              triggerHitConfirm('normal');
+              triggerHitConfirm(wakeDeflected ? 'armor' : 'normal');
               audio.playSfx('ui_chime', { volume: 0.42, playbackRate: 1.65 });
             }
           }
         } else {
           wakeZapAccum = 0;
+        }
+
+        // Vector Cycle Light-Ribbon Trap: energized wake stuns & damages pursuing hostiles
+        for (const [actorId, rem] of ribbonTrapActorCooldowns) {
+          const next = rem - dt;
+          if (next <= 0) ribbonTrapActorCooldowns.delete(actorId);
+          else ribbonTrapActorCooldowns.set(actorId, next);
+        }
+        lightRibbonTrap.update(
+          dt,
+          state.position,
+          state.speed,
+          state.boosting,
+          controller.activeFormId === 'cycle',
+        );
+        if (lightRibbonTrap.activeSegmentCount > 0) {
+          const nearbyActors = actorSystem.getActorsInRadius(state.position, 265);
+          for (const a of nearbyActors) {
+            if (!isHostileActorRole(a.role)) continue;
+            if (ribbonTrapActorCooldowns.has(a.actorId)) continue;
+            const trapHit = lightRibbonTrap.checkTrapHit(a.position, a.hitRadius);
+            if (!trapHit.hit) continue;
+            ribbonTrapActorCooldowns.set(a.actorId, 0.85);
+            const res = actorSystem.stunActor(
+              a.actorId,
+              LIGHT_RIBBON_TRAP_STUN_SEC,
+              LIGHT_RIBBON_TRAP_DAMAGE,
+            );
+            if (res.handled) {
+              const hitKind = res.destroyed ? 'kill' : 'crit';
+              hud.notifyHitConfirmed(hitKind);
+              audio.playHitConfirm(hitKind);
+              syncRingFx.triggerWakeSpark(trapHit.hitPoint ?? a.position, 0x2cf6ff);
+              hud.notifyWorldEvent('LIGHT-RIBBON INTERCEPT!', '#2cf6ff');
+            }
+          }
         }
       }
     } else {
@@ -4988,7 +5133,9 @@ function bootstrap(): void {
     );
     seismicCannonSystem.update(dt, combatWorldQuery, elapsedSec);
     destruction.update(dt, sectorManager);
-    actorSystem.update(dt, elapsedSec, state.position, activePlay);
+    actorSystem.update(dt, elapsedSec, state.position, activePlay, {
+      playerVelocity: state.velocity,
+    });
 
     if (activePlay) {
       handleSignalCompletion(

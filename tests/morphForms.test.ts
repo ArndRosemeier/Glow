@@ -613,8 +613,8 @@ describe('Phase 6A: Four Distinct Weapons (Beam Cutter, Shatter Salvo, Seismic C
   });
 
   it('Seismic Cannon detonates a 16m radial blast hitting multiple destructibles & actors with falloff damage', () => {
-    expect(computeSeismicFalloffDamage(0)).toBe(110);
-    expect(computeSeismicFalloffDamage(SEISMIC_BLAST_RADIUS)).toBe(45);
+    expect(computeSeismicFalloffDamage(0)).toBe(82);
+    expect(computeSeismicFalloffDamage(SEISMIC_BLAST_RADIUS)).toBe(38);
     expect(computeSeismicFalloffDamage(SEISMIC_BLAST_RADIUS + 0.5)).toBe(0);
 
     // Real SectorManager + ActorSystem spatial radius integration

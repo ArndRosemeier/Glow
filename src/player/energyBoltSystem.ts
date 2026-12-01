@@ -141,6 +141,7 @@ export class EnergyBoltSystem {
   private readonly cooldownSec: number;
   private readonly boltSpeed: number;
   private readonly boltDamage: number;
+  private damageMultiplier = 1.0;
   private maxBounces: number;
   private ricochetBonusMultiplier: number;
   private readonly onBoltFire?: (
@@ -341,16 +342,21 @@ export class EnergyBoltSystem {
     return this.ricochetBonusMultiplier;
   }
 
-  /** Applies live Prism Resonance modifiers (`maxBounces`, `ricochetBonusMultiplier`). */
+  /** Applies live Prism Resonance & Allied perk modifiers (`maxBounces`, `ricochetBonusMultiplier`, `damageMultiplier`). */
   setUpgradeModifiers({
     maxBounces,
     ricochetBonusMultiplier,
+    damageMultiplier,
   }: {
     maxBounces?: number;
     ricochetBonusMultiplier?: number;
+    damageMultiplier?: number;
   }): void {
     this.maxBounces = Math.max(0, Math.floor(maxBounces ?? this.maxBounces));
     this.ricochetBonusMultiplier = Math.max(1.0, ricochetBonusMultiplier ?? this.ricochetBonusMultiplier);
+    if (damageMultiplier !== undefined && Number.isFinite(damageMultiplier)) {
+      this.damageMultiplier = Math.max(0.25, Math.min(4.0, damageMultiplier));
+    }
   }
 
   private orientBoltMesh(bolt: ActiveBolt): void {
@@ -675,10 +681,11 @@ export class EnergyBoltSystem {
 
         // Final impact on destructible, actor, or after max bounces
         bolt.homingTargetId = null;
+        const baseDamage = this.boltDamage * this.damageMultiplier;
         const finalDamage =
           bolt.bounces > 0
-            ? Math.round(this.boltDamage * this.ricochetBonusMultiplier)
-            : this.boltDamage;
+            ? Math.round(baseDamage * this.ricochetBonusMultiplier)
+            : Math.round(baseDamage);
         this.handleImpact(bolt, hit, finalDamage, bolt.bounces);
         break;
       }

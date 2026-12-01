@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.025';
+export const APP_VERSION = '0.026';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,17 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.026',
+    title: 'Multi-Archetype Combat Escalation, Grid Heat 0–4, Allied Faction Perks, Balanced Morph Forms & Light-Ribbon Trap',
+    date: '2026-12-01',
+    highlights: [
+      '4 Distinct Combat Archetypes & Capped Predictive Lead-Aim: expanded autonomous faction defense beyond Enforcers with banking 3D aerial Interceptors, frontal-shielded Aegis Bastions (±55° 75% deflection with armor hit-confirm feedback — bypass via flanking or mirror-bounced Beam Cutter!), and laser-telegraphing Null-Reapers (1.15s crimson sightline with final 0.35s aim-freeze dodge window), plus live inter-faction skirmishes across rival territories.',
+      'Grid Heat Escalation (Tiers 0–4) & Compact Threat Pill: raiding faction structures (+8), breaching Blueprint Vaults (+22), and derezzing faction actors (+14/+16) escalates Grid Heat from calm exploration (Tier 0, hidden HUD) through Alert, Pursuit, Lockdown, and pulsing crimson Apex Hunt (Tier 4) — cooled dynamically by silencing Relay Gates (-35) or disengaging (1.8× faster with Allied Archivists).',
+      'Live Allied Faction Perks & Compact Faction Strip: reaching Allied (+35) standing now grants persistent active bonuses — Architects (-22% Beam energy drain), Weavers (+25% boost/energy regen), Reclaimers (+18% all weapon damage & -18% Seismic reload), and Archivists (+12% Vector Cycle top speed & 1.8× Heat cooling) — displayed cleanly on a 1-line emerald perks readout inside the Factions panel.',
+      'Balanced Morph Forms, Spread Relic Discovery & Vector Cycle Light-Ribbon Trap: spread curated Relic Shrines across `(0,1)`, `(2,-2)`, and `(-3,1)` for rewarding exploration, tuned Delta Wing climb energy & `150m` ceiling dynamics, Siege `82/38` blast with `1.35s` reload, Hover-Prism `2.2×` mirror-bounced shield-piercing resonance, and upgraded Vector Cycle to `94 m/s` top speed with a `2.6s` energized Light-Ribbon Trap (`34 DMG` + `1.6s` stun) that zaps pursuing hostiles (exact 4 canonical shaders, 0 runtime compiles).',
+    ],
+  },
   {
     version: '0.025',
     title: 'Visual Depth & Biome Separation, Unobstructed Left-Rail Title Screen, HUD Zen, 2D Marker Repulsion & Flight Controls',

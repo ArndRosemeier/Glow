@@ -19,17 +19,21 @@ export interface SeismicCannonSystemOptions {
   energyCost?: number;
   /** Energy regen lockout per shot in seconds (default 1.35). */
   lockoutSec?: number;
-  /** Cooldown between shots in seconds (default 0.85). */
+  /** Base cooldown between shots in seconds (default 1.35). */
   cooldownSec?: number;
+  /** Optional cooldown multiplier (e.g. 0.82 for Forge Allied -18% reload perk). */
+  cooldownMultiplier?: number;
+  /** Optional damage multiplier (default 1.0). */
+  damageMultiplier?: number;
   /** Shell muzzle velocity in m/s (default 72). */
   shellSpeed?: number;
   /** Downward ballistic gravity in m/s^2 (default 9.8). */
   gravity?: number;
   /** Blast splash radius in meters (default 16). */
   blastRadius?: number;
-  /** Core damage at ground zero (default 110). */
+  /** Core damage at ground zero (default 82). */
   maxDamage?: number;
-  /** Edge damage at blastRadius (default 45). */
+  /** Edge damage at blastRadius (default 38). */
   minDamage?: number;
   /** Callback invoked when a shell launches (e.g. recoil kick + audio). */
   onFire?: (origin: THREE.Vector3, direction: THREE.Vector3) => void;
@@ -37,6 +41,11 @@ export interface SeismicCannonSystemOptions {
   onDetonate?: (event: SeismicDetonationEvent) => void;
   /** Callback to register canonical tronRibbonEffect materials before pipeline.prewarm(). */
   onMaterialCreated?: (material: THREE.ShaderMaterial) => void;
+}
+
+export interface SeismicFireOptions {
+  readonly cooldownMultiplier?: number;
+  readonly damageMultiplier?: number;
 }
 
 interface PooledShell {
@@ -48,6 +57,7 @@ interface PooledShell {
   maxAge: number;
   active: boolean;
   cosmetic: boolean;
+  damageMultiplier: number;
 }
 
 interface PooledShockwave {
@@ -72,12 +82,13 @@ const MAX_SHELLS = 6;
 const MAX_SHOCKWAVES = 12;
 const SHOCKWAVE_DURATION_SEC = 0.55;
 export const SEISMIC_BLAST_RADIUS = 16;
-export const SEISMIC_MAX_DAMAGE = 110;
-export const SEISMIC_MIN_DAMAGE = 45;
+export const SEISMIC_MAX_DAMAGE = 82;
+export const SEISMIC_MIN_DAMAGE = 38;
+export const SEISMIC_BASE_COOLDOWN_SEC = 1.35;
 export const SEISMIC_AFTERSHOCK_DAMAGE_MULT = 0.6;
 
 /**
- * Computes linear distance-falloff seismic blast damage inside `radius` (`110 -> 45 DMG`),
+ * Computes linear distance-falloff seismic blast damage inside `radius` (`82 -> 38 DMG`),
  * returning `0` cleanly when `distance > radius`.
  */
 export function computeSeismicFalloffDamage(
@@ -93,7 +104,7 @@ export function computeSeismicFalloffDamage(
 
 /**
  * Pooled parabolic plasma-prism Seismic Cannon for Form 4 (Siege Monolith):
- * 6 pooled shells (`72 m/s`, `-9.8 m/s²`, `24 E`, `1.35s` lockout, `0.85s` cooldown)
+ * 6 pooled shells (`72 m/s`, `-9.8 m/s²`, `24 E`, `1.35s` lockout, `1.35s` base cooldown)
  * detonating into blazing `16m` (`24m` + `0.65s` aftershock with Overclock) radial shockwave rings
  * using strictly `tronRibbonEffect`.
  */
@@ -104,6 +115,8 @@ export class SeismicCannonSystem {
   private readonly energyCost: number;
   private readonly lockoutSec: number;
   private readonly cooldownSec: number;
+  private cooldownMultiplier = 1.0;
+  private damageMultiplier = 1.0;
   private readonly shellSpeed: number;
   private readonly gravity: number;
   private blastRadius: number;
@@ -132,7 +145,13 @@ export class SeismicCannonSystem {
     this.energyPool = options.energyPool;
     this.energyCost = options.energyCost ?? 24;
     this.lockoutSec = options.lockoutSec ?? 1.35;
-    this.cooldownSec = options.cooldownSec ?? 0.85;
+    this.cooldownSec = options.cooldownSec ?? SEISMIC_BASE_COOLDOWN_SEC;
+    if (options.cooldownMultiplier !== undefined && Number.isFinite(options.cooldownMultiplier)) {
+      this.cooldownMultiplier = clampScalar(options.cooldownMultiplier, 0.25, 2.5);
+    }
+    if (options.damageMultiplier !== undefined && Number.isFinite(options.damageMultiplier)) {
+      this.damageMultiplier = clampScalar(options.damageMultiplier, 0.25, 3.0);
+    }
     this.shellSpeed = options.shellSpeed ?? 72;
     this.gravity = options.gravity ?? 9.8;
     this.blastRadius = options.blastRadius ?? SEISMIC_BLAST_RADIUS;
@@ -170,6 +189,7 @@ export class SeismicCannonSystem {
         maxAge: 3.4,
         active: false,
         cosmetic: false,
+        damageMultiplier: 1.0,
       });
     }
 
@@ -204,6 +224,8 @@ export class SeismicCannonSystem {
     blastRadius?: number;
     aftershockEnabled?: boolean;
     aftershockDelaySec?: number;
+    cooldownMultiplier?: number;
+    damageMultiplier?: number;
   }): void {
     if (opts.blastRadius !== undefined && Number.isFinite(opts.blastRadius)) {
       this.blastRadius = Math.max(8, opts.blastRadius);
@@ -214,6 +236,32 @@ export class SeismicCannonSystem {
     if (opts.aftershockDelaySec !== undefined && Number.isFinite(opts.aftershockDelaySec)) {
       this.aftershockDelaySec = Math.max(0.15, opts.aftershockDelaySec);
     }
+    if (opts.cooldownMultiplier !== undefined && Number.isFinite(opts.cooldownMultiplier)) {
+      this.cooldownMultiplier = clampScalar(opts.cooldownMultiplier, 0.25, 2.5);
+    }
+    if (opts.damageMultiplier !== undefined && Number.isFinite(opts.damageMultiplier)) {
+      this.damageMultiplier = clampScalar(opts.damageMultiplier, 0.25, 3.0);
+    }
+  }
+
+  setCooldownMultiplier(mult: number): void {
+    if (Number.isFinite(mult)) {
+      this.cooldownMultiplier = clampScalar(mult, 0.25, 2.5);
+    }
+  }
+
+  setDamageMultiplier(mult: number): void {
+    if (Number.isFinite(mult)) {
+      this.damageMultiplier = clampScalar(mult, 0.25, 3.0);
+    }
+  }
+
+  get effectiveCooldownSec(): number {
+    return this.cooldownSec * this.cooldownMultiplier;
+  }
+
+  get cooldownRemainingSec(): number {
+    return this.cooldownRemaining;
   }
 
   get currentBlastRadius(): number {
@@ -242,6 +290,7 @@ export class SeismicCannonSystem {
     aimOrigin: THREE.Vector3,
     aimDirection: THREE.Vector3,
     world: WorldQuery,
+    options?: SeismicFireOptions,
   ): boolean {
     if (this.cooldownRemaining > 0) return false;
     if (!this.energyPool.trySpend(this.energyCost, this.lockoutSec)) return false;
@@ -260,8 +309,17 @@ export class SeismicCannonSystem {
       this.tmpDir.normalize();
     }
 
-    this.activateShellSlot(muzzlePosition, this.tmpDir, false);
-    this.cooldownRemaining = this.cooldownSec;
+    const dmgMult =
+      options?.damageMultiplier !== undefined && Number.isFinite(options.damageMultiplier)
+        ? clampScalar(options.damageMultiplier, 0.25, 3.0)
+        : this.damageMultiplier;
+    const cdMult =
+      options?.cooldownMultiplier !== undefined && Number.isFinite(options.cooldownMultiplier)
+        ? clampScalar(options.cooldownMultiplier, 0.25, 2.5)
+        : this.cooldownMultiplier;
+
+    this.activateShellSlot(muzzlePosition, this.tmpDir, false, dmgMult);
+    this.cooldownRemaining = this.cooldownSec * cdMult;
     this.onFire?.(muzzlePosition.clone(), this.tmpDir.clone());
     return true;
   }
@@ -270,17 +328,19 @@ export class SeismicCannonSystem {
   spawnRemoteShell(origin: THREE.Vector3, direction: THREE.Vector3): void {
     if (direction.lengthSq() < 1e-6) return;
     this.tmpDir.copy(direction).normalize();
-    this.activateShellSlot(origin, this.tmpDir, true);
+    this.activateShellSlot(origin, this.tmpDir, true, 1.0);
   }
 
   private activateShellSlot(
     origin: THREE.Vector3,
     unitDir: THREE.Vector3,
     cosmetic: boolean,
+    damageMultiplier = 1.0,
   ): void {
     const slot = this.shells.find((s) => !s.active) ?? this.shells[0]!;
     slot.active = true;
     slot.cosmetic = cosmetic;
+    slot.damageMultiplier = damageMultiplier;
     slot.age = 0;
     slot.maxAge = 3.4;
     slot.position.copy(origin);
@@ -410,12 +470,14 @@ export class SeismicCannonSystem {
     const n = this.spawnShockwaveRing(point, normal, this.blastRadius, 0xff7b1a);
 
     if (!shell.cosmetic) {
+      const scaledMax = Math.round(this.maxDamage * shell.damageMultiplier);
+      const scaledMin = Math.round(this.minDamage * shell.damageMultiplier);
       this.onDetonate?.({
         point: point.clone(),
         normal: n.clone(),
         radius: this.blastRadius,
-        maxDamage: this.maxDamage,
-        minDamage: this.minDamage,
+        maxDamage: scaledMax,
+        minDamage: scaledMin,
         isAftershock: false,
       });
 
@@ -424,8 +486,8 @@ export class SeismicCannonSystem {
           point: point.clone(),
           normal: n.clone(),
           radius: this.blastRadius,
-          maxDamage: Math.round(this.maxDamage * SEISMIC_AFTERSHOCK_DAMAGE_MULT),
-          minDamage: Math.round(this.minDamage * SEISMIC_AFTERSHOCK_DAMAGE_MULT),
+          maxDamage: scaledMax * SEISMIC_AFTERSHOCK_DAMAGE_MULT,
+          minDamage: scaledMin * SEISMIC_AFTERSHOCK_DAMAGE_MULT,
           delayRemaining: this.aftershockDelaySec,
         });
       }

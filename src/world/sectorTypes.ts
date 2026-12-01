@@ -40,6 +40,7 @@ export interface WorldHit {
   distance: number;
   structureId?: string;
   actorId?: string;
+  actorRole?: string;
   surfaceClass?: HitSurfaceClass;
 }
 

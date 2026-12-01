@@ -15,7 +15,15 @@ import {
   type FactionStructureBlueprintId,
 } from '../factions/index.ts';
 import type { DataStreamKind, DataStreamSystem } from '../fx/index.ts';
-import { SeededRandom, mixHash32 } from '../geometry/index.ts';
+import {
+  PALETTE_BASE,
+  PALETTE_GLOW,
+  SeededRandom,
+  VectorMeshBuilder,
+  createSurfaceStyle,
+  mixHash32,
+  type RgbTuple,
+} from '../geometry/index.ts';
 import { createRibbonEffectMaterial } from '../render/index.ts';
 import {
   ABYSS_Y,
@@ -40,7 +48,41 @@ import {
 import type { TargetableEntity } from '../player/targetingSystem.ts';
 import type { QuantaSystem } from './quantaSystem.ts';
 
-export type ActorRole = 'harvester' | 'builder' | 'enforcer';
+export type HostileActorRole = 'enforcer' | 'interceptor' | 'aegis_bastion' | 'null_reaper';
+export type ActorRole = 'harvester' | 'builder' | HostileActorRole;
+export type GridHeatTier = 0 | 1 | 2 | 3 | 4;
+
+export function isHostileActorRole(role: ActorRole): role is HostileActorRole {
+  return (
+    role === 'enforcer' ||
+    role === 'interceptor' ||
+    role === 'aegis_bastion' ||
+    role === 'null_reaper'
+  );
+}
+
+export function formatActorRoleLabel(role: ActorRole): string {
+  if (role === 'aegis_bastion') return 'AEGIS BASTION';
+  if (role === 'null_reaper') return 'NULL-REAPER';
+  return role.toUpperCase();
+}
+
+export interface GridHeatSnapshot {
+  readonly value: number;
+  readonly tier: GridHeatTier;
+  readonly label: string;
+}
+
+export interface ActorUpdateContext {
+  readonly playerVelocity?: THREE.Vector3;
+}
+
+export interface DamageActorOptions {
+  readonly hitFromPos?: THREE.Vector3;
+  readonly shieldPiercing?: boolean;
+  readonly hitPoint?: THREE.Vector3;
+  readonly hitDir?: THREE.Vector3;
+}
 
 export interface ActorHit {
   readonly actorId: string;
@@ -55,8 +97,29 @@ export interface ActorDamageResult {
   readonly handled: boolean;
   readonly destroyed: boolean;
   readonly remainingHp: number;
+  readonly appliedDamage?: number;
+  readonly shieldDeflected?: boolean;
   readonly factionId?: FactionId;
   readonly role?: ActorRole;
+}
+
+export interface ActorStunResult {
+  readonly handled: boolean;
+  readonly stunned: boolean;
+  readonly destroyed: boolean;
+  readonly remainingHp: number;
+  readonly stunRemaining: number;
+  readonly factionId?: FactionId;
+  readonly role?: ActorRole;
+}
+
+export interface SkirmishBoltEvent {
+  readonly attackerId: string;
+  readonly attackerFactionId: FactionId;
+  readonly targetId: string;
+  readonly targetFactionId: FactionId;
+  readonly origin: THREE.Vector3;
+  readonly targetPos: THREE.Vector3;
 }
 
 export interface StructureBuiltEvent {
@@ -143,6 +206,11 @@ export interface SyncableActorSnapshot {
   readonly buildProgress: number;
   readonly overchargeRemaining: number;
   readonly overchargeMultiplier: number;
+  readonly hp?: number;
+  readonly maxHp?: number;
+  readonly stunRemaining?: number;
+  readonly reaperTelegraphRemaining?: number;
+  readonly reaperAimFrozen?: boolean;
 }
 
 export interface ActorSystemStats {
@@ -150,6 +218,12 @@ export interface ActorSystemStats {
   readonly harvesters: number;
   readonly builders: number;
   readonly enforcers: number;
+  readonly interceptors: number;
+  readonly aegisBastions: number;
+  readonly nullReapers: number;
+  readonly totalHostiles: number;
+  readonly gridHeat: number;
+  readonly gridHeatTier: GridHeatTier;
   readonly builtStructures: number;
   readonly distantTransforms: number;
   readonly activeHostileBolts: number;
@@ -183,6 +257,7 @@ export interface ActorSystemOptions {
     incomingDir?: THREE.Vector3,
   ) => void;
   onGateDispatchStart?: (event: GateDispatchEvent) => void;
+  onSkirmishBolt?: (event: SkirmishBoltEvent) => void;
   maxHarvesters?: number;
   maxBuilders?: number;
   maxEnforcers?: number;
@@ -200,6 +275,7 @@ interface ActorEntity {
   position: THREE.Vector3;
   velocity: THREE.Vector3;
   targetPos: THREE.Vector3;
+  facingDir: THREE.Vector3;
   hp: number;
   maxHp: number;
   hitRadius: number;
@@ -233,9 +309,13 @@ interface ActorEntity {
   scaffoldMesh: THREE.Mesh | null;
   projBeamA: THREE.Mesh | null;
   projBeamB: THREE.Mesh | null;
-  // Enforcer fields
+  // Hostile combat fields
   fireCooldown: number;
   enforcerAlertCooldown: number;
+  stunTimer: number;
+  reaperTelegraphTimer: number;
+  reaperAimPos: THREE.Vector3;
+  sightBeamMesh: THREE.Mesh | null;
   // Demo freeze timer (briefly holds staged tableau steady for inspection)
   demoLockTimer: number;
 }
@@ -245,6 +325,12 @@ interface HostileBolt {
   position: THREE.Vector3;
   velocity: THREE.Vector3;
   factionId: FactionId;
+  damage: number;
+  beamLength: number;
+  beamWidth: number;
+  hitRadius: number;
+  sourceActorId: string | null;
+  targetActorId: string | null;
   age: number;
   maxAge: number;
   active: boolean;
@@ -262,20 +348,306 @@ export const ENFORCER_WAVE_BUDGET = 2;
 export const GATE_SUPPRESSION_COOLDOWN_SEC = 50;
 export const ENFORCER_DISENGAGE_RADIUS = 175;
 export const ENFORCER_SELF_DISENGAGE_RADIUS = 185;
+export const AEGIS_SHIELD_HALF_ANGLE_DEG = 55;
+export const AEGIS_SHIELD_COS_THRESHOLD = Math.cos((AEGIS_SHIELD_HALF_ANGLE_DEG * Math.PI) / 180);
+export const REAPER_TELEGRAPH_SEC = 1.15;
+export const REAPER_LOCK_FREEZE_SEC = 0.35;
+export const REAPER_LANCE_SPEED = 145;
+export const REAPER_LANCE_DAMAGE = 26;
+export const INTERCEPTOR_SPEED = 58;
+export const INTERCEPTOR_NEEDLE_SPEED = 108;
+export const INTERCEPTOR_NEEDLE_DAMAGE = 9;
+export const BASTION_ORB_SPEED = 64;
+export const BASTION_ORB_DAMAGE = 18;
+export const HEAT_COOLDOWN_DELAY_SEC = 8.0;
+export const HEAT_COOL_RATE_PER_SEC = 3.8;
+export const GATE_SILENCE_HEAT_DROP = 35;
+export const SKIRMISH_DETECT_RADIUS = 85;
+export const SKIRMISH_BOLT_DAMAGE = 8;
+
 const MAX_DISPATCH_BEAMS = 4;
 const DISPATCH_BEAM_HEIGHT = 65;
 
 const DEFAULT_MAX_HARVESTERS = 3;
 const DEFAULT_MAX_BUILDERS = 3;
-const DEFAULT_MAX_ENFORCERS = 3;
+const DEFAULT_MAX_ENFORCERS = 4;
 const DEFAULT_BUILDER_DURATION_SEC = 7.5;
 const DEFAULT_ABSTRACT_REUSE_INTERVAL_SEC = 12.0;
-const MAX_HOSTILE_BOLTS = 16;
+const MAX_HOSTILE_BOLTS = 32;
 const HOSTILE_BOLT_SPEED = 78;
 const HOSTILE_BOLT_DAMAGE = 14;
 const HARVESTER_CUT_INTERVAL = 0.45;
 const HARVESTER_CUT_DAMAGE = 7.5;
 const ACTOR_DESPAWN_RADIUS = 235;
+const ZERO_VEC3 = new THREE.Vector3();
+
+const HEAT_TIER_LABELS: readonly string[] = [
+  'CLEAR',
+  'TRACED',
+  'PURSUIT',
+  'LOCKDOWN',
+  'APEX HUNT',
+];
+
+const HEAT_TIER_HOSTILE_CAPS: readonly number[] = [4, 4, 5, 6, 7];
+
+/** Computes capped linear predictive lead target (`leadTime = clamp(dist / boltSpeed, 0, maxLeadSec)`). */
+export function computePredictiveLeadTarget(
+  shooterPos: THREE.Vector3,
+  targetPos: THREE.Vector3,
+  targetVelocity: THREE.Vector3 | undefined,
+  boltSpeed: number,
+  maxLeadSec = 0.55,
+  out: THREE.Vector3 = new THREE.Vector3(),
+): THREE.Vector3 {
+  out.copy(targetPos);
+  if (!targetVelocity || boltSpeed <= 1e-4 || maxLeadSec <= 0) {
+    return out;
+  }
+  const dist = shooterPos.distanceTo(targetPos);
+  const leadTime = Math.max(0, Math.min(maxLeadSec, dist / boltSpeed));
+  return out.addScaledVector(targetVelocity, leadTime);
+}
+
+/** Maps numeric Grid Heat (`0..100`) to tier `0..4` and readable status badge. */
+export function computeGridHeatTier(value: number): { tier: GridHeatTier; label: string } {
+  const clamped = Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
+  const tier: GridHeatTier =
+    clamped >= 85 ? 4 : clamped >= 60 ? 3 : clamped >= 35 ? 2 : clamped >= 15 ? 1 : 0;
+  return { tier, label: HEAT_TIER_LABELS[tier]! };
+}
+
+/** Returns dynamic hostile actor cap for a Grid Heat tier (`4 / 4 / 5 / 6 / 7`). */
+export function getHostileCapForHeatTier(tier: GridHeatTier): number {
+  return HEAT_TIER_HOSTILE_CAPS[tier] ?? 4;
+}
+
+/** Selects the next hostile combat archetype to dispatch based on Heat tier and player altitude. */
+export function selectHostileRoleForHeat(
+  tier: GridHeatTier,
+  playerAltitudeAboveTerrain: number,
+  counts: { enforcers: number; interceptors: number; aegisBastions: number; nullReapers: number },
+  roll = 0.5,
+): HostileActorRole {
+  if (tier >= 4) {
+    if (counts.nullReapers < 1) return 'null_reaper';
+    if (counts.aegisBastions < 1) return 'aegis_bastion';
+    if (counts.interceptors < 2 && (playerAltitudeAboveTerrain > 14 || roll < 0.45)) {
+      return 'interceptor';
+    }
+    return roll < 0.35 ? 'null_reaper' : roll < 0.7 ? 'aegis_bastion' : 'interceptor';
+  }
+  if (tier === 3) {
+    if (counts.aegisBastions < 1) return 'aegis_bastion';
+    if (counts.interceptors < 2 && (playerAltitudeAboveTerrain > 14 || roll < 0.45)) {
+      return 'interceptor';
+    }
+    return roll < 0.4 ? 'aegis_bastion' : roll < 0.75 ? 'interceptor' : 'enforcer';
+  }
+  if (tier === 2) {
+    if (counts.interceptors < 1 || playerAltitudeAboveTerrain > 14) return 'interceptor';
+    return roll < 0.5 ? 'interceptor' : 'enforcer';
+  }
+  if (playerAltitudeAboveTerrain > 16 && counts.interceptors < 1) {
+    return 'interceptor';
+  }
+  return 'enforcer';
+}
+
+/**
+ * Builds crisp procedural Tron vector meshes (oriented along `+Z` forward for `mesh.lookAt()`)
+ * for the 3 advanced hostile archetypes using canonical `tronVectorSurface` attributes only.
+ */
+export function buildCombatArchetypeGeometry(
+  role: Exclude<HostileActorRole, 'enforcer'>,
+  faction: FactionId,
+): THREE.BufferGeometry {
+  const def = FACTION_DEFINITIONS[faction];
+  const builder = new VectorMeshBuilder();
+  const hull = createSurfaceStyle({
+    baseColor: PALETTE_BASE.obsidian,
+    glowColor: def.glowColor,
+    circuitDensity: 0.56,
+    emissiveStrength: 1.2,
+    roughness: 0.12,
+    edgeWidth: 1.25,
+  });
+
+  if (role === 'interceptor') {
+    const crimsonGold: RgbTuple = [1.0, 0.42, 0.14];
+    const goldEdge = createSurfaceStyle({
+      baseColor: PALETTE_BASE.deepVoid,
+      glowColor: PALETTE_GLOW.gold,
+      circuitDensity: 0.3,
+      emissiveStrength: 2.65,
+      roughness: 0.1,
+      edgeWidth: 1.7,
+    });
+    const dartCore = createSurfaceStyle({
+      baseColor: PALETTE_BASE.charcoal,
+      glowColor: crimsonGold,
+      circuitDensity: 0.45,
+      emissiveStrength: 2.4,
+      roughness: 0.1,
+      edgeWidth: 1.55,
+    });
+
+    builder.addBox({ center: [0, 0, -0.15], size: [0.84, 0.42, 3.6], style: hull });
+    builder.addPolyhedron({
+      center: [0, 0, 2.3],
+      radius: 0.72,
+      kind: 'diamond',
+      scale: [0.64, 0.36, 1.85],
+      style: dartCore,
+    });
+    for (const side of [-1, 1] as const) {
+      builder.addBox({
+        center: [side * 2.1, -0.05, -0.55],
+        size: [2.85, 0.16, 1.32],
+        rotation: [0, -side * 0.58, -side * 0.12],
+        style: hull,
+      });
+      builder.addBox({
+        center: [side * 2.05, -0.02, 0.08],
+        size: [2.65, 0.12, 0.22],
+        rotation: [0, -side * 0.58, -side * 0.12],
+        style: goldEdge,
+      });
+      builder.addBox({
+        center: [side * 0.85, 0.62, -1.35],
+        size: [0.14, 1.12, 0.96],
+        rotation: [0, 0, -side * 0.28],
+        style: dartCore,
+      });
+    }
+    return builder.toBufferGeometry();
+  }
+
+  if (role === 'aegis_bastion') {
+    const shieldGlow = createSurfaceStyle({
+      baseColor: PALETTE_BASE.deepVoid,
+      glowColor: PALETTE_GLOW.cyan,
+      circuitDensity: 0.68,
+      emissiveStrength: 2.75,
+      roughness: 0.08,
+      edgeWidth: 1.8,
+    });
+    const plasmaTrim = createSurfaceStyle({
+      baseColor: PALETTE_BASE.charcoal,
+      glowColor: PALETTE_GLOW.amber,
+      circuitDensity: 0.42,
+      emissiveStrength: 2.45,
+      roughness: 0.11,
+      edgeWidth: 1.55,
+    });
+
+    // Heavy hexagonal armored hover-cruiser chassis
+    builder.addTaperedPrism({
+      baseCenter: [0, -0.9, -0.1],
+      height: 1.85,
+      bottomRadius: 2.95,
+      topRadius: 2.45,
+      sides: 6,
+      style: hull,
+      capStyle: plasmaTrim,
+    });
+    builder.addTaperedPrism({
+      baseCenter: [0, 0.95, -0.3],
+      height: 0.95,
+      bottomRadius: 1.7,
+      topRadius: 1.2,
+      sides: 6,
+      style: hull,
+      capStyle: shieldGlow,
+    });
+    for (const side of [-1, 1] as const) {
+      builder.addBox({ center: [side * 3.1, 0.1, 0.25], size: [1.05, 0.86, 2.75], style: hull });
+      builder.addBox({ center: [side * 3.1, 0.1, 1.75], size: [0.46, 0.44, 0.72], style: plasmaTrim });
+    }
+    // Visible glowing frontal directional energy shield arc spanning +/-55 deg around +Z
+    const arcRadius = 4.35;
+    const panelAngles = [-0.76, -0.38, 0, 0.38, 0.76];
+    for (const ang of panelAngles) {
+      const sx = Math.sin(ang) * arcRadius;
+      const sz = Math.cos(ang) * arcRadius;
+      builder.addBox({
+        center: [sx, 0.05, sz],
+        size: [1.54, 2.6, 0.14],
+        rotation: [0, ang, 0],
+        style: shieldGlow,
+      });
+      builder.addBox({
+        center: [sx, 1.42, sz],
+        size: [1.62, 0.18, 0.24],
+        rotation: [0, ang, 0],
+        style: plasmaTrim,
+      });
+      builder.addBox({
+        center: [sx, -1.32, sz],
+        size: [1.62, 0.18, 0.24],
+        rotation: [0, ang, 0],
+        style: plasmaTrim,
+      });
+    }
+    return builder.toBufferGeometry();
+  }
+
+  // null_reaper: menacing tall twin-blade obsidian-magenta vector stalker
+  const reaperMagenta: RgbTuple = [1.0, 0.12, 0.68];
+  const bladeGlow = createSurfaceStyle({
+    baseColor: PALETTE_BASE.deepVoid,
+    glowColor: reaperMagenta,
+    circuitDensity: 0.4,
+    emissiveStrength: 2.85,
+    roughness: 0.08,
+    edgeWidth: 1.85,
+  });
+
+  builder.addBox({ center: [0, 0.4, -0.2], size: [1.12, 4.2, 1.42], style: hull });
+  builder.addTaperedPrism({
+    baseCenter: [0, -2.2, -0.2],
+    height: 1.1,
+    bottomRadius: 0.42,
+    topRadius: 1.1,
+    sides: 6,
+    style: hull,
+    capStyle: bladeGlow,
+  });
+  builder.addPolyhedron({
+    center: [0, 1.35, 0.72],
+    radius: 0.68,
+    kind: 'diamond',
+    scale: [0.85, 1.18, 0.75],
+    style: bladeGlow,
+  });
+  for (const side of [-1, 1] as const) {
+    builder.addBox({
+      center: [side * 1.92, 1.32, 0.85],
+      size: [0.34, 3.3, 1.12],
+      rotation: [0.35, -side * 0.24, side * 0.18],
+      style: hull,
+    });
+    builder.addBox({
+      center: [side * 1.72, 1.25, 1.34],
+      size: [0.14, 3.05, 0.24],
+      rotation: [0.35, -side * 0.24, side * 0.18],
+      style: bladeGlow,
+    });
+    builder.addBox({
+      center: [side * 1.62, -1.12, 1.12],
+      size: [0.24, 2.05, 0.72],
+      rotation: [-0.42, -side * 0.18, -side * 0.22],
+      style: hull,
+    });
+    builder.addBox({
+      center: [side * 0.55, 2.95, -0.1],
+      size: [0.2, 1.25, 0.36],
+      rotation: [0.25, 0, -side * 0.18],
+      style: bladeGlow,
+    });
+  }
+  return builder.toBufferGeometry();
+}
 
 /**
  * Living Autonomous Faction & Actor Ecosystem:
@@ -312,10 +684,12 @@ export class ActorSystem {
     incomingDir?: THREE.Vector3,
   ) => void;
   private readonly onGateDispatchStart?: (event: GateDispatchEvent) => void;
+  private readonly onSkirmishBolt?: (event: SkirmishBoltEvent) => void;
 
   private readonly maxHarvesters: number;
   private readonly maxBuilders: number;
   private readonly maxEnforcers: number;
+  private readonly explicitMaxEnforcers: number | null;
   private readonly builderDurationSec: number;
   private readonly abstractReuseIntervalSec: number;
 
@@ -323,6 +697,7 @@ export class ActorSystem {
   private readonly harvesterGeoms = new Map<FactionId, THREE.BufferGeometry>();
   private readonly builderGeoms = new Map<FactionId, THREE.BufferGeometry>();
   private readonly enforcerGeoms = new Map<FactionId, THREE.BufferGeometry>();
+  private readonly archetypeGeoms = new Map<string, THREE.BufferGeometry>();
   private readonly scaffoldGeoms = new Map<FactionId, THREE.BufferGeometry>();
   private readonly unitBeamGeom: THREE.BufferGeometry;
 
@@ -347,10 +722,15 @@ export class ActorSystem {
   private abstractReuseTimer = 0;
   private distantTransforms = 0;
   private grandPlanStagesAdvanced = 0;
+  private gridHeat = 0;
+  private heatCooldownDelay = 0;
+  private heatCooldownMultiplier = 1.0;
+  private readonly lastHeatSourcePos = new THREE.Vector3();
 
   private readonly tmpVecA = new THREE.Vector3();
   private readonly tmpVecB = new THREE.Vector3();
   private readonly tmpVecC = new THREE.Vector3();
+  private readonly tmpVecD = new THREE.Vector3();
   private readonly tmpRay = new THREE.Ray();
   private readonly tmpSphere = new THREE.Sphere();
 
@@ -367,10 +747,13 @@ export class ActorSystem {
     this.onActorDestroyed = options.onActorDestroyed;
     this.onPlayerHit = options.onPlayerHit;
     this.onGateDispatchStart = options.onGateDispatchStart;
+    this.onSkirmishBolt = options.onSkirmishBolt;
 
     this.maxHarvesters = Math.max(0, Math.floor(options.maxHarvesters ?? DEFAULT_MAX_HARVESTERS));
     this.maxBuilders = Math.max(0, Math.floor(options.maxBuilders ?? DEFAULT_MAX_BUILDERS));
-    this.maxEnforcers = Math.max(0, Math.floor(options.maxEnforcers ?? DEFAULT_MAX_ENFORCERS));
+    this.explicitMaxEnforcers =
+      options.maxEnforcers !== undefined ? Math.max(0, Math.floor(options.maxEnforcers)) : null;
+    this.maxEnforcers = this.explicitMaxEnforcers ?? DEFAULT_MAX_ENFORCERS;
     this.builderDurationSec = Math.max(1.0, options.builderDurationSec ?? DEFAULT_BUILDER_DURATION_SEC);
     this.abstractReuseIntervalSec = Math.max(
       2.0,
@@ -380,13 +763,21 @@ export class ActorSystem {
     this.group.name = 'GlowLivingActors';
     options.scene.add(this.group);
 
-    // Pre-build all actor, scaffold, and beam geometries once at boot
+    // Pre-build all actor, archetype, scaffold, and beam geometries once at boot
     this.unitBeamGeom = createUnitBeamGeometry(1.0);
+    const advancedRoles: readonly Exclude<HostileActorRole, 'enforcer'>[] = [
+      'interceptor',
+      'aegis_bastion',
+      'null_reaper',
+    ];
     for (const fid of ALL_FACTION_IDS) {
       const def = FACTION_DEFINITIONS[fid];
       this.harvesterGeoms.set(fid, buildHarvesterGeometry(fid));
       this.builderGeoms.set(fid, buildBuilderDroneGeometry(fid));
       this.enforcerGeoms.set(fid, buildEnforcerGeometry(fid));
+      for (const advRole of advancedRoles) {
+        this.archetypeGeoms.set(`${advRole}:${fid}`, buildCombatArchetypeGeometry(advRole, fid));
+      }
       this.scaffoldGeoms.set(fid, buildWireframeScaffoldGeometry(5.2, 16.5, def.glowColor));
 
       const projMat = createRibbonEffectMaterial({
@@ -439,7 +830,7 @@ export class ActorSystem {
     });
     options.onMaterialCreated?.(this.dispatchBeamMat);
 
-    // Pre-allocate hostile bolt pool (all sharing hostileBoltMat -> 0 runtime compiles)
+    // Pre-allocate hostile bolt pool (all sharing prewarmed tronRibbonEffect mats -> 0 runtime compiles)
     for (let i = 0; i < MAX_HOSTILE_BOLTS; i++) {
       const mesh = new THREE.Mesh(this.unitBeamGeom, this.hostileBoltMat);
       mesh.visible = false;
@@ -450,6 +841,12 @@ export class ActorSystem {
         position: new THREE.Vector3(),
         velocity: new THREE.Vector3(),
         factionId: 'reclaimers',
+        damage: HOSTILE_BOLT_DAMAGE,
+        beamLength: 4.2,
+        beamWidth: 0.36,
+        hitRadius: 2.65,
+        sourceActorId: null,
+        targetActorId: null,
         age: 0,
         maxAge: 2.6,
         active: false,
@@ -467,23 +864,112 @@ export class ActorSystem {
     }
   }
 
+  /** Escalates Grid Heat (`0..100`, resetting cooldown delay) and refreshes high-heat gate readiness. */
+  addHeat(delta: number, sourcePos?: THREE.Vector3): void {
+    if (!Number.isFinite(delta) || delta <= 0) return;
+    const prevTier = computeGridHeatTier(this.gridHeat).tier;
+    this.gridHeat = Math.max(0, Math.min(100, this.gridHeat + delta));
+    this.heatCooldownDelay = HEAT_COOLDOWN_DELAY_SEC;
+    if (sourcePos) {
+      this.lastHeatSourcePos.copy(sourcePos);
+    }
+    const nextTier = computeGridHeatTier(this.gridHeat).tier;
+    if (nextTier > prevTier && nextTier >= 2) {
+      for (const gate of this.relayGates.values()) {
+        if (gate.live && gate.cooldownRemaining <= 0) {
+          gate.waveRemaining = Math.min(nextTier + 1, Math.max(gate.waveRemaining, ENFORCER_WAVE_BUDGET));
+        }
+      }
+    }
+  }
+
+  /** Immediately lowers Grid Heat by `delta` (clamped `0..100`). */
+  coolHeat(delta: number): void {
+    if (!Number.isFinite(delta) || delta <= 0) return;
+    this.gridHeat = Math.max(0, Math.min(100, this.gridHeat - delta));
+  }
+
+  /** Directly sets Grid Heat (`0..100`) and refreshes cooldown delay when positive. */
+  setGridHeat(value: number): GridHeatSnapshot {
+    if (Number.isFinite(value)) {
+      this.gridHeat = Math.max(0, Math.min(100, value));
+      this.heatCooldownDelay = this.gridHeat > 0 ? HEAT_COOLDOWN_DELAY_SEC : 0;
+    }
+    return this.getGridHeat();
+  }
+
+  /** Returns current Grid Heat (`0..100`), tier (`0..4`), and HUD status label. */
+  getGridHeat(): GridHeatSnapshot {
+    const { tier, label } = computeGridHeatTier(this.gridHeat);
+    return { value: this.gridHeat, tier, label };
+  }
+
+  /** Sets the Grid Heat passive cooling multiplier (e.g. `1.8` when allied with Archivists). */
+  setHeatCooldownMultiplier(mult: number): void {
+    if (!Number.isFinite(mult)) return;
+    this.heatCooldownMultiplier = Math.max(0.25, Math.min(5.0, mult));
+  }
+
+  /** Directly spawns any hostile combat archetype at `pos` (for Citadel raids, staging, & tests). */
+  spawnHostileArchetype(
+    role: HostileActorRole,
+    pos: THREE.Vector3,
+    factionId?: FactionId,
+    options?: {
+      readonly faceTargetPos?: THREE.Vector3;
+      readonly immediateTelegraph?: boolean;
+      readonly demoLockSec?: number;
+    },
+  ): SyncableActorSnapshot {
+    const resolvedFaction =
+      factionId ??
+      biomeToOwnerFaction(this.sectorManager.getBiomeInfoAt(pos.x, pos.z).id) ??
+      'reclaimers';
+    const actor = this.createActor(role, resolvedFaction, pos);
+    actor.state = 'pursue';
+    actor.homePos.copy(pos);
+    if (options?.faceTargetPos) {
+      this.setActorFacing(actor, options.faceTargetPos, 0, 0);
+    }
+    if (options?.demoLockSec && options.demoLockSec > 0) {
+      actor.demoLockTimer = options.demoLockSec;
+    }
+    if (role === 'null_reaper' && options?.immediateTelegraph && options.faceTargetPos) {
+      actor.reaperTelegraphTimer = REAPER_TELEGRAPH_SEC;
+      actor.reaperAimPos.set(
+        options.faceTargetPos.x,
+        options.faceTargetPos.y + 1.0,
+        options.faceTargetPos.z,
+      );
+      if (actor.sightBeamMesh) {
+        const coreStart = this.tmpVecA.set(actor.position.x, actor.position.y + 1.35, actor.position.z);
+        this.orientBeam(actor.sightBeamMesh, coreStart, actor.reaperAimPos, 0.34);
+        actor.sightBeamMesh.visible = true;
+      }
+    }
+    return this.toSyncSnapshot(actor);
+  }
+
   private orientBeam(mesh: THREE.Mesh, start: THREE.Vector3, end: THREE.Vector3, width: number): void {
     orientUnitBeamMesh(mesh, start, end, width, 0.05);
   }
 
-  private createActor(role: ActorRole, factionId: FactionId, pos: THREE.Vector3): ActorEntity {
-    const geom =
-      role === 'harvester'
-        ? this.harvesterGeoms.get(factionId)!
-        : role === 'builder'
-          ? this.builderGeoms.get(factionId)!
-          : this.enforcerGeoms.get(factionId)!;
+  private getGeometryForRole(role: ActorRole, factionId: FactionId): THREE.BufferGeometry {
+    if (role === 'harvester') return this.harvesterGeoms.get(factionId)!;
+    if (role === 'builder') return this.builderGeoms.get(factionId)!;
+    if (role === 'enforcer') return this.enforcerGeoms.get(factionId)!;
+    return this.archetypeGeoms.get(`${role}:${factionId}`)!;
+  }
 
+  private createActor(role: ActorRole, factionId: FactionId, pos: THREE.Vector3): ActorEntity {
+    const geom = this.getGeometryForRole(role, factionId);
     const mesh = new THREE.Mesh(geom, this.surfaceMaterial);
     mesh.position.copy(pos);
-    if (role === 'enforcer') {
-      mesh.scale.setScalar(1.28);
-    }
+    if (role === 'enforcer') mesh.scale.setScalar(1.28);
+    else if (role === 'interceptor') mesh.scale.setScalar(1.05);
+    else if (role === 'aegis_bastion') mesh.scale.setScalar(1.15);
+    else if (role === 'null_reaper') mesh.scale.setScalar(1.18);
+
     mesh.frustumCulled = true;
     const id = `actor_${role}_${this.nextActorSeq++}`;
     mesh.name = id;
@@ -493,6 +979,7 @@ export class ActorSystem {
     let scaffoldMesh: THREE.Mesh | null = null;
     let projBeamA: THREE.Mesh | null = null;
     let projBeamB: THREE.Mesh | null = null;
+    let sightBeamMesh: THREE.Mesh | null = null;
 
     if (role === 'harvester') {
       beamMesh = new THREE.Mesh(this.unitBeamGeom, this.harvesterBeamMat);
@@ -514,9 +1001,36 @@ export class ActorSystem {
       projBeamB.frustumCulled = false;
       this.group.add(projBeamA);
       this.group.add(projBeamB);
+    } else if (role === 'null_reaper') {
+      sightBeamMesh = new THREE.Mesh(this.unitBeamGeom, this.dispatchBeamMat);
+      sightBeamMesh.visible = false;
+      sightBeamMesh.frustumCulled = false;
+      this.group.add(sightBeamMesh);
     }
 
-    const maxHp = role === 'harvester' ? 70 : role === 'builder' ? 60 : 55;
+    const maxHp =
+      role === 'harvester'
+        ? 70
+        : role === 'builder'
+          ? 60
+          : role === 'interceptor'
+            ? 42
+            : role === 'aegis_bastion'
+              ? 140
+              : role === 'null_reaper'
+                ? 115
+                : 55;
+    const hitRadius =
+      role === 'aegis_bastion'
+        ? 5.4
+        : role === 'null_reaper'
+          ? 4.8
+          : role === 'enforcer'
+            ? 4.4
+            : role === 'interceptor'
+              ? 3.6
+              : 3.8;
+
     const entity: ActorEntity = {
       id,
       role,
@@ -525,9 +1039,10 @@ export class ActorSystem {
       position: pos.clone(),
       velocity: new THREE.Vector3(),
       targetPos: pos.clone(),
+      facingDir: new THREE.Vector3(0, 0, 1),
       hp: maxHp,
       maxHp,
-      hitRadius: role === 'enforcer' ? 4.4 : 3.8,
+      hitRadius,
       state: 'patrol',
       phase: this.rng.range(0, Math.PI * 2),
       orbitSide: this.nextActorSeq % 2 === 0 ? 1 : -1,
@@ -556,8 +1071,12 @@ export class ActorSystem {
       scaffoldMesh,
       projBeamA,
       projBeamB,
-      fireCooldown: this.rng.range(0.9, 1.8),
+      fireCooldown: this.rng.range(0.85, 1.65),
       enforcerAlertCooldown: 0.5,
+      stunTimer: 0,
+      reaperTelegraphTimer: 0,
+      reaperAimPos: pos.clone(),
+      sightBeamMesh,
       demoLockTimer: 0,
     };
 
@@ -598,6 +1117,7 @@ export class ActorSystem {
     if (actor.scaffoldMesh) this.group.remove(actor.scaffoldMesh);
     if (actor.projBeamA) this.group.remove(actor.projBeamA);
     if (actor.projBeamB) this.group.remove(actor.projBeamB);
+    if (actor.sightBeamMesh) this.group.remove(actor.sightBeamMesh);
     this.actors.splice(index, 1);
   }
 
@@ -617,15 +1137,44 @@ export class ActorSystem {
     return n;
   }
 
+  private countHostilesAndPending(): {
+    enforcers: number;
+    interceptors: number;
+    aegisBastions: number;
+    nullReapers: number;
+    total: number;
+  } {
+    let enforcers = 0;
+    let interceptors = 0;
+    let aegisBastions = 0;
+    let nullReapers = 0;
+    const tally = (role: ActorRole | null): void => {
+      if (role === 'enforcer') enforcers++;
+      else if (role === 'interceptor') interceptors++;
+      else if (role === 'aegis_bastion') aegisBastions++;
+      else if (role === 'null_reaper') nullReapers++;
+    };
+    for (const a of this.actors) tally(a.role);
+    for (const gate of this.relayGates.values()) {
+      if (gate.live && gate.dispatching) tally(gate.dispatchRole);
+    }
+    return {
+      enforcers,
+      interceptors,
+      aegisBastions,
+      nullReapers,
+      total: enforcers + interceptors + aegisBastions + nullReapers,
+    };
+  }
+
   private acquireDispatchBeam(gateId: string, role: ActorRole, factionId: FactionId): number {
     for (let i = 0; i < this.dispatchBeams.length; i++) {
       const slot = this.dispatchBeams[i]!;
       if (slot.gateId === null) {
         slot.gateId = gateId;
-        slot.mesh.material =
-          role === 'enforcer'
-            ? this.dispatchBeamMat
-            : (this.builderBeamMats.get(factionId) ?? this.dispatchBeamMat);
+        slot.mesh.material = isHostileActorRole(role)
+          ? this.dispatchBeamMat
+          : (this.builderBeamMats.get(factionId) ?? this.dispatchBeamMat);
         return i;
       }
     }
@@ -691,6 +1240,7 @@ export class ActorSystem {
   }
 
   private silenceGateState(gate: RelayGateRuntimeState): void {
+    const wasLive = gate.live;
     gate.live = false;
     gate.dispatching = false;
     gate.dispatchRole = null;
@@ -699,11 +1249,14 @@ export class ActorSystem {
     gate.waveRemaining = 0;
     gate.demoHoldTimer = 0;
     this.releaseDispatchBeam(gate);
+    if (wasLive) {
+      this.coolHeat(GATE_SILENCE_HEAT_DROP);
+    }
   }
 
   /**
    * Immediately silences a destroyed Faction Relay Gate, aborting any active dispatch
-   * telegraph beam and halting all future spawns from that gate until rebuilt.
+   * telegraph beam, cooling Grid Heat by `-35`, and halting all future spawns until rebuilt.
    */
   notifyGateDestroyed(gateId: string): boolean {
     const gate = this.relayGates.get(gateId);
@@ -774,7 +1327,8 @@ export class ActorSystem {
               ? Math.max(0, Math.min(1, 1 - gate.dispatchTimer / gate.dispatchDuration))
               : 1;
           const pulse = 0.85 + Math.sin(elapsedSec * 14) * 0.25;
-          const width = (gate.dispatchRole === 'enforcer' ? 1.55 + progress * 1.35 : 0.95) * pulse;
+          const isHostile = gate.dispatchRole !== null && isHostileActorRole(gate.dispatchRole);
+          const width = (isHostile ? 1.55 + progress * 1.35 : 0.95) * pulse;
           this.tmpVecA.set(gate.spawnPoint[0], gate.position[1] + 2.2, gate.spawnPoint[2]);
           this.tmpVecB.set(
             gate.spawnPoint[0],
@@ -794,8 +1348,11 @@ export class ActorSystem {
           this.releaseDispatchBeam(gate);
 
           if (role && gate.live) {
+            const heatTier = computeGridHeatTier(this.gridHeat).tier;
             const stillHostile =
-              role !== 'enforcer' || this.factionSystem.getStance(fid) === 'hostile';
+              !isHostileActorRole(role) ||
+              this.factionSystem.getStance(fid) === 'hostile' ||
+              heatTier >= 2;
             if (stillHostile) {
               const spawnVec = new THREE.Vector3(
                 gate.spawnPoint[0],
@@ -805,7 +1362,7 @@ export class ActorSystem {
               const spawned = this.createActor(role, fid, spawnVec);
               spawned.homeGateId = gate.gateId;
               spawned.homePos.copy(spawnVec);
-              if (role === 'enforcer') {
+              if (isHostileActorRole(role)) {
                 spawned.state = 'pursue';
                 gate.waveRemaining = Math.max(0, gate.waveRemaining - 1);
                 gate.activeEnforcerIds.push(spawned.id);
@@ -877,6 +1434,11 @@ export class ActorSystem {
     return Math.max(ABYSS_Y + 8, parcel.center[1] - parcel.halfExtents[1]);
   }
 
+  private sampleTerrainY(x: number, z: number, fallbackY: number): number {
+    const surf = this.sectorManager.sampleSurface(x, z);
+    return surf.surfaceType !== 'abyss' ? surf.height : fallbackY;
+  }
+
   private pickNearestLiveUtilityGate(playerPos: THREE.Vector3): RelayGateRuntimeState | null {
     let best: RelayGateRuntimeState | null = null;
     let bestDist = Infinity;
@@ -891,27 +1453,38 @@ export class ActorSystem {
     return best;
   }
 
+  private resolveEffectiveHostileCap(tier: GridHeatTier): number {
+    if (this.explicitMaxEnforcers === 0) return 0;
+    const tierCap = getHostileCapForHeatTier(tier);
+    if (this.explicitMaxEnforcers !== null && tier === 0) {
+      return Math.min(this.explicitMaxEnforcers, tierCap);
+    }
+    return Math.max(this.maxEnforcers, tierCap);
+  }
+
   private maintainPopulation(playerPos: THREE.Vector3): void {
     // Prune distant non-working utility actors to stay focused around the player
     for (let i = this.actors.length - 1; i >= 0; i--) {
       const a = this.actors[i]!;
       if (a.demoLockTimer > 0) continue;
-      if (a.role === 'enforcer') continue; // Enforcers disengage & fly back to home gate
+      if (isHostileActorRole(a.role)) continue; // Hostiles disengage & fly back to home gate
       if (a.position.distanceTo(playerPos) > ACTOR_DESPAWN_RADIUS) {
         this.removeActorAt(i);
       }
     }
 
-    // 1. Hostile Relay Gate Enforcer Dispatches (finite wave budget, 135m aggro, 2.5s sky beam)
+    // 1. Hostile Relay Gate Dispatches scaled by Grid Heat tier (0..4)
+    const heatTier = computeGridHeatTier(this.gridHeat).tier;
     const hostileSet = new Set(this.factionSystem.getHostileFactions());
-    if (hostileSet.size > 0) {
-      let enforcerSlots =
-        this.maxEnforcers - (this.countByRole('enforcer') + this.countPendingByRole('enforcer'));
-      if (enforcerSlots > 0) {
+    const hostileCap = this.resolveEffectiveHostileCap(heatTier);
+    if (hostileCap > 0 && (hostileSet.size > 0 || heatTier >= 2)) {
+      const counts = this.countHostilesAndPending();
+      let hostileSlots = hostileCap - counts.total;
+      if (hostileSlots > 0) {
         const eligible: Array<{ gate: RelayGateRuntimeState; dist: number }> = [];
         for (const gate of this.relayGates.values()) {
           if (!gate.live || gate.dispatching) continue;
-          if (!hostileSet.has(gate.factionId)) continue;
+          if (!hostileSet.has(gate.factionId) && heatTier < 2) continue;
           if (gate.cooldownRemaining > 0 || gate.waveRemaining <= 0) continue;
           const dist = Math.hypot(gate.position[0] - playerPos.x, gate.position[2] - playerPos.z);
           if (dist <= GATE_AGGRO_RADIUS) {
@@ -919,15 +1492,22 @@ export class ActorSystem {
           }
         }
         eligible.sort((a, b) => a.dist - b.dist);
+        const terrainY = this.sampleTerrainY(playerPos.x, playerPos.z, playerPos.y);
+        const altitude = playerPos.y - terrainY;
         for (const item of eligible) {
-          if (enforcerSlots <= 0) break;
+          if (hostileSlots <= 0) break;
+          const dispatchRole = selectHostileRoleForHeat(heatTier, altitude, counts, this.rng.next());
           this.beginGateDispatch(
             item.gate,
-            'enforcer',
+            dispatchRole,
             item.gate.factionId,
             DISPATCH_TELEGRAPH_SEC,
           );
-          enforcerSlots--;
+          if (dispatchRole === 'enforcer') counts.enforcers++;
+          else if (dispatchRole === 'interceptor') counts.interceptors++;
+          else if (dispatchRole === 'aegis_bastion') counts.aegisBastions++;
+          else counts.nullReapers++;
+          hostileSlots--;
         }
       }
     }
@@ -1473,69 +2053,207 @@ export class ActorSystem {
     void def;
   }
 
-  private fireHostileBolt(actor: ActorEntity, playerPos: THREE.Vector3): void {
+  private spawnCombatBolt(params: {
+    actor: ActorEntity;
+    origin: THREE.Vector3;
+    targetPos: THREE.Vector3;
+    speed: number;
+    damage: number;
+    beamLength: number;
+    beamWidth: number;
+    hitRadius: number;
+    maxAge?: number;
+    targetActorId?: string | null;
+    material?: THREE.ShaderMaterial;
+  }): boolean {
     const slot = this.hostileBolts.find((b) => !b.active);
-    if (!slot) return;
+    if (!slot) return false;
 
-    this.tmpVecA.set(playerPos.x, playerPos.y + 1.1, playerPos.z);
-    this.tmpVecB.subVectors(this.tmpVecA, actor.position);
-    if (this.tmpVecB.lengthSq() < 1e-4) return;
+    this.tmpVecB.subVectors(params.targetPos, params.origin);
+    if (this.tmpVecB.lengthSq() < 1e-4) return false;
     this.tmpVecB.normalize();
 
     slot.active = true;
     slot.age = 0;
-    slot.maxAge = 2.6;
-    slot.factionId = actor.factionId;
-    slot.position.copy(actor.position).addScaledVector(this.tmpVecB, 2.2);
-    slot.velocity.copy(this.tmpVecB).multiplyScalar(HOSTILE_BOLT_SPEED);
+    slot.maxAge = params.maxAge ?? 2.6;
+    slot.factionId = params.actor.factionId;
+    slot.damage = params.damage;
+    slot.beamLength = params.beamLength;
+    slot.beamWidth = params.beamWidth;
+    slot.hitRadius = params.hitRadius;
+    slot.sourceActorId = params.actor.id;
+    slot.targetActorId = params.targetActorId ?? null;
+    slot.mesh.material = params.material ?? this.hostileBoltMat;
+    slot.position.copy(params.origin).addScaledVector(this.tmpVecB, 2.0);
+    slot.velocity.copy(this.tmpVecB).multiplyScalar(params.speed);
 
-    this.tmpVecC.copy(slot.position).addScaledVector(this.tmpVecB, 4.2);
-    this.orientBeam(slot.mesh, slot.position, this.tmpVecC, 0.36);
+    this.tmpVecC.copy(slot.position).addScaledVector(this.tmpVecB, slot.beamLength);
+    this.orientBeam(slot.mesh, slot.position, this.tmpVecC, slot.beamWidth);
+    return true;
   }
 
-  private updateEnforcer(
+  private setActorFacing(
+    actor: ActorEntity,
+    lookTarget: THREE.Vector3,
+    dt: number,
+    maxTurnRateRadSec = 0,
+  ): void {
+    this.tmpVecA.subVectors(lookTarget, actor.position);
+    if (this.tmpVecA.lengthSq() < 1e-5) return;
+    this.tmpVecA.normalize();
+
+    if (maxTurnRateRadSec > 0 && dt > 0) {
+      const curYaw = Math.atan2(actor.facingDir.x, actor.facingDir.z);
+      const targetYaw = Math.atan2(this.tmpVecA.x, this.tmpVecA.z);
+      let deltaYaw = targetYaw - curYaw;
+      while (deltaYaw > Math.PI) deltaYaw -= Math.PI * 2;
+      while (deltaYaw < -Math.PI) deltaYaw += Math.PI * 2;
+      const step = Math.max(-maxTurnRateRadSec * dt, Math.min(maxTurnRateRadSec * dt, deltaYaw));
+      const nextYaw = curYaw + step;
+      const horiz = Math.hypot(this.tmpVecA.x, this.tmpVecA.z);
+      const nextY = actor.facingDir.y + (this.tmpVecA.y - actor.facingDir.y) * Math.min(1, dt * 4);
+      actor.facingDir.set(Math.sin(nextYaw) * Math.max(0.25, horiz), nextY, Math.cos(nextYaw) * Math.max(0.25, horiz)).normalize();
+    } else {
+      actor.facingDir.copy(this.tmpVecA);
+    }
+
+    actor.mesh.lookAt(
+      actor.position.x + actor.facingDir.x * 10,
+      actor.position.y + actor.facingDir.y * 10,
+      actor.position.z + actor.facingDir.z * 10,
+    );
+  }
+
+  private findRivalSkirmishTarget(actor: ActorEntity): ActorEntity | null {
+    const rivalFaction = FACTION_DEFINITIONS[actor.factionId].rival;
+    let best: ActorEntity | null = null;
+    let bestDist = SKIRMISH_DETECT_RADIUS;
+    for (const other of this.actors) {
+      if (other === actor || other.factionId !== rivalFaction) continue;
+      const d = actor.position.distanceTo(other.position);
+      if (d <= bestDist) {
+        bestDist = d;
+        best = other;
+      }
+    }
+    return best;
+  }
+
+  private updateHostileActor(
     actor: ActorEntity,
     dt: number,
     elapsedSec: number,
     playerPos: THREE.Vector3,
+    playerVelocity: THREE.Vector3,
     allowCombatFire: boolean,
   ): boolean {
     if (actor.demoLockTimer > 0) {
       const hoverY = actor.targetPos.y + Math.sin(elapsedSec * 2.2 + actor.phase) * 0.4;
       actor.position.set(actor.targetPos.x, hoverY, actor.targetPos.z);
       actor.mesh.position.copy(actor.position);
-      actor.mesh.lookAt(playerPos.x, playerPos.y + 1.5, playerPos.z);
+      this.tmpVecD.set(playerPos.x, playerPos.y + 1.5, playerPos.z);
+      this.setActorFacing(actor, this.tmpVecD, dt, 0);
       return false;
     }
 
-    const stillHostile = this.factionSystem.getStance(actor.factionId) === 'hostile';
+    if (actor.stunTimer > 0) {
+      actor.stunTimer = Math.max(0, actor.stunTimer - dt);
+      actor.reaperTelegraphTimer = 0;
+      if (actor.sightBeamMesh) actor.sightBeamMesh.visible = false;
+      actor.velocity.multiplyScalar(Math.max(0, 1 - dt * 5));
+      actor.position.addScaledVector(actor.velocity, dt);
+      const jitter = Math.sin(elapsedSec * 48 + actor.phase) * 0.25;
+      actor.mesh.position.set(actor.position.x + jitter, actor.position.y, actor.position.z - jitter);
+      return false;
+    }
+
+    const heatTier = computeGridHeatTier(this.gridHeat).tier;
+    const stillHostile =
+      this.factionSystem.getStance(actor.factionId) === 'hostile' ||
+      heatTier >= 2 ||
+      actor.homeGateId === null;
     const playerDistFromHome = playerPos.distanceTo(actor.homePos);
     const playerDistFromSelf = actor.position.distanceTo(playerPos);
+    const rival = this.findRivalSkirmishTarget(actor);
 
     if (
+      actor.homeGateId !== null &&
       actor.state !== 'return' &&
+      !rival &&
       (!stillHostile ||
         playerDistFromHome > ENFORCER_DISENGAGE_RADIUS ||
         playerDistFromSelf > ENFORCER_SELF_DISENGAGE_RADIUS)
     ) {
       actor.state = 'return';
+      actor.reaperTelegraphTimer = 0;
+      if (actor.sightBeamMesh) actor.sightBeamMesh.visible = false;
     }
 
     if (actor.state === 'return') {
+      if (actor.sightBeamMesh) actor.sightBeamMesh.visible = false;
       const homeGate = actor.homeGateId ? this.relayGates.get(actor.homeGateId) : undefined;
+      this.steerToward(actor, actor.homePos, 32, dt, elapsedSec);
+      this.setActorFacing(actor, actor.homePos, dt, 0);
       if (!homeGate || !homeGate.live) {
-        // Home gate was destroyed or unloaded: retreat smoothly and despawn once clear
-        this.steerToward(actor, actor.homePos, 32, dt, elapsedSec);
-        actor.mesh.lookAt(actor.homePos.x, actor.homePos.y, actor.homePos.z);
         return actor.position.distanceTo(actor.homePos) < 8.5 || playerDistFromSelf > 165;
       }
-      this.steerToward(actor, actor.homePos, 32, dt, elapsedSec);
-      actor.mesh.lookAt(actor.homePos.x, actor.homePos.y, actor.homePos.z);
-      // Dock cleanly inside the Relay Gate portal cradle and despawn
       return actor.position.distanceTo(actor.homePos) < 7.5;
     }
 
-    // Razor crimson Enforcer -> home Relay Gate handshake ping upon spotting the player
+    // Living Inter-Faction Border Skirmishes: engage nearby rival faction actors when player is out of aggro or further away
+    const playerAggro =
+      this.factionSystem.getStance(actor.factionId) === 'hostile' ||
+      heatTier >= 1 ||
+      (actor.homeGateId === null && playerDistFromSelf <= 95);
+    if (
+      rival &&
+      (!playerAggro ||
+        playerDistFromSelf > 95 ||
+        actor.position.distanceTo(rival.position) < playerDistFromSelf * 0.85)
+    ) {
+      if (actor.sightBeamMesh) actor.sightBeamMesh.visible = false;
+      actor.reaperTelegraphTimer = 0;
+      const orbitAng = elapsedSec * 0.62 * actor.orbitSide + actor.phase;
+      actor.targetPos.set(
+        rival.position.x + Math.cos(orbitAng) * 30,
+        Math.max(rival.position.y + 4, 10),
+        rival.position.z + Math.sin(orbitAng) * 30,
+      );
+      this.steerToward(actor, actor.targetPos, actor.role === 'interceptor' ? 46 : 26, dt, elapsedSec);
+      this.setActorFacing(actor, rival.position, dt, actor.role === 'aegis_bastion' ? 2.2 : 0);
+
+      actor.fireCooldown -= dt;
+      if (actor.fireCooldown <= 0 && actor.position.distanceTo(rival.position) <= SKIRMISH_DETECT_RADIUS + 8) {
+        actor.fireCooldown = this.rng.range(1.35, 2.1);
+        const skirmishMat = this.builderBeamMats.get(actor.factionId) ?? this.hostileBoltMat;
+        const fired = this.spawnCombatBolt({
+          actor,
+          origin: actor.position,
+          targetPos: rival.position,
+          speed: 84,
+          damage: SKIRMISH_BOLT_DAMAGE,
+          beamLength: 4.4,
+          beamWidth: 0.34,
+          hitRadius: rival.hitRadius + 1.2,
+          maxAge: 2.2,
+          targetActorId: rival.id,
+          material: skirmishMat,
+        });
+        if (fired) {
+          this.onSkirmishBolt?.({
+            attackerId: actor.id,
+            attackerFactionId: actor.factionId,
+            targetId: rival.id,
+            targetFactionId: rival.factionId,
+            origin: actor.position.clone(),
+            targetPos: rival.position.clone(),
+          });
+        }
+      }
+      return false;
+    }
+
+    // Razor crimson alert handshake ping back to home Relay Gate upon spotting player
     actor.enforcerAlertCooldown -= dt;
     if (actor.enforcerAlertCooldown <= 0 && playerDistFromSelf < 115) {
       actor.enforcerAlertCooldown = 6.5;
@@ -1544,38 +2262,238 @@ export class ActorSystem {
       }
     }
 
-    // Smooth readable swooping strafe passes at reachable elevation (8.5m-13m above cycle)
-    const orbitAng = elapsedSec * 0.48 * actor.orbitSide + actor.phase;
-    const swoopRadius = 32 + Math.sin(elapsedSec * 0.9 + actor.phase) * 5;
-    actor.targetPos.set(
-      playerPos.x + Math.cos(orbitAng) * swoopRadius,
-      Math.max(playerPos.y + 9.2 + Math.sin(elapsedSec * 1.1 + actor.phase) * 2.2, 10.5),
-      playerPos.z + Math.sin(orbitAng) * swoopRadius,
-    );
-    this.steerToward(actor, actor.targetPos, 28, dt, elapsedSec);
-    actor.mesh.lookAt(playerPos.x, playerPos.y + 1.2, playerPos.z);
+    if (actor.role === 'interceptor') {
+      this.updateInterceptorBehavior(actor, dt, elapsedSec, playerPos, playerVelocity, playerDistFromSelf, allowCombatFire);
+    } else if (actor.role === 'aegis_bastion') {
+      this.updateAegisBastionBehavior(actor, dt, elapsedSec, playerPos, playerVelocity, playerDistFromSelf, allowCombatFire);
+    } else if (actor.role === 'null_reaper') {
+      this.updateNullReaperBehavior(actor, dt, elapsedSec, playerPos, playerDistFromSelf, allowCombatFire);
+    } else {
+      // Classic Enforcer upgraded with capped predictive lead-aim (<= 0.55s)
+      const orbitAng = elapsedSec * 0.48 * actor.orbitSide + actor.phase;
+      const swoopRadius = 32 + Math.sin(elapsedSec * 0.9 + actor.phase) * 5;
+      actor.targetPos.set(
+        playerPos.x + Math.cos(orbitAng) * swoopRadius,
+        Math.max(playerPos.y + 9.2 + Math.sin(elapsedSec * 1.1 + actor.phase) * 2.2, 10.5),
+        playerPos.z + Math.sin(orbitAng) * swoopRadius,
+      );
+      this.steerToward(actor, actor.targetPos, 28, dt, elapsedSec);
+      this.tmpVecD.set(playerPos.x, playerPos.y + 1.2, playerPos.z);
+      this.setActorFacing(actor, this.tmpVecD, dt, 0);
 
-    if (!allowCombatFire) return false;
-
-    actor.fireCooldown -= dt;
-    if (actor.fireCooldown <= 0 && playerDistFromSelf < 92) {
-      actor.fireCooldown = this.rng.range(1.65, 2.45);
-      this.fireHostileBolt(actor, playerPos);
+      if (allowCombatFire) {
+        actor.fireCooldown -= dt;
+        if (actor.fireCooldown <= 0 && playerDistFromSelf < 92) {
+          actor.fireCooldown = this.rng.range(1.65, 2.45);
+          this.tmpVecA.set(playerPos.x, playerPos.y + 1.1, playerPos.z);
+          computePredictiveLeadTarget(actor.position, this.tmpVecA, playerVelocity, HOSTILE_BOLT_SPEED, 0.55, this.tmpVecD);
+          this.spawnCombatBolt({
+            actor,
+            origin: actor.position,
+            targetPos: this.tmpVecD,
+            speed: HOSTILE_BOLT_SPEED,
+            damage: HOSTILE_BOLT_DAMAGE,
+            beamLength: 4.2,
+            beamWidth: 0.36,
+            hitRadius: 2.65,
+          });
+        }
+      }
     }
     return false;
+  }
+
+  private updateInterceptorBehavior(
+    actor: ActorEntity,
+    dt: number,
+    elapsedSec: number,
+    playerPos: THREE.Vector3,
+    playerVelocity: THREE.Vector3,
+    playerDist: number,
+    allowCombatFire: boolean,
+  ): void {
+    const flankAng = elapsedSec * 1.15 * actor.orbitSide + actor.phase;
+    const passRadius = 26 + Math.sin(elapsedSec * 1.8 + actor.phase) * 9;
+    const goalX = playerPos.x + Math.cos(flankAng) * passRadius;
+    const goalZ = playerPos.z + Math.sin(flankAng) * passRadius;
+    const terrainY = this.sampleTerrainY(goalX, goalZ, playerPos.y - 6);
+    const targetY = Math.max(terrainY + 6, playerPos.y) + Math.sin(elapsedSec * 2.1 + actor.phase) * 2.2;
+    actor.targetPos.set(goalX, targetY, goalZ);
+
+    this.steerToward(actor, actor.targetPos, INTERCEPTOR_SPEED, dt, elapsedSec);
+    this.tmpVecD.set(playerPos.x, playerPos.y + 1.0, playerPos.z);
+    this.setActorFacing(actor, this.tmpVecD, dt, 0);
+
+    if (!allowCombatFire) return;
+    actor.fireCooldown -= dt;
+    if (actor.fireCooldown <= 0 && playerDist < 105) {
+      actor.fireCooldown = this.rng.range(1.15, 1.65);
+      this.tmpVecA.set(playerPos.x, playerPos.y + 1.0, playerPos.z);
+      const aimTarget = computePredictiveLeadTarget(
+        actor.position,
+        this.tmpVecA,
+        playerVelocity,
+        INTERCEPTOR_NEEDLE_SPEED,
+        0.35,
+        new THREE.Vector3(),
+      );
+      const sideX = -actor.facingDir.z;
+      const sideZ = actor.facingDir.x;
+      const sideLen = Math.hypot(sideX, sideZ) || 1;
+      for (const wing of [-1.35, 1.35] as const) {
+        const origin = new THREE.Vector3(
+          actor.position.x + (sideX / sideLen) * wing,
+          actor.position.y - 0.1,
+          actor.position.z + (sideZ / sideLen) * wing,
+        );
+        this.spawnCombatBolt({
+          actor,
+          origin,
+          targetPos: aimTarget,
+          speed: INTERCEPTOR_NEEDLE_SPEED,
+          damage: INTERCEPTOR_NEEDLE_DAMAGE,
+          beamLength: 3.2,
+          beamWidth: 0.24,
+          hitRadius: 2.3,
+          maxAge: 2.1,
+        });
+      }
+    }
+  }
+
+  private updateAegisBastionBehavior(
+    actor: ActorEntity,
+    dt: number,
+    elapsedSec: number,
+    playerPos: THREE.Vector3,
+    playerVelocity: THREE.Vector3,
+    playerDist: number,
+    allowCombatFire: boolean,
+  ): void {
+    const orbitAng = elapsedSec * 0.22 * actor.orbitSide + actor.phase;
+    const standOff = 42 + Math.sin(elapsedSec * 0.5 + actor.phase) * 5;
+    const goalX = playerPos.x + Math.cos(orbitAng) * standOff;
+    const goalZ = playerPos.z + Math.sin(orbitAng) * standOff;
+    const terrainY = this.sampleTerrainY(goalX, goalZ, playerPos.y);
+    actor.targetPos.set(goalX, Math.max(terrainY + 6.5, playerPos.y + 4.5), goalZ);
+
+    this.steerToward(actor, actor.targetPos, 17, dt, elapsedSec);
+    // Turn-rate-limited facing slew so flanking maneuvers can bypass the +/-55 deg frontal shield
+    this.tmpVecD.set(playerPos.x, playerPos.y + 1.2, playerPos.z);
+    this.setActorFacing(actor, this.tmpVecD, dt, 1.85);
+
+    if (!allowCombatFire) return;
+    actor.fireCooldown -= dt;
+    if (actor.fireCooldown <= 0 && playerDist < 105) {
+      actor.fireCooldown = this.rng.range(2.2, 3.0);
+      this.tmpVecA.set(playerPos.x, playerPos.y + 1.0, playerPos.z);
+      computePredictiveLeadTarget(actor.position, this.tmpVecA, playerVelocity, BASTION_ORB_SPEED, 0.25, this.tmpVecD);
+      this.spawnCombatBolt({
+        actor,
+        origin: actor.position,
+        targetPos: this.tmpVecD,
+        speed: BASTION_ORB_SPEED,
+        damage: BASTION_ORB_DAMAGE,
+        beamLength: 2.8,
+        beamWidth: 0.78,
+        hitRadius: 3.3,
+        maxAge: 3.2,
+      });
+    }
+  }
+
+  private updateNullReaperBehavior(
+    actor: ActorEntity,
+    dt: number,
+    elapsedSec: number,
+    playerPos: THREE.Vector3,
+    playerDist: number,
+    allowCombatFire: boolean,
+  ): void {
+    const dashAng = elapsedSec * 0.55 * actor.orbitSide + actor.phase;
+    const desiredRange = 52 + Math.sin(elapsedSec * 1.1 + actor.phase) * 14; // 38..66m medium range
+    const goalX = playerPos.x + Math.cos(dashAng) * desiredRange;
+    const goalZ = playerPos.z + Math.sin(dashAng) * desiredRange;
+    const terrainY = this.sampleTerrainY(goalX, goalZ, playerPos.y);
+    actor.targetPos.set(goalX, Math.max(terrainY + 8, playerPos.y + 6), goalZ);
+
+    if (actor.reaperTelegraphTimer > 0) {
+      // Steady hover during 1.15s laser sightline lock-on; freeze aim during final 0.35s for dodgeability
+      this.steerToward(actor, actor.targetPos, 11, dt, elapsedSec);
+      actor.reaperTelegraphTimer -= dt;
+      if (actor.reaperTelegraphTimer > REAPER_LOCK_FREEZE_SEC) {
+        actor.reaperAimPos.set(playerPos.x, playerPos.y + 1.0, playerPos.z);
+      }
+      this.setActorFacing(actor, actor.reaperAimPos, dt, 0);
+
+      const coreStart = this.tmpVecA.set(actor.position.x, actor.position.y + 1.35, actor.position.z);
+      if (actor.reaperTelegraphTimer <= 0) {
+        actor.reaperTelegraphTimer = 0;
+        if (actor.sightBeamMesh) actor.sightBeamMesh.visible = false;
+        if (allowCombatFire) {
+          this.spawnCombatBolt({
+            actor,
+            origin: coreStart.clone(),
+            targetPos: actor.reaperAimPos,
+            speed: REAPER_LANCE_SPEED,
+            damage: REAPER_LANCE_DAMAGE,
+            beamLength: 9.0,
+            beamWidth: 0.48,
+            hitRadius: 2.75,
+            maxAge: 1.8,
+          });
+        }
+        actor.fireCooldown = this.rng.range(2.4, 3.1);
+      } else if (actor.sightBeamMesh) {
+        const frozen = actor.reaperTelegraphTimer <= REAPER_LOCK_FREEZE_SEC;
+        const pulse = frozen ? 0.44 + Math.sin(elapsedSec * 42) * 0.1 : 0.24 + Math.sin(elapsedSec * 18) * 0.05;
+        this.orientBeam(actor.sightBeamMesh, coreStart, actor.reaperAimPos, pulse);
+      }
+      return;
+    }
+
+    if (actor.sightBeamMesh) actor.sightBeamMesh.visible = false;
+    this.steerToward(actor, actor.targetPos, 44, dt, elapsedSec);
+    this.tmpVecD.set(playerPos.x, playerPos.y + 1.2, playerPos.z);
+    this.setActorFacing(actor, this.tmpVecD, dt, 0);
+
+    if (!allowCombatFire) return;
+    actor.fireCooldown -= dt;
+    if (actor.fireCooldown <= 0 && playerDist <= 105) {
+      actor.reaperTelegraphTimer = REAPER_TELEGRAPH_SEC;
+      actor.reaperAimPos.set(playerPos.x, playerPos.y + 1.0, playerPos.z);
+      if (actor.sightBeamMesh) {
+        const coreStart = this.tmpVecA.set(actor.position.x, actor.position.y + 1.35, actor.position.z);
+        this.orientBeam(actor.sightBeamMesh, coreStart, actor.reaperAimPos, 0.26);
+      }
+    }
   }
 
   /** Returns live targetable actors AND live Faction Relay Gates for the onboard TargetingSystem. */
   getTargetableActors(): TargetableEntity[] {
     const out: TargetableEntity[] = this.actors.map((actor) => {
       const def = FACTION_DEFINITIONS[actor.factionId];
+      const targetKind: TargetableEntity['kind'] = isHostileActorRole(actor.role)
+        ? 'enforcer'
+        : actor.role;
       const hostile =
-        actor.role === 'enforcer' || this.factionSystem.getStance(actor.factionId) === 'hostile';
+        targetKind === 'enforcer' || this.factionSystem.getStance(actor.factionId) === 'hostile';
+      const roleLabel = formatActorRoleLabel(actor.role);
+      const accentColor =
+        actor.role === 'null_reaper'
+          ? '#ff1f96'
+          : actor.role === 'aegis_bastion'
+            ? '#ff861a'
+            : actor.role === 'interceptor'
+              ? '#ffbe2e'
+              : actor.role === 'enforcer'
+                ? '#ff3a5c'
+                : def.cssColor;
       return {
         id: actor.id,
-        label: `${def.shortCode} ${actor.role.toUpperCase()}`,
-        kind: actor.role,
-        accentColor: actor.role === 'enforcer' ? '#ff3a5c' : def.cssColor,
+        label: `${def.shortCode} ${roleLabel}`,
+        kind: targetKind,
+        accentColor,
         position: actor.position.clone(),
         velocity: actor.velocity.clone(),
         hp: actor.hp,
@@ -1630,7 +2548,7 @@ export class ActorSystem {
   getMapActors(): MapActorSnapshot[] {
     return this.actors.map((actor) => {
       const hostile =
-        actor.role === 'enforcer' || this.factionSystem.getStance(actor.factionId) === 'hostile';
+        isHostileActorRole(actor.role) || this.factionSystem.getStance(actor.factionId) === 'hostile';
       const headingRad =
         actor.velocity.x * actor.velocity.x + actor.velocity.z * actor.velocity.z > 0.25
           ? Math.atan2(-actor.velocity.x, -actor.velocity.z)
@@ -1680,6 +2598,12 @@ export class ActorSystem {
       buildProgress: actor.buildProgress,
       overchargeRemaining: actor.overchargeRemaining,
       overchargeMultiplier: actor.overchargeMultiplier,
+      hp: actor.hp,
+      maxHp: actor.maxHp,
+      stunRemaining: actor.stunTimer,
+      reaperTelegraphRemaining: actor.reaperTelegraphTimer,
+      reaperAimFrozen:
+        actor.reaperTelegraphTimer > 0 && actor.reaperTelegraphTimer <= REAPER_LOCK_FREEZE_SEC,
     };
   }
 
@@ -1692,6 +2616,37 @@ export class ActorSystem {
   getActorSnapshot(actorId: string): SyncableActorSnapshot | null {
     const actor = this.actors.find((a) => a.id === actorId);
     return actor ? this.toSyncSnapshot(actor) : null;
+  }
+
+  /** Returns read-only snapshots of active hostile & skirmish bolts (for telemetry & unit tests). */
+  getActiveHostileBolts(): Array<{
+    position: THREE.Vector3;
+    velocity: THREE.Vector3;
+    damage: number;
+    factionId: FactionId;
+    sourceActorId: string | null;
+    targetActorId: string | null;
+  }> {
+    const out: Array<{
+      position: THREE.Vector3;
+      velocity: THREE.Vector3;
+      damage: number;
+      factionId: FactionId;
+      sourceActorId: string | null;
+      targetActorId: string | null;
+    }> = [];
+    for (const b of this.hostileBolts) {
+      if (!b.active) continue;
+      out.push({
+        position: b.position.clone(),
+        velocity: b.velocity.clone(),
+        damage: b.damage,
+        factionId: b.factionId,
+        sourceActorId: b.sourceActorId,
+        targetActorId: b.targetActorId,
+      });
+    }
+    return out;
   }
 
   /** Spawns a friendly actor at a specific world coordinate (for deterministic tests & visual demos). */
@@ -1707,6 +2662,23 @@ export class ActorSystem {
     return this.getActorSnapshot(actor.id)!;
   }
 
+  private applySkirmishDamage(targetIdx: number, damage: number, hitPoint: THREE.Vector3, hitDir: THREE.Vector3): void {
+    const target = this.actors[targetIdx];
+    if (!target) return;
+    target.hp = Math.max(0, target.hp - damage);
+    const def = FACTION_DEFINITIONS[target.factionId];
+    this.destructionSystem.spawnActorShatterBurst(hitPoint, hitDir, def.baseColor, def.glowColor);
+    if (target.hp <= 0) {
+      const pos = target.position.clone();
+      const role = target.role;
+      const factionId = target.factionId;
+      const actorId = target.id;
+      this.quantaSystem.spawnShards(pos, 2, 2.4, this.sectorManager, 1);
+      this.removeActorAt(targetIdx);
+      this.onActorDestroyed?.({ actorId, role, factionId, position: pos });
+    }
+  }
+
   private updateHostileBolts(dt: number, playerPos: THREE.Vector3, allowPlayerDamage: boolean): void {
     this.tmpVecA.set(playerPos.x, playerPos.y + 1.0, playerPos.z);
     for (const bolt of this.hostileBolts) {
@@ -1719,22 +2691,43 @@ export class ActorSystem {
       }
 
       bolt.position.addScaledVector(bolt.velocity, dt);
-      const hitDist = bolt.position.distanceTo(this.tmpVecA);
-      if (allowPlayerDamage && hitDist <= 2.65) {
-        bolt.active = false;
-        bolt.mesh.visible = false;
-        this.onPlayerHit?.(
-          HOSTILE_BOLT_DAMAGE,
-          bolt.factionId,
-          bolt.position.clone(),
-          bolt.velocity.lengthSq() > 1e-6 ? bolt.velocity.clone().normalize() : undefined,
-        );
-        continue;
+
+      // Inter-faction skirmish bolt hits rival actors without penalizing player standing
+      if (bolt.targetActorId !== null) {
+        let hitIdx = -1;
+        for (let i = 0; i < this.actors.length; i++) {
+          const candidate = this.actors[i]!;
+          if (candidate.id === bolt.sourceActorId || candidate.factionId === bolt.factionId) continue;
+          if (bolt.position.distanceTo(candidate.position) <= candidate.hitRadius + 1.2) {
+            hitIdx = i;
+            break;
+          }
+        }
+        if (hitIdx >= 0) {
+          bolt.active = false;
+          bolt.mesh.visible = false;
+          const dir = bolt.velocity.lengthSq() > 1e-6 ? bolt.velocity.clone().normalize() : new THREE.Vector3(0, 0, -1);
+          this.applySkirmishDamage(hitIdx, bolt.damage, bolt.position.clone(), dir);
+          continue;
+        }
+      } else {
+        const hitDist = bolt.position.distanceTo(this.tmpVecA);
+        if (allowPlayerDamage && hitDist <= bolt.hitRadius) {
+          bolt.active = false;
+          bolt.mesh.visible = false;
+          this.onPlayerHit?.(
+            bolt.damage,
+            bolt.factionId,
+            bolt.position.clone(),
+            bolt.velocity.lengthSq() > 1e-6 ? bolt.velocity.clone().normalize() : undefined,
+          );
+          continue;
+        }
       }
 
       this.tmpVecB.copy(bolt.velocity).normalize();
-      this.tmpVecC.copy(bolt.position).addScaledVector(this.tmpVecB, 4.2);
-      this.orientBeam(bolt.mesh, bolt.position, this.tmpVecC, 0.36);
+      this.tmpVecC.copy(bolt.position).addScaledVector(this.tmpVecB, bolt.beamLength);
+      this.orientBeam(bolt.mesh, bolt.position, this.tmpVecC, bolt.beamWidth);
     }
   }
 
@@ -1894,6 +2887,7 @@ export class ActorSystem {
     factionId: FactionId;
     position: THREE.Vector3;
     distance: number;
+    hitRadius: number;
   }> {
     if (!Number.isFinite(radius) || radius <= 0) return [];
     const out: Array<{
@@ -1902,6 +2896,7 @@ export class ActorSystem {
       factionId: FactionId;
       position: THREE.Vector3;
       distance: number;
+      hitRadius: number;
     }> = [];
 
     for (const actor of this.actors) {
@@ -1914,6 +2909,7 @@ export class ActorSystem {
           factionId: actor.factionId,
           position: actor.position.clone(),
           distance: effectiveDist,
+          hitRadius: actor.hitRadius,
         });
       }
     }
@@ -1921,12 +2917,50 @@ export class ActorSystem {
     return out;
   }
 
-  /** Applies player Energy Bolt damage to an autonomous actor; shatters & drops 3 Quanta Shards on kill. */
+  private isWithinAegisShieldCone(
+    actor: ActorEntity,
+    hitFromPos?: THREE.Vector3,
+    hitDir?: THREE.Vector3,
+  ): boolean {
+    let toX = 0;
+    let toY = 0;
+    let toZ = 0;
+    if (hitFromPos) {
+      toX = hitFromPos.x - actor.position.x;
+      toY = hitFromPos.y - actor.position.y;
+      toZ = hitFromPos.z - actor.position.z;
+    } else if (hitDir && hitDir.lengthSq() > 1e-6) {
+      toX = -hitDir.x;
+      toY = -hitDir.y;
+      toZ = -hitDir.z;
+    } else {
+      return false;
+    }
+
+    const horizToLen = Math.hypot(toX, toZ);
+    const horizFaceLen = Math.hypot(actor.facingDir.x, actor.facingDir.z);
+    if (horizToLen > 0.25 && horizFaceLen > 1e-4) {
+      const dotXZ = (toX * actor.facingDir.x + toZ * actor.facingDir.z) / (horizToLen * horizFaceLen);
+      return dotXZ >= AEGIS_SHIELD_COS_THRESHOLD;
+    }
+    const len3 = Math.hypot(toX, toY, toZ);
+    if (len3 < 1e-6) return false;
+    const dot3 = (toX * actor.facingDir.x + toY * actor.facingDir.y + toZ * actor.facingDir.z) / len3;
+    return dot3 >= AEGIS_SHIELD_COS_THRESHOLD;
+  }
+
+  /**
+   * Applies player weapon damage to an autonomous actor with full Aegis Bastion frontal
+   * directional shield (`±55°`, 75% deflection unless flanked or `shieldPiercing: true`).
+   * Backwards-compatible with both `(actorId, amount, hitPoint, hitDir, options?)` and
+   * `(actorId, amount, options?)`.
+   */
   damageActor(
     actorId: string,
     damage: number,
-    hitPoint: THREE.Vector3,
-    hitDir: THREE.Vector3,
+    hitPointOrOptions?: THREE.Vector3 | DamageActorOptions,
+    hitDir?: THREE.Vector3,
+    options?: DamageActorOptions,
   ): ActorDamageResult {
     const idx = this.actors.findIndex((a) => a.id === actorId);
     if (idx < 0 || damage <= 0) {
@@ -1934,15 +2968,38 @@ export class ActorSystem {
     }
 
     const actor = this.actors[idx]!;
-    actor.hp = Math.max(0, actor.hp - damage);
+    const isVec = hitPointOrOptions instanceof THREE.Vector3;
+    const opts: DamageActorOptions | undefined = isVec ? options : hitPointOrOptions;
+    const resolvedHitPoint = isVec ? hitPointOrOptions : (opts?.hitPoint ?? actor.position);
+    const resolvedHitDir = hitDir ?? opts?.hitDir ?? this.tmpVecC.set(0, 0, -1);
+
+    let shieldDeflected = false;
+    let appliedDamage = damage;
+    if (
+      actor.role === 'aegis_bastion' &&
+      !opts?.shieldPiercing &&
+      this.isWithinAegisShieldCone(actor, opts?.hitFromPos, hitDir ?? opts?.hitDir)
+    ) {
+      shieldDeflected = true;
+      appliedDamage = Math.max(4, Math.round(damage * 0.25));
+    }
+
+    actor.hp = Math.max(0, actor.hp - appliedDamage);
     const def = FACTION_DEFINITIONS[actor.factionId];
 
     if (actor.hp > 0) {
-      this.destructionSystem.spawnActorShatterBurst(hitPoint, hitDir, def.baseColor, def.glowColor);
+      this.destructionSystem.spawnActorShatterBurst(
+        resolvedHitPoint,
+        resolvedHitDir,
+        def.baseColor,
+        shieldDeflected ? PALETTE_GLOW.cyan : def.glowColor,
+      );
       return {
         handled: true,
         destroyed: false,
         remainingHp: actor.hp,
+        appliedDamage,
+        shieldDeflected,
         factionId: actor.factionId,
         role: actor.role,
       };
@@ -1953,8 +3010,10 @@ export class ActorSystem {
     const role = actor.role;
     const factionId = actor.factionId;
 
-    this.destructionSystem.spawnActorShatterBurst(pos, hitDir, def.baseColor, def.glowColor);
-    if (role === 'enforcer') {
+    this.destructionSystem.spawnActorShatterBurst(pos, resolvedHitDir, def.baseColor, def.glowColor);
+    if (role === 'aegis_bastion' || role === 'null_reaper') {
+      this.quantaSystem.spawnShards(pos, 3, 3.0, this.sectorManager, 2);
+    } else if (role === 'enforcer' || role === 'interceptor') {
       this.quantaSystem.spawnShards(pos, 2, 2.8, this.sectorManager, 2);
     } else {
       this.quantaSystem.spawnShards(pos, 3, 2.8, this.sectorManager, 1);
@@ -1967,6 +3026,55 @@ export class ActorSystem {
       handled: true,
       destroyed: true,
       remainingHp: 0,
+      appliedDamage,
+      shieldDeflected,
+      factionId,
+      role,
+    };
+  }
+
+  /**
+   * Stuns a live actor for `durationSec` (interrupting active Null-Reaper lock-ons and halting
+   * pursuit/fire) and optionally deals shield-piercing trap damage (e.g. Light-Ribbon Trap).
+   */
+  stunActor(actorId: string, durationSec: number, damage = 0): ActorStunResult {
+    const actor = this.actors.find((a) => a.id === actorId);
+    if (!actor) {
+      return { handled: false, stunned: false, destroyed: false, remainingHp: 0, stunRemaining: 0 };
+    }
+
+    const safeDuration = Math.max(0, Number.isFinite(durationSec) ? durationSec : 0);
+    actor.stunTimer = Math.max(actor.stunTimer, safeDuration);
+    actor.reaperTelegraphTimer = 0;
+    if (actor.sightBeamMesh) actor.sightBeamMesh.visible = false;
+    actor.velocity.multiplyScalar(0.2);
+    actor.fireCooldown = Math.max(actor.fireCooldown, 0.65);
+
+    const role = actor.role;
+    const factionId = actor.factionId;
+    if (damage > 0) {
+      const dmgRes = this.damageActor(actorId, damage, {
+        shieldPiercing: true,
+        hitPoint: actor.position.clone(),
+        hitDir: new THREE.Vector3(0, 1, 0),
+      });
+      return {
+        handled: true,
+        stunned: safeDuration > 0,
+        destroyed: dmgRes.destroyed,
+        remainingHp: dmgRes.remainingHp,
+        stunRemaining: dmgRes.destroyed ? 0 : actor.stunTimer,
+        factionId,
+        role,
+      };
+    }
+
+    return {
+      handled: true,
+      stunned: safeDuration > 0,
+      destroyed: false,
+      remainingHp: actor.hp,
+      stunRemaining: actor.stunTimer,
       factionId,
       role,
     };
@@ -1981,15 +3089,28 @@ export class ActorSystem {
     return true;
   }
 
-  /** Advances Relay Gates, Harvesters, Builders, Enforcers, hostile bolts, and distant space reuse. */
+  /** Advances Relay Gates, Grid Heat cooling, Harvesters, Builders, hostile archetypes, bolts, and distant space reuse. */
   update(
     dt: number,
     elapsedSec: number,
     playerPos: THREE.Vector3,
     allowCombatFire = true,
+    context?: ActorUpdateContext,
   ): void {
     const safeDt = Math.max(0, Math.min(dt, 0.05));
     if (safeDt <= 0) return;
+
+    const playerVelocity = context?.playerVelocity ?? ZERO_VEC3;
+
+    // Passive Grid Heat cooling after 8s without combat escalation
+    if (this.heatCooldownDelay > 0) {
+      this.heatCooldownDelay = Math.max(0, this.heatCooldownDelay - safeDt);
+    } else if (this.gridHeat > 0) {
+      this.gridHeat = Math.max(
+        0,
+        this.gridHeat - HEAT_COOL_RATE_PER_SEC * this.heatCooldownMultiplier * safeDt,
+      );
+    }
 
     this.updateRelayGates(safeDt, elapsedSec, playerPos);
 
@@ -2017,7 +3138,14 @@ export class ActorSystem {
       } else if (actor.role === 'builder') {
         this.updateBuilder(actor, safeDt, elapsedSec, playerPos);
       } else {
-        const shouldDespawn = this.updateEnforcer(actor, safeDt, elapsedSec, playerPos, allowCombatFire);
+        const shouldDespawn = this.updateHostileActor(
+          actor,
+          safeDt,
+          elapsedSec,
+          playerPos,
+          playerVelocity,
+          allowCombatFire,
+        );
         if (shouldDespawn) {
           this.removeActorAt(i);
         }
@@ -2389,9 +3517,15 @@ export class ActorSystem {
     let harvesters = 0;
     let builders = 0;
     let enforcers = 0;
+    let interceptors = 0;
+    let aegisBastions = 0;
+    let nullReapers = 0;
     for (const a of this.actors) {
       if (a.role === 'harvester') harvesters++;
       else if (a.role === 'builder') builders++;
+      else if (a.role === 'interceptor') interceptors++;
+      else if (a.role === 'aegis_bastion') aegisBastions++;
+      else if (a.role === 'null_reaper') nullReapers++;
       else enforcers++;
     }
     let activeHostileBolts = 0;
@@ -2409,11 +3543,18 @@ export class ActorSystem {
         destroyedRelayGates++;
       }
     }
+    const heat = this.getGridHeat();
     return {
       total: this.actors.length,
       harvesters,
       builders,
       enforcers,
+      interceptors,
+      aegisBastions,
+      nullReapers,
+      totalHostiles: enforcers + interceptors + aegisBastions + nullReapers,
+      gridHeat: heat.value,
+      gridHeatTier: heat.tier,
       builtStructures: this.sectorManager.deltaLog.getTotalBuiltStructureCount(),
       distantTransforms: this.distantTransforms,
       activeHostileBolts,
@@ -2425,7 +3566,7 @@ export class ActorSystem {
     };
   }
 
-  /** Clears all live actors, hostile bolts, and active dispatch telegraphs. */
+  /** Clears all live actors, hostile bolts, active dispatch telegraphs, and resets Grid Heat to 0. */
   reset(resetCounters = true): void {
     for (let i = this.actors.length - 1; i >= 0; i--) {
       this.removeActorAt(i);
@@ -2433,12 +3574,17 @@ export class ActorSystem {
     for (const bolt of this.hostileBolts) {
       bolt.active = false;
       bolt.mesh.visible = false;
+      bolt.sourceActorId = null;
+      bolt.targetActorId = null;
     }
     for (const slot of this.dispatchBeams) {
       slot.gateId = null;
       slot.mesh.visible = false;
     }
     this.relayGates.clear();
+    this.gridHeat = 0;
+    this.heatCooldownDelay = 0;
+    this.lastHeatSourcePos.set(0, 0, 0);
     this.spawnCheckTimer = 0.4;
     this.abstractReuseTimer = 0;
     if (resetCounters) {
@@ -2454,6 +3600,7 @@ export class ActorSystem {
     for (const g of this.harvesterGeoms.values()) g.dispose();
     for (const g of this.builderGeoms.values()) g.dispose();
     for (const g of this.enforcerGeoms.values()) g.dispose();
+    for (const g of this.archetypeGeoms.values()) g.dispose();
     for (const g of this.scaffoldGeoms.values()) g.dispose();
     this.unitBeamGeom.dispose();
     this.harvesterBeamMat.dispose();

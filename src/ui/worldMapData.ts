@@ -1,4 +1,8 @@
-import type { MapActorSnapshot, RelayGateRuntimeState } from '../actors/actorSystem.ts';
+import {
+  isHostileActorRole,
+  type MapActorSnapshot,
+  type RelayGateRuntimeState,
+} from '../actors/actorSystem.ts';
 import { FACTION_DEFINITIONS, biomeToOwnerFaction, type FactionId } from '../factions/index.ts';
 import type { LightRunCheckpoint } from '../net/protocol.ts';
 import { FORM_ACCENT_CSS } from '../player/formShared.ts';
@@ -1334,18 +1338,27 @@ export function drawActorSymbol(
   ctx.save();
   ctx.translate(sx, sy);
 
-  if (actor.role === 'enforcer') {
-    // Sharp crimson hostile triangle
-    const r = 4.6 * scale;
+  if (isHostileActorRole(actor.role)) {
+    // Sharp hostile combat triangle (distinct color/scale per archetype)
+    const isHeavy = actor.role === 'aegis_bastion' || actor.role === 'null_reaper';
+    const r = (isHeavy ? 5.2 : 4.6) * scale;
     ctx.beginPath();
     ctx.moveTo(0, -r);
     ctx.lineTo(r * 0.86, r * 0.75);
     ctx.lineTo(-r * 0.86, r * 0.75);
     ctx.closePath();
-    ctx.fillStyle = actor.returning ? 'rgba(255, 90, 120, 0.55)' : '#ff3a5c';
+    const fillHex =
+      actor.role === 'null_reaper'
+        ? '#ff1f96'
+        : actor.role === 'aegis_bastion'
+          ? '#ff861a'
+          : actor.role === 'interceptor'
+            ? '#ffbe2e'
+            : '#ff3a5c';
+    ctx.fillStyle = actor.returning ? 'rgba(255, 90, 120, 0.55)' : fillHex;
     ctx.fill();
     ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 0.9 * scale;
+    ctx.lineWidth = (isHeavy ? 1.1 : 0.9) * scale;
     ctx.stroke();
   } else if (actor.role === 'harvester') {
     // Amber cutting square

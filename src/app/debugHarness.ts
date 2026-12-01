@@ -3,8 +3,11 @@ import type {
   ActorSystem,
   ActorSystemStats,
   AiPilotSystem,
+  GridHeatSnapshot,
+  HostileActorRole,
   QuantaSystem,
   QuantaTier,
+  SyncableActorSnapshot,
 } from '../actors/index.ts';
 import type { AudioEngine, MusicThemeMode, MusicTrackId } from '../audio/index.ts';
 import type {
@@ -15,6 +18,7 @@ import type {
 import {
   findNearestSyncCandidate,
   type AiWingmanCandidate,
+  type AlliedFactionPerks,
   type FactionId,
   type FactionSignalSystem,
   type FactionStandingEntry,
@@ -27,6 +31,7 @@ import type {
   CourierPacketFx,
   DataStreamSystem,
   ElasticSlingshotFx,
+  LightRibbonTrap,
   SyncRingFx,
 } from '../fx/index.ts';
 import type {
@@ -157,6 +162,12 @@ export interface GlowDebugStats {
   actorsHarvesters: number;
   actorsBuilders: number;
   actorsEnforcers: number;
+  actorsInterceptors: number;
+  actorsAegisBastions: number;
+  actorsNullReapers: number;
+  actorsTotalHostiles: number;
+  gridHeat: number;
+  gridHeatTier: number;
   builtStructures: number;
   quantaCollected: number;
   activeQuanta: number;
@@ -470,6 +481,20 @@ export interface GlowDebugHook {
     modalOpen: boolean;
   };
   clearAllSaves(): void;
+  getGridHeat(): GridHeatSnapshot;
+  setGridHeat(value: number): GridHeatSnapshot;
+  spawnHostileArchetype(
+    role: HostileActorRole,
+    offsetX: number,
+    offsetZ: number,
+    factionId?: FactionId,
+  ): SyncableActorSnapshot;
+  getAlliedPerks(): AlliedFactionPerks;
+  getLightRibbonTrapStats(): {
+    activePointCount: number;
+    activeSegmentCount: number;
+    cooldownActors: number;
+  };
   getActorStats(): ActorSystemStats;
   getFactionStandings(): FactionStandingEntry[];
   getStats(): GlowDebugStats;
@@ -529,6 +554,8 @@ export interface GlowDebugContext {
   syncRingFx: SyncRingFx;
   courierPacketFx: CourierPacketFx;
   celebrationFx: CelebrationFx;
+  lightRibbonTrap: LightRibbonTrap;
+  ribbonTrapActorCooldowns: Map<string, number>;
   remotePlayerManager: RemotePlayerManager;
   aiPilotSystem: AiPilotSystem;
   matchModeController: MatchModeController;
@@ -688,6 +715,8 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
     syncRingFx,
     courierPacketFx,
     celebrationFx,
+    lightRibbonTrap,
+    ribbonTrapActorCooldowns,
     remotePlayerManager,
     aiPilotSystem,
     matchModeController,
@@ -1354,10 +1383,10 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
     stageRelicAndVaultDemo: () => {
       ctx.resetInputs();
       settingsStore.update({ showTelemetry: false });
-      // Ensure sector (0, 0) Relic Shrine is visible and unclaimed for close-up inspection
+      // Ensure nearest curated Relic Shrine (0, 1) is visible and unclaimed for close-up inspection
       sectorManager.warmupAround(0, 0, 2);
       const shrines = sectorManager.getRelicShrinesInActiveSectors();
-      const shrine = shrines.find((s) => s.spec.sx === 0 && s.spec.sz === 0) ?? shrines[0] ?? null;
+      const shrine = shrines.find((s) => s.spec.sx === 0 && s.spec.sz === 1) ?? shrines[0] ?? null;
       const vaults = sectorManager.getBlueprintVaultsInActiveSectors();
       const vault = vaults.find((v) => v.live) ?? vaults[0] ?? null;
       if (!shrine && !vault) return null;
@@ -2712,6 +2741,49 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
       upgradeStore.wipeRogueRun();
       saveController.clearAllSaves();
     },
+    getGridHeat: () => actorSystem.getGridHeat(),
+    setGridHeat: (value: number) => {
+      const snap = actorSystem.setGridHeat(value);
+      ctx.updateHudState(controller.getState());
+      return snap;
+    },
+    spawnHostileArchetype: (
+      role: HostileActorRole,
+      offsetX: number,
+      offsetZ: number,
+      factionId?: FactionId,
+    ) => {
+      const state = controller.getState();
+      const wx = state.position.x + offsetX;
+      const wz = state.position.z + offsetZ;
+      const surface = sectorManager.sampleSurface(wx, wz, state.position.y);
+      const wy =
+        role === 'interceptor'
+          ? Math.max(surface.height + 10.5, state.position.y + 8.5)
+          : role === 'null_reaper'
+            ? Math.max(surface.height + 6.5, state.position.y + 5.0)
+            : role === 'aegis_bastion'
+              ? surface.height + 2.6
+              : surface.height + 3.4;
+      const snap = actorSystem.spawnHostileArchetype(
+        role,
+        new THREE.Vector3(wx, wy, wz),
+        factionId,
+        {
+          faceTargetPos: state.position,
+          immediateTelegraph: role === 'null_reaper',
+          demoLockSec: 3.5,
+        },
+      );
+      ctx.updateHudState(state);
+      return snap;
+    },
+    getAlliedPerks: () => factionSystem.getAlliedPerks(),
+    getLightRibbonTrapStats: () => ({
+      activePointCount: lightRibbonTrap.activePointCount,
+      activeSegmentCount: lightRibbonTrap.activeSegmentCount,
+      cooldownActors: ribbonTrapActorCooldowns.size,
+    }),
     getActorStats: () => actorSystem.getStats(),
     getFactionStandings: () => factionSystem.getAllStandings(),
     getStats: (): GlowDebugStats => {
@@ -2763,6 +2835,12 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
         actorsHarvesters: m.aStats.harvesters,
         actorsBuilders: m.aStats.builders,
         actorsEnforcers: m.aStats.enforcers,
+        actorsInterceptors: m.aStats.interceptors,
+        actorsAegisBastions: m.aStats.aegisBastions,
+        actorsNullReapers: m.aStats.nullReapers,
+        actorsTotalHostiles: m.aStats.totalHostiles,
+        gridHeat: m.aStats.gridHeat,
+        gridHeatTier: m.aStats.gridHeatTier,
         builtStructures: m.aStats.builtStructures,
         quantaCollected: quantaSystem.collectedCount,
         activeQuanta: quantaSystem.activeCount,

@@ -80,10 +80,13 @@ export interface CycleUpgradeModifierInput {
   readonly boostSpeedMultiplier?: number;
   readonly boostDrainMultiplier?: number;
   readonly elasticLaunchMultiplier?: number;
+  /** Optional Vector Cycle-only top speed multiplier (e.g. Entropy Allied perk). */
+  readonly cycleTopSpeedMultiplier?: number;
 }
 
 const CRUISE_MAX_SPEED = 46;
-const BOOST_MAX_SPEED = 82;
+export const CYCLE_BOOST_MAX_SPEED = 94;
+const BOOST_MAX_SPEED = CYCLE_BOOST_MAX_SPEED;
 const REVERSE_MAX_SPEED = 16;
 const CRUISE_ACCEL = 36;
 const BOOST_ACCEL = 78;
@@ -115,7 +118,7 @@ const ELASTIC_BUMPER_COOLDOWN_SEC = 0.45;
 const OVERSPEED_DURATION_SEC = 1.8;
 
 const FORM_OVERSPEED_CAP: Record<PlayerFormId, { min: number; max: number }> = {
-  cycle: { min: 94, max: 108 },
+  cycle: { min: 104, max: 118 },
   hover_prism: { min: 66, max: 78 },
   delta_wing: { min: 98, max: 112 },
   siege_monolith: { min: 48, max: 58 },
@@ -230,11 +233,17 @@ export const DELTA_AIRBRAKE_SPEED = 32;
 export const DELTA_GLIDE_SPEED = 46;
 export const DELTA_CRUISE_SPEED = 56;
 export const DELTA_BOOST_SPEED = 92;
+export const DELTA_BOOST_ENERGY_RATE = 22;
+export const DELTA_CLIMB_ENERGY_RATE = 11;
+export const DELTA_CLIMB_LOCKOUT_SEC = 0.45;
+export const DELTA_CLIMB_ENERGY_FLOOR = 1.0;
+export const DELTA_CLIMB_RECHARGE_THRESHOLD = 10.0;
+export const DELTA_DIVE_ENERGY_BONUS_RATE = 14;
+export const DELTA_SOFT_CEILING_Y = 150;
 const DELTA_LAUNCH_AIRSPEED = 44;
 const DELTA_MAX_PITCH = 0.68;
 const DELTA_MAX_BANK = 0.72;
 const DELTA_FLOOR_CUSHION = 1.4;
-const DELTA_BOOST_ENERGY_RATE = 26;
 const DELTA_BOOST_LOCKOUT_SEC = 1.1;
 
 /**
@@ -293,6 +302,8 @@ export class CycleController {
   private _boostSpeedMultiplier = 1.0;
   private _boostDrainMultiplier = 1.0;
   private _elasticLaunchMultiplier = 1.0;
+  private _cycleTopSpeedMultiplier = 1.0;
+  private _deltaClimbExhausted = false;
   private _reassemblyRemainingSec = 0;
   private _reassemblyTotalSec = NORMAL_REASSEMBLY_DURATION_SEC;
   private _reassemblyBaseName = 'SPAWN HUB';
@@ -405,7 +416,7 @@ export class CycleController {
       case 'siege_monolith':
         return SIEGE_GROUND_TUNING.cruiseMax;
       default:
-        return CRUISE_MAX_SPEED;
+        return CRUISE_MAX_SPEED * this._cycleTopSpeedMultiplier;
     }
   }
 
@@ -419,7 +430,7 @@ export class CycleController {
       case 'siege_monolith':
         return SIEGE_GROUND_TUNING.boostMax * mult;
       default:
-        return BOOST_MAX_SPEED * mult;
+        return BOOST_MAX_SPEED * mult * this._cycleTopSpeedMultiplier;
     }
   }
 
@@ -469,6 +480,13 @@ export class CycleController {
     this._integrity = clampScalar(value, 0, this._maxIntegrity);
   }
 
+  /** Applies optional Vector Cycle-only top speed multiplier (e.g. Entropy Allied perk). */
+  setCycleTopSpeedMultiplier(mult: number): void {
+    if (Number.isFinite(mult)) {
+      this._cycleTopSpeedMultiplier = clampScalar(mult, 0.5, 2.0);
+    }
+  }
+
   /** Applies live Quanta-powered Core Subroutine modifiers from `UpgradeStore.getModifiers()`. */
   setUpgradeModifiers(mods: CycleUpgradeModifierInput): void {
     if (mods.morphLockoutSec !== undefined && Number.isFinite(mods.morphLockoutSec)) {
@@ -507,6 +525,12 @@ export class CycleController {
     ) {
       this._elasticLaunchMultiplier = clampScalar(mods.elasticLaunchMultiplier, 0.5, 2.0);
     }
+    if (
+      mods.cycleTopSpeedMultiplier !== undefined &&
+      Number.isFinite(mods.cycleTopSpeedMultiplier)
+    ) {
+      this._cycleTopSpeedMultiplier = clampScalar(mods.cycleTopSpeedMultiplier, 0.5, 2.0);
+    }
   }
 
   /**
@@ -544,6 +568,7 @@ export class CycleController {
     this._morphCooldown = free ? 0 : MORPH_COOLDOWN_SEC;
     this._morphFlash = 1.0;
     this._boosting = false;
+    this._deltaClimbExhausted = false;
     this._abyssCatchActive = false;
     this._abyssSlingshotActive = false;
     this._peakAirDownSpeed = 0;
@@ -714,6 +739,7 @@ export class CycleController {
     this._pitchAngle = 0;
     this._grounded = this._activeFormId === 'cycle' || this._activeFormId === 'siege_monolith';
     this._boosting = false;
+    this._deltaClimbExhausted = false;
     this._airtime = 0;
     this._coyoteTimer = COYOTE_TIME_SEC;
     this._jumpConsumed = false;
@@ -1205,7 +1231,10 @@ export class CycleController {
     }
 
     // 2. Non-inverted steering: A always turns left (CCW), D always turns right (CW), plus optional RMB mouse steering
-    const effectiveBoostMax = t.boostMax * this._boostSpeedMultiplier;
+    const cycleSpeedMult =
+      this._activeFormId === 'cycle' ? this._cycleTopSpeedMultiplier : 1.0;
+    const effectiveCruiseMax = t.cruiseMax * cycleSpeedMult;
+    const effectiveBoostMax = t.boostMax * this._boostSpeedMultiplier * cycleSpeedMult;
     const speedRatio = clampScalar(Math.abs(this._forwardSpeed) / effectiveBoostMax, 0, 1);
     const turnRate =
       (t.baseTurnRate - speedRatio * t.speedTurnDamp) * (this._grounded ? 1.0 : 0.58);
@@ -1232,12 +1261,12 @@ export class CycleController {
           0.65,
         )
       : 0;
-    const baseCruiseCap = t.cruiseMax * expressMult;
+    const baseCruiseCap = effectiveCruiseMax * expressMult;
     const cruiseCap = this.resolveOverspeedCap(
       baseCruiseCap - Math.max(0, grade) * t.gradeCruisePenalty + Math.max(0, -grade) * 11.0,
     );
     const maxForward = this.resolveOverspeedCap(
-      (this._boosting ? effectiveBoostMax : t.cruiseMax) * expressMult,
+      (this._boosting ? effectiveBoostMax : effectiveCruiseMax) * expressMult,
     );
     if (onExpressway && !this.energyPool.isLockedOut && !this._boosting) {
       this.energyPool.restore(6.0 * safeDt);
@@ -1876,9 +1905,10 @@ export class CycleController {
   }
 
   /**
-   * Form 3 (Delta Wing): true 3D banked flight with intuitive controls —
-   * W forward throttle (56 m/s), S airbrake (32 m/s), Shift afterburner (92 m/s),
-   * Space climb / C-Ctrl dive, RMB mouse pitch (respecting `invertFlightPitch`),
+   * Form 3 (Delta Wing): true 3D banked flight with skillful energy & altitude dynamics —
+   * W forward throttle (56 m/s), S airbrake (32 m/s), Shift afterburner (92 m/s, 22 E/s),
+   * Space climb (11 E/s; softens into smooth glide if empty) / C-Ctrl dive (energy recovery bonus),
+   * soft atmospheric ceiling drag above 150m, RMB mouse pitch (respecting `invertFlightPitch`),
    * and safe floor/ceiling/wall deflection.
    */
   private updateDeltaWing(safeDt: number, input: PlayerInputState, world: WorldQuery): void {
@@ -1888,7 +1918,7 @@ export class CycleController {
     const pitchInput = (climb ? 1 : 0) - (dive ? 1 : 0);
     const steer = (input.left ? 1 : 0) - (input.right ? 1 : 0);
 
-    // Afterburner surge (56 -> 92 m/s * Kinetic Overdrive); airbrake S overrides boost cleanly
+    // Afterburner surge (56 -> 92 m/s * Kinetic Overdrive, 22 E/s); airbrake S overrides boost cleanly
     const wasBoosting = this._boosting;
     const wantsBoost = input.boost && !input.backward;
     if (wantsBoost) {
@@ -1944,15 +1974,74 @@ export class CycleController {
         : 0;
     const mousePitch = this._invertFlightPitch ? -rawMousePitch : rawMousePitch;
 
+    // Sustained climbing draws 11 E/s (* energy efficiency); empty energy softens into smooth glide
+    // until Energy recharges above DELTA_CLIMB_RECHARGE_THRESHOLD; downward diving grants bonus recovery!
+    const wantsClimb = !dive && (climb || mousePitch > 1e-4 || this._pitchAngle > 0.08);
+    if (this.energyPool.energy <= DELTA_CLIMB_ENERGY_FLOOR) {
+      this._deltaClimbExhausted = true;
+    } else if (
+      this._deltaClimbExhausted &&
+      this.energyPool.energy >= DELTA_CLIMB_RECHARGE_THRESHOLD
+    ) {
+      this._deltaClimbExhausted = false;
+    }
+
+    let climbAuthority = 1.0;
+    if (wantsClimb) {
+      if (!this._deltaClimbExhausted && this.energyPool.energy > DELTA_CLIMB_ENERGY_FLOOR) {
+        const climbScale =
+          climb || mousePitch > 1e-4
+            ? 1.0
+            : clampScalar(this._pitchAngle / DELTA_MAX_PITCH, 0.35, 1.0);
+        this.energyPool.drainContinuous(
+          DELTA_CLIMB_ENERGY_RATE * climbScale * this._boostDrainMultiplier,
+          safeDt,
+          DELTA_CLIMB_LOCKOUT_SEC,
+        );
+        if (this.energyPool.energy <= DELTA_CLIMB_ENERGY_FLOOR) {
+          this._deltaClimbExhausted = true;
+          climbAuthority = 0;
+        }
+      } else {
+        climbAuthority = 0;
+      }
+    } else if (!this._boosting && (dive || this._pitchAngle < -0.08)) {
+      const diveFactor = clampScalar(
+        -this._pitchAngle / DELTA_MAX_PITCH,
+        dive ? 0.5 : 0.2,
+        1.0,
+      );
+      this.energyPool.restore(DELTA_DIVE_ENERGY_BONUS_RATE * diveFactor * safeDt);
+    }
+
+    // Soft atmospheric ceiling drag above 150m smoothly curves nose back level
+    const ceilingExcess = Math.max(0, this.position.y - DELTA_SOFT_CEILING_Y);
+    const ceilingDrag = clampScalar(ceilingExcess / 30.0, 0, 1);
+    const effectiveClimbAuth = climbAuthority * (1 - ceilingDrag);
+
     if (Math.abs(mousePitch) > 1e-6) {
-      this._pitchAngle = clampScalar(this._pitchAngle + mousePitch, -0.85, 0.85);
+      const effMousePitch = mousePitch > 0 ? mousePitch * effectiveClimbAuth : mousePitch;
+      this._pitchAngle = clampScalar(this._pitchAngle + effMousePitch, -0.85, 0.85);
     } else if (input.mouseSteerActive && pitchInput === 0) {
       this._pitchAngle = clampScalar(this._pitchAngle, -0.85, 0.85);
     } else {
-      const targetPitch = pitchInput * DELTA_MAX_PITCH;
+      const effPitchInput = pitchInput > 0 ? pitchInput * effectiveClimbAuth : pitchInput;
+      const targetPitch = effPitchInput * DELTA_MAX_PITCH;
       const pitchLambda = pitchInput !== 0 ? 5.8 : 4.0;
       this._pitchAngle += (targetPitch - this._pitchAngle) * expDampFactor(pitchLambda, safeDt);
       this._pitchAngle = clampScalar(this._pitchAngle, -0.85, 0.85);
+    }
+
+    if (climbAuthority <= 0 && this._pitchAngle > 0) {
+      this._pitchAngle += (0 - this._pitchAngle) * expDampFactor(4.5, safeDt);
+    }
+    if (ceilingExcess > 0) {
+      const ceilingTargetPitch = ceilingExcess > 24 ? -0.05 : 0;
+      if (this._pitchAngle > ceilingTargetPitch) {
+        const ceilingPull = 2.4 + ceilingDrag * 7.6;
+        this._pitchAngle +=
+          (ceilingTargetPitch - this._pitchAngle) * expDampFactor(ceilingPull, safeDt);
+      }
     }
 
     // Banked aerodynamic turn (±0.72 rad roll) with tighter turn authority during S airbrake

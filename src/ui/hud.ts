@@ -104,6 +104,12 @@ export interface HudUpdateState {
     readonly baseName: string;
   } | null;
   factionStandings?: readonly FactionStandingEntry[];
+  gridHeat?: {
+    readonly value: number;
+    readonly tier: 0 | 1 | 2 | 3 | 4;
+    readonly label: string;
+  };
+  alliedPerkLabels?: readonly string[];
   targeting?: TargetingHudSnapshot;
   syncCandidate?: SyncCandidate | null;
   signalHud?: FactionSignalHudSnapshot;
@@ -360,6 +366,84 @@ body.glow-touch-active .glow-hud-form-meta,
   flex-direction: column;
   gap: 8px;
   pointer-events: none;
+}
+
+@keyframes glowHeatApexPulse {
+  0%, 100% {
+    border-color: rgba(255, 58, 92, 0.92);
+    box-shadow: 0 2px 14px rgba(0, 0, 0, 0.56), 0 0 14px rgba(255, 42, 84, 0.48);
+  }
+  50% {
+    border-color: rgba(255, 130, 152, 0.98);
+    box-shadow: 0 2px 16px rgba(0, 0, 0, 0.62), 0 0 24px rgba(255, 42, 84, 0.85);
+  }
+}
+.glow-hud-heat-pill {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 9px;
+  border: 1px solid rgba(255, 190, 46, 0.58);
+  border-left: 3px solid #ffbe2e;
+  background: linear-gradient(90deg, rgba(255, 156, 42, 0.16), rgba(4, 9, 20, 0.86) 55%);
+  clip-path: var(--gvec-chamfer-sm);
+  backdrop-filter: blur(6px);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: #ffe08a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.46), 0 0 12px rgba(255, 190, 46, 0.18);
+}
+.glow-hud-heat-pill.visible {
+  display: flex;
+}
+.glow-hud-heat-pill.tier-1 {
+  border-color: rgba(255, 210, 74, 0.55);
+  border-left-color: #ffd24a;
+  color: #ffe699;
+}
+.glow-hud-heat-pill.tier-2 {
+  border-color: rgba(255, 156, 42, 0.72);
+  border-left-color: #ff9c2a;
+  background: linear-gradient(90deg, rgba(255, 156, 42, 0.2), rgba(4, 9, 20, 0.88) 58%);
+  color: #ffc87a;
+}
+.glow-hud-heat-pill.tier-3 {
+  border-color: rgba(255, 90, 54, 0.85);
+  border-left-color: #ff5a36;
+  background: linear-gradient(90deg, rgba(255, 72, 46, 0.24), rgba(8, 6, 16, 0.9) 60%);
+  color: #ff9b82;
+}
+.glow-hud-heat-pill.tier-4 {
+  border-color: rgba(255, 58, 92, 0.95);
+  border-left-color: #ff2a54;
+  background: linear-gradient(90deg, rgba(255, 34, 78, 0.3), rgba(10, 4, 14, 0.92) 62%);
+  color: #ff8aa0;
+  text-shadow: 0 0 8px rgba(255, 58, 92, 0.65);
+  animation: glowHeatApexPulse 0.82s ease-in-out infinite;
+}
+.glow-hud-allied-perks {
+  display: none;
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(66, 255, 184, 0.24);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #42ffb8;
+  text-shadow: 0 0 7px rgba(66, 255, 184, 0.35);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.glow-hud-allied-perks.visible {
+  display: block;
 }
 
 .glow-hud-factions {
@@ -2077,8 +2161,10 @@ export class GlowHud {
   private integrityBoxEl: HTMLDivElement | null = null;
   private integrityValEl: HTMLSpanElement | null = null;
   private integrityFillEl: HTMLDivElement | null = null;
+  private gridHeatPillEl: HTMLDivElement | null = null;
   private factionRowsEl: HTMLDivElement | null = null;
   private quantaValEl: HTMLSpanElement | null = null;
+  private alliedPerksStripEl: HTMLDivElement | null = null;
   private signalCardEl: HTMLDivElement | null = null;
   private signalFactionEl: HTMLSpanElement | null = null;
   private signalTitleEl: HTMLDivElement | null = null;
@@ -2131,6 +2217,8 @@ export class GlowHud {
   private hintsVisible = true;
   private lastBiomeId = '';
   private lastFactionSignature = '';
+  private lastGridHeatSig = '';
+  private lastAlliedPerksSig = '';
   private lastThreatSignature = '';
   private lastSecondaryLockSignature = '';
   private lastFormStripSignature = '';
@@ -2209,6 +2297,8 @@ export class GlowHud {
       <div class="glow-hud-autosave-pulse" data-ref="autosavePulse" aria-live="polite">&#9672; AUTOSAVED</div>
 
       <div class="glow-hud-left-stack">
+        <div class="glow-hud-heat-pill" data-ref="gridHeatPill" aria-live="polite"></div>
+
         <div class="glow-hud-mp-pill" data-ref="mpPill">
           <div class="glow-hud-mp-row">
             <button type="button" class="glow-hud-mp-code-btn" data-ref="mpCodeBtn" title="Copy Invite Link">&#9672; ------</button>
@@ -2226,6 +2316,7 @@ export class GlowHud {
             <span>QUANTA</span>
             <span class="glow-hud-quanta-val" data-ref="quantaVal">0 Q</span>
           </div>
+          <div class="glow-hud-allied-perks" data-ref="alliedPerksStrip"></div>
         </div>
 
         <div class="glow-hud-signal-card" data-ref="signalCard">
@@ -2458,8 +2549,10 @@ export class GlowHud {
     this.integrityBoxEl = q<HTMLDivElement>('integrityBox');
     this.integrityValEl = q<HTMLSpanElement>('integrityVal');
     this.integrityFillEl = q<HTMLDivElement>('integrityFill');
+    this.gridHeatPillEl = q<HTMLDivElement>('gridHeatPill');
     this.factionRowsEl = q<HTMLDivElement>('factionRows');
     this.quantaValEl = q<HTMLSpanElement>('quantaVal');
+    this.alliedPerksStripEl = q<HTMLDivElement>('alliedPerksStrip');
     this.signalCardEl = q<HTMLDivElement>('signalCard');
     this.signalFactionEl = q<HTMLSpanElement>('signalFaction');
     this.signalTitleEl = q<HTMLDivElement>('signalTitle');
@@ -3224,6 +3317,23 @@ export class GlowHud {
       );
     }
 
+    if (this.gridHeatPillEl) {
+      const heat = state.gridHeat;
+      const tier = heat ? heat.tier : 0;
+      const label = heat ? heat.label : '';
+      const heatSig = `${tier}|${label}`;
+      if (heatSig !== this.lastGridHeatSig) {
+        this.lastGridHeatSig = heatSig;
+        if (tier >= 1) {
+          this.gridHeatPillEl.className = `glow-hud-heat-pill visible tier-${tier}`;
+          this.gridHeatPillEl.textContent = `\u25b2 HEAT ${tier} \u00b7 ${label}`;
+        } else {
+          this.gridHeatPillEl.className = 'glow-hud-heat-pill';
+          this.gridHeatPillEl.textContent = '';
+        }
+      }
+    }
+
     if (state.factionStandings) {
       this.renderFactions(state.factionStandings);
     }
@@ -3236,6 +3346,23 @@ export class GlowHud {
         this.quantaValEl.textContent = `${qBal} Q (-${drain.toFixed(1)}/S)`;
       } else {
         this.quantaValEl.textContent = `${qBal} Q`;
+      }
+    }
+    if (this.alliedPerksStripEl) {
+      const labels = state.alliedPerkLabels ?? [];
+      const perksSig = labels.join('|');
+      if (perksSig !== this.lastAlliedPerksSig) {
+        this.lastAlliedPerksSig = perksSig;
+        if (labels.length > 0) {
+          const compact = labels.map((l) => l.replace(/:\s*/g, ' ')).join(' \u00b7 ');
+          this.alliedPerksStripEl.textContent = `PERKS: ${compact}`;
+          this.alliedPerksStripEl.title = `Active Allied Faction Perks: ${labels.join(' | ')}`;
+          this.alliedPerksStripEl.classList.add('visible');
+        } else {
+          this.alliedPerksStripEl.textContent = '';
+          this.alliedPerksStripEl.title = '';
+          this.alliedPerksStripEl.classList.remove('visible');
+        }
       }
     }
     if (state.formSlots && state.formSlots.length > 0) {

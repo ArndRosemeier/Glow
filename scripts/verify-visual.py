@@ -1523,15 +1523,117 @@ def main() -> int:
             )
             page.set_viewport_size({"width": 1280, "height": 720})
             page.evaluate("() => window.__GLOW_DEBUG__.clearAllSaves()")
-            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            s47_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
                     "shot": "47_save_load_rogue_ironman",
                     "png": inspect_png(s47_path, expected_size=(1024, 768)),
-                    "stats": final_stats,
+                    "stats": s47_stats,
                     "flow": s47_flow,
                     "tabletLayout": s47_tablet_layout,
                     "titleCheck": s47_title_check,
+                }
+            )
+
+            # Shot 48: v0.026 Combat Escalation — HEAT 4 · APEX HUNT with frontal-shielded Aegis Bastion,
+            # airborne banking Interceptor, and laser-telegraphing Null-Reaper, plus zero-overlap Heat Pill check
+            s48_setup = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.setSettingsOpen(false);
+                    d.setTelemetryVisible(false);
+                    d.startMode('sandbox');
+                    d.setAiPilotCount(0);
+                    d.morphForm('cycle', true);
+                    d.teleportTo(0, 0, 0);
+                    d.setZoom(0.76);
+                    const heat = d.setGridHeat(92);
+                    const bastion = d.spawnHostileArchetype('aegis_bastion', -10, -26, 'architects');
+                    const interceptor = d.spawnHostileArchetype('interceptor', 11, -30, 'reclaimers');
+                    const reaper = d.spawnHostileArchetype('null_reaper', 1, -38, 'weavers');
+                    const actorStats = d.getActorStats();
+                    const perks = d.getAlliedPerks();
+                    const ribbonStats = d.getLightRibbonTrapStats();
+                    const pillEl = document.querySelector('[data-ref="gridHeatPill"]');
+                    const statusEl = document.querySelector('.glow-hud-status');
+                    const factionsEl = document.querySelector('[data-ref="factionsPanel"]');
+                    const pillStyle = pillEl ? getComputedStyle(pillEl) : null;
+                    const pillRect = pillEl ? pillEl.getBoundingClientRect() : null;
+                    const statusRect = statusEl ? statusEl.getBoundingClientRect() : null;
+                    const factionsRect = factionsEl ? factionsEl.getBoundingClientRect() : null;
+                    return {
+                        heat,
+                        bastion,
+                        interceptor,
+                        reaper,
+                        actorStats,
+                        perks,
+                        ribbonStats,
+                        vw: window.innerWidth,
+                        vh: window.innerHeight,
+                        pillVisible: Boolean(pillStyle && pillStyle.display !== 'none'),
+                        pillText: pillEl ? (pillEl.textContent || '').trim() : '',
+                        pillRect: pillRect ? { left: pillRect.left, right: pillRect.right, top: pillRect.top, bottom: pillRect.bottom } : null,
+                        statusRect: statusRect ? { left: statusRect.left, right: statusRect.right, top: statusRect.top, bottom: statusRect.bottom } : null,
+                        factionsRect: factionsRect ? { left: factionsRect.left, right: factionsRect.right, top: factionsRect.top, bottom: factionsRect.bottom } : null,
+                    };
+                }"""
+            )
+            wait_frames(page, 1)
+            s48_path = OUT_DIR / "48_combat_escalation_archetypes.png"
+            page.screenshot(path=str(s48_path), animations="disabled")
+            s48_tablet_check = page.evaluate(
+                """() => {
+                    const pillEl = document.querySelector('[data-ref="gridHeatPill"]');
+                    const statusEl = document.querySelector('.glow-hud-status');
+                    const factionsEl = document.querySelector('[data-ref="factionsPanel"]');
+                    return {
+                        hasEls: Boolean(pillEl && statusEl && factionsEl),
+                    };
+                }"""
+            )
+            page.set_viewport_size({"width": 1024, "height": 768})
+            wait_frames(page, 1)
+            s48_tablet_layout = page.evaluate(
+                """() => {
+                    const pillEl = document.querySelector('[data-ref="gridHeatPill"]');
+                    const statusEl = document.querySelector('.glow-hud-status');
+                    const factionsEl = document.querySelector('[data-ref="factionsPanel"]');
+                    const pillRect = pillEl ? pillEl.getBoundingClientRect() : null;
+                    const statusRect = statusEl ? statusEl.getBoundingClientRect() : null;
+                    const factionsRect = factionsEl ? factionsEl.getBoundingClientRect() : null;
+                    return {
+                        vw: window.innerWidth,
+                        vh: window.innerHeight,
+                        pillRect: pillRect ? { left: pillRect.left, right: pillRect.right, top: pillRect.top, bottom: pillRect.bottom } : null,
+                        statusRect: statusRect ? { left: statusRect.left, right: statusRect.right, top: statusRect.top, bottom: statusRect.bottom } : null,
+                        factionsRect: factionsRect ? { left: factionsRect.left, right: factionsRect.right, top: factionsRect.top, bottom: factionsRect.bottom } : null,
+                    };
+                }"""
+            )
+            page.set_viewport_size({"width": 1280, "height": 720})
+            s48_calm_check = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    const calm = d.setGridHeat(0);
+                    const pillEl = document.querySelector('[data-ref="gridHeatPill"]');
+                    const pillStyle = pillEl ? getComputedStyle(pillEl) : null;
+                    return {
+                        calm,
+                        pillVisibleAtZero: Boolean(pillStyle && pillStyle.display !== 'none'),
+                    };
+                }"""
+            )
+            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "48_combat_escalation_archetypes",
+                    "png": inspect_png(s48_path),
+                    "stats": final_stats,
+                    "setup": s48_setup,
+                    "tabletCheck": s48_tablet_check,
+                    "tabletLayout": s48_tablet_layout,
+                    "calmCheck": s48_calm_check,
                 }
             )
 
@@ -1549,8 +1651,8 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.025", (
-            f"Expected version === '0.025', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.026", (
+            f"Expected version === '0.026', got {final_stats.get('version')}"
         )
         assert (
             s1_stats.get("activeMusicTrack") == "ares_pulse"
@@ -1942,10 +2044,33 @@ def main() -> int:
             and s47_title_check.get("hasRogueAutosave") is False
             and s47_title_check.get("rogueSlot", {}).get("kind") == "manual"
         ), f"Expected Rogue Ironman 1-slot rule (manual prunes autosave, preserved on Return to Title, unclipped at 1024x768) in Shot 47: {s47_flow} / {s47_tablet_layout} / {s47_title_check}"
-        assert len(shot_reports) == 47, f"Expected 47 screenshots, got {len(shot_reports)}"
+        assert (
+            s48_setup.get("heat", {}).get("tier") == 4
+            and "APEX HUNT" in s48_setup.get("heat", {}).get("label", "")
+            and s48_setup.get("pillVisible") is True
+            and "HEAT 4" in s48_setup.get("pillText", "")
+            and s48_setup.get("pillRect") is not None
+            and s48_setup["pillRect"]["top"] >= 0
+            and s48_setup["pillRect"]["left"] >= 0
+            and s48_setup["pillRect"]["bottom"] <= s48_setup["vh"]
+            and s48_setup["pillRect"]["right"] <= s48_setup["vw"]
+            and s48_setup["pillRect"]["top"] >= s48_setup["statusRect"]["bottom"] - 1
+            and s48_setup["pillRect"]["bottom"] <= s48_setup["factionsRect"]["top"] + 1
+            and s48_tablet_layout.get("pillRect") is not None
+            and s48_tablet_layout["pillRect"]["top"] >= s48_tablet_layout["statusRect"]["bottom"] - 1
+            and s48_tablet_layout["pillRect"]["bottom"] <= s48_tablet_layout["factionsRect"]["top"] + 1
+            and s48_setup.get("actorStats", {}).get("aegisBastions", 0) >= 1
+            and s48_setup.get("actorStats", {}).get("interceptors", 0) >= 1
+            and s48_setup.get("actorStats", {}).get("nullReapers", 0) >= 1
+            and isinstance(s48_setup.get("perks", {}).get("perkLabels"), list)
+            and isinstance(s48_setup.get("ribbonStats", {}).get("activeSegmentCount"), int)
+            and s48_calm_check.get("calm", {}).get("tier") == 0
+            and s48_calm_check.get("pillVisibleAtZero") is False
+        ), f"Expected Shot 48 HEAT 4 APEX HUNT pill (unclipped, hidden at tier 0) + Aegis Bastion / Interceptor / Null-Reaper: {s48_setup} / {s48_tablet_layout} / {s48_calm_check}"
+        assert len(shot_reports) == 48, f"Expected 48 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 47/47 screenshots captured, 0 errors, v0.025, 4 shaders, "
+            "\nVISUAL VERIFICATION PASSED: 48/48 screenshots captured, 0 errors, v0.026, 4 shaders, "
             "0 runtime compiles, strict Title Screen melody-only gameplaySfxBusGain === 0 verified."
         )
         return 0
