@@ -1,5 +1,15 @@
 import { isMusicThemeMode, type MusicThemeMode } from '../audio/audioEngine.ts';
 import {
+  DEFAULT_ALLEGIANCE_FACTION,
+  sanitizeFactionId,
+  type FactionId,
+} from '../factions/factionSystem.ts';
+import {
+  DEFAULT_DIFFICULTY,
+  sanitizeDifficultyId,
+  type DifficultyId,
+} from '../player/difficulty.ts';
+import {
   DEFAULT_POI_HUD_SETTINGS,
   sanitizePoiHudSettings,
   type PoiHudSettings,
@@ -12,6 +22,8 @@ export type BloomPreset = 'low' | 'medium' | 'high';
 export type MinimapOrientation = 'headingUp' | 'northUp';
 
 export interface GlowSettings {
+  difficulty: DifficultyId;
+  allegianceFaction: FactionId;
   targetingMode: TargetingMode;
   autoLockMode: AutoLockMode;
   masterVolume: number;
@@ -33,6 +45,8 @@ export interface GlowSettings {
 }
 
 export const DEFAULT_GLOW_SETTINGS: Readonly<GlowSettings> = Object.freeze({
+  difficulty: DEFAULT_DIFFICULTY,
+  allegianceFaction: DEFAULT_ALLEGIANCE_FACTION,
   targetingMode: 'homing',
   autoLockMode: 'autoCone',
   masterVolume: 0.85,
@@ -75,6 +89,11 @@ function cloneSettings(s: GlowSettings): GlowSettings {
 
 function sanitizeSettings(raw: Partial<GlowSettings> | null | undefined): GlowSettings {
   const s = raw ?? {};
+  const difficulty = sanitizeDifficultyId(s.difficulty);
+  const allegianceFaction = sanitizeFactionId(
+    s.allegianceFaction,
+    DEFAULT_GLOW_SETTINGS.allegianceFaction,
+  );
   const targetingMode: TargetingMode =
     s.targetingMode === 'homing' || s.targetingMode === 'predictive' || s.targetingMode === 'manual'
       ? s.targetingMode
@@ -100,6 +119,8 @@ function sanitizeSettings(raw: Partial<GlowSettings> | null | undefined): GlowSe
     : DEFAULT_GLOW_SETTINGS.musicTheme;
 
   return {
+    difficulty,
+    allegianceFaction,
     targetingMode,
     autoLockMode,
     masterVolume: clamp01(s.masterVolume, DEFAULT_GLOW_SETTINGS.masterVolume),

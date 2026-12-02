@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { FactionId } from '../factions/index.ts';
 import { PALETTE_BASE, PALETTE_GLOW, SeededRandom, type RgbTuple } from '../geometry/index.ts';
 import type { WorldQuery } from '../player/types.ts';
 import {
@@ -66,6 +67,7 @@ export interface DestructionStats {
 
 export interface DamageResult {
   handled: boolean;
+  friendlyFireBlocked?: boolean;
   destroyed: boolean;
   remainingHp: number;
   cascadedCount: number;
@@ -195,6 +197,7 @@ export class DestructionSystem {
 
   private readonly rng = new SeededRandom(0x9e3779b9);
   private shardCursor = 0;
+  private protectedFaction: FactionId | null = null;
 
   private readonly tmpDir = new THREE.Vector3();
   private readonly tmpAxis = new THREE.Vector3();
@@ -242,6 +245,16 @@ export class DestructionSystem {
     }
   }
 
+  /** Sets the player's allied faction whose structures & Relay Gates are protected from player friendly fire. */
+  setProtectedFaction(factionId: FactionId | null): void {
+    this.protectedFaction = factionId;
+  }
+
+  /** Returns the currently protected allied faction, or `null` if friendly-fire protection is unset. */
+  getProtectedFaction(): FactionId | null {
+    return this.protectedFaction;
+  }
+
   /** Returns remaining HP for a live destructible node, falling back to maxHp when undamaged. */
   getRemainingHp(structureId: string, maxHp: number): number {
     return this.nodeHp.get(structureId) ?? maxHp;
@@ -274,18 +287,46 @@ export class DestructionSystem {
 
     const foundPart = this.sectorManager.findDestructibleById(structureId);
     if (foundPart) {
+      if (
+        source === 'player' &&
+        this.protectedFaction !== null &&
+        foundPart.part.spec.kind !== 'blueprint_vault'
+      ) {
+        const ownerFaction = this.sectorManager.getStructureOwnerFaction(foundPart.part.spec.id);
+        if (ownerFaction === this.protectedFaction) {
+          return {
+            handled: false,
+            friendlyFireBlocked: true,
+            destroyed: false,
+            remainingHp: this.getRemainingHp(foundPart.part.spec.id, foundPart.part.spec.maxHp),
+            cascadedCount: 0,
+            clearedParcelIds: [],
+          };
+        }
+      }
       return this.applyDamageToPart(foundPart.part.spec.id, hitPoint, normDir, damage, source);
     }
 
     const foundLandmark = this.sectorManager.findLandmarkByNodeId(structureId);
     if (foundLandmark) {
-      return this.applyDamageToLandmark(
-        foundLandmark.item.landmark.nodeId ?? foundLandmark.item.landmark.id,
-        hitPoint,
-        normDir,
-        damage,
-        source,
-      );
+      const landmarkNodeId = foundLandmark.item.landmark.nodeId ?? foundLandmark.item.landmark.id;
+      if (source === 'player' && this.protectedFaction !== null) {
+        const ownerFaction = this.sectorManager.getStructureOwnerFaction(landmarkNodeId);
+        if (ownerFaction === this.protectedFaction) {
+          return {
+            handled: false,
+            friendlyFireBlocked: true,
+            destroyed: false,
+            remainingHp: this.getRemainingHp(
+              landmarkNodeId,
+              foundLandmark.item.landmark.maxHp ?? 60,
+            ),
+            cascadedCount: 0,
+            clearedParcelIds: [],
+          };
+        }
+      }
+      return this.applyDamageToLandmark(landmarkNodeId, hitPoint, normDir, damage, source);
     }
 
     return { handled: false, destroyed: false, remainingHp: 0, cascadedCount: 0, clearedParcelIds: [] };

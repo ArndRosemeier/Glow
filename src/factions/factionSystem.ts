@@ -17,6 +17,24 @@ export const ALL_FACTION_IDS: readonly FactionId[] = [
   'archivists',
 ];
 
+export const DEFAULT_ALLEGIANCE_FACTION: FactionId = 'weavers';
+
+/** Validates any unknown input into a canonical FactionId, defaulting to `'weavers'`. */
+export function sanitizeFactionId(
+  raw: unknown,
+  fallback: FactionId = DEFAULT_ALLEGIANCE_FACTION,
+): FactionId {
+  switch (raw) {
+    case 'architects':
+    case 'reclaimers':
+    case 'weavers':
+    case 'archivists':
+      return raw;
+    default:
+      return fallback;
+  }
+}
+
 export const HOSTILE_THRESHOLD = -25;
 export const ALLIED_THRESHOLD = 35;
 
@@ -225,6 +243,8 @@ function clampStanding(value: number): number {
 export class FactionSystem {
   private readonly standings = new Map<FactionId, number>();
   private readonly onStanceChange?: (event: FactionStanceChangeEvent) => void;
+  private allegiance: FactionId = DEFAULT_ALLEGIANCE_FACTION;
+  private allegianceDeclared = false;
   private parcelsTransformed = 0;
 
   constructor(options: FactionSystemOptions = {}) {
@@ -232,12 +252,35 @@ export class FactionSystem {
     this.reset();
   }
 
+  /** Declares the player's allied faction allegiance; floors negative standing to `>= 0` so the pledged faction is never hostile. */
+  setAllegiance(factionId: FactionId): void {
+    const next = sanitizeFactionId(factionId, DEFAULT_ALLEGIANCE_FACTION);
+    this.allegiance = next;
+    this.allegianceDeclared = true;
+    if (this.getStanding(next) < 0) {
+      this.standings.set(next, 0);
+    }
+  }
+
+  /** Returns the player's currently declared allegiance faction (defaults to `'weavers'`). */
+  getAllegiance(): FactionId {
+    return this.allegiance;
+  }
+
   getStanding(factionId: FactionId): number {
     return this.standings.get(factionId) ?? 0;
   }
 
   getStance(factionId: FactionId): FactionStance {
-    return computeFactionStance(this.getStanding(factionId));
+    const raw = computeFactionStance(this.getStanding(factionId));
+    if (this.allegianceDeclared && factionId === this.allegiance && raw === 'hostile') {
+      return 'neutral';
+    }
+    return raw;
+  }
+
+  isHostile(factionId: FactionId): boolean {
+    return this.getStance(factionId) === 'hostile';
   }
 
   getParcelsTransformedCount(): number {
@@ -267,7 +310,7 @@ export class FactionSystem {
         displayName: def.displayName,
         cssColor: def.cssColor,
         standing,
-        stance: computeFactionStance(standing),
+        stance: this.getStance(factionId),
       };
     });
   }
@@ -279,11 +322,11 @@ export class FactionSystem {
   ): FactionStanceChangeEvent | null {
     if (!Number.isFinite(delta) || delta === 0) return null;
     const prevStanding = this.getStanding(factionId);
-    const previousStance = computeFactionStance(prevStanding);
+    const previousStance = this.getStance(factionId);
     const nextStanding = clampStanding(prevStanding + delta);
     this.standings.set(factionId, nextStanding);
 
-    const stance = computeFactionStance(nextStanding);
+    const stance = this.getStance(factionId);
     if (stance !== previousStance) {
       const event: FactionStanceChangeEvent = {
         factionId,

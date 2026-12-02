@@ -288,16 +288,58 @@ def main() -> int:
                     const cap = document.querySelector('[data-ref="titleFeedCaption"]');
                     const bar = document.querySelector('[data-ref="titleFeedBar"]');
                     const btn = document.querySelector('[data-ref="titleNextVistaBtn"]');
+                    const card = document.querySelector('.glow-hud-card.mode-select');
+                    const diffPills = Array.from(document.querySelectorAll('[data-ref="titleDifficultyGroup"] [data-difficulty]'));
+                    const facPills = Array.from(document.querySelectorAll('[data-ref="titleAllegianceGroup"] [data-allegiance]'));
                     const r = bar ? bar.getBoundingClientRect() : null;
+                    const cr = card ? card.getBoundingClientRect() : null;
+                    const pillsUnclipped = [...diffPills, ...facPills].every((el) => {
+                        const pr = el.getBoundingClientRect();
+                        return pr.width > 20 && pr.height > 12 && cr && pr.left >= cr.left - 1 && pr.right <= cr.right + 1 && pr.top >= cr.top - 1 && pr.bottom <= cr.bottom + 1;
+                    });
                     return {
                         caption: cap ? (cap.textContent || '').trim() : '',
                         hasNextBtn: Boolean(btn),
+                        barTop: r ? r.top : 0,
                         barBottom: r ? r.bottom : 9999,
                         barLeft: r ? r.left : -1,
+                        cardTop: cr ? cr.top : -1,
+                        cardBottom: cr ? cr.bottom : 9999,
+                        cardScrollOverflow: card ? (card.scrollHeight - card.clientHeight) : 999,
+                        diffPillCount: diffPills.length,
+                        allegiancePillCount: facPills.length,
+                        pillsUnclipped,
                         vh: window.innerHeight,
                     };
                 }"""
             )
+            page.set_viewport_size({"width": 1024, "height": 768})
+            s1_tablet_layout = page.evaluate(
+                """() => {
+                    const bar = document.querySelector('[data-ref="titleFeedBar"]');
+                    const card = document.querySelector('.glow-hud-card.mode-select');
+                    const diffPills = Array.from(document.querySelectorAll('[data-ref="titleDifficultyGroup"] [data-difficulty]'));
+                    const facPills = Array.from(document.querySelectorAll('[data-ref="titleAllegianceGroup"] [data-allegiance]'));
+                    const r = bar ? bar.getBoundingClientRect() : null;
+                    const cr = card ? card.getBoundingClientRect() : null;
+                    const pillsUnclipped = [...diffPills, ...facPills].every((el) => {
+                        const pr = el.getBoundingClientRect();
+                        return pr.width > 20 && pr.height > 12 && cr && pr.left >= cr.left - 1 && pr.right <= cr.right + 1 && pr.top >= cr.top - 1 && pr.bottom <= cr.bottom + 1;
+                    });
+                    return {
+                        barTop: r ? r.top : 0,
+                        barBottom: r ? r.bottom : 9999,
+                        cardTop: cr ? cr.top : -1,
+                        cardBottom: cr ? cr.bottom : 9999,
+                        cardScrollOverflow: card ? (card.scrollHeight - card.clientHeight) : 999,
+                        diffPillCount: diffPills.length,
+                        allegiancePillCount: facPills.length,
+                        pillsUnclipped,
+                        vh: window.innerHeight,
+                    };
+                }"""
+            )
+            page.set_viewport_size({"width": 1280, "height": 720})
             # Interact on Title Screen (triggers audio.unlock()) and adjust FX VOLUME slider:
             # gameplaySfxBusGain MUST remain strictly 0.0!
             page.locator('[data-ref="modeModal"]').dispatch_event("pointerdown")
@@ -332,6 +374,7 @@ def main() -> int:
                     "png": inspect_png(s1_path),
                     "stats": s1_stats,
                     "feed": s1_feed,
+                    "tabletLayout": s1_tablet_layout,
                     "audioProbe": s1_audio_probe,
                 }
             )
@@ -463,12 +506,14 @@ def main() -> int:
                     const dz = spire.position.z - st.playerPos.z;
                     const aimYaw = Math.atan2(-dx, -dz);
                     d.teleportTo(st.playerPos.x, st.playerPos.z, aimYaw);
+                    d.setAllegiance('architects');
                     const baseRes = d.damageStructure(spire.id, 115, [0.58, 0.16, -0.8]);
                     const nextTarget = d.getNearbyDestructible(75, false);
                     let plateRes = null;
                     if (nextTarget && nextTarget.kind === 'plate') {
                         plateRes = d.damageStructure(nextTarget.id, 45, [0.2, -0.4, -0.9]);
                     }
+                    d.setAllegiance('weavers');
                     return { ok: true, spire, baseRes, plateRes };
                 }"""
             )
@@ -531,6 +576,7 @@ def main() -> int:
 
             # Shot 10: System Settings Modal (Vector UI, mutually exclusive with What's New)
             page.evaluate("() => window.__GLOW_DEBUG__.setSettingsOpen(true)")
+            time.sleep(0.28)
             s10_path = OUT_DIR / "10_settings_modal.png"
             capture_png(cdp, page, s10_path)
             s10_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
@@ -539,6 +585,12 @@ def main() -> int:
                     const modal = document.querySelector('[data-ref="settingsModal"] .gvec-panel');
                     if (!modal) return null;
                     const rect = modal.getBoundingClientRect();
+                    const diffBtns = Array.from(modal.querySelectorAll('[data-seg="difficulty"] [data-val]'));
+                    const facBtns = Array.from(modal.querySelectorAll('[data-seg="allegianceFaction"] [data-val]'));
+                    const pillsUnclipped = [...diffBtns, ...facBtns].every((el) => {
+                        const pr = el.getBoundingClientRect();
+                        return pr.width > 40 && pr.height > 16 && pr.left >= rect.left && pr.right <= rect.right && pr.top >= rect.top && pr.bottom <= rect.bottom;
+                    });
                     const poiToggles = modal.querySelectorAll('[data-poi-toggle]').length;
                     const poiPresets = modal.querySelectorAll('[data-poi-preset]').length;
                     const hasMusicSlider = Boolean(modal.querySelector('[data-ref="musicVolInput"]'));
@@ -554,6 +606,9 @@ def main() -> int:
                         right: rect.right,
                         vw: window.innerWidth,
                         vh: window.innerHeight,
+                        diffPillCount: diffBtns.length,
+                        allegiancePillCount: facBtns.length,
+                        pillsUnclipped,
                         poiToggles,
                         poiPresets,
                         hasMusicSlider,
@@ -569,6 +624,12 @@ def main() -> int:
                     const modal = document.querySelector('[data-ref="settingsModal"] .gvec-panel');
                     if (!modal) return null;
                     const rect = modal.getBoundingClientRect();
+                    const diffBtns = Array.from(modal.querySelectorAll('[data-seg="difficulty"] [data-val]'));
+                    const facBtns = Array.from(modal.querySelectorAll('[data-seg="allegianceFaction"] [data-val]'));
+                    const pillsUnclipped = [...diffBtns, ...facBtns].every((el) => {
+                        const pr = el.getBoundingClientRect();
+                        return pr.width > 40 && pr.height > 16 && pr.left >= rect.left && pr.right <= rect.right && pr.top >= rect.top && pr.bottom <= rect.bottom;
+                    });
                     const footerBtn = modal.querySelector('[data-action="reset"]');
                     const fRect = footerBtn ? footerBtn.getBoundingClientRect() : null;
                     return {
@@ -580,6 +641,9 @@ def main() -> int:
                         right: rect.right,
                         vw: window.innerWidth,
                         vh: window.innerHeight,
+                        diffPillCount: diffBtns.length,
+                        allegiancePillCount: facBtns.length,
+                        pillsUnclipped,
                         footerBottom: fRect ? fRect.bottom : 0,
                     };
                 }"""
@@ -601,6 +665,7 @@ def main() -> int:
                 """() => {
                     const d = window.__GLOW_DEBUG__;
                     d.setSettingsOpen(false);
+                    d.setAllegiance('architects');
                     d.teleportTo(0, 16, 0.0);
                     d.setTelemetryVisible(false);
                     return d.stageRelayGateDispatchDemo();
@@ -611,6 +676,7 @@ def main() -> int:
             s11_path = OUT_DIR / "11_relay_gate_dispatch.png"
             capture_png(cdp, page, s11_path)
             s11_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            page.evaluate("() => window.__GLOW_DEBUG__.setAllegiance('weavers')")
             shot_reports.append(
                 {
                     "shot": "11_relay_gate_dispatch",
@@ -1797,8 +1863,8 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.029", (
-            f"Expected version === '0.029', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.030", (
+            f"Expected version === '0.030', got {final_stats.get('version')}"
         )
         assert (
             s1_stats.get("activeMusicTrack") == "ares_pulse"
@@ -1816,7 +1882,19 @@ def main() -> int:
             and "LIVE GRID FEED" in s1_feed.get("caption", "")
             and s1_feed.get("hasNextBtn") is True
             and s1_feed.get("barBottom", 9999) <= s1_feed.get("vh", 0)
-        ), f"Expected Title Screen audio hygiene (gameplaySfxBusGain === 0 even after click & FX slider), volumes, hidden Boost Dock & LIVE GRID FEED caption in Shot 1: {s1_stats} / {s1_audio_probe} / {s1_feed}"
+            and s1_feed.get("diffPillCount") == 5
+            and s1_feed.get("allegiancePillCount") == 4
+            and s1_feed.get("pillsUnclipped") is True
+            and s1_feed.get("cardTop", -1) >= 0
+            and s1_feed.get("cardBottom", 9999) <= s1_feed.get("barTop", 0) + 1
+            and s1_feed.get("cardScrollOverflow", 999) <= 2
+            and s1_tablet_layout.get("diffPillCount") == 5
+            and s1_tablet_layout.get("allegiancePillCount") == 4
+            and s1_tablet_layout.get("pillsUnclipped") is True
+            and s1_tablet_layout.get("cardTop", -1) >= 0
+            and s1_tablet_layout.get("cardBottom", 9999) <= s1_tablet_layout.get("barTop", 0) + 1
+            and s1_tablet_layout.get("cardScrollOverflow", 999) <= 2
+        ), f"Expected Title Screen audio hygiene, unclipped 5 difficulty + 4 allegiance pills at 1280x720 & 1024x768, hidden Boost Dock & LIVE GRID FEED caption in Shot 1: {s1_stats} / {s1_audio_probe} / {s1_feed} / {s1_tablet_layout}"
         assert (
             s2_stats.get("gameplaySfxMuted") is False
             and s2_stats.get("boostDockVisible") is True
@@ -1898,6 +1976,9 @@ def main() -> int:
             and s10_stats.get("changelogOpen") is False
             and s10_stats.get("visiblePoiHudMarkers") == 0
             and s10_layout is not None
+            and s10_layout.get("diffPillCount") == 5
+            and s10_layout.get("allegiancePillCount") == 4
+            and s10_layout.get("pillsUnclipped") is True
             and s10_layout.get("poiToggles") == 8
             and s10_layout.get("poiPresets") == 3
             and s10_layout.get("hasMusicSlider") is True
@@ -1906,10 +1987,13 @@ def main() -> int:
             and s10_layout.get("bottom", 9999) <= s10_layout.get("vh", 0)
             and s10_layout.get("footerBottom", 9999) <= s10_layout.get("bottom", 0)
             and s10_tablet_layout is not None
+            and s10_tablet_layout.get("diffPillCount") == 5
+            and s10_tablet_layout.get("allegiancePillCount") == 4
+            and s10_tablet_layout.get("pillsUnclipped") is True
             and s10_tablet_layout.get("top", -1) >= 0
             and s10_tablet_layout.get("bottom", 9999) <= s10_tablet_layout.get("vh", 0)
             and s10_tablet_layout.get("footerBottom", 9999) <= s10_tablet_layout.get("bottom", 0)
-        ), f"Expected unclipped Settings modal with Music/FX sliders & 8 POI toggles at 1280x720 & 1024x768 in Shot 10: {s10_stats} / {s10_layout} / {s10_tablet_layout}"
+        ), f"Expected unclipped Settings modal with 5 difficulty + 4 allegiance pills, Music/FX sliders & 8 POI toggles at 1280x720 & 1024x768 in Shot 10: {s10_stats} / {s10_layout} / {s10_tablet_layout}"
         assert s11_stats.get("liveRelayGates", 0) >= 1 and s11_stats.get("activeDispatches", 0) >= 1, (
             f"Expected active Relay Gate dispatch in Shot 11: {s11_stats}"
         )
@@ -2250,7 +2334,7 @@ def main() -> int:
         assert len(shot_reports) == 49, f"Expected 49 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 49/49 screenshots captured, 0 errors, v0.029, 4 shaders, "
+            "\nVISUAL VERIFICATION PASSED: 49/49 screenshots captured, 0 errors, v0.030, 4 shaders, "
             "0 runtime compiles, strict Title Screen melody-only gameplaySfxBusGain === 0 verified."
         )
         return 0

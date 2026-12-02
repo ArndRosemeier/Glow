@@ -1,8 +1,15 @@
-import type {
-  FactionSignalHudSnapshot,
-  FactionStandingEntry,
-  SyncCandidate,
+import {
+  FACTION_DEFINITIONS,
+  type FactionId,
+  type FactionSignalHudSnapshot,
+  type FactionStandingEntry,
+  type SyncCandidate,
 } from '../factions/index.ts';
+import {
+  DIFFICULTY_ORDER,
+  DIFFICULTY_PRESETS,
+  type DifficultyId,
+} from '../player/difficulty.ts';
 import type { FormShortLabel } from '../player/formRegistry.ts';
 import type { TargetingHudSnapshot } from '../player/targetingSystem.ts';
 import type { ShaderCompileStats } from '../render/index.ts';
@@ -102,6 +109,7 @@ export interface HudUpdateState {
   reactorStandby?: boolean;
   reactorDrainPerSec?: number;
   overdriveActive?: boolean;
+  respawnProtectionSec?: number;
   sovereignRaid?: SovereignRaidHudSnapshot | null;
   sovereignCampaign?: SovereignCampaignProgress | null;
   reassembly?: {
@@ -111,6 +119,7 @@ export interface HudUpdateState {
     readonly baseName: string;
   } | null;
   factionStandings?: readonly FactionStandingEntry[];
+  allegianceFaction?: FactionId;
   gridHeat?: {
     readonly value: number;
     readonly tier: 0 | 1 | 2 | 3 | 4;
@@ -133,6 +142,8 @@ export interface HudUpdateState {
 
 export interface GlowHudCallbacks {
   onSelectMode?: (mode: GameMode) => void;
+  onSelectDifficulty?: (difficulty: DifficultyId) => void;
+  onSelectAllegiance?: (factionId: FactionId) => void;
   onSelectForm?: (formId: PlayerFormId) => void;
   onRebootRogue?: () => void;
   onSwitchToSandbox?: () => void;
@@ -705,13 +716,50 @@ body.glow-touch-active .glow-hud-form-meta,
 }
 .glow-hud-faction-row {
   display: grid;
-  grid-template-columns: 30px 1fr 34px;
+  grid-template-columns: 34px 1fr 32px;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   margin-bottom: 4px;
+  padding: 1px 3px;
+  margin-left: -3px;
+  margin-right: -3px;
+  border-left: 2px solid transparent;
+}
+.glow-hud-faction-row.is-allegiance {
+  border-left-color: var(--fac-accent, #ff3ea5);
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.08), rgba(255, 255, 255, 0.01));
+  box-shadow: inset 0 0 8px rgba(44, 246, 255, 0.08);
 }
 .glow-hud-faction-code {
   font-weight: 700;
+  white-space: nowrap;
+}
+.glow-hud-faction-star {
+  margin-right: 1px;
+  font-size: 9px;
+  text-shadow: 0 0 6px currentColor;
+}
+.glow-hud-sanctuary-pill {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid rgba(56, 242, 208, 0.72);
+  border-left: 3px solid #38f2d0;
+  background: linear-gradient(90deg, rgba(10, 44, 42, 0.88), rgba(5, 16, 28, 0.82));
+  clip-path: var(--gvec-chamfer-sm);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #a8ffef;
+  text-shadow: 0 0 10px rgba(56, 242, 208, 0.65);
+  box-shadow: 0 0 16px rgba(56, 242, 208, 0.24);
+  white-space: nowrap;
+}
+.glow-hud-sanctuary-pill.visible {
+  display: inline-flex;
 }
 .glow-hud-faction-bar {
   position: relative;
@@ -1300,7 +1348,7 @@ body.glow-touch-active .glow-hud-form-meta,
 .glow-hud-modal.title-overlay {
   justify-content: flex-start;
   align-items: center;
-  padding: 18px 28px 56px 28px;
+  padding: 12px 28px 50px 28px;
   box-sizing: border-box;
   background: linear-gradient(
     90deg,
@@ -1338,10 +1386,10 @@ body.glow-touch-active .glow-hud-form-meta,
 .glow-hud-card.mode-select {
   position: relative;
   z-index: 2;
-  width: min(444px, calc(100vw - 56px));
-  max-height: calc(100vh - 74px);
+  width: min(448px, calc(100vw - 56px));
+  max-height: calc(100vh - 68px);
   overflow-y: auto;
-  padding: 18px 20px 16px;
+  padding: 13px 18px 12px;
   text-align: left;
   background: linear-gradient(155deg, rgba(6, 16, 32, 0.78), rgba(3, 7, 16, 0.72) 62%);
   backdrop-filter: blur(12px);
@@ -1366,7 +1414,7 @@ body.glow-touch-active .glow-hud-form-meta,
 .glow-title-feed-bar {
   position: absolute;
   left: 28px;
-  bottom: 16px;
+  bottom: 14px;
   z-index: 2;
   display: inline-flex;
   align-items: center;
@@ -1435,10 +1483,10 @@ body.glow-touch-active .glow-hud-form-meta,
   text-shadow: 0 0 20px rgba(44, 246, 255, 0.82);
 }
 .glow-hud-card.mode-select .glow-hud-logo {
-  font-size: 32px;
+  font-size: 29px;
   letter-spacing: 0.3em;
   padding-left: 0;
-  line-height: 1.05;
+  line-height: 1.02;
 }
 .glow-hud-subtitle {
   margin-top: 5px;
@@ -1449,9 +1497,9 @@ body.glow-touch-active .glow-hud-form-meta,
   text-transform: uppercase;
 }
 .glow-hud-card.mode-select .glow-hud-subtitle {
-  margin-top: 6px;
-  margin-bottom: 14px;
-  padding-bottom: 10px;
+  margin-top: 4px;
+  margin-bottom: 9px;
+  padding-bottom: 7px;
   border-bottom: 1px solid rgba(44, 246, 255, 0.18);
   display: flex;
   align-items: center;
@@ -1461,6 +1509,72 @@ body.glow-touch-active .glow-hud-form-meta,
   letter-spacing: 0.16em;
   color: rgba(186, 232, 248, 0.84);
 }
+.glow-title-setup {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 9px;
+  padding: 7px 9px;
+  border: 1px solid rgba(44, 246, 255, 0.24);
+  background: rgba(3, 9, 20, 0.68);
+  clip-path: var(--gvec-chamfer-sm);
+}
+.glow-title-setup-row {
+  display: grid;
+  grid-template-columns: 64px 1fr;
+  align-items: center;
+  gap: 6px;
+}
+.glow-title-setup-label {
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  color: rgba(164, 214, 238, 0.78);
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.glow-title-pill-group {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.glow-title-pill-group.diff {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+.glow-title-pill-group.fac {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.glow-title-pill {
+  appearance: none;
+  -webkit-appearance: none;
+  padding: 3px 2px;
+  border: 1px solid rgba(148, 200, 232, 0.24);
+  background: rgba(8, 18, 34, 0.72);
+  clip-path: var(--gvec-chamfer-sm);
+  color: rgba(196, 228, 245, 0.78);
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  text-align: center;
+  white-space: nowrap;
+  cursor: pointer;
+  outline: none;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+.glow-title-pill:hover,
+.glow-title-pill:focus-visible {
+  border-color: var(--pill-accent, #2cf6ff);
+  color: #ffffff;
+}
+.glow-title-pill.active {
+  border-color: var(--pill-accent, #2cf6ff);
+  background: rgba(14, 34, 54, 0.92);
+  color: #ffffff;
+  box-shadow: inset 0 0 10px rgba(44, 246, 255, 0.18), 0 0 10px color-mix(in srgb, var(--pill-accent, #2cf6ff) 45%, transparent);
+}
 .glow-hud-actions {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -1469,7 +1583,7 @@ body.glow-touch-active .glow-hud-form-meta,
 }
 .glow-hud-actions.mode-rail-stack {
   grid-template-columns: 1fr;
-  gap: 8px;
+  gap: 6px;
   margin-top: 0;
 }
 .glow-hud-btn {
@@ -1490,7 +1604,7 @@ body.glow-touch-active .glow-hud-form-meta,
   flex-direction: column;
   align-items: flex-start;
   text-align: left;
-  padding: 10px 13px;
+  padding: 8px 12px;
   border-left-width: 3px;
 }
 .glow-hud-btn-head {
@@ -1501,7 +1615,7 @@ body.glow-touch-active .glow-hud-form-meta,
   gap: 8px;
 }
 .glow-hud-btn-title {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.16em;
 }
@@ -1534,11 +1648,11 @@ body.glow-touch-active .glow-hud-form-meta,
 }
 .glow-hud-btn-desc {
   display: block;
-  margin-top: 4px;
+  margin-top: 3px;
   font-family: var(--font-sans);
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 400;
-  line-height: 1.3;
+  line-height: 1.25;
   letter-spacing: 0.02em;
   text-transform: none;
   color: rgba(212, 236, 248, 0.84);
@@ -1547,7 +1661,7 @@ body.glow-touch-active .glow-hud-form-meta,
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px;
-  margin-top: 10px;
+  margin-top: 8px;
 }
 .glow-hud-feature-card {
   appearance: none;
@@ -1556,8 +1670,8 @@ body.glow-touch-active .glow-hud-form-meta,
   flex-direction: column;
   align-items: flex-start;
   text-align: left;
-  gap: 4px;
-  padding: 9px 11px;
+  gap: 3px;
+  padding: 7px 10px;
   border: 1px solid rgba(44, 246, 255, 0.5);
   border-left: 3px solid var(--feat-accent, #ffbe2e);
   background: linear-gradient(125deg, rgba(44, 246, 255, 0.1), rgba(6, 14, 28, 0.82) 56%);
@@ -1612,18 +1726,18 @@ body.glow-touch-active .glow-hud-form-meta,
 .glow-hud-feature-sub {
   font-family: var(--font-sans);
   font-size: 9.5px;
-  line-height: 1.3;
+  line-height: 1.25;
   color: rgba(212, 236, 248, 0.8);
 }
 .glow-hud-title-util {
-  margin-top: 10px;
+  margin-top: 8px;
   display: grid;
   grid-template-columns: 1.15fr 1fr 1fr;
   gap: 8px;
 }
 .glow-hud-title-util .gvec-btn {
   flex-direction: row;
-  padding: 7px 8px;
+  padding: 6px 8px;
   font-size: 9.5px;
   letter-spacing: 0.1em;
   white-space: nowrap;
@@ -2367,6 +2481,7 @@ export class GlowHud {
   private integrityBoxEl: HTMLDivElement | null = null;
   private integrityValEl: HTMLSpanElement | null = null;
   private integrityFillEl: HTMLDivElement | null = null;
+  private sanctuaryPillEl: HTMLDivElement | null = null;
   private gridHeatPillEl: HTMLDivElement | null = null;
   private factionRowsEl: HTMLDivElement | null = null;
   private quantaValEl: HTMLSpanElement | null = null;
@@ -2411,6 +2526,8 @@ export class GlowHud {
   private modeModalEl: HTMLDivElement | null = null;
   private titleCutVeilEl: HTMLDivElement | null = null;
   private titleFeedCaptionEl: HTMLSpanElement | null = null;
+  private titleDifficultyGroupEl: HTMLDivElement | null = null;
+  private titleAllegianceGroupEl: HTMLDivElement | null = null;
   private speedStreaksEl: HTMLDivElement | null = null;
   private normalBtnEl: HTMLButtonElement | null = null;
   private sandboxBtnEl: HTMLButtonElement | null = null;
@@ -2423,6 +2540,7 @@ export class GlowHud {
   private hintsVisible = true;
   private lastBiomeId = '';
   private lastFactionSignature = '';
+  private lastSanctuarySig = '';
   private lastGridHeatSig = '';
   private lastAlliedPerksSig = '';
   private lastThreatSignature = '';
@@ -2506,6 +2624,7 @@ export class GlowHud {
       <div class="glow-hud-autosave-pulse" data-ref="autosavePulse" aria-live="polite">&#9672; AUTOSAVED</div>
 
       <div class="glow-hud-left-stack">
+        <div class="glow-hud-sanctuary-pill" data-ref="sanctuaryPill" aria-live="polite"></div>
         <div class="glow-hud-heat-pill" data-ref="gridHeatPill" aria-live="polite"></div>
 
         <div class="glow-hud-mp-pill" data-ref="mpPill">
@@ -2682,6 +2801,31 @@ export class GlowHud {
             <span>OPEN VECTOR GRID // 4 MORPH FORMS</span>
             <span class="gvec-badge gvec-badge-latest">v${APP_VERSION}</span>
           </div>
+          <div class="glow-title-setup" data-ref="titleRunSetup">
+            <div class="glow-title-setup-row">
+              <span class="glow-title-setup-label">DIFFICULTY</span>
+              <div class="glow-title-pill-group diff" data-ref="titleDifficultyGroup">
+                ${DIFFICULTY_ORDER.map((id) => {
+                  const p = DIFFICULTY_PRESETS[id];
+                  const active = id === 'standard' ? ' active' : '';
+                  return `<button type="button" class="glow-title-pill${active}" data-difficulty="${id}" style="--pill-accent:${p.accentColor}" title="${p.label}: ${p.summary}">${p.shortLabel}</button>`;
+                }).join('')}
+              </div>
+            </div>
+            <div class="glow-title-setup-row">
+              <span class="glow-title-setup-label">ALLEGIANCE</span>
+              <div class="glow-title-pill-group fac" data-ref="titleAllegianceGroup">
+                ${(['weavers', 'architects', 'reclaimers', 'archivists'] as const)
+                  .map((fid) => {
+                    const def = FACTION_DEFINITIONS[fid];
+                    const name = def.displayName.replace(/^The\s+/i, '').toUpperCase();
+                    const active = fid === 'weavers' ? ' active' : '';
+                    return `<button type="button" class="glow-title-pill${active}" data-allegiance="${fid}" style="--pill-accent:${def.cssColor}" title="${def.displayName} — Friendly fire blocked">${name}</button>`;
+                  })
+                  .join('')}
+              </div>
+            </div>
+          </div>
           <div class="glow-hud-actions mode-rail-stack">
             <button type="button" class="glow-hud-btn" data-ref="normalBtn" data-mode="normal">
               <span class="glow-hud-btn-head">
@@ -2780,6 +2924,7 @@ export class GlowHud {
     this.integrityBoxEl = q<HTMLDivElement>('integrityBox');
     this.integrityValEl = q<HTMLSpanElement>('integrityVal');
     this.integrityFillEl = q<HTMLDivElement>('integrityFill');
+    this.sanctuaryPillEl = q<HTMLDivElement>('sanctuaryPill');
     this.gridHeatPillEl = q<HTMLDivElement>('gridHeatPill');
     this.factionRowsEl = q<HTMLDivElement>('factionRows');
     this.quantaValEl = q<HTMLSpanElement>('quantaVal');
@@ -2842,6 +2987,8 @@ export class GlowHud {
     this.modeModalEl = q<HTMLDivElement>('modeModal');
     this.titleCutVeilEl = q<HTMLDivElement>('titleCutVeil');
     this.titleFeedCaptionEl = q<HTMLSpanElement>('titleFeedCaption');
+    this.titleDifficultyGroupEl = q<HTMLDivElement>('titleDifficultyGroup');
+    this.titleAllegianceGroupEl = q<HTMLDivElement>('titleAllegianceGroup');
     this.normalBtnEl = q<HTMLButtonElement>('normalBtn');
     this.normalResumeBadgeEl = q<HTMLSpanElement>('normalResumeBadge');
     this.normalDescEl = q<HTMLSpanElement>('normalDesc');
@@ -2857,6 +3004,24 @@ export class GlowHud {
 
     this.modeModalEl?.addEventListener('pointerdown', () => {
       this.callbacks.onTitleInteract?.();
+    });
+
+    this.titleDifficultyGroupEl?.addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-difficulty]');
+      const diffId = btn?.dataset['difficulty'] as DifficultyId | undefined;
+      if (!diffId) return;
+      e.stopPropagation();
+      this.callbacks.onTitleInteract?.();
+      this.callbacks.onSelectDifficulty?.(diffId);
+    });
+
+    this.titleAllegianceGroupEl?.addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-allegiance]');
+      const facId = btn?.dataset['allegiance'] as FactionId | undefined;
+      if (!facId) return;
+      e.stopPropagation();
+      this.callbacks.onTitleInteract?.();
+      this.callbacks.onSelectAllegiance?.(facId);
     });
 
     q<HTMLButtonElement>('titleNextVistaBtn')?.addEventListener('click', (e) => {
@@ -3199,14 +3364,34 @@ export class GlowHud {
     return this.hintsVisible;
   }
 
-  private renderFactions(standings: readonly FactionStandingEntry[]): void {
+  /** Syncs the Title Screen Run Setup Strip pills 2-way with SettingsStore difficulty & faction allegiance. */
+  setTitleRunSetup(difficulty: DifficultyId, allegianceFaction: FactionId): void {
+    const groups: readonly [HTMLElement | null, string, string][] = [
+      [this.titleDifficultyGroupEl, 'difficulty', difficulty],
+      [this.titleAllegianceGroupEl, 'allegiance', allegianceFaction],
+    ];
+    for (const [container, dataKey, activeVal] of groups) {
+      if (!container) continue;
+      for (const child of Array.from(container.children)) {
+        if (child instanceof HTMLElement) {
+          child.classList.toggle('active', child.dataset[dataKey] === activeVal);
+        }
+      }
+    }
+  }
+
+  private renderFactions(
+    standings: readonly FactionStandingEntry[],
+    allegianceFaction?: FactionId,
+  ): void {
     if (!this.factionRowsEl) return;
-    const sig = standings.map((s) => `${s.shortCode}:${s.standing}:${s.stance}`).join('|');
+    const sig = `${allegianceFaction ?? ''}|${standings.map((s) => `${s.shortCode}:${s.standing}:${s.stance}`).join('|')}`;
     if (sig === this.lastFactionSignature) return;
     this.lastFactionSignature = sig;
 
     this.factionRowsEl.innerHTML = standings
       .map((entry) => {
+        const isAllegiance = allegianceFaction !== undefined && entry.factionId === allegianceFaction;
         const mag = clampScalar(Math.abs(entry.standing), 0, 100) * 0.5;
         const leftPct = entry.standing >= 0 ? 50 : 50 - mag;
         const barColor = entry.standing < 0 ? '#ff3a5e' : entry.cssColor;
@@ -3218,9 +3403,12 @@ export class GlowHud {
               : entry.standing > 0
                 ? `+${entry.standing}`
                 : String(entry.standing);
+        const codePrefix = isAllegiance
+          ? '<span class="glow-hud-faction-star" aria-label="Pledged Allegiance">&#9733;</span>'
+          : '';
         return `
-          <div class="glow-hud-faction-row">
-            <span class="glow-hud-faction-code" style="color:${entry.cssColor}">${entry.shortCode}</span>
+          <div class="glow-hud-faction-row${isAllegiance ? ' is-allegiance' : ''}"${isAllegiance ? ` style="--fac-accent:${entry.cssColor}"` : ''}>
+            <span class="glow-hud-faction-code" style="color:${entry.cssColor}">${codePrefix}${entry.shortCode}</span>
             <div class="glow-hud-faction-bar">
               <div class="glow-hud-faction-mid"></div>
               <div class="glow-hud-faction-fill" style="left:${leftPct.toFixed(1)}%;width:${mag.toFixed(1)}%;background:${barColor}"></div>
@@ -3620,6 +3808,20 @@ export class GlowHud {
       );
     }
 
+    if (this.sanctuaryPillEl) {
+      const prot = state.respawnProtectionSec ?? 0;
+      const showSanctuary =
+        prot > 0.05 &&
+        !this.root.classList.contains('title-active') &&
+        !Boolean(state.reassembly?.active);
+      const nextText = showSanctuary ? `\u25c8 SANCTUARY SAFE \u00b7 ${prot.toFixed(1)}S` : '';
+      if (nextText !== this.lastSanctuarySig) {
+        this.lastSanctuarySig = nextText;
+        this.sanctuaryPillEl.classList.toggle('visible', showSanctuary);
+        this.sanctuaryPillEl.textContent = nextText;
+      }
+    }
+
     if (this.gridHeatPillEl) {
       const heat = state.gridHeat;
       const tier = heat ? heat.tier : 0;
@@ -3638,7 +3840,7 @@ export class GlowHud {
     }
 
     if (state.factionStandings) {
-      this.renderFactions(state.factionStandings);
+      this.renderFactions(state.factionStandings, state.allegianceFaction);
     }
     if (this.quantaValEl) {
       const qBal = Math.max(0, Math.floor(state.quantaBalance ?? state.quantaCollected ?? 0));

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { QuantaSystem } from '../actors/index.ts';
 import type { SectorDeltaLog } from '../destruction/index.ts';
-import type { FactionSystem } from '../factions/index.ts';
+import type { FactionId, FactionSystem } from '../factions/index.ts';
 import { serializeDeltaLog, type MatchModeId } from '../net/index.ts';
 import {
   SaveSlotStore,
@@ -11,12 +11,14 @@ import {
   type SaveWriteResult,
   type SaveableGameMode,
 } from '../persistence/saveStore.ts';
-import type {
-  CycleController,
-  EnergyPool,
-  FormUnlockStore,
-  GameMode,
-  UpgradeStore,
+import {
+  DEFAULT_DIFFICULTY,
+  type CycleController,
+  type DifficultyId,
+  type EnergyPool,
+  type FormUnlockStore,
+  type GameMode,
+  type UpgradeStore,
 } from '../player/index.ts';
 import { SaveLoadModal, type GlowHud, type SaveLoadModalState, type WorldMapStore } from '../ui/index.ts';
 import type { SectorManager, SovereignCoreId } from '../world/index.ts';
@@ -41,6 +43,8 @@ export interface SaveControllerDeps {
   store?: SaveSlotStore;
   isPlaying: () => boolean;
   getActiveWorldSeed: () => number;
+  getDifficulty?: () => DifficultyId;
+  getAllegianceFaction?: () => FactionId;
   getController: () => CycleController;
   getEnergyPool: () => EnergyPool;
   getUpgradeStore: () => UpgradeStore;
@@ -194,6 +198,12 @@ export class SaveController {
     const rawStandings = factionSystem.exportStandingsMap();
     return {
       biomeLabel: biomeInfo.displayName,
+      difficulty: this.deps.getDifficulty?.() ?? DEFAULT_DIFFICULTY,
+      allegianceFaction:
+        this.deps.getAllegianceFaction?.() ??
+        (typeof factionSystem.getAllegiance === 'function'
+          ? factionSystem.getAllegiance()
+          : 'weavers'),
       player: {
         position: [st.position.x, st.position.y, st.position.z],
         yaw: st.yaw,

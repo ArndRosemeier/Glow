@@ -1,6 +1,16 @@
 import type { BuiltStructureRecord, GraftedAdditionRecord, GraftKind } from '../destruction/sectorDelta.ts';
-import { ALL_FACTION_IDS, type FactionId } from '../factions/index.ts';
+import {
+  ALL_FACTION_IDS,
+  DEFAULT_ALLEGIANCE_FACTION,
+  sanitizeFactionId,
+  type FactionId,
+} from '../factions/index.ts';
 import type { SerializedSectorDeltaEntry, SerializedSectorDeltaLog } from '../net/protocol.ts';
+import {
+  DEFAULT_DIFFICULTY,
+  sanitizeDifficultyId,
+  type DifficultyId,
+} from '../player/difficulty.ts';
 import { ALL_PLAYER_FORM_IDS, type PlayerFormId } from '../player/types.ts';
 import {
   ALL_CORE_SUBROUTINE_IDS,
@@ -93,6 +103,8 @@ export interface SaveWorldState {
 
 export interface SaveSnapshotPayload {
   biomeLabel: string;
+  difficulty?: DifficultyId;
+  allegianceFaction?: FactionId;
   player: SavePlayerState;
   progression: SaveProgressionState;
   factionStandings: Record<FactionId, number>;
@@ -116,6 +128,8 @@ export interface SaveSlotSummary {
   readonly kind: SaveSlotKind;
   readonly savedAtMs: number;
   readonly biomeLabel: string;
+  readonly difficulty?: DifficultyId;
+  readonly allegianceFaction?: FactionId;
   readonly activeFormId: MorphFormId;
   readonly unlockedCount: number;
   readonly quanta: number;
@@ -559,6 +573,8 @@ function sanitizePayload(raw: unknown): SaveSnapshotPayload | null {
 
   return {
     biomeLabel,
+    difficulty: sanitizeDifficultyId(raw['difficulty']),
+    allegianceFaction: sanitizeFactionId(raw['allegianceFaction'], DEFAULT_ALLEGIANCE_FACTION),
     player: {
       position,
       yaw,
@@ -678,6 +694,8 @@ function cloneSnapshot(snapshot: GameSaveSnapshot): GameSaveSnapshot {
     kind: snapshot.kind,
     savedAtMs: snapshot.savedAtMs,
     biomeLabel: snapshot.biomeLabel,
+    difficulty: sanitizeDifficultyId(snapshot.difficulty),
+    allegianceFaction: sanitizeFactionId(snapshot.allegianceFaction, DEFAULT_ALLEGIANCE_FACTION),
     player: {
       position: [snapshot.player.position[0], snapshot.player.position[1], snapshot.player.position[2]],
       yaw: snapshot.player.yaw,
@@ -708,6 +726,8 @@ export function toSaveSlotSummary(snapshot: GameSaveSnapshot): SaveSlotSummary {
     kind: snapshot.kind,
     savedAtMs: snapshot.savedAtMs,
     biomeLabel: snapshot.biomeLabel,
+    difficulty: sanitizeDifficultyId(snapshot.difficulty),
+    allegianceFaction: sanitizeFactionId(snapshot.allegianceFaction, DEFAULT_ALLEGIANCE_FACTION),
     activeFormId: snapshot.player.activeFormId,
     unlockedCount: snapshot.progression.unlockedForms.length,
     quanta: snapshot.progression.quanta,
@@ -843,6 +863,8 @@ export class SaveSlotStore {
       kind: 'autosave',
       savedAtMs,
       biomeLabel: DEFAULT_BIOME_LABEL,
+      difficulty: DEFAULT_DIFFICULTY,
+      allegianceFaction: DEFAULT_ALLEGIANCE_FACTION,
       player: {
         position,
         yaw: isFiniteNumber(parsed['yaw']) ? parsed['yaw'] : 0,

@@ -1,3 +1,4 @@
+import { FACTION_DEFINITIONS } from '../factions/factionSystem.ts';
 import {
   MAX_SAVE_NAME_LENGTH,
   sanitizeSaveName,
@@ -6,6 +7,7 @@ import {
   type SaveWriteResult,
   type SaveableGameMode,
 } from '../persistence/saveStore.ts';
+import { getDifficultyPreset } from '../player/difficulty.ts';
 import type { GameMode } from '../player/types.ts';
 import {
   GLOW_DESIGN_SYSTEM_CSS,
@@ -1064,9 +1066,25 @@ export class SaveLoadModal {
     const integrityPct = Math.round(slot.integrity);
     const quantaInt = Math.floor(slot.quanta);
 
+    const diffPill =
+      slot.difficulty && slot.difficulty !== 'standard'
+        ? (() => {
+            const p = getDifficultyPreset(slot.difficulty);
+            return `<span class="gvec-sl-pill" style="background:rgba(10,18,34,0.86);border:1px solid ${p.accentColor};color:${p.accentColor};">${p.label}</span>`;
+          })()
+        : '';
+    const allegiancePill = slot.allegianceFaction
+      ? (() => {
+          const def = FACTION_DEFINITIONS[slot.allegianceFaction];
+          return `<span class="gvec-sl-pill" style="background:rgba(10,18,34,0.82);border:1px solid ${def.cssColor};color:${def.cssColor};">&#9733; ${def.shortCode}</span>`;
+        })()
+      : '';
+
     const pills = [
       `<span class="gvec-sl-pill ${isAuto ? 'gvec-sl-pill-auto' : 'gvec-sl-pill-manual'}">${isAuto ? 'AUTOSAVE' : 'MANUAL'}</span>`,
       isRogue ? '<span class="gvec-sl-pill gvec-sl-pill-ironman">IRONMAN</span>' : '',
+      diffPill,
+      allegiancePill,
     ].join('');
 
     const overwriteBtn = showOverwrite

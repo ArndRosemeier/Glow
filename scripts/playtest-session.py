@@ -1196,6 +1196,164 @@ def main() -> int:
                 f"Overlapping 2D markers detected during Faction War: {marker_overlaps}"
             )
 
+            # ================================================================
+            # SCENARIO 7: v0.030 Difficulty, Allegiance Friendly-Fire & Safe Respawn Sanctuary
+            # ================================================================
+            print("[Scenario 7] v0.030 Difficulty, Allegiance Friendly-Fire & Safe Respawn Sanctuary...")
+            page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.setMatchMode('free_roam');
+                    d.startMode('normal', { fresh: true });
+                    d.teleportTo(14, 14, 0);
+                }"""
+            )
+            run_live_sim(page, 0.5)
+
+            # 7a. Difficulty switching (relaxed -> apex -> standard) updates live hostile HP scaling
+            diff_check = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.setDifficulty('relaxed');
+                    const relaxedId = d.getDifficulty();
+                    const relaxedActor = d.spawnHostileArchetype('enforcer', 26, 20, 'reclaimers');
+                    d.setDifficulty('apex');
+                    const apexId = d.getDifficulty();
+                    const apexActor = d.spawnHostileArchetype('enforcer', -26, 20, 'reclaimers');
+                    d.setDifficulty('standard');
+                    const stdId = d.getDifficulty();
+                    return {
+                        relaxedId,
+                        apexId,
+                        stdId,
+                        relaxedMaxHp: relaxedActor.maxHp,
+                        apexMaxHp: apexActor.maxHp,
+                    };
+                }"""
+            )
+            assert diff_check["relaxedId"] == "relaxed", f"Expected relaxed: {diff_check}"
+            assert diff_check["apexId"] == "apex", f"Expected apex: {diff_check}"
+            assert diff_check["stdId"] == "standard", f"Expected standard: {diff_check}"
+            assert diff_check["apexMaxHp"] > diff_check["relaxedMaxHp"], (
+                f"Expected APEX hostile maxHp > RELAXED maxHp: {diff_check}"
+            )
+
+            # 7b. Declarable Faction Allegiance friendly-fire guard (allied = 0 dmg, rival = full dmg)
+            ff_check = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.setAllegiance('weavers');
+                    const allegiance = d.getAllegiance();
+                    const alliedActor = d.spawnHostileArchetype('enforcer', 18, 22, 'weavers');
+                    const rivalActor = d.spawnHostileArchetype('enforcer', -18, 22, 'reclaimers');
+                    const alliedHit = d.damageActor(alliedActor.id, 60);
+                    const rivalHit = d.damageActor(rivalActor.id, 60);
+
+                    // Origami Reach (0,0) structures belong to 'weavers'
+                    const nearbyStruct = d.getNearbyDestructible(140, false);
+                    const alliedStructHit = nearbyStruct
+                        ? d.damageStructure(nearbyStruct.id, 45)
+                        : null;
+
+                    // Switch allegiance to 'architects' -> same 'weavers' structure is now rival and takes damage
+                    d.setAllegiance('architects');
+                    const rivalStructHit = nearbyStruct
+                        ? d.damageStructure(nearbyStruct.id, 45)
+                        : null;
+
+                    // Restore default allegiance
+                    d.setAllegiance('weavers');
+                    return {
+                        allegiance,
+                        alliedActorMaxHp: alliedActor.maxHp,
+                        alliedHit,
+                        rivalActorMaxHp: rivalActor.maxHp,
+                        rivalHit,
+                        nearbyStructId: nearbyStruct ? nearbyStruct.id : null,
+                        alliedStructHit,
+                        rivalStructHit,
+                    };
+                }"""
+            )
+            assert ff_check["allegiance"] == "weavers", f"Allegiance mismatch: {ff_check}"
+            assert ff_check["alliedHit"]["handled"] is False, f"Allied actor took damage: {ff_check}"
+            assert ff_check["alliedHit"].get("friendlyFireBlocked") is True, (
+                f"Expected friendlyFireBlocked on allied actor: {ff_check}"
+            )
+            assert ff_check["alliedHit"]["remainingHp"] == ff_check["alliedActorMaxHp"], (
+                f"Allied actor HP changed: {ff_check}"
+            )
+            assert ff_check["rivalHit"]["handled"] is True, f"Rival actor was not damaged: {ff_check}"
+            assert ff_check["rivalHit"]["remainingHp"] < ff_check["rivalActorMaxHp"], (
+                f"Rival actor HP did not drop: {ff_check}"
+            )
+            assert ff_check["nearbyStructId"] is not None, f"No nearby weavers structure found: {ff_check}"
+            assert ff_check["alliedStructHit"]["handled"] is False, (
+                f"Allied structure took damage: {ff_check}"
+            )
+            assert ff_check["alliedStructHit"].get("friendlyFireBlocked") is True, (
+                f"Expected friendlyFireBlocked on allied structure: {ff_check}"
+            )
+            assert ff_check["rivalStructHit"]["handled"] is True, (
+                f"Rival structure should take damage after allegiance switch: {ff_check}"
+            )
+
+            # 7c. Safe Respawn Sanctuary: Heat 4 + nearby hostiles -> respawn clears heat/hostiles + 5s grace window, cancelled on fire
+            respawn_check = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.setAllegiance('weavers');
+                    d.setGridHeat(92);
+                    d.spawnHostileArchetype('enforcer', 20, 14, 'reclaimers');
+                    d.spawnHostileArchetype('interceptor', -22, 16, 'architects');
+                    const beforeHeat = d.getGridHeat();
+                    const hostilesBefore = d.hasHostilesNear(120);
+                    const res = d.triggerSafeRespawn();
+                    const afterHeat = d.getGridHeat();
+                    const hostilesAfter = d.hasHostilesNear(150);
+                    const protectionAfterRespawn = d.getRespawnProtectionSec();
+                    return {
+                        beforeHeat,
+                        hostilesBefore,
+                        res,
+                        afterHeat,
+                        hostilesAfter,
+                        protectionAfterRespawn,
+                    };
+                }"""
+            )
+            assert respawn_check["beforeHeat"]["tier"] >= 4, f"Expected HEAT 4 before respawn: {respawn_check}"
+            assert respawn_check["hostilesBefore"] is True, f"Expected hostiles near before respawn: {respawn_check}"
+            assert respawn_check["res"]["ok"] is True, f"Safe respawn failed: {respawn_check}"
+            assert respawn_check["afterHeat"]["value"] == 0 and respawn_check["afterHeat"]["tier"] == 0, (
+                f"Expected Grid Heat cleared to 0 on respawn: {respawn_check}"
+            )
+            assert respawn_check["hostilesAfter"] is False, (
+                f"Expected 0 hostiles within 150m after respawn: {respawn_check}"
+            )
+            assert respawn_check["protectionAfterRespawn"] >= 4.5, (
+                f"Expected ~5s sanctuary protection after respawn: {respawn_check}"
+            )
+
+            # Step live briefly (grace ticks down cleanly), then voluntarily fire -> grace clears immediately!
+            run_live_sim(page, 0.35)
+            fire_cancel_check = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    const beforeFireSec = d.getRespawnProtectionSec();
+                    const fired = d.fireBolt();
+                    const afterFireSec = d.getRespawnProtectionSec();
+                    return { beforeFireSec, fired, afterFireSec };
+                }"""
+            )
+            assert fire_cancel_check["beforeFireSec"] > 0.0, (
+                f"Expected active sanctuary before firing: {fire_cancel_check}"
+            )
+            assert fire_cancel_check["fired"] is True, f"Expected fireBolt to succeed: {fire_cancel_check}"
+            assert fire_cancel_check["afterFireSec"] == 0, (
+                f"Expected voluntary fire to cancel sanctuary immediately: {fire_cancel_check}"
+            )
+
             # Final engine budget & cleanup
             final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             page.evaluate("() => window.__GLOW_DEBUG__.clearAllSaves()")
@@ -1205,6 +1363,24 @@ def main() -> int:
                 "autosaveDuringMatch": autosave_during_match,
                 "markerOverlaps": marker_overlaps,
                 "peakMatchSpeed": round(max(s["speed"] for s in all_match_samples), 2),
+            }
+            report["scenarios"]["scenario7_difficulty_allegiance_sanctuary"] = {
+                "difficultyCheck": diff_check,
+                "friendlyFireCheck": {
+                    "allegiance": ff_check["allegiance"],
+                    "alliedActorBlocked": ff_check["alliedHit"].get("friendlyFireBlocked", False),
+                    "rivalActorDamaged": ff_check["rivalHit"]["handled"],
+                    "alliedStructureBlocked": ff_check["alliedStructHit"].get("friendlyFireBlocked", False),
+                    "rivalStructureDamaged": ff_check["rivalStructHit"]["handled"],
+                },
+                "respawnSanctuaryCheck": {
+                    "heatBefore": respawn_check["beforeHeat"]["value"],
+                    "heatAfter": respawn_check["afterHeat"]["value"],
+                    "hostilesBefore": respawn_check["hostilesBefore"],
+                    "hostilesAfter": respawn_check["hostilesAfter"],
+                    "protectionSec": respawn_check["protectionAfterRespawn"],
+                    "cancelledOnFire": fire_cancel_check["afterFireSec"] == 0,
+                },
             }
             report["screenshots"].append({"name": "pt08_live_match_playtest", "png": inspect_png(pt08_path)})
             report["consoleErrors"] = console_errors
@@ -1237,7 +1413,7 @@ def main() -> int:
         )
 
         print(
-            f"\nLIVE PLAYTEST PASSED: 6/6 scenarios verified, 8/8 screenshots captured in {OUT_DIR}, "
+            f"\nLIVE PLAYTEST PASSED: 7/7 scenarios verified, 8/8 screenshots captured in {OUT_DIR}, "
             f"0 console/page errors, {final_stats['registeredShaders']} canonical shaders, "
             f"{final_stats['runtimeCompiles']} runtime compiles, v{final_stats['version']}."
         )

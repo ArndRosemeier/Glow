@@ -45,6 +45,14 @@ import {
   getFactionBlueprintSpec,
   orientUnitBeamMesh,
 } from './actorGeometry.ts';
+import {
+  DEFAULT_DIFFICULTY,
+  getDifficultyPreset,
+  sanitizeDifficultyId,
+  scaleDifficultyInt,
+  type DifficultyId,
+  type DifficultyPreset,
+} from '../player/difficulty.ts';
 import type { TargetableEntity } from '../player/targetingSystem.ts';
 import type { QuantaSystem } from './quantaSystem.ts';
 
@@ -96,6 +104,7 @@ export interface ActorHit {
 
 export interface ActorDamageResult {
   readonly handled: boolean;
+  readonly friendlyFireBlocked?: boolean;
   readonly destroyed: boolean;
   readonly remainingHp: number;
   readonly appliedDamage?: number;
@@ -106,6 +115,7 @@ export interface ActorDamageResult {
 
 export interface ActorStunResult {
   readonly handled: boolean;
+  readonly friendlyFireBlocked?: boolean;
   readonly stunned: boolean;
   readonly destroyed: boolean;
   readonly remainingHp: number;
@@ -376,7 +386,6 @@ const DISPATCH_BEAM_HEIGHT = 65;
 
 const DEFAULT_MAX_HARVESTERS = 3;
 const DEFAULT_MAX_BUILDERS = 3;
-const DEFAULT_MAX_ENFORCERS = 4;
 const DEFAULT_BUILDER_DURATION_SEC = 7.5;
 const DEFAULT_ABSTRACT_REUSE_INTERVAL_SEC = 12.0;
 const MAX_HOSTILE_BOLTS = 32;
@@ -694,7 +703,6 @@ export class ActorSystem {
 
   private readonly maxHarvesters: number;
   private readonly maxBuilders: number;
-  private readonly maxEnforcers: number;
   private readonly explicitMaxEnforcers: number | null;
   private readonly builderDurationSec: number;
   private readonly abstractReuseIntervalSec: number;
@@ -731,6 +739,9 @@ export class ActorSystem {
   private gridHeat = 0;
   private heatCooldownDelay = 0;
   private heatCooldownMultiplier = 1.0;
+  private difficultyId: DifficultyId = DEFAULT_DIFFICULTY;
+  private difficultyPreset: DifficultyPreset = getDifficultyPreset(DEFAULT_DIFFICULTY);
+  private playerAllegiance: FactionId | null = null;
   private readonly lastHeatSourcePos = new THREE.Vector3();
 
   private readonly tmpVecA = new THREE.Vector3();
@@ -759,7 +770,6 @@ export class ActorSystem {
     this.maxBuilders = Math.max(0, Math.floor(options.maxBuilders ?? DEFAULT_MAX_BUILDERS));
     this.explicitMaxEnforcers =
       options.maxEnforcers !== undefined ? Math.max(0, Math.floor(options.maxEnforcers)) : null;
-    this.maxEnforcers = this.explicitMaxEnforcers ?? DEFAULT_MAX_ENFORCERS;
     this.builderDurationSec = Math.max(1.0, options.builderDurationSec ?? DEFAULT_BUILDER_DURATION_SEC);
     this.abstractReuseIntervalSec = Math.max(
       2.0,
@@ -873,8 +883,9 @@ export class ActorSystem {
   /** Escalates Grid Heat (`0..100`, resetting cooldown delay) and refreshes high-heat gate readiness. */
   addHeat(delta: number, sourcePos?: THREE.Vector3): void {
     if (!Number.isFinite(delta) || delta <= 0) return;
+    const scaledDelta = delta * this.difficultyPreset.heatGainMultiplier;
     const prevTier = computeGridHeatTier(this.gridHeat).tier;
-    this.gridHeat = Math.max(0, Math.min(100, this.gridHeat + delta));
+    this.gridHeat = Math.max(0, Math.min(100, this.gridHeat + scaledDelta));
     this.heatCooldownDelay = HEAT_COOLDOWN_DELAY_SEC;
     if (sourcePos) {
       this.lastHeatSourcePos.copy(sourcePos);
@@ -914,6 +925,105 @@ export class ActorSystem {
   setHeatCooldownMultiplier(mult: number): void {
     if (!Number.isFinite(mult)) return;
     this.heatCooldownMultiplier = Math.max(0.25, Math.min(5.0, mult));
+  }
+
+  /** Sets the active 5-tier difficulty preset applied to hostile spawns, combat, heat, and caps. */
+  setDifficulty(id: DifficultyId): void {
+    const nextId = sanitizeDifficultyId(id);
+    this.difficultyId = nextId;
+    this.difficultyPreset = getDifficultyPreset(nextId);
+  }
+
+  /** Returns the active 5-tier difficulty ID (defaults to `'standard'`). */
+  getDifficulty(): DifficultyId {
+    return this.difficultyId;
+  }
+
+  /** Sets the player's declared faction allegiance (blocks player friendly fire & prevents allied hostility). */
+  setPlayerAllegiance(factionId: FactionId | null): void {
+    this.playerAllegiance = factionId;
+  }
+
+  /** Returns the player's declared faction allegiance, or `null` if unset. */
+  getPlayerAllegiance(): FactionId | null {
+    return this.playerAllegiance;
+  }
+
+  /** Returns the effective hostile actor cap for the given (or current) Grid Heat tier. */
+  getEffectiveHostileCap(tier: GridHeatTier = computeGridHeatTier(this.gridHeat).tier): number {
+    return this.resolveEffectiveHostileCap(tier);
+  }
+
+  /**
+   * Returns `true` if any live hostile actor is within `radius` meters of `center`
+   * so respawn logic can choose a genuinely safe location.
+   */
+  hasHostilesNear(center: THREE.Vector3, radius = 120): boolean {
+    const safeRadius = Number.isFinite(radius) && radius > 0 ? radius : 0;
+    const radiusSq = safeRadius * safeRadius;
+    for (const actor of this.actors) {
+      if (!isHostileActorRole(actor.role)) continue;
+      if (this.playerAllegiance !== null && actor.factionId === this.playerAllegiance) continue;
+      if (actor.position.distanceToSquared(center) <= radiusSq) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Clears any live hostile actors within `radius` meters of `center`, cancels all in-flight
+   * hostile bolts, and extinguishes any active Null-Reaper sightline beams for safe respawning.
+   */
+  clearHostilesAround(center: THREE.Vector3, radius = 150): number {
+    const safeRadius = Number.isFinite(radius) && radius > 0 ? radius : 0;
+    const radiusSq = safeRadius * safeRadius;
+    const removedIds = new Set<string>();
+    let cleared = 0;
+
+    for (let i = this.actors.length - 1; i >= 0; i--) {
+      const actor = this.actors[i]!;
+      if (!isHostileActorRole(actor.role)) continue;
+      if (actor.position.distanceToSquared(center) <= radiusSq) {
+        removedIds.add(actor.id);
+        this.removeActorAt(i);
+        cleared++;
+      } else if (actor.reaperTelegraphTimer > 0 || actor.sightBeamMesh?.visible) {
+        actor.reaperTelegraphTimer = 0;
+        if (actor.sightBeamMesh) actor.sightBeamMesh.visible = false;
+      }
+    }
+
+    if (removedIds.size > 0) {
+      for (const gate of this.relayGates.values()) {
+        if (gate.activeEnforcerIds.length > 0) {
+          gate.activeEnforcerIds = gate.activeEnforcerIds.filter((id) => !removedIds.has(id));
+        }
+      }
+    }
+
+    for (const bolt of this.hostileBolts) {
+      if (bolt.active) {
+        bolt.active = false;
+        bolt.mesh.visible = false;
+        bolt.sourceActorId = null;
+        bolt.targetActorId = null;
+      }
+    }
+
+    return cleared;
+  }
+
+  private scaleHostileFireCooldown(baseSec: number): number {
+    return baseSec / this.difficultyPreset.enemyFireRateMultiplier;
+  }
+
+  private scaleHostilePredictiveLead(baseMaxLeadSec: number): number {
+    return Math.min(0.85, baseMaxLeadSec * this.difficultyPreset.enemyLeadMultiplier);
+  }
+
+  private scaleHostileDamage(baseDamage: number): number {
+    return scaleDifficultyInt(baseDamage, this.difficultyPreset.incomingDamageMultiplier, 1);
   }
 
   /** Directly spawns any hostile combat archetype at `pos` (for Citadel raids, staging, & tests). */
@@ -1014,7 +1124,7 @@ export class ActorSystem {
       this.group.add(sightBeamMesh);
     }
 
-    const maxHp =
+    const baseMaxHp =
       role === 'harvester'
         ? 70
         : role === 'builder'
@@ -1026,6 +1136,9 @@ export class ActorSystem {
               : role === 'null_reaper'
                 ? 115
                 : 55;
+    const maxHp = isHostileActorRole(role)
+      ? scaleDifficultyInt(baseMaxHp, this.difficultyPreset.enemyHpMultiplier, 10)
+      : baseMaxHp;
     const hitRadius =
       role === 'aegis_bastion'
         ? 5.4
@@ -1078,7 +1191,9 @@ export class ActorSystem {
       scaffoldMesh,
       projBeamA,
       projBeamB,
-      fireCooldown: this.rng.range(0.85, 1.65),
+      fireCooldown: isHostileActorRole(role)
+        ? this.scaleHostileFireCooldown(this.rng.range(0.85, 1.65))
+        : this.rng.range(0.85, 1.65),
       enforcerAlertCooldown: 0.5,
       stunTimer: 0,
       reaperTelegraphTimer: 0,
@@ -1356,10 +1471,10 @@ export class ActorSystem {
 
           if (role && gate.live) {
             const heatTier = computeGridHeatTier(this.gridHeat).tier;
+            const alliedGate = this.playerAllegiance !== null && fid === this.playerAllegiance;
             const stillHostile =
               !isHostileActorRole(role) ||
-              this.factionSystem.getStance(fid) === 'hostile' ||
-              heatTier >= 2;
+              (!alliedGate && (this.factionSystem.getStance(fid) === 'hostile' || heatTier >= 2));
             if (stillHostile) {
               const spawnVec = new THREE.Vector3(
                 gate.spawnPoint[0],
@@ -1462,11 +1577,17 @@ export class ActorSystem {
 
   private resolveEffectiveHostileCap(tier: GridHeatTier): number {
     if (this.explicitMaxEnforcers === 0) return 0;
-    const tierCap = getHostileCapForHeatTier(tier);
-    if (this.explicitMaxEnforcers !== null && tier === 0) {
-      return Math.min(this.explicitMaxEnforcers, tierCap);
+    const tierCap = Math.max(
+      2,
+      getHostileCapForHeatTier(tier) + this.difficultyPreset.hostileCapBonus,
+    );
+    if (this.explicitMaxEnforcers !== null) {
+      if (tier === 0) {
+        return Math.min(this.explicitMaxEnforcers, tierCap);
+      }
+      return Math.max(this.explicitMaxEnforcers, tierCap);
     }
-    return Math.max(this.maxEnforcers, tierCap);
+    return tierCap;
   }
 
   private maintainPopulation(playerPos: THREE.Vector3): void {
@@ -1491,6 +1612,7 @@ export class ActorSystem {
         const eligible: Array<{ gate: RelayGateRuntimeState; dist: number }> = [];
         for (const gate of this.relayGates.values()) {
           if (!gate.live || gate.dispatching) continue;
+          if (this.playerAllegiance !== null && gate.factionId === this.playerAllegiance) continue;
           if (!hostileSet.has(gate.factionId) && heatTier < 2) continue;
           if (gate.cooldownRemaining > 0 || gate.waveRemaining <= 0) continue;
           const dist = Math.hypot(gate.position[0] - playerPos.x, gate.position[2] - playerPos.z);
@@ -2187,10 +2309,13 @@ export class ActorSystem {
     }
 
     const heatTier = computeGridHeatTier(this.gridHeat).tier;
+    const alliedToPlayer =
+      this.playerAllegiance !== null && actor.factionId === this.playerAllegiance;
     const stillHostile =
-      this.factionSystem.getStance(actor.factionId) === 'hostile' ||
-      heatTier >= 2 ||
-      actor.homeGateId === null;
+      !alliedToPlayer &&
+      (this.factionSystem.getStance(actor.factionId) === 'hostile' ||
+        heatTier >= 2 ||
+        actor.homeGateId === null);
     const playerDistFromHome = playerPos.distanceTo(actor.homePos);
     const playerDistFromSelf = actor.position.distanceTo(playerPos);
     const rival = this.findRivalSkirmishTarget(actor);
@@ -2221,9 +2346,10 @@ export class ActorSystem {
 
     // Living Inter-Faction Border Skirmishes: engage nearby rival faction actors when player is out of aggro or further away
     const playerAggro =
-      this.factionSystem.getStance(actor.factionId) === 'hostile' ||
-      heatTier >= 1 ||
-      (actor.homeGateId === null && playerDistFromSelf <= 95);
+      !alliedToPlayer &&
+      (this.factionSystem.getStance(actor.factionId) === 'hostile' ||
+        heatTier >= 1 ||
+        (actor.homeGateId === null && playerDistFromSelf <= 95));
     if (
       rival &&
       (!playerAggro ||
@@ -2272,6 +2398,22 @@ export class ActorSystem {
       return false;
     }
 
+    if (alliedToPlayer) {
+      if (actor.sightBeamMesh) actor.sightBeamMesh.visible = false;
+      actor.reaperTelegraphTimer = 0;
+      const orbitAng = elapsedSec * 0.42 * actor.orbitSide + actor.phase;
+      const anchor = actor.homePos;
+      const groundY = this.sampleTerrainY(anchor.x, anchor.z, anchor.y);
+      actor.targetPos.set(
+        anchor.x + Math.cos(orbitAng) * 28,
+        Math.max(groundY + 14, anchor.y + 8),
+        anchor.z + Math.sin(orbitAng) * 28,
+      );
+      this.steerToward(actor, actor.targetPos, 24, dt, elapsedSec);
+      this.setActorFacing(actor, actor.targetPos, dt, 0);
+      return false;
+    }
+
     // Razor crimson alert handshake ping back to home Relay Gate upon spotting player
     actor.enforcerAlertCooldown -= dt;
     if (actor.enforcerAlertCooldown <= 0 && playerDistFromSelf < 115) {
@@ -2303,15 +2445,22 @@ export class ActorSystem {
       if (allowCombatFire) {
         actor.fireCooldown -= dt;
         if (actor.fireCooldown <= 0 && playerDistFromSelf < 92) {
-          actor.fireCooldown = this.rng.range(1.65, 2.45);
+          actor.fireCooldown = this.scaleHostileFireCooldown(this.rng.range(1.65, 2.45));
           this.tmpVecA.set(playerPos.x, playerPos.y + 1.1, playerPos.z);
-          computePredictiveLeadTarget(actor.position, this.tmpVecA, playerVelocity, HOSTILE_BOLT_SPEED, 0.55, this.tmpVecD);
+          computePredictiveLeadTarget(
+            actor.position,
+            this.tmpVecA,
+            playerVelocity,
+            HOSTILE_BOLT_SPEED,
+            this.scaleHostilePredictiveLead(0.55),
+            this.tmpVecD,
+          );
           this.spawnCombatBolt({
             actor,
             origin: actor.position,
             targetPos: this.tmpVecD,
             speed: HOSTILE_BOLT_SPEED,
-            damage: HOSTILE_BOLT_DAMAGE,
+            damage: this.scaleHostileDamage(HOSTILE_BOLT_DAMAGE),
             beamLength: 4.2,
             beamWidth: 0.36,
             hitRadius: 2.65,
@@ -2346,19 +2495,20 @@ export class ActorSystem {
     if (!allowCombatFire) return;
     actor.fireCooldown -= dt;
     if (actor.fireCooldown <= 0 && playerDist < 105) {
-      actor.fireCooldown = this.rng.range(1.15, 1.65);
+      actor.fireCooldown = this.scaleHostileFireCooldown(this.rng.range(1.15, 1.65));
       this.tmpVecA.set(playerPos.x, playerPos.y + 1.0, playerPos.z);
       const aimTarget = computePredictiveLeadTarget(
         actor.position,
         this.tmpVecA,
         playerVelocity,
         INTERCEPTOR_NEEDLE_SPEED,
-        0.35,
+        this.scaleHostilePredictiveLead(0.35),
         new THREE.Vector3(),
       );
       const sideX = -actor.facingDir.z;
       const sideZ = actor.facingDir.x;
       const sideLen = Math.hypot(sideX, sideZ) || 1;
+      const needleDamage = this.scaleHostileDamage(INTERCEPTOR_NEEDLE_DAMAGE);
       for (const wing of [-1.35, 1.35] as const) {
         const origin = new THREE.Vector3(
           actor.position.x + (sideX / sideLen) * wing,
@@ -2370,7 +2520,7 @@ export class ActorSystem {
           origin,
           targetPos: aimTarget,
           speed: INTERCEPTOR_NEEDLE_SPEED,
-          damage: INTERCEPTOR_NEEDLE_DAMAGE,
+          damage: needleDamage,
           beamLength: 3.2,
           beamWidth: 0.24,
           hitRadius: 2.3,
@@ -2404,15 +2554,22 @@ export class ActorSystem {
     if (!allowCombatFire) return;
     actor.fireCooldown -= dt;
     if (actor.fireCooldown <= 0 && playerDist < 105) {
-      actor.fireCooldown = this.rng.range(2.2, 3.0);
+      actor.fireCooldown = this.scaleHostileFireCooldown(this.rng.range(2.2, 3.0));
       this.tmpVecA.set(playerPos.x, playerPos.y + 1.0, playerPos.z);
-      computePredictiveLeadTarget(actor.position, this.tmpVecA, playerVelocity, BASTION_ORB_SPEED, 0.25, this.tmpVecD);
+      computePredictiveLeadTarget(
+        actor.position,
+        this.tmpVecA,
+        playerVelocity,
+        BASTION_ORB_SPEED,
+        this.scaleHostilePredictiveLead(0.25),
+        this.tmpVecD,
+      );
       this.spawnCombatBolt({
         actor,
         origin: actor.position,
         targetPos: this.tmpVecD,
         speed: BASTION_ORB_SPEED,
-        damage: BASTION_ORB_DAMAGE,
+        damage: this.scaleHostileDamage(BASTION_ORB_DAMAGE),
         beamLength: 2.8,
         beamWidth: 0.78,
         hitRadius: 3.3,
@@ -2455,14 +2612,14 @@ export class ActorSystem {
             origin: coreStart.clone(),
             targetPos: actor.reaperAimPos,
             speed: REAPER_LANCE_SPEED,
-            damage: REAPER_LANCE_DAMAGE,
+            damage: this.scaleHostileDamage(REAPER_LANCE_DAMAGE),
             beamLength: 9.0,
             beamWidth: 0.48,
             hitRadius: 2.75,
             maxAge: 1.8,
           });
         }
-        actor.fireCooldown = this.rng.range(2.4, 3.1);
+        actor.fireCooldown = this.scaleHostileFireCooldown(this.rng.range(2.4, 3.1));
       } else if (actor.sightBeamMesh) {
         const frozen = actor.reaperTelegraphTimer <= REAPER_LOCK_FREEZE_SEC;
         const pulse = frozen ? 0.44 + Math.sin(elapsedSec * 42) * 0.1 : 0.24 + Math.sin(elapsedSec * 18) * 0.05;
@@ -2490,7 +2647,9 @@ export class ActorSystem {
 
   /** Returns live targetable actors AND live Faction Relay Gates for the onboard TargetingSystem. */
   getTargetableActors(): TargetableEntity[] {
-    const out: TargetableEntity[] = this.actors.map((actor) => {
+    const out: TargetableEntity[] = [];
+    for (const actor of this.actors) {
+      if (this.playerAllegiance !== null && actor.factionId === this.playerAllegiance) continue;
       const def = FACTION_DEFINITIONS[actor.factionId];
       const targetKind: TargetableEntity['kind'] = isHostileActorRole(actor.role)
         ? 'enforcer'
@@ -2508,7 +2667,7 @@ export class ActorSystem {
               : actor.role === 'enforcer'
                 ? '#ff3a5c'
                 : def.cssColor;
-      return {
+      out.push({
         id: actor.id,
         label: `${def.shortCode} ${roleLabel}`,
         kind: targetKind,
@@ -2519,11 +2678,12 @@ export class ActorSystem {
         maxHp: actor.maxHp,
         hostile,
         hitRadius: actor.hitRadius,
-      };
-    });
+      });
+    }
 
     for (const gate of this.relayGates.values()) {
       if (!gate.live) continue;
+      if (this.playerAllegiance !== null && gate.factionId === this.playerAllegiance) continue;
       const def = FACTION_DEFINITIONS[gate.factionId];
       const hostile = this.factionSystem.getStance(gate.factionId) === 'hostile';
       const remainingHp = this.destructionSystem.getRemainingHp(gate.gateId, 110);
@@ -2566,8 +2726,11 @@ export class ActorSystem {
   /** Returns compact live actor snapshots for the Minimap & Tactical World Map. */
   getMapActors(): MapActorSnapshot[] {
     return this.actors.map((actor) => {
+      const alliedToPlayer =
+        this.playerAllegiance !== null && actor.factionId === this.playerAllegiance;
       const hostile =
-        isHostileActorRole(actor.role) || this.factionSystem.getStance(actor.factionId) === 'hostile';
+        !alliedToPlayer &&
+        (isHostileActorRole(actor.role) || this.factionSystem.getStance(actor.factionId) === 'hostile');
       const headingRad =
         actor.velocity.x * actor.velocity.x + actor.velocity.z * actor.velocity.z > 0.25
           ? Math.atan2(-actor.velocity.x, -actor.velocity.z)
@@ -2998,6 +3161,17 @@ export class ActorSystem {
     const opts: DamageActorOptions | undefined = isVec ? options : hitPointOrOptions;
     const source: DamageSource = opts?.source ?? 'player';
     const byPlayer = source === 'player';
+    if (byPlayer && this.playerAllegiance !== null && actor.factionId === this.playerAllegiance) {
+      return {
+        handled: false,
+        friendlyFireBlocked: true,
+        destroyed: false,
+        remainingHp: actor.hp,
+        appliedDamage: 0,
+        factionId: actor.factionId,
+        role: actor.role,
+      };
+    }
     const resolvedHitPoint = isVec ? hitPointOrOptions : (opts?.hitPoint ?? actor.position);
     const resolvedHitDir = hitDir ?? opts?.hitDir ?? this.tmpVecC.set(0, 0, -1);
 
@@ -3077,6 +3251,18 @@ export class ActorSystem {
     if (!actor) {
       return { handled: false, stunned: false, destroyed: false, remainingHp: 0, stunRemaining: 0 };
     }
+    if (source === 'player' && this.playerAllegiance !== null && actor.factionId === this.playerAllegiance) {
+      return {
+        handled: false,
+        friendlyFireBlocked: true,
+        stunned: false,
+        destroyed: false,
+        remainingHp: actor.hp,
+        stunRemaining: actor.stunTimer,
+        factionId: actor.factionId,
+        role: actor.role,
+      };
+    }
 
     const safeDuration = Math.max(0, Number.isFinite(durationSec) ? durationSec : 0);
     actor.stunTimer = Math.max(actor.stunTimer, safeDuration);
@@ -3142,10 +3328,11 @@ export class ActorSystem {
     if (this.heatCooldownDelay > 0) {
       this.heatCooldownDelay = Math.max(0, this.heatCooldownDelay - safeDt);
     } else if (this.gridHeat > 0) {
-      this.gridHeat = Math.max(
-        0,
-        this.gridHeat - HEAT_COOL_RATE_PER_SEC * this.heatCooldownMultiplier * safeDt,
-      );
+      const effectiveCoolRate =
+        HEAT_COOL_RATE_PER_SEC *
+        this.heatCooldownMultiplier *
+        this.difficultyPreset.heatCooldownMultiplier;
+      this.gridHeat = Math.max(0, this.gridHeat - effectiveCoolRate * safeDt);
     }
 
     this.updateRelayGates(safeDt, elapsedSec, playerPos);

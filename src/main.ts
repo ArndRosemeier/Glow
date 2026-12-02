@@ -33,6 +33,7 @@ import {
   biomeToOwnerFaction,
   executeSyncInteraction,
   findNearestSyncCandidate,
+  sanitizeFactionId,
   type AiWingmanCandidate,
   type FactionId,
   type SignalCompletionEvent,
@@ -78,8 +79,12 @@ import {
   createHoverPrismFormDefinition,
   createSiegeMonolithFormDefinition,
   createVectorCycleFormDefinition,
+  getDifficultyPreset,
+  sanitizeDifficultyId,
+  scaleDifficultyInt,
   type BeamDamageMeta,
   type CycleMotionState,
+  type DifficultyPreset,
   type FieldRepairResult,
   type FormOverclockId,
   type GameMode,
@@ -322,8 +327,17 @@ function bootstrap(): void {
   const titleCameraDirector = new TitleCameraDirector({ seed: activeWorldSeed, spawnPos });
 
   let sovereignCoreSystemRef: SovereignCoreSystem | null = null;
+  let destructionRef: DestructionSystem | null = null;
+  let factionSystemRef: FactionSystem | null = null;
+  let actorSystemRef: ActorSystem | null = null;
   let latestSovereignRaidHud: SovereignRaidHudSnapshot | null = null;
   let lastSovereignShieldToastAt = -999;
+  let activeDifficultyPreset: DifficultyPreset = getDifficultyPreset('standard');
+  let respawnProtectionRemainingSec = 0;
+  let lastFriendlyFireNoticeAt = -999;
+
+  const scaleQuantaReward = (base: number): number =>
+    scaleDifficultyInt(base, activeDifficultyPreset.quantaRewardMultiplier, 1);
 
   const setActiveWorldSeed = (nextSeed: number): boolean => {
     const normalized =
@@ -396,6 +410,7 @@ function bootstrap(): void {
   let latestReplicatedAiMeta: SerializedAiPilotMeta[] = [];
   let demoRoomPillState: HudMultiplayerRoomState | null = null;
   let netSessionRef: GlowNetSession | null = null;
+  const getLocalPilotId = (): number => netSessionRef?.playerId ?? SOLO_LOCAL_PILOT_ID;
   let syncMultiplayerModalRef: (() => void) | null = null;
   let copyCurrentInviteLinkRef: (() => void) | null = null;
   let applyMatchConfigRef: ((config: MatchSelectionConfig, opts?: { notify?: boolean }) => void) | null = null;
@@ -731,6 +746,8 @@ function bootstrap(): void {
     container: appContainer,
     isPlaying: () => playing,
     getActiveWorldSeed: () => activeWorldSeed,
+    getDifficulty: () => settingsStore.get().difficulty,
+    getAllegianceFaction: () => settingsStore.get().allegianceFaction,
     getController: () => controller,
     getEnergyPool: () => energyPool,
     getUpgradeStore: () => upgradeStore,
@@ -1040,6 +1057,14 @@ function bootstrap(): void {
 
   const hud = new GlowHud(appContainer, {
     onSelectMode: (mode) => startMode(mode),
+    onSelectDifficulty: (difficulty) => {
+      playUiChime(0.45, 1.18);
+      settingsStore.update({ difficulty });
+    },
+    onSelectAllegiance: (allegianceFaction) => {
+      playUiChime(0.45, 1.24);
+      settingsStore.update({ allegianceFaction });
+    },
     onSelectForm: (formId) => {
       if (!playing || isAnyModalOpen()) return;
       audio.unlock();
@@ -1110,6 +1135,7 @@ function bootstrap(): void {
   };
 
   const applySettings = (s: Readonly<GlowSettings>): void => {
+    activeDifficultyPreset = getDifficultyPreset(s.difficulty);
     targetingSystem.setOptions(s.targetingMode, s.autoLockMode);
     audio.setMasterVolume(s.masterVolume);
     audio.setMusicVolume(s.musicVolume);
@@ -1122,6 +1148,21 @@ function bootstrap(): void {
     cameraRig.setShakeScale(s.cameraShake);
     cameraRig.setInvertY(s.invertLookY);
     controllerRef?.setInvertFlightPitch(s.invertFlightPitch);
+    controllerRef?.setFallDamageMultiplier(activeDifficultyPreset.fallDamageMultiplier);
+    actorSystemRef?.setDifficulty(s.difficulty);
+    sovereignCoreSystemRef?.setDifficulty(s.difficulty);
+    factionSystemRef?.setAllegiance(s.allegianceFaction);
+    destructionRef?.setProtectedFaction(s.allegianceFaction);
+    actorSystemRef?.setPlayerAllegiance(s.allegianceFaction);
+    if (pledgedFactionId !== s.allegianceFaction) {
+      pledgedFactionId = s.allegianceFaction;
+      humanFactionById.set(getLocalPilotId(), pledgedFactionId);
+      if (netSessionRef?.isInRoom()) {
+        netSessionRef.broadcastFactionPledge(pledgedFactionId);
+      }
+      syncMultiplayerModalRef?.();
+    }
+    hud.setTitleRunSetup(s.difficulty, s.allegianceFaction);
     touchControls.setMode(s.touchControls);
     syncTouchUiState();
     hud.setHintsVisible(s.showHints);
@@ -1132,6 +1173,87 @@ function bootstrap(): void {
   };
   applySettings(settingsStore.get());
   settingsStore.subscribe(applySettings);
+
+  const notifyFriendlyFireBlocked = (): void => {
+    if (!playing) return;
+    if (elapsedSec - lastFriendlyFireNoticeAt < 2.5) return;
+    lastFriendlyFireNoticeAt = elapsedSec;
+    const fid = factionSystemRef?.getAllegiance() ?? settingsStore.get().allegianceFaction;
+    const def = FACTION_DEFINITIONS[fid];
+    hud.notifyWorldEvent(
+      `FRIENDLY FIRE BLOCKED \u2014 ALLIED FACTION (${def.shortCode})`,
+      def.cssColor,
+    );
+  };
+
+  const resolveSafeRespawnPose = (
+    fromPos: THREE.Vector3,
+  ): { position: THREE.Vector3; yaw: number; baseName: string } => {
+    const preferredFaction = factionSystemRef?.getAllegiance() ?? settingsStore.get().allegianceFaction;
+    const tmpGatePos = new THREE.Vector3();
+    let bestAllied: { x: number; y: number; z: number; distSq: number; code: string } | null = null;
+    let bestNeutral: { x: number; y: number; z: number; distSq: number; code: string } | null = null;
+
+    for (const gate of sectorManager.getRelayGatesInActiveSectors()) {
+      if (!gate.live) continue;
+      if (factionSystemRef?.getStance(gate.factionId) === 'hostile') continue;
+      tmpGatePos.set(gate.position[0], gate.position[1], gate.position[2]);
+      if (actorSystemRef?.hasHostilesNear(tmpGatePos, 120)) continue;
+      const dx = gate.position[0] - fromPos.x;
+      const dz = gate.position[2] - fromPos.z;
+      const d2 = dx * dx + dz * dz;
+      const entry = {
+        x: gate.position[0],
+        y: gate.position[1],
+        z: gate.position[2],
+        distSq: d2,
+        code: FACTION_DEFINITIONS[gate.factionId].shortCode,
+      };
+      if (gate.factionId === preferredFaction) {
+        if (!bestAllied || d2 < bestAllied.distSq) bestAllied = entry;
+      } else if (!bestNeutral || d2 < bestNeutral.distSq) {
+        bestNeutral = entry;
+      }
+    }
+
+    const chosen = bestAllied ?? bestNeutral;
+    if (chosen) {
+      const pad = resolveSafeSurfacePose(
+        sectorManager,
+        chosen.x + 14,
+        chosen.z,
+        activeWorldSeed,
+        chosen.y,
+      );
+      const faceGateYaw = Math.atan2(-(chosen.x - pad.pos.x), -(chosen.z - pad.pos.z));
+      return {
+        position: pad.pos,
+        yaw: faceGateYaw,
+        baseName: `${chosen.code} RELAY BASE`,
+      };
+    }
+
+    return {
+      position: spawnPos.clone(),
+      yaw: spawnYaw,
+      baseName: 'SPAWN HUB',
+    };
+  };
+
+  const applySafeRespawnSanctuary = (
+    respawnPos: THREE.Vector3,
+    opts?: { notify?: boolean; baseName?: string },
+  ): void => {
+    actorSystemRef?.clearHostilesAround(respawnPos, 150);
+    actorSystemRef?.coolHeat(100);
+    respawnProtectionRemainingSec = 5.0;
+    if (opts?.notify) {
+      hud.notifyWorldEvent(
+        `SANCTUARY SAFE \u00b7 ${(opts.baseName ?? 'SPAWN HUB').toUpperCase()} \u00b7 5S GRACE`,
+        '#38f2d0',
+      );
+    }
+  };
 
   const getActiveFormVisual = (): PlayerFormVisual =>
     formVisuals.get(controller.activeFormId) ?? formVisuals.get(VECTOR_CYCLE_FORM_ID)!;
@@ -1208,46 +1330,7 @@ function bootstrap(): void {
         );
         netSessionRef?.sendBumperHit(ev.bumperId, [ev.position.x, ev.position.y, ev.position.z]);
       },
-      resolveBaseReassemblyPose: (fallPos) => {
-        let bestGate: { x: number; y: number; z: number; distSq: number; code: string } | null =
-          null;
-        for (const gate of sectorManager.getRelayGatesInActiveSectors()) {
-          if (!gate.live) continue;
-          if (factionSystem.getStance(gate.factionId) === 'hostile') continue;
-          const dx = gate.position[0] - fallPos.x;
-          const dz = gate.position[2] - fallPos.z;
-          const d2 = dx * dx + dz * dz;
-          if (!bestGate || d2 < bestGate.distSq) {
-            bestGate = {
-              x: gate.position[0],
-              y: gate.position[1],
-              z: gate.position[2],
-              distSq: d2,
-              code: FACTION_DEFINITIONS[gate.factionId].shortCode,
-            };
-          }
-        }
-        if (bestGate) {
-          const pad = resolveSafeSurfacePose(
-            sectorManager,
-            bestGate.x + 14,
-            bestGate.z,
-            activeWorldSeed,
-            bestGate.y,
-          );
-          const faceGateYaw = Math.atan2(-(bestGate.x - pad.pos.x), -(bestGate.z - pad.pos.z));
-          return {
-            position: pad.pos,
-            yaw: faceGateYaw,
-            baseName: `${bestGate.code} RELAY BASE`,
-          };
-        }
-        return {
-          position: spawnPos.clone(),
-          yaw: spawnYaw,
-          baseName: 'SPAWN HUB',
-        };
-      },
+      resolveBaseReassemblyPose: (fallPos) => resolveSafeRespawnPose(fallPos),
       onDerezz: (event) => {
         if (event.mode === 'normal') {
           upgradeStore.stripQuantaOnDeath('normal');
@@ -1260,6 +1343,7 @@ function bootstrap(): void {
           beamCutterSystem.reset();
           cameraRig.reset();
           reassemblyScanTimer = 0;
+          applySafeRespawnSanctuary(event.respawnPosition);
           syncRingFx.triggerReassemblyScan(event.respawnPosition, 0);
           hud.triggerRespawnFlash();
           audio.playSfx('bolt_impact', { volume: 0.72, playbackRate: 0.78 });
@@ -1270,10 +1354,15 @@ function bootstrap(): void {
         } else if (event.mode === 'sandbox') {
           getActiveFormVisual().resetTrail();
           cameraRig.reset();
+          applySafeRespawnSanctuary(event.respawnPosition, {
+            notify: true,
+            baseName: event.baseName,
+          });
           hud.triggerRespawnFlash();
           audio.playSfx('ui_chime', { volume: 0.7 });
         } else {
           playing = false;
+          respawnProtectionRemainingSec = 0;
           settingsModal.setInActiveRun(false);
           resetInputs();
           debugForcedSpeed = null;
@@ -1287,12 +1376,13 @@ function bootstrap(): void {
         const vis = getActiveFormVisual();
         vis.group.scale.setScalar(1);
         vis.resetTrail();
+        applySafeRespawnSanctuary(pos);
         morphEffect.trigger(pos, FORM_ACCENT_HEX[controller.activeFormId]);
         syncRingFx.trigger(pos, 'gate_sync', 0x24ff9e);
         audio.playSfx('form_morph', { volume: 0.88 });
         hud.triggerRespawnFlash();
         hud.notifyWorldEvent(
-          'PROGRAM RECOMPILED · HARVEST QUANTA TO RESTORE SUBROUTINES',
+          'PROGRAM RECOMPILED · SANCTUARY SAFE 5S · HARVEST QUANTA TO RESTORE SUBROUTINES',
           '#24ff9e',
         );
       },
@@ -1305,6 +1395,7 @@ function bootstrap(): void {
     },
   });
   controllerRef = controller;
+  controller.setFallDamageMultiplier(activeDifficultyPreset.fallDamageMultiplier);
 
   const playSpatialSfx = (
     sfxId: 'structure_collapse' | 'shard_shatter',
@@ -1320,7 +1411,6 @@ function bootstrap(): void {
     return proximity;
   };
 
-  const getLocalPilotId = (): number => netSessionRef?.playerId ?? SOLO_LOCAL_PILOT_ID;
   const isMatchAuthority = (): boolean => !netSessionRef?.isInRoom() || netSessionRef.isHost();
 
   const canMorphTo = (formId: PlayerFormId): boolean =>
@@ -1461,14 +1551,16 @@ function bootstrap(): void {
       });
     },
   });
+  factionSystemRef = factionSystem;
 
   const quantaSystem = new QuantaSystem({
     scene,
     surfaceMaterial: pipeline.vectorSurfaceMaterial,
     onQuantaCollect: (ev) => {
       if (!playing) return;
+      const quantaGain = scaleQuantaReward(ev.quantaValue);
       energyPool.restore(ev.energyValue);
-      upgradeStore.addQuanta(ev.quantaValue, controller.mode);
+      upgradeStore.addQuanta(quantaGain, controller.mode);
       syncUpgradeModifiersRef?.();
       syncUpgradeModalRef?.();
       audio.playSfx('ui_chime', {
@@ -1478,7 +1570,7 @@ function bootstrap(): void {
       if (ev.tier >= 2) {
         const spec = QUANTA_TIER_SPECS[ev.tier];
         hud.notifyWorldEvent(
-          `+${ev.quantaValue} ◈ QUANTA · ${spec.label}`,
+          `+${quantaGain} ◈ QUANTA · ${spec.label}`,
           ev.tier === 3 ? '#ff7ef2' : '#ffbe2e',
         );
       }
@@ -1488,7 +1580,7 @@ function bootstrap(): void {
             tier: 'major',
             eyebrow: 'PRISM SINGULARITY ABSORBED',
             title: 'TIER-3 PRISM SINGULARITY',
-            actionChip: `+${ev.quantaValue} ◈ QUANTA · +${Math.round(ev.energyValue)} ENERGY`,
+            actionChip: `+${quantaGain} ◈ QUANTA · +${Math.round(ev.energyValue)} ENERGY`,
             accentColor: '#ff3ea5',
             icon: 'singularity',
           },
@@ -1526,8 +1618,9 @@ function bootstrap(): void {
     if (!ev) return;
     const def = FACTION_DEFINITIONS[ev.signal.factionId];
     if (ev.outcome === 'completed') {
+      const signalQuanta = scaleQuantaReward(45);
       factionSystem.adjustStanding(ev.signal.factionId, ev.standingGain, 'signal_complete');
-      upgradeStore.addQuanta(45, controller.mode);
+      upgradeStore.addQuanta(signalQuanta, controller.mode);
       syncUpgradeModifiersRef?.();
       syncUpgradeModalRef?.();
       if (ev.fullEnergySurge) energyPool.add(energyPool.maxEnergy);
@@ -1539,7 +1632,7 @@ function bootstrap(): void {
       syncRingFx.trigger(controller.getState().position, 'signal_complete', def.glowHex);
       audio.playSyncPulse('signal_complete');
       hud.notifyWorldEvent(
-        `SIGNAL COMPLETE · ${ev.signal.title} · +${ev.standingGain} ${def.shortCode} · +45 ◈ Q`,
+        `SIGNAL COMPLETE · ${ev.signal.title} · +${ev.standingGain} ${def.shortCode} · +${signalQuanta} ◈ Q`,
         '#ffbe2e',
       );
       triggerMilestoneCelebration(
@@ -1547,7 +1640,7 @@ function bootstrap(): void {
           tier: 'major',
           eyebrow: 'FACTION SIGNAL COMPLETE',
           title: `SIGNAL COMPLETE · ${ev.signal.title.toUpperCase()}`,
-          actionChip: `+45 ◈ QUANTA · +${ev.standingGain} ${def.shortCode} STANDING`,
+          actionChip: `+${signalQuanta} ◈ QUANTA · +${ev.standingGain} ${def.shortCode} STANDING`,
           accentColor: '#ffbe2e',
           icon: 'signal',
         },
@@ -1560,7 +1653,6 @@ function bootstrap(): void {
     }
   };
 
-  let actorSystemRef: ActorSystem | null = null;
   const escalateGridHeat = (delta: number, sourcePos?: THREE.Vector3): void => {
     if (!playing || controller.mode === 'sandbox') return;
     actorSystemRef?.addHeat(delta, sourcePos);
@@ -1687,6 +1779,7 @@ function bootstrap(): void {
       playSpatialSfx('shard_shatter', event.point, 0.35 + event.intensity * 0.5, 130, 0.15, 0.92);
     },
   });
+  destructionRef = destruction;
 
   const dataStreamSystem = new DataStreamSystem({
     scene,
@@ -1736,8 +1829,9 @@ function bootstrap(): void {
       const assisted = Boolean(event.assistedByPlayer);
       if (assisted) {
         const overchargeBonus = event.kind === 'stage_expansion';
+        const grandPlanQuanta = scaleQuantaReward(30);
         if (overchargeBonus) {
-          upgradeStore.addQuanta(30, controller.mode);
+          upgradeStore.addQuanta(grandPlanQuanta, controller.mode);
           syncUpgradeModifiersRef?.();
           syncUpgradeModalRef?.();
           triggerMilestoneCelebration(
@@ -1745,7 +1839,7 @@ function bootstrap(): void {
               tier: 'major',
               eyebrow: 'GRAND PLAN EXPANSION COMPLETE',
               title: `${def.displayName.toUpperCase()} · ${event.label.toUpperCase()}`,
-              actionChip: '+30 ◈ QUANTA · BUILDER OVERCHARGE COMPLETE',
+              actionChip: `+${grandPlanQuanta} ◈ QUANTA · BUILDER OVERCHARGE COMPLETE`,
               accentColor: def.cssColor,
               icon: 'grand_plan',
             },
@@ -1754,7 +1848,7 @@ function bootstrap(): void {
           );
         }
         hud.notifyWorldEvent(
-          `${def.displayName.toUpperCase()} · ${event.label}${overchargeBonus ? ' · +30 ◈ Q' : ''}`,
+          `${def.displayName.toUpperCase()} · ${event.label}${overchargeBonus ? ` · +${grandPlanQuanta} ◈ Q` : ''}`,
           def.cssColor,
         );
       }
@@ -1836,6 +1930,7 @@ function bootstrap(): void {
       );
     },
     onPlayerHit: (damage, _factionId, point, incomingDir) => {
+      if (respawnProtectionRemainingSec > 0) return;
       const st = controller.getState();
       const dx = incomingDir ? -incomingDir.x : point.x - st.position.x;
       const dz = incomingDir ? -incomingDir.z : point.z - st.position.z;
@@ -1870,6 +1965,7 @@ function bootstrap(): void {
     sampleTerrainHeight: (x, z) => evalBaseTerrainHeight(x, z, activeWorldSeed),
     trackMaterial: (mat) => pipeline.trackMaterial(mat),
     onCoreSweepHit: (_coreId, damage, corePos) => {
+      if (respawnProtectionRemainingSec > 0) return;
       const st = controller.getState();
       const relAngle = computeRelativeDamageAngle(
         st.yaw,
@@ -1884,7 +1980,8 @@ function bootstrap(): void {
       lastCombatEventAt = elapsedSec;
     },
     onPylonDestroyed: (ev) => {
-      upgradeStore.addQuanta(ev.quantaReward, controller.mode);
+      const pylonQuanta = scaleQuantaReward(ev.quantaReward);
+      upgradeStore.addQuanta(pylonQuanta, controller.mode);
       if (playing) {
         hud.notifyHitConfirmed('kill');
         audio.playHitConfirm('kill');
@@ -1900,15 +1997,16 @@ function bootstrap(): void {
       });
       hud.notifyWorldEvent(
         ev.coreExposed
-          ? `ALL PYLONS SHATTERED · SOVEREIGN CORE EXPOSED! (+${ev.quantaReward} Q)`
-          : `SHIELD PYLON DESTROYED · +${ev.quantaReward} Q · ${ev.remainingPylons} REMAINING`,
+          ? `ALL PYLONS SHATTERED · SOVEREIGN CORE EXPOSED! (+${pylonQuanta} Q)`
+          : `SHIELD PYLON DESTROYED · +${pylonQuanta} Q · ${ev.remainingPylons} REMAINING`,
         ev.coreExposed ? '#2cf6ff' : '#ffd25a',
       );
       syncUpgradeModifiersRef?.({ silent: true });
       syncUpgradeModalRef?.();
     },
     onCoreLiberated: (ev) => {
-      upgradeStore.addQuanta(ev.quantaReward, controller.mode);
+      const coreQuanta = scaleQuantaReward(ev.quantaReward);
+      upgradeStore.addQuanta(coreQuanta, controller.mode);
       actorSystem.coolHeat(60);
       cameraRig.addTrauma(0.75);
       const tier = ev.allLiberated ? 'grand' : 'major';
@@ -1927,8 +2025,8 @@ function bootstrap(): void {
           ? 'ALL 4 SOVEREIGN CORES LIBERATED!'
           : `${ev.name} LIBERATED · ${ev.liberatedCount}/${ev.totalCores}`,
         actionChip: ev.allLiberated
-          ? `+${ev.quantaReward} ◈ QUANTA · HEAT -60 · GRID CONVERGED`
-          : `+${ev.quantaReward} ◈ QUANTA · HEAT -60 · ${ev.totalCores - ev.liberatedCount} REMAINING`,
+          ? `+${coreQuanta} ◈ QUANTA · HEAT -60 · GRID CONVERGED`
+          : `+${coreQuanta} ◈ QUANTA · HEAT -60 · ${ev.totalCores - ev.liberatedCount} REMAINING`,
         accentColor: accentCss,
         icon: 'star',
       });
@@ -1939,6 +2037,7 @@ function bootstrap(): void {
     },
   });
   sovereignCoreSystemRef = sovereignCoreSystem;
+  applySettings(settingsStore.get());
 
   const getAllTargetableEntities = (): TargetableEntity[] => {
     const base = actorSystem.getTargetableActors();
@@ -2111,6 +2210,7 @@ function bootstrap(): void {
     damage: number,
     direction: THREE.Vector3,
   ): void => {
+    if (respawnProtectionRemainingSec > 0) return;
     const st = controller.getState();
     const attackerSnap = remotePlayerManager.getRemotePlayerState(attackerPilotId);
     const dx = attackerSnap ? attackerSnap.position.x - st.position.x : -direction.x;
@@ -2409,6 +2509,10 @@ function bootstrap(): void {
         shieldPiercing,
         source: 'player',
       });
+      if (actorRes.friendlyFireBlocked) {
+        notifyFriendlyFireBlocked();
+        return;
+      }
       if (actorRes.handled) {
         if (actorRes.shieldDeflected) {
           triggerHitConfirm('armor', isBeam);
@@ -2438,6 +2542,10 @@ function bootstrap(): void {
     const res = destruction.applyHit(hit.structureId, hit.point, direction, damage, {
       source: 'player',
     });
+    if (res.friendlyFireBlocked) {
+      notifyFriendlyFireBlocked();
+      return;
+    }
     if (res.handled) {
       triggerHitConfirm(
         res.destroyed ? 'kill' : bounces > 0 ? 'crit' : 'normal',
@@ -2495,7 +2603,6 @@ function bootstrap(): void {
       for (const item of hitDestructibles) {
         const dmg = opts.computeDamage(item.distance);
         if (dmg <= 0) continue;
-        hits++;
         blastDir.subVectors(item.position, opts.origin);
         if (blastDir.lengthSq() < 1e-4) blastDir.set(0, 1, 0);
         else blastDir.normalize();
@@ -2509,6 +2616,13 @@ function bootstrap(): void {
         const res = destruction.applyHit(item.id, item.position, blastDir, dmg, {
           source: 'player',
         });
+        if (res.friendlyFireBlocked) {
+          notifyFriendlyFireBlocked();
+          continue;
+        }
+        if (res.handled) {
+          hits++;
+        }
         if (!isApplyingRemoteDelta && netSessionRef?.isInRoom() && !netSessionRef.isHost()) {
           netSessionRef.sendStructureHit(
             item.id,
@@ -2531,21 +2645,26 @@ function bootstrap(): void {
     for (const a of hitActors) {
       const dmg = opts.computeDamage(a.distance);
       if (dmg <= 0) continue;
-      hits++;
       blastDir.subVectors(a.position, opts.origin);
       if (blastDir.lengthSq() < 1e-4) blastDir.set(0, 1, 0);
       else blastDir.normalize();
-      if (opts.knockbackSpeed && opts.knockbackSpeed > 0) {
-        actorSystem.knockbackActor(
-          a.actorId,
-          blastDir.clone().multiplyScalar(opts.knockbackSpeed).add(new THREE.Vector3(0, 8, 0)),
-        );
-      }
       const actorRes = actorSystem.damageActor(a.actorId, dmg, a.position, blastDir, {
         hitFromPos: playerPos,
         shieldPiercing: Boolean(opts.shieldPiercing),
         source: 'player',
       });
+      if (actorRes.friendlyFireBlocked) {
+        notifyFriendlyFireBlocked();
+        continue;
+      }
+      if (!actorRes.handled) continue;
+      hits++;
+      if (opts.knockbackSpeed && opts.knockbackSpeed > 0 && !actorRes.destroyed) {
+        actorSystem.knockbackActor(
+          a.actorId,
+          blastDir.clone().multiplyScalar(opts.knockbackSpeed).add(new THREE.Vector3(0, 8, 0)),
+        );
+      }
       if (actorRes.shieldDeflected) anyShieldDeflected = true;
       if (actorRes.destroyed) kills++;
     }
@@ -3798,6 +3917,7 @@ function bootstrap(): void {
     const twinBolt = mods.cycleTwinBolt && controller.activeFormId === 'cycle';
 
     const lockedEntity = targetingSystem.getLockedEntity();
+    let fired: boolean;
     if (lockedEntity && targetingSystem.mode !== 'manual') {
       tmpFallbackAim.copy(tmpAimOrigin).addScaledVector(tmpAimDir, 180);
       const solution = targetingSystem.computeFiringSolution(
@@ -3805,14 +3925,16 @@ function bootstrap(): void {
         boltSystem.speed,
         tmpFallbackAim,
       );
-      return boltSystem.tryFire(tmpMuzzle, tmpAimOrigin, tmpAimDir, combatWorldQuery, {
+      fired = boltSystem.tryFire(tmpMuzzle, tmpAimOrigin, tmpAimDir, combatWorldQuery, {
         overrideAimPoint: solution.aimPoint,
         homingTargetId: solution.homingTargetId,
         twinBolt,
       });
+    } else {
+      fired = boltSystem.tryFire(tmpMuzzle, tmpAimOrigin, tmpAimDir, combatWorldQuery, { twinBolt });
     }
-
-    return boltSystem.tryFire(tmpMuzzle, tmpAimOrigin, tmpAimDir, combatWorldQuery, { twinBolt });
+    if (fired) respawnProtectionRemainingSec = 0;
+    return fired;
   };
 
   const tryFireShatterSalvo = (): boolean => {
@@ -3839,24 +3961,28 @@ function bootstrap(): void {
       id: ent.id,
       aimPoint: ent.position.clone(),
     }));
-    return (
+    const fired =
       boltSystem.tryFireSalvo(tmpSalvoMuzzles, tmpAimOrigin, tmpAimDir, combatWorldQuery, {
         targets: salvoTargets,
         maxBolts: maxLocks,
-      }) > 0
-    );
+      }) > 0;
+    if (fired) respawnProtectionRemainingSec = 0;
+    return fired;
   };
 
   const tryFireSeismicCannon = (): boolean => {
     getActiveFormVisual().getMuzzleWorldPosition(tmpMuzzle);
     cameraRig.getAimRay(tmpAimOrigin, tmpAimDir);
-    return seismicCannonSystem.tryFire(tmpMuzzle, tmpAimOrigin, tmpAimDir, combatWorldQuery);
+    const fired = seismicCannonSystem.tryFire(tmpMuzzle, tmpAimOrigin, tmpAimDir, combatWorldQuery);
+    if (fired) respawnProtectionRemainingSec = 0;
+    return fired;
   };
 
   const tryFireActiveWeapon = (): boolean => {
     switch (controller.activeFormId) {
       case 'hover_prism':
         // Continuous Beam Cutter is driven per-frame while fire is held
+        respawnProtectionRemainingSec = 0;
         return true;
       case 'delta_wing':
         return tryFireShatterSalvo();
@@ -4214,6 +4340,7 @@ function bootstrap(): void {
       reactorStandby: reactorLoad.brownOut,
       reactorDrainPerSec: reactorLoad.drainPerSec,
       overdriveActive: odState.active,
+      respawnProtectionSec: respawnProtectionRemainingSec,
       sovereignRaid: dockVisible ? latestSovereignRaidHud : null,
       sovereignCampaign: sovereignCoreSystem.getCampaignProgress(),
       reassembly: state.reassembling
@@ -4225,6 +4352,7 @@ function bootstrap(): void {
           }
         : null,
       factionStandings: factionSystem.getAllStandings(),
+      allegianceFaction: factionSystem.getAllegiance(),
       gridHeat: actorSystem.getGridHeat(),
       alliedPerkLabels: factionSystem.getAlliedPerks().perkLabels,
       targeting: latestTargetingHud,
@@ -4359,6 +4487,7 @@ function bootstrap(): void {
     closeOtherModals();
     resetInputs();
     debugForcedSpeed = null;
+    respawnProtectionRemainingSec = 0;
     lastCombatEventAt = -999;
     lastStructureDamageHeatAt = -999;
     lightRibbonTrap.reset();
@@ -4393,6 +4522,7 @@ function bootstrap(): void {
     audio.unlock();
     audio.updateBeamCutterAudio(false, false, 0, 0);
     debugForcedSpeed = null;
+    respawnProtectionRemainingSec = 0;
     elapsedPlaySec = snapshot ? snapshot.telemetry.elapsedSeconds : 0;
     cameraZoomChanged = false;
     latestSyncCandidate = null;
@@ -4413,6 +4543,13 @@ function bootstrap(): void {
     resetInputs();
     settingsModal.setGameMode(mode);
     closeOtherModals();
+
+    if (snapshot) {
+      settingsStore.update({
+        difficulty: sanitizeDifficultyId(snapshot.difficulty),
+        allegianceFaction: sanitizeFactionId(snapshot.allegianceFaction),
+      });
+    }
 
     const targetSeed = snapshot
       ? snapshot.world.worldSeed > 0
@@ -4535,6 +4672,7 @@ function bootstrap(): void {
     if (snapshot) {
       factionSystem.restoreStandings(snapshot.factionStandings);
     }
+    factionSystem.setAllegiance(settingsStore.get().allegianceFaction);
     factionSignalSystem.reset(worldMapStore);
     syncInteractionState.reset();
     worldMapStore.setPingHighlight(null);
@@ -4742,14 +4880,7 @@ function bootstrap(): void {
       requestFormMorph(formId);
     },
     onRecompileSafeAnchor: () => {
-      if (controller.recompileToSafeAnchor()) {
-        debugForcedSpeed = null;
-        getActiveFormVisual().resetTrail();
-        beamCutterSystem.reset();
-        cameraRig.reset();
-        hud.triggerRespawnFlash();
-        audio.playSfx('ui_chime', { volume: 0.7 });
-      }
+      triggerSafeRespawn();
     },
     onFireWeapon: () => {
       tryFireActiveWeapon();
@@ -4771,6 +4902,37 @@ function bootstrap(): void {
       pipeline.resize(window.innerWidth, window.innerHeight);
     },
   });
+
+  function triggerSafeRespawn(): {
+    ok: boolean;
+    baseName: string;
+    position: { x: number; y: number; z: number };
+    protectionSec: number;
+  } {
+    const curPos = controller.getState().position;
+    const safePose = resolveSafeRespawnPose(curPos);
+    const ok = controller.recompileToSafeAnchor(safePose);
+    if (ok) {
+      debugForcedSpeed = null;
+      getActiveFormVisual().resetTrail();
+      beamCutterSystem.reset();
+      cameraRig.reset();
+      applySafeRespawnSanctuary(safePose.position, {
+        notify: true,
+        baseName: safePose.baseName,
+      });
+      hud.triggerRespawnFlash();
+      audio.playSfx('ui_chime', { volume: 0.7 });
+      updateHudState(controller.getState());
+    }
+    const p = controller.getState().position;
+    return {
+      ok,
+      baseName: safePose.baseName,
+      position: { x: p.x, y: p.y, z: p.z },
+      protectionSec: respawnProtectionRemainingSec,
+    };
+  }
 
   // 8. Lazy-Loaded Debug / Visual Verification Hook (window.__GLOW_DEBUG__)
   const shouldLoadDebugHarness =
@@ -4916,6 +5078,8 @@ function bootstrap(): void {
       getActiveLocalWingmen,
       getLocalPilotId,
       isMatchAuthority,
+      getRespawnProtectionSec: () => respawnProtectionRemainingSec,
+      triggerSafeRespawn,
     };
     void import('./app/debugHarness.ts').then(({ installGlowDebugHarness }) => {
       installGlowDebugHarness(debugCtx);
@@ -5037,6 +5201,7 @@ function bootstrap(): void {
                 toTarget.normalize(),
                 { hitFromPos: state.position, shieldPiercing: false, source: 'player' },
               );
+              if (!wakeRes.handled) continue;
               if (wakeRes.shieldDeflected) wakeDeflected = true;
               syncRingFx.triggerWakeSpark(a.position);
               zapped = true;
@@ -5211,12 +5376,19 @@ function bootstrap(): void {
       titleFocusPos = titleFrame.focusAnchor;
     }
 
+    if (activePlay && !controller.isReassembling && respawnProtectionRemainingSec > 0) {
+      respawnProtectionRemainingSec = Math.max(0, respawnProtectionRemainingSec - dt);
+    }
+
     // Form 2 (Hover Prism) continuous mirror-reflecting Beam Cutter
     const firingBeam =
       activePlay &&
       !controller.isReassembling &&
       controller.activeFormId === 'hover_prism' &&
       (mouseFireHeld || mergedInput.fire);
+    if (firingBeam && respawnProtectionRemainingSec > 0) {
+      respawnProtectionRemainingSec = 0;
+    }
     if (firingBeam !== prevFiringBeam) {
       prevFiringBeam = firingBeam;
       if (netSession.isInRoom()) {
@@ -5523,14 +5695,15 @@ function bootstrap(): void {
         const reward =
           snapNow.mode !== 'free_roam' ? computeMatchQuantaReward(placement, true) : null;
         if (reward && reward.quanta > 0) {
-          upgradeStore.addQuanta(reward.quanta, 'normal');
+          const matchQuanta = scaleQuantaReward(reward.quanta);
+          upgradeStore.addQuanta(matchQuanta, 'normal');
           if (controller.mode === 'rogue') {
-            upgradeStore.addQuanta(reward.quanta, 'rogue');
+            upgradeStore.addQuanta(matchQuanta, 'rogue');
           }
           syncUpgradeModifiers({ silent: true });
           syncUpgradeModal();
           hud.notifyWorldEvent(
-            `MATCH COMPLETE · ${(snapNow.winnerLabel ?? 'DRAW').toUpperCase()} · MATCH REWARD: +${reward.quanta} QUANTA`,
+            `MATCH COMPLETE · ${(snapNow.winnerLabel ?? 'DRAW').toUpperCase()} · MATCH REWARD: +${matchQuanta} QUANTA`,
             '#ffbe2e',
           );
         } else {
@@ -5599,14 +5772,16 @@ function bootstrap(): void {
     );
     seismicCannonSystem.update(dt, combatWorldQuery, elapsedSec);
     destruction.update(dt, sectorManager);
-    actorSystem.update(dt, elapsedSec, state.position, activePlay, {
+    const allowCombatFire =
+      activePlay && !controller.isReassembling && respawnProtectionRemainingSec <= 0;
+    actorSystem.update(dt, elapsedSec, state.position, allowCombatFire, {
       playerVelocity: state.velocity,
     });
     latestSovereignRaidHud = sovereignCoreSystem.update(
       dt,
       elapsedSec,
       state.position,
-      activePlay && !controller.isReassembling,
+      allowCombatFire,
     );
 
     if (activePlay) {

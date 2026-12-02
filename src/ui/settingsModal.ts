@@ -1,4 +1,11 @@
 import { getMusicTrackMeta, type MusicThemeMode } from '../audio/audioEngine.ts';
+import { FACTION_DEFINITIONS, type FactionId } from '../factions/factionSystem.ts';
+import {
+  DIFFICULTY_ORDER,
+  DIFFICULTY_PRESETS,
+  getDifficultyPreset,
+  type DifficultyId,
+} from '../player/difficulty.ts';
 import type { GameMode } from '../player/types.ts';
 import {
   DEFAULT_POI_HUD_SETTINGS,
@@ -57,6 +64,13 @@ function buildPoiPreset(mode: 'all_on' | 'defaults' | 'all_off'): PoiHudSettings
 const AUTO_MUSIC_DESC =
   'Adaptive crossfade across Title (Ares Pulse), Biomes, Expanses, Light-Run & Combat.';
 
+const ALLEGIANCE_ORDER: readonly FactionId[] = Object.freeze([
+  'weavers',
+  'architects',
+  'reclaimers',
+  'archivists',
+]);
+
 /**
  * Vector-styled Settings Modal adhering strictly to the Glow Design Language
  * (chamfered obsidian glass, segmented pills, diamond sliders, geometric toggles — zero native controls).
@@ -66,6 +80,8 @@ export class SettingsModal extends BaseModal {
   private readonly callbacks: SettingsModalCallbacks;
   private inActiveRun = false;
   private activeTrackLabel = 'Ares Pulse';
+  private difficultyDescEl: HTMLDivElement | null = null;
+  private allegianceDescEl: HTMLDivElement | null = null;
   private targetingDescEl: HTMLDivElement | null = null;
   private musicThemeDescEl: HTMLDivElement | null = null;
   private trackPillEl: HTMLButtonElement | null = null;
@@ -131,6 +147,17 @@ export class SettingsModal extends BaseModal {
   }
 
   private buildMarkup(): string {
+    const difficultyBtnsHtml = DIFFICULTY_ORDER.map((id) => {
+      const preset = DIFFICULTY_PRESETS[id];
+      return `<button type="button" class="gvec-seg-btn" data-val="${id}" data-accent="${preset.accentColor}" title="${preset.label}: ${preset.summary}" style="padding:5px 4px;font-size:9.5px;text-align:center;">${preset.label}</button>`;
+    }).join('');
+
+    const allegianceBtnsHtml = ALLEGIANCE_ORDER.map((fid) => {
+      const def = FACTION_DEFINITIONS[fid];
+      const shortName = def.displayName.replace(/^The\s+/i, '').toUpperCase();
+      return `<button type="button" class="gvec-seg-btn" data-val="${fid}" data-accent="${def.cssColor}" title="${def.displayName} — Friendly fire blocked" style="padding:5px 4px;font-size:9.5px;text-align:center;">${shortName}</button>`;
+    }).join('');
+
     const poiTogglesHtml = POI_HUD_CATEGORY_META.map((meta) => {
       const shortName = POI_MODAL_SHORT_NAMES[meta.id];
       return /* html */ `
@@ -157,12 +184,32 @@ export class SettingsModal extends BaseModal {
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;flex-shrink:0;">
           <div>
             <div style="font-family:var(--font-sans);font-size:18px;font-weight:700;letter-spacing:0.26em;text-shadow:0 0 18px rgba(44,246,255,0.45);">SYSTEM SETTINGS</div>
-            <div style="font-family:var(--font-mono);font-size:9.5px;letter-spacing:0.18em;color:var(--gvec-text-dim);margin-top:1px;">VECTOR FIRE-CONTROL · HUD MARKERS · SOUNDTRACK · DISPLAY</div>
+            <div style="font-family:var(--font-mono);font-size:9.5px;letter-spacing:0.18em;color:var(--gvec-text-dim);margin-top:1px;">DIFFICULTY · ALLEGIANCE · FIRE-CONTROL · HUD MARKERS · AUDIO</div>
           </div>
           <button type="button" class="gvec-icon-btn" data-action="close">ESC ✕</button>
         </div>
 
         <div class="gvec-scroll" style="flex:1;min-height:0;overflow-y:auto;padding-right:6px;">
+        <div class="gvec-section-title" style="margin-top:4px;">Difficulty &amp; Allegiance</div>
+        <div class="gvec-row" style="flex-direction:column;align-items:stretch;gap:5px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div class="gvec-row-label">Difficulty</div>
+            <div class="gvec-row-desc" data-ref="difficultyDesc" style="margin:0;text-align:right;"></div>
+          </div>
+          <div class="gvec-seg-group" data-seg="difficulty" style="width:100%;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;">
+            ${difficultyBtnsHtml}
+          </div>
+        </div>
+        <div class="gvec-row" style="flex-direction:column;align-items:stretch;gap:5px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div class="gvec-row-label">Faction Allegiance</div>
+            <div class="gvec-row-desc" data-ref="allegianceDesc" style="margin:0;text-align:right;">Friendly fire blocked on allied units, structures &amp; gates</div>
+          </div>
+          <div class="gvec-seg-group" data-seg="allegianceFaction" style="width:100%;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;">
+            ${allegianceBtnsHtml}
+          </div>
+        </div>
+
         <div class="gvec-section-title">Targeting &amp; Fire Control</div>
         <div class="gvec-row">
           <div class="gvec-row-meta">
@@ -396,6 +443,8 @@ export class SettingsModal extends BaseModal {
     const root = this.backdrop;
     if (!root) return;
 
+    this.difficultyDescEl = root.querySelector('[data-ref="difficultyDesc"]');
+    this.allegianceDescEl = root.querySelector('[data-ref="allegianceDesc"]');
     this.targetingDescEl = root.querySelector('[data-ref="targetingDesc"]');
     this.musicThemeDescEl = root.querySelector('[data-ref="musicThemeDesc"]');
     this.trackPillEl = root.querySelector('[data-ref="activeTrackPill"]');
@@ -421,6 +470,8 @@ export class SettingsModal extends BaseModal {
 
     root.querySelectorAll<HTMLElement>('[data-seg]').forEach((group) => {
       const key = group.dataset['seg'] as
+        | 'difficulty'
+        | 'allegianceFaction'
         | 'targetingMode'
         | 'autoLockMode'
         | 'musicTheme'
@@ -431,7 +482,11 @@ export class SettingsModal extends BaseModal {
         btn.addEventListener('click', () => {
           this.callbacks.onUiInteract?.();
           const val = btn.dataset['val'];
-          if (key === 'targetingMode' && val) {
+          if (key === 'difficulty' && val) {
+            this.store.update({ difficulty: val as DifficultyId });
+          } else if (key === 'allegianceFaction' && val) {
+            this.store.update({ allegianceFaction: val as FactionId });
+          } else if (key === 'targetingMode' && val) {
             this.store.update({ targetingMode: val as TargetingMode });
           } else if (key === 'autoLockMode' && val) {
             this.store.update({ autoLockMode: val as AutoLockMode });
@@ -508,6 +563,17 @@ export class SettingsModal extends BaseModal {
     const root = this.backdrop;
     if (!root) return;
 
+    const diffPreset = getDifficultyPreset(s.difficulty);
+    if (this.difficultyDescEl) {
+      this.difficultyDescEl.textContent = `${diffPreset.label} (Tier ${diffPreset.tier}/5) · ${diffPreset.summary}`;
+      this.difficultyDescEl.style.color = diffPreset.accentColor;
+    }
+    const facDef = FACTION_DEFINITIONS[s.allegianceFaction];
+    if (this.allegianceDescEl) {
+      this.allegianceDescEl.textContent = `${facDef.displayName} · Friendly fire blocked`;
+      this.allegianceDescEl.style.color = facDef.cssColor;
+    }
+
     if (this.targetingDescEl) {
       this.targetingDescEl.textContent = TARGETING_DESCRIPTIONS[s.targetingMode];
     }
@@ -528,13 +594,22 @@ export class SettingsModal extends BaseModal {
       this.returnTitleBtnEl.style.display = this.inActiveRun ? 'inline-flex' : 'none';
     }
 
-    const syncSeg = (segKey: string, activeVal: string): void => {
+    const syncSeg = (segKey: string, activeVal: string, tintAccent = false): void => {
       root
         .querySelectorAll<HTMLButtonElement>(`[data-seg="${segKey}"] [data-val]`)
         .forEach((btn) => {
-          btn.classList.toggle('active', btn.dataset['val'] === activeVal);
+          const isActive = btn.dataset['val'] === activeVal;
+          btn.classList.toggle('active', isActive);
+          if (tintAccent) {
+            const acc = btn.dataset['accent'] ?? '';
+            btn.style.borderColor = isActive && acc ? acc : '';
+            btn.style.color = isActive && acc ? '#ffffff' : acc || '';
+            btn.style.boxShadow = isActive && acc ? `0 0 10px ${acc}55` : '';
+          }
         });
     };
+    syncSeg('difficulty', s.difficulty, true);
+    syncSeg('allegianceFaction', s.allegianceFaction, true);
     syncSeg('targetingMode', s.targetingMode);
     syncSeg('autoLockMode', s.autoLockMode);
     syncSeg('musicTheme', s.musicTheme);

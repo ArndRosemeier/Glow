@@ -300,6 +300,7 @@ export class CycleController {
   // v0.013: Live Quanta-Powered Core Subroutines & Normal Mode Base Reassembly (4.5s)
   private _morphLockoutSec = MORPH_LOCKOUT_SEC;
   private _fallDamageMultiplier = 1.0;
+  private _difficultyFallDamageMultiplier = 1.0;
   private _enforcerDamageMultiplier = 1.0;
   private _boostSpeedMultiplier = 1.0;
   private _boostDrainMultiplier = 1.0;
@@ -487,6 +488,18 @@ export class CycleController {
   setCycleTopSpeedMultiplier(mult: number): void {
     if (Number.isFinite(mult)) {
       this._cycleTopSpeedMultiplier = clampScalar(mult, 0.5, 2.0);
+    }
+  }
+
+  /** Returns the active difficulty fall-damage multiplier (default `1.0`, clamped `0.1..3.0`). */
+  get fallDamageMultiplier(): number {
+    return this._difficultyFallDamageMultiplier;
+  }
+
+  /** Sets the difficulty fall-damage multiplier (default `1.0`, clamped `0.1..3.0`). */
+  setFallDamageMultiplier(mult: number): void {
+    if (Number.isFinite(mult)) {
+      this._difficultyFallDamageMultiplier = clampScalar(mult, 0.1, 3.0);
     }
   }
 
@@ -692,7 +705,9 @@ export class CycleController {
     }
     const formMult = this._activeFormId === 'siege_monolith' ? 0.5 : 1.0;
     const subroutineMult =
-      source === 'fall' ? this._fallDamageMultiplier : this._enforcerDamageMultiplier;
+      source === 'fall'
+        ? this._fallDamageMultiplier * this._difficultyFallDamageMultiplier
+        : this._enforcerDamageMultiplier;
     const effective = amount * formMult * subroutineMult;
     this._integrity = Math.max(0, this._integrity - effective);
     this._combatRegenDelay = INTEGRITY_REGEN_DELAY_SEC;
@@ -798,14 +813,17 @@ export class CycleController {
     );
   }
 
-  /** Triggers an instant safe recompile to the last safe anchor (no-op in Rogue mode or while reassembling). */
-  recompileToSafeAnchor(): boolean {
+  /** Triggers an instant safe recompile to the safe sanctuary or last safe anchor (no-op in Rogue mode or while reassembling). */
+  recompileToSafeAnchor(overridePose?: { position: THREE.Vector3; yaw: number }): boolean {
     if (this._mode === 'rogue' || this._isGameOver || this._reassemblyRemainingSec > 0) {
       return false;
     }
-    const target = this.lastSafePosition.clone();
+    const target = overridePose ? overridePose.position.clone() : this.lastSafePosition.clone();
+    const targetYaw = overridePose ? overridePose.yaw : this._lastSafeYaw;
     target.y += 0.25;
-    this.snapMotionPose(target, this._lastSafeYaw);
+    this.snapMotionPose(target, targetYaw);
+    this.lastSafePosition.copy(target);
+    this._lastSafeYaw = targetYaw;
     this._respawnFlash = 1.0;
     this._integrity = this._maxIntegrity;
     this._combatRegenDelay = 0;
@@ -1204,7 +1222,8 @@ export class CycleController {
 
     const effectiveDamage =
       (this._activeFormId === 'siege_monolith' ? rawDamage * 0.5 : rawDamage) *
-      this._fallDamageMultiplier;
+      this._fallDamageMultiplier *
+      this._difficultyFallDamageMultiplier;
     this.callbacks.onFallImpact?.(effectiveDamage, impactSpeed);
     this.applyDamage(rawDamage, 'fall');
   }
@@ -2237,9 +2256,13 @@ export class CycleController {
         baseName: this._reassemblyBaseName,
       });
     } else if (this._mode === 'sandbox') {
-      const target = respawnPos.clone();
+      const resolved = this.callbacks.resolveBaseReassemblyPose?.(fallPos);
+      const target = resolved ? resolved.position.clone() : respawnPos.clone();
+      const targetYaw = resolved ? resolved.yaw : this._lastSafeYaw;
       target.y += 0.25;
-      this.snapMotionPose(target, this._lastSafeYaw);
+      this.snapMotionPose(target, targetYaw);
+      this.lastSafePosition.copy(target);
+      this._lastSafeYaw = targetYaw;
       this._respawnFlash = 1.0;
       this._integrity = this._maxIntegrity;
       this._combatRegenDelay = 0;
@@ -2251,6 +2274,7 @@ export class CycleController {
         position: fallPos,
         respawnPosition: this.position.clone(),
         reassembling: false,
+        baseName: resolved?.baseName,
       });
     } else {
       this._isGameOver = true;

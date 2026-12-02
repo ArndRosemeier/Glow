@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.029';
+export const APP_VERSION = '0.030';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,16 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.030',
+    title: '5-Tier Difficulty, Declarable Faction Allegiance Friendly-Fire Guard & Safe Respawn Sanctuary',
+    date: '2026-12-02',
+    highlights: [
+      '5-Tier Difficulty System (`ZEN · STANDARD · VETERAN · OVERCLOCK · APEX`): dynamically scales incoming damage (`0.45×–2.25×`), hostile HP (`0.7×–1.8×`), enemy fire rate & predictive lead-aim, Grid Heat escalation/cooling, hostile caps, Sovereign Core raid HP & sweep speed, fall damage, and earned Quanta rewards (`+25%` on ZEN, `+15%/+35%/+60%` on VET/OC/APEX) — selectable live on the Title Screen Run Setup Strip or in System Settings (`ESC`) and persisted in both `SettingsStore` and `SaveSlotStore` slots.',
+      'Declarable Faction Allegiance & Strict Friendly-Fire Prevention: pledge allegiance to The Weavers (default), The Architects, The Reclaimers, or The Archivists directly from the Title Screen or Settings (highlighted with a `★` badge on the top-left Factions HUD and synced into Faction War); allied actors, structures, and Relay Gates take `0` damage, `0` stun, `0` aggro, `0` Grid Heat, and `0` standing loss from player weapons (bolts, Beam Cutter, Shatter Salvo, Seismic blast, Hard-Light Wake, Light-Ribbon Trap), are automatically excluded from target lock-on, and never attack or dispatch against you — while Blueprint Vaults remain breachable so form unlocks can never soft-lock.',
+      'Safe Respawn Sanctuary & 5s Post-Respawn Protection: Normal Base Reassembly, Sandbox respawn, and `[R]` manual Respawn now pick a genuinely hostile-free allied/neutral Relay Gate (`120m` clear) or fall back cleanly to `SPAWN HUB`, immediately purge all hostiles & in-flight bolts within `150m`, reset Grid Heat to `0` (`CLEAR`), and grant a `5.0s` `◈ SANCTUARY SAFE` grace window that suppresses hostile fire and incoming combat damage until it expires or you voluntarily fire a weapon (exact 4 canonical shaders, 0 runtime compiles).',
+    ],
+  },
   {
     version: '0.029',
     title: 'Strict Player-Only Reward Attribution — Zero Free AI/Background Rewards',

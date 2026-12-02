@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type {
+  ActorDamageResult,
   ActorSystem,
   ActorSystemStats,
   AiPilotSystem,
@@ -56,6 +57,7 @@ import {
   type CameraRig,
   type CycleController,
   type CycleMotionState,
+  type DifficultyId,
   type EnergyBoltSystem,
   type EnergyPool,
   type FieldRepairResult,
@@ -541,6 +543,19 @@ export interface GlowDebugHook {
     source?: 'combat' | 'fall',
   ): { integrity: number; isGameOver: boolean; reassembling: boolean };
   unlockAllForms(): PlayerFormId[];
+  setDifficulty(id: DifficultyId): DifficultyId;
+  getDifficulty(): DifficultyId;
+  setAllegiance(factionId: FactionId): FactionId;
+  getAllegiance(): FactionId;
+  getRespawnProtectionSec(): number;
+  triggerSafeRespawn(): {
+    ok: boolean;
+    baseName: string;
+    position: { x: number; y: number; z: number };
+    protectionSec: number;
+  };
+  hasHostilesNear(radius?: number): boolean;
+  damageActor(actorId: string, amount: number): ActorDamageResult;
   getActorStats(): ActorSystemStats;
   getFactionStandings(): FactionStandingEntry[];
   getStats(): GlowDebugStats;
@@ -706,6 +721,13 @@ export interface GlowDebugContext {
   getActiveLocalWingmen: () => MatchHudWingmanInfo[];
   getLocalPilotId: () => number;
   isMatchAuthority: () => boolean;
+  getRespawnProtectionSec: () => number;
+  triggerSafeRespawn: () => {
+    ok: boolean;
+    baseName: string;
+    position: { x: number; y: number; z: number };
+    protectionSec: number;
+  };
 }
 
 /** Finds the nearest real fault-rift cell center around the origin for deterministic staging. */
@@ -1767,7 +1789,9 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
       const playerPos = controller.getState().position;
       for (const col of columns) {
         const dir = col.mesh.position.clone().sub(playerPos).normalize();
-        const res = destruction.applyHit(col.spec.id, col.mesh.position.clone(), dir, 220);
+        const res = destruction.applyHit(col.spec.id, col.mesh.position.clone(), dir, 220, {
+          source: 'environment',
+        });
         if (res.destroyed) {
           blastedColumns++;
           totalCascaded += res.cascadedCount;
@@ -2967,6 +2991,27 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
       formUnlockStore.unlock('siege_monolith', mode, 'faction_gift', 'playtest_gift_siege');
       ctx.updateHudState(controller.getState());
       return formUnlockStore.getUnlockedList(mode);
+    },
+    setDifficulty: (id: DifficultyId) => {
+      const next = settingsStore.update({ difficulty: id }).difficulty;
+      ctx.updateHudState(controller.getState());
+      return next;
+    },
+    getDifficulty: () => settingsStore.get().difficulty,
+    setAllegiance: (factionId: FactionId) => {
+      const next = settingsStore.update({ allegianceFaction: factionId }).allegianceFaction;
+      ctx.updateHudState(controller.getState());
+      return next;
+    },
+    getAllegiance: () => factionSystem.getAllegiance(),
+    getRespawnProtectionSec: () => ctx.getRespawnProtectionSec(),
+    triggerSafeRespawn: () => ctx.triggerSafeRespawn(),
+    hasHostilesNear: (radius = 120) =>
+      actorSystem.hasHostilesNear(controller.getState().position, radius),
+    damageActor: (actorId: string, amount: number) => {
+      const res = actorSystem.damageActor(actorId, amount, { source: 'player' });
+      ctx.updateHudState(controller.getState());
+      return res;
     },
     getActorStats: () => actorSystem.getStats(),
     getFactionStandings: () => factionSystem.getAllStandings(),

@@ -16,6 +16,14 @@ import {
   type RegionalCenterpieceMeta,
 } from './architecture/regionalCenterpieces.ts';
 import { getDominantBiome } from './biomeField.ts';
+import {
+  DEFAULT_DIFFICULTY,
+  getDifficultyPreset,
+  sanitizeDifficultyId,
+  scaleDifficultyInt,
+  type DifficultyId,
+  type DifficultyPreset,
+} from '../player/difficulty.ts';
 import { SECTOR_SIZE, type BiomeId } from './sectorTypes.ts';
 import { evalBaseTerrainHeight } from './terrainBase.ts';
 
@@ -732,6 +740,7 @@ interface PylonRuntimeState {
   readonly id: string;
   readonly index: number;
   hp: number;
+  maxHp: number;
   destroyed: boolean;
   readonly groundPos: THREE.Vector3;
   readonly targetPos: THREE.Vector3;
@@ -748,6 +757,7 @@ interface SovereignCoreRuntimeState {
   sweepRingY: number;
   readonly position: THREE.Vector3;
   hp: number;
+  maxHp: number;
   liberated: boolean;
   phase: SovereignCorePhase;
   destroyedPylonCount: number;
@@ -825,6 +835,8 @@ export class SovereignCoreSystem {
   private readonly cores: SovereignCoreRuntimeState[] = [];
   private readonly coreById = new Map<SovereignCoreId, SovereignCoreRuntimeState>();
   private readonly targetLookup = new Map<string, TargetLookupEntry>();
+  private difficultyId: DifficultyId = DEFAULT_DIFFICULTY;
+  private difficultyPreset: DifficultyPreset = getDifficultyPreset(DEFAULT_DIFFICULTY);
 
   constructor(scene: THREE.Scene, options: SovereignCoreSystemOptions = {}) {
     this.scene = scene;
@@ -937,6 +949,82 @@ export class SovereignCoreSystem {
     return this._worldSeed;
   }
 
+  /** Returns the active 5-tier difficulty ID applied to Sovereign Core raid encounters. */
+  getDifficulty(): DifficultyId {
+    return this.difficultyId;
+  }
+
+  /**
+   * Switches Sovereign Core raid difficulty live, rescaling non-liberated Core & Pylon max HP
+   * while preserving current HP ratios and proportional sweep cadence.
+   */
+  setDifficulty(id: DifficultyId): void {
+    const nextId = sanitizeDifficultyId(id);
+    if (nextId === this.difficultyId) return;
+    const prevSweepSpeed = this.difficultyPreset.sovereignSweepSpeedMultiplier;
+    this.difficultyId = nextId;
+    this.difficultyPreset = getDifficultyPreset(nextId);
+
+    const nextCoreMaxHp = this.getScaledCoreMaxHp();
+    const nextPylonMaxHp = this.getScaledPylonMaxHp();
+
+    for (const core of this.cores) {
+      if (!core.liberated) {
+        const coreRatio = core.maxHp > 0 ? core.hp / core.maxHp : 1;
+        core.maxHp = nextCoreMaxHp;
+        core.hp =
+          core.hp <= 0
+            ? 0
+            : Math.max(1, Math.min(nextCoreMaxHp, Math.round(nextCoreMaxHp * coreRatio)));
+
+        const scaledInterval = this.getScaledSweepInterval(core.phase);
+        if (core.attackState === 'idle') {
+          const ratio = prevSweepSpeed / this.difficultyPreset.sovereignSweepSpeedMultiplier;
+          core.attackCooldown = Math.max(0, Math.min(scaledInterval, core.attackCooldown * ratio));
+        }
+      } else {
+        core.maxHp = nextCoreMaxHp;
+      }
+
+      for (const pylon of core.pylons) {
+        if (!core.liberated && !pylon.destroyed) {
+          const pylonRatio = pylon.maxHp > 0 ? pylon.hp / pylon.maxHp : 1;
+          pylon.maxHp = nextPylonMaxHp;
+          pylon.hp =
+            pylon.hp <= 0
+              ? 0
+              : Math.max(1, Math.min(nextPylonMaxHp, Math.round(nextPylonMaxHp * pylonRatio)));
+        } else {
+          pylon.maxHp = nextPylonMaxHp;
+        }
+      }
+    }
+  }
+
+  private getScaledCoreMaxHp(): number {
+    return scaleDifficultyInt(SOVEREIGN_CORE_MAX_HP, this.difficultyPreset.sovereignHpMultiplier, 60);
+  }
+
+  private getScaledPylonMaxHp(): number {
+    return scaleDifficultyInt(SOVEREIGN_PYLON_MAX_HP, this.difficultyPreset.sovereignHpMultiplier, 15);
+  }
+
+  private getScaledSweepInterval(phase: SovereignCorePhase): number {
+    const base =
+      phase === 'exposed'
+        ? SOVEREIGN_SWEEP_INTERVAL_EXPOSED_SEC
+        : SOVEREIGN_SWEEP_INTERVAL_SHIELDED_SEC;
+    return base / this.difficultyPreset.sovereignSweepSpeedMultiplier;
+  }
+
+  private getScaledSweepDamage(): number {
+    return scaleDifficultyInt(
+      SOVEREIGN_SWEEP_DAMAGE,
+      this.difficultyPreset.incomingDamageMultiplier,
+      4,
+    );
+  }
+
   /** Returns all canonical ShaderMaterials referenced by this system (strictly 2 canonical shaders). */
   getMaterials(): readonly THREE.ShaderMaterial[] {
     return this.allMaterials;
@@ -1014,6 +1102,9 @@ export class SovereignCoreSystem {
     beaconBeamMesh.frustumCulled = false;
     beaconGroup.add(beaconBeamMesh);
 
+    const scaledCoreMaxHp = this.getScaledCoreMaxHp();
+    const scaledPylonMaxHp = this.getScaledPylonMaxHp();
+
     const pylons: PylonRuntimeState[] = [];
     for (let i = 0; i < SOVEREIGN_PYLON_COUNT; i++) {
       const spireMesh = new THREE.Mesh(this.pylonGeometry, this.surfaceMaterial);
@@ -1028,7 +1119,8 @@ export class SovereignCoreSystem {
       pylons.push({
         id: `${meta.coreId}:pylon:${i}`,
         index: i,
-        hp: SOVEREIGN_PYLON_MAX_HP,
+        hp: scaledPylonMaxHp,
+        maxHp: scaledPylonMaxHp,
         destroyed: false,
         groundPos: new THREE.Vector3(),
         targetPos: new THREE.Vector3(),
@@ -1045,12 +1137,13 @@ export class SovereignCoreSystem {
       deckY: 0,
       sweepRingY: SWEEP_RING_DECK_OFFSET,
       position: new THREE.Vector3(),
-      hp: SOVEREIGN_CORE_MAX_HP,
+      hp: scaledCoreMaxHp,
+      maxHp: scaledCoreMaxHp,
       liberated: false,
       phase: 'shielded',
       destroyedPylonCount: 0,
       attackState: 'idle',
-      attackCooldown: SOVEREIGN_SWEEP_INTERVAL_SHIELDED_SEC,
+      attackCooldown: this.getScaledSweepInterval('shielded'),
       telegraphElapsed: 0,
       sweepElapsed: 0,
       sweepRadius: 0,
@@ -1159,10 +1252,7 @@ export class SovereignCoreSystem {
     }
 
     const distToCore = playerPos.distanceTo(core.position);
-    const interval =
-      core.phase === 'exposed'
-        ? SOVEREIGN_SWEEP_INTERVAL_EXPOSED_SEC
-        : SOVEREIGN_SWEEP_INTERVAL_SHIELDED_SEC;
+    const interval = this.getScaledSweepInterval(core.phase);
 
     if (core.attackState === 'idle') {
       core.sweepRingMesh.visible = false;
@@ -1237,7 +1327,7 @@ export class SovereignCoreSystem {
         horizDist <= currRadius + SWEEP_RING_HALF_THICKNESS
       ) {
         core.sweepHasHitPlayer = true;
-        this.onCoreSweepHit?.(core.meta.coreId, SOVEREIGN_SWEEP_DAMAGE, core.position.clone());
+        this.onCoreSweepHit?.(core.meta.coreId, this.getScaledSweepDamage(), core.position.clone());
       }
     }
 
@@ -1344,8 +1434,8 @@ export class SovereignCoreSystem {
       tacticalHint: closestCore.meta.tacticalHint,
       phase: closestCore.phase,
       hp: closestCore.hp,
-      maxHp: SOVEREIGN_CORE_MAX_HP,
-      hpRatio: closestCore.hp / SOVEREIGN_CORE_MAX_HP,
+      maxHp: closestCore.maxHp,
+      hpRatio: closestCore.maxHp > 0 ? closestCore.hp / closestCore.maxHp : 0,
       activePylons,
       totalPylons: SOVEREIGN_PYLON_COUNT,
       distance: closestDist,
@@ -1385,7 +1475,7 @@ export class SovereignCoreSystem {
           position: core.position.clone(),
           hitRadius: SOVEREIGN_CORE_HIT_RADIUS,
           hp: core.hp,
-          maxHp: SOVEREIGN_CORE_MAX_HP,
+          maxHp: core.maxHp,
           shielded: activePylons > 0,
           hostile: true,
         });
@@ -1404,7 +1494,7 @@ export class SovereignCoreSystem {
             position: pylon.targetPos.clone(),
             hitRadius: SOVEREIGN_PYLON_HIT_RADIUS,
             hp: pylon.hp,
-            maxHp: SOVEREIGN_PYLON_MAX_HP,
+            maxHp: pylon.maxHp,
             shielded: false,
             hostile: true,
           });
@@ -1482,7 +1572,7 @@ export class SovereignCoreSystem {
       const becameExposed = remainingPylons === 0 && core.phase !== 'exposed';
       if (becameExposed) {
         core.phase = 'exposed';
-        core.attackCooldown = Math.min(core.attackCooldown, SOVEREIGN_SWEEP_INTERVAL_EXPOSED_SEC);
+        core.attackCooldown = Math.min(core.attackCooldown, this.getScaledSweepInterval('exposed'));
       }
 
       this.syncCoreVisuals(core);
@@ -1508,7 +1598,7 @@ export class SovereignCoreSystem {
         targetKind: 'pylon',
         damageApplied: applied,
         hp: pylon.hp,
-        maxHp: SOVEREIGN_PYLON_MAX_HP,
+        maxHp: pylon.maxHp,
         phase: core.phase,
         shieldDeflected: false,
         shieldPierced: false,
@@ -1537,7 +1627,7 @@ export class SovereignCoreSystem {
         targetKind: 'core',
         damageApplied: 0,
         hp: core.hp,
-        maxHp: SOVEREIGN_CORE_MAX_HP,
+        maxHp: core.maxHp,
         phase: core.phase,
         shieldDeflected: true,
         shieldPierced: false,
@@ -1597,7 +1687,7 @@ export class SovereignCoreSystem {
       targetKind: 'core',
       damageApplied: effectiveDamage,
       hp: core.hp,
-      maxHp: SOVEREIGN_CORE_MAX_HP,
+      maxHp: core.maxHp,
       phase: core.phase,
       shieldDeflected: false,
       shieldPierced,
@@ -1645,7 +1735,7 @@ export class SovereignCoreSystem {
       sweepRingY: core.sweepRingY,
       phase: core.phase,
       hp: core.hp,
-      maxHp: SOVEREIGN_CORE_MAX_HP,
+      maxHp: core.maxHp,
       activePylons: this.countActivePylons(core),
       totalPylons: SOVEREIGN_PYLON_COUNT,
       liberated: core.liberated,
@@ -1658,7 +1748,7 @@ export class SovereignCoreSystem {
         y: p.targetPos.y,
         z: p.targetPos.z,
         hp: p.hp,
-        maxHp: SOVEREIGN_PYLON_MAX_HP,
+        maxHp: p.maxHp,
         destroyed: p.destroyed,
       })),
     };
@@ -1692,14 +1782,19 @@ export class SovereignCoreSystem {
       }
     }
 
+    const scaledCoreMaxHp = this.getScaledCoreMaxHp();
+    const scaledPylonMaxHp = this.getScaledPylonMaxHp();
+    const scaledShieldedInterval = this.getScaledSweepInterval('shielded');
+
     for (const core of this.cores) {
       const isLiberated = liberatedSet.has(core.meta.coreId);
       core.liberated = isLiberated;
       core.phase = isLiberated ? 'liberated' : 'shielded';
-      core.hp = isLiberated ? 0 : SOVEREIGN_CORE_MAX_HP;
+      core.maxHp = scaledCoreMaxHp;
+      core.hp = isLiberated ? 0 : scaledCoreMaxHp;
       core.destroyedPylonCount = isLiberated ? SOVEREIGN_PYLON_COUNT : 0;
       core.attackState = 'idle';
-      core.attackCooldown = SOVEREIGN_SWEEP_INTERVAL_SHIELDED_SEC;
+      core.attackCooldown = scaledShieldedInterval;
       core.telegraphElapsed = 0;
       core.sweepElapsed = 0;
       core.sweepRadius = 0;
@@ -1708,7 +1803,8 @@ export class SovereignCoreSystem {
       core.hitFlashTimer = 0;
       for (const pylon of core.pylons) {
         pylon.destroyed = isLiberated;
-        pylon.hp = isLiberated ? 0 : SOVEREIGN_PYLON_MAX_HP;
+        pylon.maxHp = scaledPylonMaxHp;
+        pylon.hp = isLiberated ? 0 : scaledPylonMaxHp;
       }
       this.syncCoreVisuals(core);
     }

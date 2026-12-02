@@ -76,6 +76,7 @@ export const GLOW_DESIGN_SYSTEM_CSS = /* css */ `
 .gvec-backdrop.hidden {
   opacity: 0;
   pointer-events: none;
+  z-index: 39;
 }
 
 .gvec-btn {
