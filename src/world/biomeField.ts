@@ -1,171 +1,97 @@
 import * as THREE from 'three';
 import { biomeToOwnerFaction, type FactionId } from '../factions/factionSystem.ts';
-import { fbm2D, hash2D } from '../geometry/index.ts';
 import type { BiomeAtmosphereParams } from '../render/index.ts';
 import { getBiomeGenerator } from './biomes/registry.ts';
+import {
+  FRONTIER_HALF_WIDTH,
+  NEXUS_RADIUS,
+  classifyGridZone,
+  getFactionHomeSanctuary,
+  type GridZoneKind,
+} from './gridGeography.ts';
 import { ALL_BIOME_IDS, smoothstep, type BiomeId, type BiomeWeights } from './sectorTypes.ts';
 
 const DEFAULT_WORLD_SEED = 4201;
 
-interface CuratedBiomeAnchor {
-  id: BiomeId;
-  x: number;
-  z: number;
-  sigma: number;
-}
-
-/**
- * Curated near-origin macro layout so Spawn (0, 0) is unmistakably Origami & Fractal Reach,
- * while The Lattice rises 1-2 sectors north/northeast, Alabaster Archive gleams ~2 sectors
- * east/southeast, and Overclock Forge smolders ~2 sectors west/southwest.
- */
-const CURATED_ANCHORS: readonly CuratedBiomeAnchor[] = [
-  { id: 'origamiReach', x: 0, z: 35, sigma: 112 },
-  { id: 'lattice', x: 50, z: -235, sigma: 140 },
-  { id: 'alabasterArchive', x: 295, z: 75, sigma: 140 },
-  { id: 'overclockForge', x: -295, z: 75, sigma: 140 },
-];
-
-/** Returns the curated near-origin macro anchor `(x, z)` for a given biome. */
+/** Returns the checkerboard Home Sanctuary anchor `(x, z)` for a given biome. */
 export function getCuratedBiomeAnchor(biomeId: BiomeId): { readonly x: number; readonly z: number } {
-  const found = CURATED_ANCHORS.find((a) => a.id === biomeId);
-  return found ? { x: found.x, z: found.z } : { x: 0, z: 35 };
-}
-
-const MACRO_CELL_SIZE = 440;
-const MACRO_SIGMA_SQ_2 = 2 * 175 * 175;
-const CURATED_FADE_START = 430;
-const CURATED_FADE_END = 640;
-
-function emptyWeights(): BiomeWeights {
-  return {
-    origamiReach: 0,
-    lattice: 0,
-    alabasterArchive: 0,
-    overclockForge: 0,
-  };
-}
-
-function normalizeWeights(w: BiomeWeights): BiomeWeights {
-  let sum = 0;
-  for (const id of ALL_BIOME_IDS) {
-    sum += w[id];
-  }
-  if (sum <= 1e-8) {
-    return { origamiReach: 1, lattice: 0, alabasterArchive: 0, overclockForge: 0 };
-  }
-  const inv = 1 / sum;
-  return {
-    origamiReach: w.origamiReach * inv,
-    lattice: w.lattice * inv,
-    alabasterArchive: w.alabasterArchive * inv,
-    overclockForge: w.overclockForge * inv,
-  };
-}
-
-function sampleCuratedWeights(x: number, z: number): BiomeWeights {
-  const raw = emptyWeights();
-  for (const anchor of CURATED_ANCHORS) {
-    const dx = x - anchor.x;
-    const dz = z - anchor.z;
-    const g = Math.exp(-(dx * dx + dz * dz) / (2 * anchor.sigma * anchor.sigma));
-    raw[anchor.id] += Math.pow(g, 1.85);
-  }
-  return normalizeWeights(raw);
-}
-
-function sampleInfiniteMacroWeights(x: number, z: number, seed: number): BiomeWeights {
-  // Subtle organic domain warp so biome borders weave naturally
-  const warpX = fbm2D(x * 0.0018, z * 0.0018, { octaves: 2, seed: seed + 17 }) * 72;
-  const warpZ = fbm2D(x * 0.0018 + 31.7, z * 0.0018 - 19.3, { octaves: 2, seed: seed + 53 }) * 72;
-  const wx = x + warpX;
-  const wz = z + warpZ;
-
-  const cx = Math.floor(wx / MACRO_CELL_SIZE);
-  const cz = Math.floor(wz / MACRO_CELL_SIZE);
-
-  const raw = emptyWeights();
-  for (let ox = -1; ox <= 1; ox++) {
-    for (let oz = -1; oz <= 1; oz++) {
-      const ix = cx + ox;
-      const iz = cz + oz;
-      const jx = (hash2D(ix, iz, seed + 101) * 0.72 + 0.14) * MACRO_CELL_SIZE;
-      const jz = (hash2D(ix, iz, seed + 211) * 0.72 + 0.14) * MACRO_CELL_SIZE;
-      const px = ix * MACRO_CELL_SIZE + jx;
-      const pz = iz * MACRO_CELL_SIZE + jz;
-
-      const dx = wx - px;
-      const dz = wz - pz;
-      const influence = Math.exp(-(dx * dx + dz * dz) / MACRO_SIGMA_SQ_2);
-
-      const biomeIndex = Math.min(
-        ALL_BIOME_IDS.length - 1,
-        Math.floor(hash2D(ix, iz, seed + 409) * ALL_BIOME_IDS.length),
-      );
-      const id = ALL_BIOME_IDS[biomeIndex]!;
-      raw[id] += Math.pow(influence, 2.0);
-    }
-  }
-  return normalizeWeights(raw);
+  const factionId = biomeToOwnerFaction(biomeId);
+  const sanctuary = getFactionHomeSanctuary(factionId);
+  return { x: sanctuary.x, z: sanctuary.z };
 }
 
 /**
- * Samples normalized smooth biome weights at world coordinates (x, z).
- * Curated near origin (<= 500m) and smoothly tiled into infinite procedural macro-cells beyond.
+ * Samples normalized smooth biome weights at world coordinates `(x, z)` on the bounded
+ * checkerboard Grid:
+ * - NW (`x < 0, z < 0`) → `origamiReach` (Weavers)
+ * - NE (`x >= 0, z < 0`) → `lattice` (Architects)
+ * - SW (`x < 0, z >= 0`) → `overclockForge` (Reclaimers)
+ * - SE (`x >= 0, z >= 0`) → `alabasterArchive` (Archivists)
+ * Smoothly blends across the `±95m` Neutral Frontier cross-corridors so lighting, sky,
+ * and terrain transition seamlessly without hard seams.
  */
 export function sampleBiomeWeights(
   x: number,
   z: number,
-  seed: number = DEFAULT_WORLD_SEED,
+  _seed: number = DEFAULT_WORLD_SEED,
 ): BiomeWeights {
-  const r = Math.hypot(x, z);
-  const farBlend = smoothstep(CURATED_FADE_START, CURATED_FADE_END, r);
+  const wxPos = smoothstep(-FRONTIER_HALF_WIDTH, FRONTIER_HALF_WIDTH, x);
+  const wzPos = smoothstep(-FRONTIER_HALF_WIDTH, FRONTIER_HALF_WIDTH, z);
+  const wxNeg = 1 - wxPos;
+  const wzNeg = 1 - wzPos;
 
-  if (farBlend <= 0) {
-    return sampleCuratedWeights(x, z);
-  }
-  if (farBlend >= 1) {
-    return sampleInfiniteMacroWeights(x, z, seed);
-  }
-
-  const near = sampleCuratedWeights(x, z);
-  const far = sampleInfiniteMacroWeights(x, z, seed);
-  const mixed = emptyWeights();
-  for (const id of ALL_BIOME_IDS) {
-    mixed[id] = near[id] * (1 - farBlend) + far[id] * farBlend;
-  }
-  return normalizeWeights(mixed);
+  return {
+    origamiReach: wxNeg * wzNeg,
+    lattice: wxPos * wzNeg,
+    overclockForge: wxNeg * wzPos,
+    alabasterArchive: wxPos * wzPos,
+  };
 }
+
+/** Alias for `sampleBiomeWeights` matching external geography specs. */
+export const sampleBiomeBlend = sampleBiomeWeights;
 
 export interface BiomeSampleResult {
   readonly biomeId: BiomeId;
-  readonly factionId: FactionId;
+  readonly factionId: FactionId | null;
+  readonly zoneKind: GridZoneKind;
   readonly weights: BiomeWeights;
 }
 
-/** Samples dominant biome, owning faction ID, and normalized biome weights at world `(x, z)`. */
+function quadrantFallbackBiome(x: number, z: number): BiomeId {
+  if (x === 0 && z === 0) return 'origamiReach';
+  if (x < 0) {
+    return z < 0 ? 'origamiReach' : 'overclockForge';
+  }
+  return z < 0 ? 'lattice' : 'alabasterArchive';
+}
+
+/**
+ * Samples dominant valid `BiomeId` (always safe for biome palette lookups), checkerboard zone
+ * faction ownership (`null` inside Neutral Nexus, Neutral Frontier, and Outer Rim), and
+ * normalized smooth weights at world `(x, z)`.
+ */
 export function sampleBiomeAt(
   x: number,
   z: number,
   seed: number = DEFAULT_WORLD_SEED,
 ): BiomeSampleResult {
   const weights = sampleBiomeWeights(x, z, seed);
-  let biomeId: BiomeId = 'origamiReach';
-  let bestW = -1;
-  for (const id of ALL_BIOME_IDS) {
-    if (weights[id] > bestW) {
-      bestW = weights[id];
-      biomeId = id;
-    }
-  }
+  const zone = classifyGridZone(x, z);
+  const biomeId: BiomeId =
+    zone.kind === 'faction' && zone.biomeId !== 'neutral_nexus' && zone.biomeId !== 'neutral_frontier'
+      ? zone.biomeId
+      : quadrantFallbackBiome(x, z);
+
   return {
     biomeId,
-    factionId: biomeToOwnerFaction(biomeId),
+    factionId: zone.factionId,
+    zoneKind: zone.kind,
     weights,
   };
 }
 
-/** Returns the single dominant BiomeId at world coordinates (x, z). */
+/** Returns the single dominant valid BiomeId at world coordinates `(x, z)`. */
 export function getDominantBiome(
   x: number,
   z: number,
@@ -187,9 +113,20 @@ function accumulateColor(
   target.b += scratchColor.b * weight;
 }
 
+function lerpColorInPlace(
+  target: THREE.Color,
+  hex: number,
+  alpha: number,
+): void {
+  if (alpha <= 1e-4) return;
+  scratchColor.setHex(hex);
+  target.lerp(scratchColor, alpha);
+}
+
 /**
  * Smoothly blends all lighting, sky dome, fog, abyss, aurora, and bloom atmosphere
- * parameters across biome boundaries with zero shader recompilation.
+ * parameters across checkerboard quadrant boundaries and into the crisp white-silver
+ * Neutral Nexus / Neutral Frontier with zero shader recompilation.
  */
 export function blendBiomeAtmosphere(
   x: number,
@@ -255,6 +192,26 @@ export function blendBiomeAtmosphere(
     bloomStrength += atmo.bloomStrength * w;
     bloomThreshold += atmo.bloomThreshold * w;
     bloomRadius += atmo.bloomRadius * w;
+  }
+
+  // Smoothly blend crisp slate-silver sanctuary atmosphere inside Neutral Nexus & Frontier
+  const nexusDist = Math.hypot(x, z);
+  const nexusMask = 1 - smoothstep(NEXUS_RADIUS * 0.55, NEXUS_RADIUS + 45, nexusDist);
+  const frontierAxisDist = Math.min(Math.abs(x), Math.abs(z));
+  const frontierMask = (1 - smoothstep(FRONTIER_HALF_WIDTH * 0.5, FRONTIER_HALF_WIDTH + 32, frontierAxisDist)) * 0.42;
+  const neutralMask = Math.max(nexusMask * 0.72, frontierMask);
+
+  if (neutralMask > 1e-4) {
+    lerpColorInPlace(keyColor, 0xf2f7ff, neutralMask);
+    lerpColorInPlace(skyColor, 0xc8d8eb, neutralMask);
+    lerpColorInPlace(zenithColor, 0x0b1220, neutralMask);
+    lerpColorInPlace(midSkyColor, 0x1a273b, neutralMask);
+    lerpColorInPlace(horizonColor, 0x5c728c, neutralMask);
+    lerpColorInPlace(fogColor, 0x223042, neutralMask);
+    lerpColorInPlace(auroraColor, 0xd8ecff, neutralMask);
+    keyIntensity = keyIntensity * (1 - neutralMask) + 1.32 * neutralMask;
+    hemiIntensity = hemiIntensity * (1 - neutralMask) + 0.78 * neutralMask;
+    fogDensity = fogDensity * (1 - neutralMask) + 0.00115 * neutralMask;
   }
 
   if (keyDir.lengthSq() > 1e-8) {

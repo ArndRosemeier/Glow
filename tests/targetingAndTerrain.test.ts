@@ -138,11 +138,11 @@ describe('Continuous Faceted Vector Terrain & Solid Structure Collisions', () =>
       streamRadius: 1,
       moteCount: 4,
     });
-    manager.warmupAround(0, 0, 1);
+    manager.warmupAround(-320, -320, 1);
 
     const destruction = new DestructionSystem({ scene, sectorManager: manager, surfaceMaterial: mat });
-    const sector0 = manager.getSector(0, 0)!;
-    const tower = Array.from(sector0.destructibleParts.values()).find(
+    const sectorW = manager.getSector(-2, -2)!;
+    const tower = Array.from(sectorW.destructibleParts.values()).find(
       (p) => p.spec.kind === 'tower',
     )!;
     expect(tower).toBeDefined();

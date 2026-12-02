@@ -59,7 +59,7 @@ describe('v0.002 — Mirror Ricochet Physics & High-Sheen Mirror Monoliths', () 
       streamRadius: 1,
       moteCount: 0,
     });
-    manager.warmupAround(0, 0, 1);
+    manager.warmupAround(-480, -480, 1);
 
     const mirrors = manager.getMirrorMonolithsInActiveSectors();
     expect(mirrors.length).toBeGreaterThanOrEqual(8);
@@ -75,7 +75,12 @@ describe('v0.002 — Mirror Ricochet Physics & High-Sheen Mirror Monoliths', () 
     expect(mirrorHit!.normal.dot(probeDir)).toBeLessThan(-0.2);
 
     // Ray straight down onto terrain classifies as indestructible
-    const groundHit = manager.raycast(new THREE.Vector3(0, 20, 36), new THREE.Vector3(0, -1, 0), 40);
+    const groundY = manager.sampleSurface(-480, -444).height;
+    const groundHit = manager.raycast(
+      new THREE.Vector3(-480, groundY + 20, -444),
+      new THREE.Vector3(0, -1, 0),
+      40,
+    );
     expect(groundHit).not.toBeNull();
     expect(groundHit!.surfaceClass).toBe('indestructible');
 

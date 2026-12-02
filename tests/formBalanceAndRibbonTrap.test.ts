@@ -67,9 +67,9 @@ function makeOpenSkyWorld(raycast?: WorldQuery['raycast']): WorldQuery {
 }
 
 describe('v0.026B: Relic Shrine Discovery Pacing', () => {
-  it('places curated shrines deterministically at (0,1) >=180m and (2,-2)/(-3,1) >=360m with road clearance', () => {
+  it('places curated shrines deterministically at (-1,-1) >=180m and (2,-2)/(-3,1) >=360m with road clearance', () => {
     expect(CURATED_RELIC_SHRINES).toEqual({
-      '0,1': 'hover_prism',
+      '-1,-1': 'hover_prism',
       '2,-2': 'delta_wing',
       '-3,1': 'siege_monolith',
     });
@@ -80,7 +80,7 @@ describe('v0.026B: Relic Shrine Discovery Pacing', () => {
       expect(resolveSectorRelicShrineForm(1, 0, seed)).toBeNull();
       expect(resolveSectorRelicShrineForm(-1, 0, seed)).toBeNull();
       expect(resolveSectorRelicShrineForm(0, -1, seed)).toBeNull();
-      expect(resolveSectorRelicShrineForm(0, 1, seed)).toBe('hover_prism');
+      expect(resolveSectorRelicShrineForm(-1, -1, seed)).toBe('hover_prism');
       expect(resolveSectorRelicShrineForm(2, -2, seed)).toBe('delta_wing');
       expect(resolveSectorRelicShrineForm(-3, 1, seed)).toBe('siege_monolith');
     }
@@ -122,7 +122,7 @@ describe('v0.026B: Relic Shrine Discovery Pacing', () => {
       m2.dispose();
     };
 
-    checkSite(0, 1, 'hover_prism', 180);
+    checkSite(-1, -1, 'hover_prism', 180);
     checkSite(2, -2, 'delta_wing', 360);
     checkSite(-3, 1, 'siege_monolith', 360);
     mat.dispose();

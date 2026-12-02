@@ -24,7 +24,7 @@ export const ORIGIN_GROUND_Y = 5.78;
  * Tuple: [centerX, centerZ, radius, peakHeight].
  */
 const CURATED_FRAMING_PEAKS: ReadonlyArray<readonly [number, number, number, number]> = [
-  [-155, -145, 95, 88],   // NW immediate spawn left massif
+  [-155, -145, 95, 95],   // NW immediate spawn left massif
   [160, -155, 98, 94],    // NE immediate spawn right massif
   [-140, -470, 145, 118], // Far-N left skyline peak
   [150, -485, 150, 122],  // Far-N right skyline peak
@@ -49,8 +49,11 @@ export interface BiomeTerrainPalette {
  * Guarantees a >= 220m solid-land sanctuary around spawn (0, 24).
  */
 export function evaluateChasmSignedDistance(x: number, z: number, seed: number): number {
-  const spawnDist = Math.hypot(x, z - 24);
-  const spawnSafeMask = smoothstep(225, 275, spawnDist);
+  const spawnDist = Math.hypot(x, z);
+  const sanctuaryDist = Math.hypot(Math.abs(x) - 480, Math.abs(z) - 480);
+  const nexusSafeMask = smoothstep(225, 275, spawnDist);
+  const sanctuarySafeMask = smoothstep(105, 145, sanctuaryDist);
+  const spawnSafeMask = Math.min(nexusSafeMask, sanctuarySafeMask);
   if (spawnSafeMask <= 1e-4) {
     return 40.0;
   }
@@ -231,11 +234,10 @@ export function evalBaseTerrainHeight(x: number, z: number, seed: number): numbe
     }
   }
 
-  // Gently pin spawn hub corridor (0, 0..44) flat onto ORIGIN_GROUND_Y so spawn interchange rests flush
-  const clampedSpawnZ = Math.max(0, Math.min(44, z));
-  const originDist = Math.hypot(x, z - clampedSpawnZ);
-  if (originDist < 70.0) {
-    const pinT = 1.0 - smoothstep(32.0, 70.0, originDist);
+  // Gently pin Central Neutral Nexus cathedral plaza (0, 0) flat onto ORIGIN_GROUND_Y
+  const originDist = Math.hypot(x, z);
+  if (originDist < 96.0) {
+    const pinT = 1.0 - smoothstep(40.0, 96.0, originDist);
     h = h * (1.0 - pinT) + ORIGIN_GROUND_Y * pinT;
   }
 

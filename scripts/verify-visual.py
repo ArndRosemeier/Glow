@@ -291,12 +291,15 @@ def main() -> int:
                     const card = document.querySelector('.glow-hud-card.mode-select');
                     const diffPills = Array.from(document.querySelectorAll('[data-ref="titleDifficultyGroup"] [data-difficulty]'));
                     const facPills = Array.from(document.querySelectorAll('[data-ref="titleAllegianceGroup"] [data-allegiance]'));
+                    const dipEl = document.querySelector('[data-ref="titleDiplomacyPreview"]');
                     const r = bar ? bar.getBoundingClientRect() : null;
                     const cr = card ? card.getBoundingClientRect() : null;
+                    const dr = dipEl ? dipEl.getBoundingClientRect() : null;
                     const pillsUnclipped = [...diffPills, ...facPills].every((el) => {
                         const pr = el.getBoundingClientRect();
                         return pr.width > 20 && pr.height > 12 && cr && pr.left >= cr.left - 1 && pr.right <= cr.right + 1 && pr.top >= cr.top - 1 && pr.bottom <= cr.bottom + 1;
                     });
+                    const diplomacyUnclipped = Boolean(dr && cr && dr.width > 40 && dr.height > 8 && dr.left >= cr.left - 1 && dr.right <= cr.right + 1 && dr.top >= cr.top - 1 && dr.bottom <= cr.bottom + 1);
                     return {
                         caption: cap ? (cap.textContent || '').trim() : '',
                         hasNextBtn: Boolean(btn),
@@ -308,6 +311,8 @@ def main() -> int:
                         cardScrollOverflow: card ? (card.scrollHeight - card.clientHeight) : 999,
                         diffPillCount: diffPills.length,
                         allegiancePillCount: facPills.length,
+                        diplomacyText: dipEl ? (dipEl.textContent || '').trim() : '',
+                        diplomacyUnclipped,
                         pillsUnclipped,
                         vh: window.innerHeight,
                     };
@@ -320,12 +325,15 @@ def main() -> int:
                     const card = document.querySelector('.glow-hud-card.mode-select');
                     const diffPills = Array.from(document.querySelectorAll('[data-ref="titleDifficultyGroup"] [data-difficulty]'));
                     const facPills = Array.from(document.querySelectorAll('[data-ref="titleAllegianceGroup"] [data-allegiance]'));
+                    const dipEl = document.querySelector('[data-ref="titleDiplomacyPreview"]');
                     const r = bar ? bar.getBoundingClientRect() : null;
                     const cr = card ? card.getBoundingClientRect() : null;
+                    const dr = dipEl ? dipEl.getBoundingClientRect() : null;
                     const pillsUnclipped = [...diffPills, ...facPills].every((el) => {
                         const pr = el.getBoundingClientRect();
                         return pr.width > 20 && pr.height > 12 && cr && pr.left >= cr.left - 1 && pr.right <= cr.right + 1 && pr.top >= cr.top - 1 && pr.bottom <= cr.bottom + 1;
                     });
+                    const diplomacyUnclipped = Boolean(dr && cr && dr.width > 40 && dr.height > 8 && dr.left >= cr.left - 1 && dr.right <= cr.right + 1 && dr.top >= cr.top - 1 && dr.bottom <= cr.bottom + 1);
                     return {
                         barTop: r ? r.top : 0,
                         barBottom: r ? r.bottom : 9999,
@@ -334,6 +342,7 @@ def main() -> int:
                         cardScrollOverflow: card ? (card.scrollHeight - card.clientHeight) : 999,
                         diffPillCount: diffPills.length,
                         allegiancePillCount: facPills.length,
+                        diplomacyUnclipped,
                         pillsUnclipped,
                         vh: window.innerHeight,
                     };
@@ -437,12 +446,11 @@ def main() -> int:
                 {"shot": "03_origami_offroad_horizon", "png": inspect_png(s3_path), "stats": s3_stats}
             )
 
-            # Shot 4: The Lattice megacity (0, -140), facing north/northeast toward grounded towers,
-            # truss sky-bridges, and the colossal geodesic polyhedron
+            # Shot 4: The Lattice megacity (NE Architects quadrant), facing hollow megacubes & truss bridges
             page.evaluate(
                 """() => {
                     const d = window.__GLOW_DEBUG__;
-                    d.teleportTo(0, -140, -0.22);
+                    d.teleportTo(480, -480, -0.55);
                     d.setZoom(0.78);
                     d.setForwardSpeed(36);
                 }"""
@@ -452,12 +460,11 @@ def main() -> int:
             s4_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append({"shot": "04_lattice_megacity", "png": inspect_png(s4_path), "stats": s4_stats})
 
-            # Shot 5: Alabaster Archive (300, 10), facing east/southeast toward sunlit ceramic ground,
-            # grounded white-gold monoliths, and interlocking golden sky rings
+            # Shot 5: Alabaster Archive (SE Archivists quadrant), facing fluted obelisks & astrolabe domes
             page.evaluate(
                 """() => {
                     const d = window.__GLOW_DEBUG__;
-                    d.teleportTo(300, 10, -1.78);
+                    d.teleportTo(480, 480, 0.78);
                     d.setZoom(0.78);
                     d.setForwardSpeed(34);
                 }"""
@@ -467,12 +474,12 @@ def main() -> int:
             s5_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append({"shot": "05_alabaster_archive", "png": inspect_png(s5_path), "stats": s5_stats})
 
-            # Shot 6: Overclock Forge (-300, 10), facing west/southwest + Energy Bolt mid-flight
-            # + F3 Engineering Telemetry overlay active
+            # Shot 6: Overclock Forge (SW Reclaimers quadrant), facing sloped armored bunkers + twin smokestacks
+            # + Energy Bolt mid-flight + F3 Engineering Telemetry overlay active
             page.evaluate(
                 """() => {
                     const d = window.__GLOW_DEBUG__;
-                    d.teleportTo(-300, 10, 1.78);
+                    d.teleportTo(-480, 480, -0.78);
                     d.setZoom(0.78);
                     d.setForwardSpeed(36);
                     d.setTelemetryVisible(true);
@@ -491,11 +498,11 @@ def main() -> int:
                 {"shot": "06_overclock_forge_telemetry", "png": inspect_png(s6_path), "stats": s6_stats}
             )
 
-            # Shot 7: Milestone 2 Vector Destruction & Rigid-Body Collapse in Origami Reach
+            # Shot 7: Milestone 2 Vector Destruction & Rigid-Body Collapse in Origami Reach (NW Weavers quadrant)
             destruction_setup = page.evaluate(
                 """() => {
                     const d = window.__GLOW_DEBUG__;
-                    d.teleportTo(0, 16, 0.56);
+                    d.teleportTo(-320, -320, 0.56);
                     d.setZoom(0.74);
                     d.setForwardSpeed(0);
                     d.setTelemetryVisible(true);
@@ -540,7 +547,7 @@ def main() -> int:
             faction_demo = page.evaluate(
                 """() => {
                     const d = window.__GLOW_DEBUG__;
-                    d.teleportTo(0, -148, 0.0);
+                    d.teleportTo(480, -480, 0.0);
                     d.setZoom(0.76);
                     d.setForwardSpeed(0);
                     d.setTelemetryVisible(true);
@@ -666,7 +673,7 @@ def main() -> int:
                     const d = window.__GLOW_DEBUG__;
                     d.setSettingsOpen(false);
                     d.setAllegiance('architects');
-                    d.teleportTo(0, 16, 0.0);
+                    d.teleportTo(-320, -320, 0.0);
                     d.setTelemetryVisible(false);
                     return d.stageRelayGateDispatchDemo();
                 }"""
@@ -724,7 +731,7 @@ def main() -> int:
                     const d = window.__GLOW_DEBUG__;
                     d.setWorldMapOpen(false);
                     d.setTelemetryVisible(false);
-                    const info = d.teleportToMegastructureInterior(0, 0, false);
+                    const info = d.teleportToMegastructureInterior(-2, -2, false);
                     d.setZoom(0.62);
                     return info;
                 }"""
@@ -749,7 +756,7 @@ def main() -> int:
                 """() => {
                     const d = window.__GLOW_DEBUG__;
                     d.setTelemetryVisible(true);
-                    return d.stageMegastructureCollapseDemo(0, 0);
+                    return d.stageMegastructureCollapseDemo(-2, -2);
                 }"""
             )
             if not s15_collapse:
@@ -772,7 +779,7 @@ def main() -> int:
             s16_gp = page.evaluate(
                 """() => {
                     const d = window.__GLOW_DEBUG__;
-                    return d.stageGrandPlanAndDataStreamDemo(1, 0);
+                    return d.stageGrandPlanAndDataStreamDemo(-3, -2);
                 }"""
             )
             if not s16_gp:
@@ -1675,7 +1682,7 @@ def main() -> int:
                     d.startMode('sandbox');
                     d.setAiPilotCount(0);
                     d.morphForm('cycle', true);
-                    d.teleportTo(0, 0, 0);
+                    d.teleportTo(-480, -480, 0);
                     d.setZoom(0.76);
                     const heat = d.setGridHeat(92);
                     const bastion = d.spawnHostileArchetype('aegis_bastion', -10, -26, 'architects');
@@ -1849,6 +1856,48 @@ def main() -> int:
                 }
             )
 
+            # Shot 50: v0.032 Central Neutral Nexus Sanctuary + White-Silver Peacekeepers + Fortified Border Checkpoints
+            s50_setup = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.setSettingsOpen(false);
+                    d.setTelemetryVisible(false);
+                    d.startMode('sandbox');
+                    d.setAiPilotCount(0);
+                    d.morphForm('cycle', true);
+                    d.teleportTo(86, 86, 0.785);
+                    d.setZoom(0.86);
+                    d.setForwardSpeed(0);
+                    return { ok: true };
+                }"""
+            )
+            wait_frames(page, 6)
+            s50_path = OUT_DIR / "50_neutral_nexus_and_border.png"
+            capture_png(cdp, page, s50_path)
+            s50_probe = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    const biomeEl = document.querySelector('.glow-hud-biome');
+                    const biomeRect = biomeEl ? biomeEl.getBoundingClientRect() : null;
+                    return {
+                        actorStats: d.getActorStats(),
+                        biomeText: biomeEl ? (biomeEl.textContent || '').trim() : '',
+                        biomeRect: biomeRect ? { left: biomeRect.left, right: biomeRect.right, top: biomeRect.top, bottom: biomeRect.bottom } : null,
+                        vw: window.innerWidth,
+                    };
+                }"""
+            )
+            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "50_neutral_nexus_and_border",
+                    "png": inspect_png(s50_path),
+                    "stats": final_stats,
+                    "setup": s50_setup,
+                    "probe": s50_probe,
+                }
+            )
+
             context.close()
             browser.close()
 
@@ -1863,8 +1912,8 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.031", (
-            f"Expected version === '0.031', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.032", (
+            f"Expected version === '0.032', got {final_stats.get('version')}"
         )
         assert (
             s1_stats.get("activeMusicTrack") == "ares_pulse"
@@ -1884,17 +1933,20 @@ def main() -> int:
             and s1_feed.get("barBottom", 9999) <= s1_feed.get("vh", 0)
             and s1_feed.get("diffPillCount") == 5
             and s1_feed.get("allegiancePillCount") == 4
+            and "HARMONIC PACT" in s1_feed.get("diplomacyText", "")
+            and s1_feed.get("diplomacyUnclipped") is True
             and s1_feed.get("pillsUnclipped") is True
             and s1_feed.get("cardTop", -1) >= 0
             and s1_feed.get("cardBottom", 9999) <= s1_feed.get("barTop", 0) + 1
             and s1_feed.get("cardScrollOverflow", 999) <= 2
             and s1_tablet_layout.get("diffPillCount") == 5
             and s1_tablet_layout.get("allegiancePillCount") == 4
+            and s1_tablet_layout.get("diplomacyUnclipped") is True
             and s1_tablet_layout.get("pillsUnclipped") is True
             and s1_tablet_layout.get("cardTop", -1) >= 0
             and s1_tablet_layout.get("cardBottom", 9999) <= s1_tablet_layout.get("barTop", 0) + 1
             and s1_tablet_layout.get("cardScrollOverflow", 999) <= 2
-        ), f"Expected Title Screen audio hygiene, unclipped 5 difficulty + 4 allegiance pills at 1280x720 & 1024x768, hidden Boost Dock & LIVE GRID FEED caption in Shot 1: {s1_stats} / {s1_audio_probe} / {s1_feed} / {s1_tablet_layout}"
+        ), f"Expected Title Screen audio hygiene, unclipped 5 difficulty + 4 allegiance pills + diplomacy preview at 1280x720 & 1024x768, hidden Boost Dock & LIVE GRID FEED caption in Shot 1: {s1_stats} / {s1_audio_probe} / {s1_feed} / {s1_tablet_layout}"
         assert (
             s2_stats.get("gameplaySfxMuted") is False
             and s2_stats.get("boostDockVisible") is True
@@ -2331,10 +2383,17 @@ def main() -> int:
             and s49_pylon_test.get("quantaDelta") == 75
             and s49_pylon_test.get("remainingPylons") == 2
         ), f"Expected Shot 49 Sovereign Core Raid (boss bar unclipped at 1280x720 & 1024x768, Overdrive active, CORES 0/4, pylon kill +75 Q): {s49_setup} / {s49_layout} / {s49_tablet_layout} / {s49_pylon_test}"
-        assert len(shot_reports) == 49, f"Expected 49 screenshots, got {len(shot_reports)}"
+        assert (
+            s50_probe.get("actorStats", {}).get("peacekeepers") == 4
+            and "NEUTRAL NEXUS" in s50_probe.get("biomeText", "")
+            and s50_probe.get("biomeRect") is not None
+            and s50_probe["biomeRect"]["left"] >= 0
+            and s50_probe["biomeRect"]["right"] <= s50_probe["vw"]
+        ), f"Expected Shot 50 Central Neutral Nexus banner & 4 white-silver Peacekeepers: {s50_probe}"
+        assert len(shot_reports) == 50, f"Expected 50 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 49/49 screenshots captured, 0 errors, v0.031, 4 shaders, "
+            "\nVISUAL VERIFICATION PASSED: 50/50 screenshots captured, 0 errors, v0.032, 4 shaders, "
             "0 runtime compiles, strict Title Screen melody-only gameplaySfxBusGain === 0 verified."
         )
         return 0

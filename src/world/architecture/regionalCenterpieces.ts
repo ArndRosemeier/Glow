@@ -216,8 +216,10 @@ export function getRegionalCenterpieceForSector(
 
   const ox = sx * SECTOR_SIZE;
   const oz = sz * SECTOR_SIZE;
+  const jx = (hash2D(sx * 19 + 3, sz * 29 - 7, seed + 511) - 0.5) * 44;
+  const jz = (hash2D(sx * 31 - 5, sz * 17 + 11, seed + 919) - 0.5) * 44;
   const localCandidates: ReadonlyArray<readonly [number, number]> = [
-    [ox, oz],
+    [ox + jx, oz + jz],
     [ox + 18, oz - 14],
     [ox - 18, oz + 14],
     [ox + 22, oz + 18],

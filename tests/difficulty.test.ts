@@ -264,10 +264,10 @@ describe('v0.030A: ActorSystem difficulty scaling & safe-respawn helpers', () =>
         );
         expect(actorSystem.getGridHeat().value).toBeCloseTo(expectedAfterCool, 4);
 
-        // 4. Hostile Null-Reaper rail-lance damage scaling
+        // 4. Hostile Null-Reaper rail-lance damage scaling (staged outside Neutral Nexus Peacekeeper range)
         actorSystem.reset(false);
-        const playerPos = new THREE.Vector3(0, 10, 0);
-        actorSystem.spawnHostileArchetype('null_reaper', new THREE.Vector3(0, 10, 30), 'reclaimers', {
+        const playerPos = new THREE.Vector3(480, 30, 480);
+        actorSystem.spawnHostileArchetype('null_reaper', new THREE.Vector3(480, 30, 510), 'reclaimers', {
           faceTargetPos: playerPos,
           immediateTelegraph: true,
         });

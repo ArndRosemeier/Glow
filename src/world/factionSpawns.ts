@@ -8,10 +8,11 @@ import {
   getMountainTunnelsForSector,
   isPointInMountainTunnel,
 } from './architecture/index.ts';
+import { sampleBiomeAt } from './biomeField.ts';
 import {
-  getCuratedBiomeAnchor,
-  sampleBiomeAt,
-} from './biomeField.ts';
+  classifyGridZone,
+  getFactionHomeSanctuary,
+} from './gridGeography.ts';
 import {
   HIGHWAY_SPACING,
   evaluateEWHighway,
@@ -108,6 +109,10 @@ function evaluateCandidateSafety(
     readonly minCoreClearance: number;
   },
 ): boolean {
+  const zone = classifyGridZone(x, z);
+  if (zone.kind !== 'faction' || zone.factionId !== factionId || zone.isBorderBand) {
+    return false;
+  }
   const centerSample = sampleBiomeAt(x, z, seed);
   if (centerSample.factionId !== factionId || centerSample.biomeId !== biomeId) {
     return false;
@@ -141,12 +146,10 @@ function evaluateCandidateSafety(
 
 /**
  * Deterministically resolves a safe, open, highway/surface Home-Territory spawn pose
- * deep inside the declared faction's home biome:
- * - `'weavers'` (`origamiReach`): preserves the exact classic scenic Origami Reach highway
- *   spawn on `CLASSIC_WORLD_SEED` (`42019`) and any seed where `(hw.offset, 36)` is safe.
- * - `'architects'` (`lattice`), `'reclaimers'` (`overclockForge`), `'archivists'` (`alabasterArchive`):
- *   locates a road-clear, non-chasm, non-tunnel point deep inside a sector owned by that faction,
- *   strictly outside every Sovereign Core raid radius (`>= 185m`).
+ * cleanly anchored near `getFactionHomeSanctuary(factionId)` (`(±480, ±480)`):
+ * strictly inside the faction's checkerboard quadrant, well clear of the `200m` Neutral Nexus,
+ * `95m` Neutral Frontier, fortified border bands, chasms, tunnels, and Sovereign Cores,
+ * oriented cleanly toward the Central Neutral Nexus `(0, 0)`.
  */
 export function resolveFactionHomeSpawn(
   factionId: FactionId,
@@ -160,39 +163,15 @@ export function resolveFactionHomeSpawn(
     resolveSovereignCenterpieces(seed),
   ).map((meta) => [meta.center[0], meta.center[2]] as const);
 
-  // Preserve exact classic Origami Reach spawn for Weavers on default seed & safe custom seeds
-  if (safeFaction === 'weavers') {
-    const hw = evaluateNSHighway(CLASSIC_SPAWN_Z, 0, seed);
-    const classicYaw = Math.atan2(hw.dOffset, 1);
-    const classicValid =
-      seed === CLASSIC_WORLD_SEED ||
-      evaluateCandidateSafety(hw.offset, CLASSIC_SPAWN_Z, safeFaction, biomeId, seed, coreCenters, {
-        minWeight: 0.5,
-        requireSectorMatch: true,
-        requireNeighborRing: false,
-        minCoreClearance: MIN_SOVEREIGN_SPAWN_CLEARANCE,
-      });
-    if (classicValid) {
-      return {
-        x: hw.offset,
-        y: hw.height,
-        z: CLASSIC_SPAWN_Z,
-        yaw: classicYaw,
-        biomeId,
-        factionId: safeFaction,
-      };
-    }
-  }
+  const sanctuary = getFactionHomeSanctuary(safeFaction);
+  const kx0 = Math.round(sanctuary.x / HIGHWAY_SPACING);
+  const kz0 = Math.round(sanctuary.z / HIGHWAY_SPACING);
 
-  const anchor = getCuratedBiomeAnchor(biomeId);
-  const kx0 = Math.round(anchor.x / HIGHWAY_SPACING);
-  const kz0 = Math.round(anchor.z / HIGHWAY_SPACING);
-
-  // Collect deterministic arterial highway deck candidates around the faction's curated home anchor
+  // Collect deterministic arterial highway deck candidates around the faction's Home Sanctuary
   const highwayCandidates: CandidatePose[] = [];
   for (const dk of [0, -1, 1]) {
     for (let offset = -192; offset <= 192; offset += 24) {
-      const z = anchor.z + offset;
+      const z = sanctuary.z + offset;
       const ns = evaluateNSHighway(z, kx0 + dk, seed);
       const nsTanLen = Math.hypot(ns.dOffset, 1) || 1;
       highwayCandidates.push({
@@ -204,13 +183,13 @@ export function resolveFactionHomeSpawn(
           z,
           ns.dOffset / nsTanLen,
           1 / nsTanLen,
-          anchor.x,
-          anchor.z,
+          0,
+          0,
         ),
-        distAnchor: Math.hypot(ns.offset - anchor.x, z - anchor.z),
+        distAnchor: Math.hypot(ns.offset - sanctuary.x, z - sanctuary.z),
       });
 
-      const x = anchor.x + offset;
+      const x = sanctuary.x + offset;
       const ew = evaluateEWHighway(x, kz0 + dk, seed);
       const ewTanLen = Math.hypot(1, ew.dOffset) || 1;
       highwayCandidates.push({
@@ -222,10 +201,10 @@ export function resolveFactionHomeSpawn(
           ew.offset,
           1 / ewTanLen,
           ew.dOffset / ewTanLen,
-          anchor.x,
-          anchor.z,
+          0,
+          0,
         ),
-        distAnchor: Math.hypot(x - anchor.x, ew.offset - anchor.z),
+        distAnchor: Math.hypot(x - sanctuary.x, ew.offset - sanctuary.z),
       });
     }
   }
@@ -233,19 +212,19 @@ export function resolveFactionHomeSpawn(
 
   const passes = [
     {
-      minWeight: 0.6,
+      minWeight: 0.9,
       requireSectorMatch: true,
       requireNeighborRing: true,
       minCoreClearance: MIN_SOVEREIGN_SPAWN_CLEARANCE,
     },
     {
-      minWeight: 0.5,
+      minWeight: 0.75,
       requireSectorMatch: true,
       requireNeighborRing: false,
       minCoreClearance: 155,
     },
     {
-      minWeight: 0.4,
+      minWeight: 0.5,
       requireSectorMatch: false,
       requireNeighborRing: false,
       minCoreClearance: 145,
@@ -268,16 +247,16 @@ export function resolveFactionHomeSpawn(
     }
   }
 
-  // Open-ground spiral fallback around the biome's curated anchor
+  // Open-ground spiral fallback around the Home Sanctuary facing the Central Nexus
   for (let radius = 0; radius <= 220; radius += 20) {
     const steps = radius === 0 ? 1 : 12;
     for (let i = 0; i < steps; i++) {
       const ang = (i / steps) * Math.PI * 2;
-      const cx = anchor.x + Math.cos(ang) * radius;
-      const cz = anchor.z + Math.sin(ang) * radius;
+      const cx = sanctuary.x + Math.cos(ang) * radius;
+      const cz = sanctuary.z + Math.sin(ang) * radius;
       if (
         evaluateCandidateSafety(cx, cz, safeFaction, biomeId, seed, coreCenters, {
-          minWeight: 0.45,
+          minWeight: 0.5,
           requireSectorMatch: false,
           requireNeighborRing: false,
           minCoreClearance: 145,
@@ -287,7 +266,7 @@ export function resolveFactionHomeSpawn(
           x: cx,
           y: evalBaseTerrainHeight(cx, cz, seed),
           z: cz,
-          yaw: Math.atan2(-(anchor.x - cx), -(anchor.z - cz)),
+          yaw: Math.atan2(cx, cz),
           biomeId,
           factionId: safeFaction,
         };
@@ -295,16 +274,15 @@ export function resolveFactionHomeSpawn(
     }
   }
 
-  // Final deterministic anchor/fallback pose
-  const fx = fallbackPos ? fallbackPos.x : anchor.x;
-  const fz = fallbackPos ? fallbackPos.z : anchor.z;
-  const sample = sampleBiomeAt(fx, fz, seed);
+  // Final deterministic sanctuary fallback pose
+  const fx = fallbackPos ? fallbackPos.x : sanctuary.x;
+  const fz = fallbackPos ? fallbackPos.z : sanctuary.z;
   return {
     x: fx,
     y: evalBaseTerrainHeight(fx, fz, seed),
     z: fz,
-    yaw: 0,
-    biomeId: sample.biomeId,
-    factionId: sample.factionId,
+    yaw: sanctuary.yaw,
+    biomeId,
+    factionId: safeFaction,
   };
 }

@@ -74,14 +74,14 @@ const ALL_UNLOCKABLE_FORMS: readonly UnlockableFormRewardId[] = [
 ];
 
 export const CURATED_RELIC_SHRINES: Readonly<Record<string, UnlockableFormRewardId>> = {
-  '0,1': 'hover_prism',
+  '-1,-1': 'hover_prism',
   '2,-2': 'delta_wing',
   '-3,1': 'siege_monolith',
 };
 
 const CURATED_BLUEPRINT_VAULTS: Readonly<Record<string, UnlockableFormRewardId>> = {
-  '0,-1': 'siege_monolith',
-  '-1,0': 'delta_wing',
+  '-2,-2': 'siege_monolith',
+  '1,1': 'delta_wing',
 };
 
 function resolveSectorUnlockForm(

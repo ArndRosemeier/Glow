@@ -35,10 +35,10 @@ describe('Milestone 3 — Factions, Autonomous Actors & Space Reuse', () => {
     expect(biomeToOwnerFaction('origamiReach')).toBe('weavers');
     expect(biomeToOwnerFaction('alabasterArchive')).toBe('archivists');
 
-    // Demolishing 2 architect structures pushes Architects <= -25 (hostile) and lifts Reclaimers (+12)
+    // Demolishing 2 architect structures pushes Architects <= -25 (hostile) and lifts opposing coalition rival Weavers (+12)
     factions.recordStructureDestroyed('architects');
     expect(factions.getStanding('architects')).toBe(-14);
-    expect(factions.getStanding('reclaimers')).toBe(6);
+    expect(factions.getStanding('weavers')).toBe(6);
     expect(factions.getStance('architects')).toBe('neutral');
 
     factions.recordStructureDestroyed('architects');
@@ -48,7 +48,7 @@ describe('Milestone 3 — Factions, Autonomous Actors & Space Reuse', () => {
     expect(events.some((e) => e.factionId === 'architects' && e.stance === 'hostile')).toBe(true);
 
     // Boosting Reclaimers past +35 turns them Allied
-    factions.adjustStanding('reclaimers', 30);
+    factions.adjustStanding('reclaimers', 36);
     expect(factions.getStance('reclaimers')).toBe('allied');
 
     // Competing faction picker always chooses a non-native faction
@@ -93,7 +93,7 @@ describe('Milestone 3 — Factions, Autonomous Actors & Space Reuse', () => {
       seed: 42019,
       streamRadius: 1,
     });
-    sectorManager.warmupAround(0, 0, 1);
+    sectorManager.warmupAround(-320, -320, 1);
 
     const factionSystem = new FactionSystem();
     const quantaSystem = new QuantaSystem({ scene, surfaceMaterial });
@@ -113,9 +113,9 @@ describe('Milestone 3 — Factions, Autonomous Actors & Space Reuse', () => {
       onStructureBuilt: (ev) => builtEvents.push(ev.id),
     });
 
-    // 1. Destroy a structure in sector (0,0) that owns a parcel
-    const sector0 = sectorManager.getSector(0, 0)!;
-    const targetPart = Array.from(sector0.destructibleParts.values()).find(
+    // 1. Destroy a structure in faction quadrant sector (-2,-2) that owns a parcel
+    const sectorW = sectorManager.getSector(-2, -2)!;
+    const targetPart = Array.from(sectorW.destructibleParts.values()).find(
       (d) => typeof d.spec.parcelId === 'string' && d.spec.parcelId.length > 0,
     )!;
     expect(targetPart).toBeDefined();
@@ -128,7 +128,7 @@ describe('Milestone 3 — Factions, Autonomous Actors & Space Reuse', () => {
       500,
     );
     expect(hitRes.destroyed).toBe(true);
-    expect(deltaLog.isParcelCleared(0, 0, clearedParcelId)).toBe(true);
+    expect(deltaLog.isParcelCleared(-2, -2, clearedParcelId)).toBe(true);
 
     // 2. Tick ActorSystem so the Builder spawns, flies to cleared parcel, projects scaffold, and materializes a NEW structure
     const playerPos = targetPart.mesh.position.clone().add(new THREE.Vector3(0, 2, 18));
@@ -141,12 +141,12 @@ describe('Milestone 3 — Factions, Autonomous Actors & Space Reuse', () => {
     expect(builtEvents.length).toBeGreaterThanOrEqual(1);
     expect(deltaLog.getTotalBuiltStructureCount()).toBeGreaterThanOrEqual(1);
 
-    // 3. Stream away to unload (0,0), then return — verify the newly constructed structure persists!
+    // 3. Stream away to unload (-2,-2), then return — verify the newly constructed structure persists!
     sectorManager.warmupAround(1600, 1600, 1);
-    expect(sectorManager.getSector(0, 0)).toBeUndefined();
+    expect(sectorManager.getSector(-2, -2)).toBeUndefined();
 
-    sectorManager.warmupAround(0, 0, 1);
-    const reloadedSector = sectorManager.getSector(0, 0)!;
+    sectorManager.warmupAround(-320, -320, 1);
+    const reloadedSector = sectorManager.getSector(-2, -2)!;
     expect(reloadedSector).toBeDefined();
     expect(reloadedSector.destructibleParts.has(builtEvents[0]!)).toBe(true);
 

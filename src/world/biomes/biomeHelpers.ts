@@ -1033,7 +1033,9 @@ function tryPickHeroSpawnBumperSite(ctx: SectorGenContext): ClearGroundedSite | 
     [-21, -10],
     [24, -18],
   ];
-  for (const [x, z] of candidates) {
+  for (const [dx, dz] of candidates) {
+    const x = ctx.originX + dx;
+    const z = ctx.originZ + dz;
     if (getHighwayClearance(x, z, ctx.seed) < 10.5) continue;
     if (ctx.isInsideMegastructure(x, z, 26)) continue;
     const fp = sampleSiteFootprintGround(x, z, 5.2, ctx.seed);
@@ -1060,8 +1062,8 @@ function tryPickHeroSpawnBumperSite(ctx: SectorGenContext): ClearGroundedSite | 
 
 /**
  * Deterministically emits 1–2 vivid emerald Kinetic Elastic Repulse Bumpers / Slingshot Walls
- * per sector (including a clearly visible opening bumper near spawn `(0, 0)`). Each bumper mounts
- * as a live individual mesh with a 1:1 `MeshWallCollider` and real squash/snap impact deformation.
+ * per sector (including a clearly visible opening bumper near Weaver Home Sanctuary `(-3, -3)`).
+ * Each bumper mounts as a live individual mesh with a 1:1 `MeshWallCollider` and real squash/snap impact deformation.
  */
 export function emitElasticBumpers(ctx: SectorGenContext): ElasticBumperSpec[] {
   const bumperSeed = mixHash32(
@@ -1071,7 +1073,8 @@ export function emitElasticBumpers(ctx: SectorGenContext): ElasticBumperSpec[] {
       0x454c4153,
   );
   const rng = new SeededRandom(bumperSeed);
-  const targetCount = ctx.sx === 0 && ctx.sz === 0 ? 2 : rng.chance(0.55) ? 2 : 1;
+  const isHeroSpawnSector = ctx.sx === -3 && ctx.sz === -3;
+  const targetCount = isHeroSpawnSector ? 2 : rng.chance(0.55) ? 2 : 1;
 
   const emitted: ElasticBumperSpec[] = [];
   const placed: Array<readonly [number, number]> = [];
@@ -1081,11 +1084,11 @@ export function emitElasticBumpers(ctx: SectorGenContext): ElasticBumperSpec[] {
     let site: ClearGroundedSite | null = null;
     let yaw = 0;
 
-    if (ctx.sx === 0 && ctx.sz === 0 && i === 0) {
+    if (isHeroSpawnSector && i === 0) {
       site = tryPickHeroSpawnBumperSite(ctx);
       if (site) {
         // Angle diagonally toward the spawn road corridor so players see & can slam it immediately
-        yaw = site.x >= 0 ? -0.58 : 0.58;
+        yaw = site.x >= ctx.originX ? -0.58 : 0.58;
       }
     }
     if (!site) {

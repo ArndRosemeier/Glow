@@ -40,7 +40,7 @@ describe('v0.002 — Faction Relay Gates & Finite Readable Spawns', () => {
       streamRadius: 1,
       moteCount: 0,
     });
-    manager.warmupAround(0, 0, 1);
+    manager.warmupAround(-480, -480, 1);
 
     const gates = manager.getRelayGatesInActiveSectors();
     expect(gates.length).toBeGreaterThanOrEqual(8);
@@ -74,7 +74,7 @@ describe('v0.002 — Faction Relay Gates & Finite Readable Spawns', () => {
       streamRadius: 0,
       moteCount: 0,
     });
-    manager.warmupAround(0, 0, 0);
+    manager.warmupAround(-480, -480, 0);
 
     const gates = manager.getRelayGatesInActiveSectors();
     expect(gates.length).toBe(1);
@@ -182,7 +182,7 @@ describe('v0.002 — Faction Relay Gates & Finite Readable Spawns', () => {
       streamRadius: 0,
       moteCount: 0,
     });
-    manager.warmupAround(0, 0, 0);
+    manager.warmupAround(-480, -480, 0);
 
     const gate = manager.getRelayGatesInActiveSectors()[0]!;
     const factions = new FactionSystem();
@@ -239,15 +239,15 @@ describe('v0.002 — Faction Relay Gates & Finite Readable Spawns', () => {
 
     // Unload & reload sector (0,0) -> silenced Relay Gate persists!
     manager.warmupAround(1600, 1600, 0);
-    manager.warmupAround(0, 0, 0);
+    manager.warmupAround(-480, -480, 0);
     const reloadedGates = manager.getRelayGatesInActiveSectors();
     expect(reloadedGates.length).toBe(1);
     expect(reloadedGates[0]!.live).toBe(false);
 
     // Builder reconstructing on the relay_gate parcel restores a live relay_gate!
     const rebuilt = manager.spawnBuiltStructure(
-      0,
-      0,
+      -3,
+      -3,
       {
         id: 'rebuilt_relay_gate_0',
         parcelId: gate.parcelId,

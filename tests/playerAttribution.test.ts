@@ -43,7 +43,7 @@ function createAttributionHarness(opts?: {
     seed: 51337,
     streamRadius: 1,
   });
-  sectorManager.warmupAround(0, 0, 1);
+  sectorManager.warmupAround(-320, -320, 1);
 
   const factionSystem = new FactionSystem();
   const quantaSystem = new QuantaSystem({ scene, surfaceMaterial });
@@ -101,20 +101,20 @@ describe('Strict player-only reward attribution (v0.029)', () => {
 
     const arcEnforcer = h.actorSystem.spawnHostileArchetype(
       'enforcer',
-      new THREE.Vector3(0, 14, 0),
+      new THREE.Vector3(-480, 14, -480),
       'architects',
     );
-    const recHarvester = h.actorSystem.spawnActorAt(
+    const wvrHarvester = h.actorSystem.spawnActorAt(
       'harvester',
-      'reclaimers',
-      new THREE.Vector3(36, 14, 0),
+      'weavers',
+      new THREE.Vector3(-444, 14, -480),
       15,
     );
     // Lower harvester HP via non-player skirmish damage so the rival enforcer's skirmish bolt finishes it cleanly
-    const remainingToLeave = Math.max(1, (recHarvester.hp ?? 50) - 6);
-    h.actorSystem.damageActor(recHarvester.id, remainingToLeave, { source: 'skirmish' });
+    const remainingToLeave = Math.max(1, (wvrHarvester.hp ?? 50) - 6);
+    h.actorSystem.damageActor(wvrHarvester.id, remainingToLeave, { source: 'skirmish' });
 
-    const farPlayer = new THREE.Vector3(0, 2, 260);
+    const farPlayer = new THREE.Vector3(-480, 2, -220);
     let t = 0;
     for (let i = 0; i < 120 && destroyed.length === 0; i++) {
       t += 0.05;
@@ -123,7 +123,7 @@ describe('Strict player-only reward attribution (v0.029)', () => {
 
     expect(arcEnforcer.role).toBe('enforcer');
     expect(destroyed.length).toBeGreaterThanOrEqual(1);
-    const skirmishKill = destroyed.find((e) => e.actorId === recHarvester.id)!;
+    const skirmishKill = destroyed.find((e) => e.actorId === wvrHarvester.id)!;
     expect(skirmishKill).toBeDefined();
     expect(skirmishKill.source).toBe('skirmish');
     expect(skirmishKill.byPlayer).toBe(false);
@@ -142,7 +142,7 @@ describe('Strict player-only reward attribution (v0.029)', () => {
       onActorDestroyed: (ev) => destroyed.push(ev),
     });
 
-    const aiTarget = h.actorSystem.spawnActorAt('enforcer', 'reclaimers', new THREE.Vector3(10, 12, 0));
+    const aiTarget = h.actorSystem.spawnActorAt('enforcer', 'reclaimers', new THREE.Vector3(-470, 12, -480));
     const aiRes = h.actorSystem.damageActor(aiTarget.id, 999, { source: 'ai' });
     expect(aiRes.destroyed).toBe(true);
     expect(destroyed[0]!.source).toBe('ai');
@@ -151,7 +151,7 @@ describe('Strict player-only reward attribution (v0.029)', () => {
     expect(h.factionSystem.getStanding('reclaimers')).toBe(0);
     expect(h.factionSystem.getStanding('architects')).toBe(0);
 
-    const playerTarget = h.actorSystem.spawnActorAt('enforcer', 'reclaimers', new THREE.Vector3(24, 12, 0));
+    const playerTarget = h.actorSystem.spawnActorAt('enforcer', 'reclaimers', new THREE.Vector3(-456, 12, -480));
     const playerRes = h.actorSystem.damageActor(playerTarget.id, 999, { source: 'player' });
     expect(playerRes.destroyed).toBe(true);
     expect(destroyed[1]!.source).toBe('player');
@@ -172,8 +172,8 @@ describe('Strict player-only reward attribution (v0.029)', () => {
       onStructureCollapse: (ev) => collapses.push(ev),
     });
 
-    const sector0 = h.sectorManager.getSector(0, 0)!;
-    const parts = Array.from(sector0.destructibleParts.values()).filter(
+    const sectorW = h.sectorManager.getSector(-2, -2)!;
+    const parts = Array.from(sectorW.destructibleParts.values()).filter(
       (p) => p.spec.kind !== 'relay_gate' && p.spec.kind !== 'blueprint_vault' && p.spec.maxHp >= 20,
     );
     expect(parts.length).toBeGreaterThanOrEqual(2);
@@ -225,8 +225,8 @@ describe('Strict player-only reward attribution (v0.029)', () => {
       onStructureBuilt: (ev) => builtEvents.push(ev),
     });
 
-    const sector0 = h.sectorManager.getSector(0, 0)!;
-    const parcelParts = Array.from(sector0.destructibleParts.values()).filter(
+    const sectorW = h.sectorManager.getSector(-2, -2)!;
+    const parcelParts = Array.from(sectorW.destructibleParts.values()).filter(
       (d) => typeof d.spec.parcelId === 'string' && d.spec.parcelId.length > 0,
     );
     expect(parcelParts.length).toBeGreaterThanOrEqual(2);

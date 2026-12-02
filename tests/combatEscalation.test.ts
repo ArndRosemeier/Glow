@@ -48,7 +48,7 @@ function createCombatHarness(options?: {
     streamRadius: 0,
     moteCount: 0,
   });
-  sectorManager.warmupAround(0, 0, 0);
+  sectorManager.warmupAround(-480, -480, 0);
 
   const factionSystem = new FactionSystem();
   const quantaSystem = new QuantaSystem({ scene, surfaceMaterial });
@@ -279,17 +279,18 @@ describe('v0.026A — Multi-Archetype Enemies, Predictive Lead-Aim, Grid Heat 0.
 
   it('executes Null-Reaper 1.15s crimson sightline telegraph with final 0.35s aim freeze before firing 26 DMG / 145 m/s Rail-Lance', () => {
     const h = createCombatHarness();
-    h.factionSystem.adjustStanding('weavers', -40);
+    h.factionSystem.adjustStanding('architects', -40);
+    const groundY = h.sectorManager.sampleSurface(-480, -480).height;
     const reaper = h.actorSystem.spawnHostileArchetype(
       'null_reaper',
-      new THREE.Vector3(0, 14, -52),
-      'weavers',
+      new THREE.Vector3(-480, groundY + 26, -532),
+      'architects',
     );
     expect(reaper.hp).toBe(115);
     expect(reaper.maxHp).toBe(115);
 
-    const playerPos = new THREE.Vector3(0, 2, 0);
-    const frozenTarget = new THREE.Vector3(0, 3, 0);
+    const playerPos = new THREE.Vector3(-480, groundY + 14, -480);
+    const frozenTarget = new THREE.Vector3(-480, groundY + 15, -480);
     let t = 0;
     let sawTrackingTelegraph = false;
     let sawFrozenTelegraph = false;
@@ -357,7 +358,7 @@ describe('v0.026A — Multi-Archetype Enemies, Predictive Lead-Aim, Grid Heat 0.
     expect(selectHostileRoleForHeat(4, 2, zeroCounts)).toBe('null_reaper');
 
     const h = createCombatHarness({ maxEnforcers: 2 });
-    const playerPos = new THREE.Vector3(0, 2, 0);
+    const playerPos = new THREE.Vector3(-480, 2, -480);
 
     h.actorSystem.addHeat(92, playerPos);
     expect(h.actorSystem.getGridHeat()).toEqual({ value: 92, tier: 4, label: 'APEX HUNT' });
@@ -408,20 +409,21 @@ describe('v0.026A — Multi-Archetype Enemies, Predictive Lead-Aim, Grid Heat 0.
 
   it('stuns pursuing hostiles with stunActor, interrupting Null-Reaper lock-ons and dealing trap damage', () => {
     const h = createCombatHarness();
-    h.factionSystem.adjustStanding('weavers', -40);
+    h.factionSystem.adjustStanding('architects', -40);
+    const groundY = h.sectorManager.sampleSurface(-480, -480).height;
     const reaper = h.actorSystem.spawnHostileArchetype(
       'null_reaper',
-      new THREE.Vector3(0, 12, -45),
-      'weavers',
+      new THREE.Vector3(-480, groundY + 26, -525),
+      'architects',
     );
     const bastion = h.actorSystem.spawnHostileArchetype(
       'aegis_bastion',
-      new THREE.Vector3(25, 12, -45),
+      new THREE.Vector3(-455, groundY + 12, -525),
       'architects',
     );
 
     // Advance until Null-Reaper enters sightline telegraph
-    const playerPos = new THREE.Vector3(0, 2, 0);
+    const playerPos = new THREE.Vector3(-480, groundY + 14, -480);
     let t = 0;
     for (let i = 0; i < 80; i++) {
       t += 0.05;
@@ -456,30 +458,30 @@ describe('v0.026A — Multi-Archetype Enemies, Predictive Lead-Aim, Grid Heat 0.
     h.dispose();
   });
 
-  it('runs living inter-faction border skirmishes using FACTION_DEFINITIONS[faction].rival without penalizing player standing', () => {
+  it('runs living inter-faction border skirmishes using 2v2 coalition enemies without penalizing player standing', () => {
     const skirmishEvents: SkirmishBoltEvent[] = [];
     const h = createCombatHarness({
       onSkirmishBolt: (ev) => skirmishEvents.push(ev),
     });
 
-    // Architects' rival is Reclaimers
-    expect(FACTION_DEFINITIONS.architects.rival).toBe('reclaimers');
+    // Architects (Iron Concord) rival Weavers (Harmonic Pact)
+    expect(FACTION_DEFINITIONS.architects.rival).toBe('weavers');
 
     const arcEnforcer = h.actorSystem.spawnHostileArchetype(
       'enforcer',
-      new THREE.Vector3(0, 14, 0),
+      new THREE.Vector3(-480, 14, -480),
       'architects',
     );
-    const recHarvester = h.actorSystem.spawnActorAt(
+    const wvrHarvester = h.actorSystem.spawnActorAt(
       'harvester',
-      'reclaimers',
-      new THREE.Vector3(45, 14, 0),
+      'weavers',
+      new THREE.Vector3(-435, 14, -480),
       10,
     );
-    const initialHarvesterHp = recHarvester.hp!;
+    const initialHarvesterHp = wvrHarvester.hp!;
 
     // Player is far outside aggro range (260m away)
-    const farPlayer = new THREE.Vector3(0, 2, 260);
+    const farPlayer = new THREE.Vector3(-480, 2, -220);
     let t = 0;
     for (let i = 0; i < 90; i++) {
       t += 0.05;
@@ -489,13 +491,13 @@ describe('v0.026A — Multi-Archetype Enemies, Predictive Lead-Aim, Grid Heat 0.
     expect(skirmishEvents.length).toBeGreaterThanOrEqual(1);
     expect(skirmishEvents[0]!.attackerId).toBe(arcEnforcer.id);
     expect(skirmishEvents[0]!.attackerFactionId).toBe('architects');
-    expect(skirmishEvents[0]!.targetId).toBe(recHarvester.id);
-    expect(skirmishEvents[0]!.targetFactionId).toBe('reclaimers');
+    expect(skirmishEvents[0]!.targetId).toBe(wvrHarvester.id);
+    expect(skirmishEvents[0]!.targetFactionId).toBe('weavers');
 
     // Rival took skirmish damage while player standings remained completely untouched (0)
-    const afterHarvester = h.actorSystem.getActorSnapshot(recHarvester.id);
+    const afterHarvester = h.actorSystem.getActorSnapshot(wvrHarvester.id);
     expect(afterHarvester === null || (afterHarvester.hp ?? 0) < initialHarvesterHp).toBe(true);
-    expect(h.factionSystem.getStanding('reclaimers')).toBe(0);
+    expect(h.factionSystem.getStanding('weavers')).toBe(0);
     expect(h.factionSystem.getStanding('architects')).toBe(0);
 
     h.dispose();

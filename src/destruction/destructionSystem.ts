@@ -197,7 +197,7 @@ export class DestructionSystem {
 
   private readonly rng = new SeededRandom(0x9e3779b9);
   private shardCursor = 0;
-  private protectedFaction: FactionId | null = null;
+  private readonly protectedFactions = new Set<FactionId>();
 
   private readonly tmpDir = new THREE.Vector3();
   private readonly tmpAxis = new THREE.Vector3();
@@ -245,14 +245,36 @@ export class DestructionSystem {
     }
   }
 
-  /** Sets the player's allied faction whose structures & Relay Gates are protected from player friendly fire. */
-  setProtectedFaction(factionId: FactionId | null): void {
-    this.protectedFaction = factionId;
+  /** Sets the player's allied factions (home + coalition ally) protected from player friendly fire. */
+  setProtectedFactions(factions: readonly FactionId[] | null): void {
+    this.protectedFactions.clear();
+    if (!factions) return;
+    for (let i = 0; i < factions.length; i++) {
+      this.protectedFactions.add(factions[i]!);
+    }
   }
 
-  /** Returns the currently protected allied faction, or `null` if friendly-fire protection is unset. */
+  /** Sets a single protected faction (1-item wrapper over `setProtectedFactions`). */
+  setProtectedFaction(factionId: FactionId | null): void {
+    this.setProtectedFactions(factionId ? [factionId] : null);
+  }
+
+  /** Returns the primary protected allied faction, or `null` if friendly-fire protection is unset. */
   getProtectedFaction(): FactionId | null {
-    return this.protectedFaction;
+    for (const id of this.protectedFactions) {
+      return id;
+    }
+    return null;
+  }
+
+  /** Returns all currently protected allied factions. */
+  getProtectedFactions(): FactionId[] {
+    return Array.from(this.protectedFactions);
+  }
+
+  /** True when the given faction is currently protected from player friendly fire. */
+  isFactionProtected(factionId: FactionId | null | undefined): boolean {
+    return !!factionId && this.protectedFactions.has(factionId);
   }
 
   /** Returns remaining HP for a live destructible node, falling back to maxHp when undamaged. */
@@ -289,11 +311,11 @@ export class DestructionSystem {
     if (foundPart) {
       if (
         source === 'player' &&
-        this.protectedFaction !== null &&
+        this.protectedFactions.size > 0 &&
         foundPart.part.spec.kind !== 'blueprint_vault'
       ) {
         const ownerFaction = this.sectorManager.getStructureOwnerFaction(foundPart.part.spec.id);
-        if (ownerFaction === this.protectedFaction) {
+        if (this.isFactionProtected(ownerFaction)) {
           return {
             handled: false,
             friendlyFireBlocked: true,
@@ -310,9 +332,9 @@ export class DestructionSystem {
     const foundLandmark = this.sectorManager.findLandmarkByNodeId(structureId);
     if (foundLandmark) {
       const landmarkNodeId = foundLandmark.item.landmark.nodeId ?? foundLandmark.item.landmark.id;
-      if (source === 'player' && this.protectedFaction !== null) {
+      if (source === 'player' && this.protectedFactions.size > 0) {
         const ownerFaction = this.sectorManager.getStructureOwnerFaction(landmarkNodeId);
-        if (ownerFaction === this.protectedFaction) {
+        if (this.isFactionProtected(ownerFaction)) {
           return {
             handled: false,
             friendlyFireBlocked: true,

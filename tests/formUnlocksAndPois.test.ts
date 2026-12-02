@@ -109,18 +109,18 @@ describe('World Relic Shrines, Guarded Blueprint Vaults, Faction Gifts & Map POI
   it('spaces curated Relic Shrines into discovery arcs, spawns Blueprint Vaults, makes vaults Tab-targetable, and syncs Map POIs', () => {
     // Immediate spawn ring has NO unguarded Relic Shrines; curated arcs live at (0,1), (2,-2), (-3,1)
     expect(CURATED_RELIC_SHRINES).toEqual({
-      '0,1': 'hover_prism',
+      '-1,-1': 'hover_prism',
       '2,-2': 'delta_wing',
       '-3,1': 'siege_monolith',
     });
     expect(resolveSectorRelicShrineForm(0, 0, 42019)).toBeNull();
     expect(resolveSectorRelicShrineForm(1, 0, 42019)).toBeNull();
     expect(resolveSectorRelicShrineForm(-1, 0, 42019)).toBeNull();
-    expect(resolveSectorRelicShrineForm(0, 1, 42019)).toBe('hover_prism');
+    expect(resolveSectorRelicShrineForm(-1, -1, 42019)).toBe('hover_prism');
     expect(resolveSectorRelicShrineForm(2, -2, 42019)).toBe('delta_wing');
     expect(resolveSectorRelicShrineForm(-3, 1, 42019)).toBe('siege_monolith');
-    expect(resolveSectorBlueprintVaultForm(0, -1, 42019)).toBe('siege_monolith');
-    expect(resolveSectorBlueprintVaultForm(-1, 0, 42019)).toBe('delta_wing');
+    expect(resolveSectorBlueprintVaultForm(-2, -2, 42019)).toBe('siege_monolith');
+    expect(resolveSectorBlueprintVaultForm(1, 1, 42019)).toBe('delta_wing');
 
     const scene = new THREE.Scene();
     const mat = createVectorSurfaceMaterial();
@@ -128,15 +128,15 @@ describe('World Relic Shrines, Guarded Blueprint Vaults, Faction Gifts & Map POI
       scene,
       surfaceMaterial: mat,
       seed: 42019,
-      streamRadius: 1,
+      streamRadius: 2,
       moteCount: 0,
     });
-    manager.warmupAround(0, 0, 1);
+    manager.warmupAround(0, 0, 2);
 
-    // 1. Curated Hover-Prism Relic Shrine in (0, 1): >= 180m from spawn & road-clear
+    // 1. Curated Hover-Prism Relic Shrine in (-1, -1): >= 180m from origin & road-clear
     const nearShrines = manager.getRelicShrinesInActiveSectors();
     const prismShrine = nearShrines.find(
-      (s) => s.spec.sx === 0 && s.spec.sz === 1 && s.spec.formId === 'hover_prism',
+      (s) => s.spec.sx === -1 && s.spec.sz === -1 && s.spec.formId === 'hover_prism',
     );
     expect(prismShrine).toBeDefined();
     expect(Math.hypot(prismShrine!.spec.position[0], prismShrine!.spec.position[2])).toBeGreaterThanOrEqual(
@@ -146,14 +146,15 @@ describe('World Relic Shrines, Guarded Blueprint Vaults, Faction Gifts & Map POI
       getHighwayClearance(prismShrine!.spec.position[0], prismShrine!.spec.position[2], 42019),
     ).toBeGreaterThanOrEqual(11);
 
-    // 2. Curated Blueprint Vaults in (0, -1) and (-1, 0), with 95 HP and live MeshWallCollider
+    // 2. Curated Blueprint Vaults in (-2, -2) and (1, 1), with 95 HP and live MeshWallCollider
     const vaults = manager.getBlueprintVaultsInActiveSectors();
-    const latticeVault = vaults.find((v) => v.sx === 0 && v.sz === -1 && v.formId === 'siege_monolith');
-    const forgeVault = vaults.find((v) => v.sx === -1 && v.sz === 0 && v.formId === 'delta_wing');
-    expect(latticeVault).toBeDefined();
-    expect(forgeVault).toBeDefined();
-    expect(latticeVault!.live).toBe(true);
-    expect(latticeVault!.maxHp).toBe(BLUEPRINT_VAULT_MAX_HP);
+    const weaverVault = vaults.find((v) => v.sx === -2 && v.sz === -2 && v.formId === 'siege_monolith');
+    const archiveVault = vaults.find((v) => v.sx === 1 && v.sz === 1 && v.formId === 'delta_wing');
+    expect(weaverVault).toBeDefined();
+    expect(archiveVault).toBeDefined();
+    expect(weaverVault!.live).toBe(true);
+    expect(weaverVault!.maxHp).toBe(BLUEPRINT_VAULT_MAX_HP);
+    const latticeVault = weaverVault;
 
     const foundPart = manager.findDestructibleById(latticeVault!.vaultId);
     expect(foundPart).not.toBeNull();
@@ -187,16 +188,16 @@ describe('World Relic Shrines, Guarded Blueprint Vaults, Faction Gifts & Map POI
     expect(vaultTarget!.kind).toBe('blueprint_vault');
     expect(vaultTarget!.maxHp).toBe(BLUEPRINT_VAULT_MAX_HP);
 
-    // 4. WorldMapStore syncs both relic_shrine (0, 1) & blueprint_vault (0, -1) markers and updates status
+    // 4. WorldMapStore syncs both relic_shrine (-1, -1) & blueprint_vault (-2, -2) markers and updates status
     const mapStore = new WorldMapStore();
     mapStore.syncFromSectorManager(manager);
-    const prismSectorMarkers = mapStore.getSector(0, 1)!.markers;
+    const prismSectorMarkers = mapStore.getSector(-1, -1)!.markers;
     const prismShrineMarker = prismSectorMarkers.find((m) => m.kind === 'relic_shrine');
     expect(prismShrineMarker).toBeDefined();
     expect(prismShrineMarker!.live).toBe(true);
     expect(prismShrineMarker!.rewardFormId).toBe('hover_prism');
 
-    const latticeMarkers = mapStore.getSector(0, -1)!.markers;
+    const latticeMarkers = mapStore.getSector(-2, -2)!.markers;
     const latticeVaultMarker = latticeMarkers.find((m) => m.kind === 'blueprint_vault');
     expect(latticeVaultMarker).toBeDefined();
     expect(latticeVaultMarker!.live).toBe(true);
@@ -206,7 +207,7 @@ describe('World Relic Shrines, Guarded Blueprint Vaults, Faction Gifts & Map POI
     expect(manager.markRelicShrineClaimed(prismShrineMarker!.id)).toBe(true);
     mapStore.syncFromSectorManager(manager);
     const updatedShrineMarker = mapStore
-      .getSector(0, 1)!
+      .getSector(-1, -1)!
       .markers.find((m) => m.id === prismShrineMarker!.id);
     expect(updatedShrineMarker!.live).toBe(false);
 

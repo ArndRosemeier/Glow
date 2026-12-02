@@ -1205,7 +1205,7 @@ def main() -> int:
                     const d = window.__GLOW_DEBUG__;
                     d.setMatchMode('free_roam');
                     d.startMode('normal', { fresh: true });
-                    d.teleportTo(14, 14, 0);
+                    d.teleportTo(-320, -320, 0);
                 }"""
             )
             run_live_sim(page, 0.5)

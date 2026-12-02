@@ -163,9 +163,9 @@ const CENTERPIECE_KIND_TO_CORE_ID: Readonly<Record<RegionalCenterpieceKind, Sove
 
 const FALLBACK_SECTORS: Readonly<Record<SovereignCoreId, readonly [number, number]>> = {
   halo_sovereign: [1, -2],
-  crater_sovereign: [3, 1],
-  citadel_sovereign: [1, -3],
-  crucible_sovereign: [-3, 1],
+  crater_sovereign: [3, 3],
+  citadel_sovereign: [3, -3],
+  crucible_sovereign: [-3, 3],
 };
 
 export interface SovereignCoreLiberatedEvent {

@@ -614,28 +614,30 @@ export class VectorMeshBuilder {
     }
   }
 
-  /** Emits a crisp rectangular strut beam connecting point A to point B. */
-  private addStrut(
+  /** Emits a crisp rectangular structural beam connecting point A to point B. */
+  addBeam(
     a: Vec3,
     b: Vec3,
-    thickness: number,
+    width: number,
+    height: number,
     style: SurfaceStyle,
     hintUp: Vec3 = [0, 1, 0],
-  ): void {
+  ): this {
     const dir = sub3(b, a);
     const len = Math.hypot(dir[0], dir[1], dir[2]);
-    if (len < 1e-5) return;
+    if (len < 1e-5) return this;
     const fwd: Vec3 = [dir[0] / len, dir[1] / len, dir[2] / len];
     const upRef: Vec3 = Math.abs(dot3(fwd, hintUp)) > 0.96 ? [1, 0, 0] : hintUp;
     const right = normalize3(cross3(fwd, upRef));
     const up = normalize3(cross3(right, fwd));
 
-    const h = thickness * 0.5;
+    const hw = width * 0.5;
+    const hh = height * 0.5;
     const ring = (origin: Vec3): [Vec3, Vec3, Vec3, Vec3] => [
-      add3(origin, add3(scale3(right, -h), scale3(up, -h))),
-      add3(origin, add3(scale3(right, h), scale3(up, -h))),
-      add3(origin, add3(scale3(right, h), scale3(up, h))),
-      add3(origin, add3(scale3(right, -h), scale3(up, h))),
+      add3(origin, add3(scale3(right, -hw), scale3(up, -hh))),
+      add3(origin, add3(scale3(right, hw), scale3(up, -hh))),
+      add3(origin, add3(scale3(right, hw), scale3(up, hh))),
+      add3(origin, add3(scale3(right, -hw), scale3(up, hh))),
     ];
 
     const rA = ring(a);
@@ -646,6 +648,18 @@ export class VectorMeshBuilder {
     }
     this.addQuad(rA[3]!, rA[2]!, rA[1]!, rA[0]!, style, QUAD_EDGE_ALL);
     this.addQuad(rB[0]!, rB[1]!, rB[2]!, rB[3]!, style, QUAD_EDGE_ALL);
+    return this;
+  }
+
+  /** Emits a crisp square-section strut beam connecting point A to point B. */
+  private addStrut(
+    a: Vec3,
+    b: Vec3,
+    thickness: number,
+    style: SurfaceStyle,
+    hintUp: Vec3 = [0, 1, 0],
+  ): void {
+    this.addBeam(a, b, thickness, thickness, style, hintUp);
   }
 
   /** Emits a hollow geometric sky-bridge truss span (triangular or box cross-section). */
@@ -1100,6 +1114,48 @@ export class VectorMeshBuilder {
       }
     }
 
+    return this;
+  }
+
+  /**
+   * Appends a non-indexed tronVectorSurface BufferGeometry into this builder with optional
+   * world translation and Y-axis rotation (keeping sectors merged into 1 draw call).
+   */
+  appendGeometry(
+    geometry: THREE.BufferGeometry,
+    offset: Vec3 = [0, 0, 0],
+    yaw: number = 0,
+  ): this {
+    const posAttr = geometry.getAttribute('position');
+    const normAttr = geometry.getAttribute('normal');
+    const edgeAttr = geometry.getAttribute('aEdgeDist');
+    const matAttr = geometry.getAttribute('aMatParams');
+    const baseAttr = geometry.getAttribute('aBaseColor');
+    const glowAttr = geometry.getAttribute('aGlowColor');
+    if (!posAttr || !normAttr || !edgeAttr || !matAttr || !baseAttr || !glowAttr) {
+      return this;
+    }
+
+    const c = Math.cos(yaw);
+    const s = Math.sin(yaw);
+    const [ox, oy, oz] = offset;
+    const count = posAttr.count;
+    for (let i = 0; i < count; i++) {
+      const px = posAttr.getX(i);
+      const py = posAttr.getY(i);
+      const pz = posAttr.getZ(i);
+      this.positions.push(px * c + pz * s + ox, py + oy, -px * s + pz * c + oz);
+
+      const nx = normAttr.getX(i);
+      const ny = normAttr.getY(i);
+      const nz = normAttr.getZ(i);
+      this.normals.push(nx * c + nz * s, ny, -nx * s + nz * c);
+
+      this.edgeDists.push(edgeAttr.getX(i), edgeAttr.getY(i), edgeAttr.getZ(i));
+      this.matParams.push(matAttr.getX(i), matAttr.getY(i), matAttr.getZ(i), matAttr.getW(i));
+      this.baseColors.push(baseAttr.getX(i), baseAttr.getY(i), baseAttr.getZ(i));
+      this.glowColors.push(glowAttr.getX(i), glowAttr.getY(i), glowAttr.getZ(i));
+    }
     return this;
   }
 

@@ -1,5 +1,9 @@
 import {
   FACTION_DEFINITIONS,
+  FACTION_IDENTITIES,
+  formatDiplomacyPreview,
+  getCoalitionAlly,
+  getCoalitionEnemies,
   type FactionId,
   type FactionSignalHudSnapshot,
   type FactionStandingEntry,
@@ -137,6 +141,7 @@ export interface HudUpdateState {
   reticleNdcX: number;
   reticleNdcY: number;
   biomeLabel: string;
+  biomeAccent?: string;
   telemetry?: HudTelemetrySnapshot;
 }
 
@@ -837,29 +842,31 @@ body.glow-touch-active .glow-hud-form-meta,
   top: 12px;
   left: 50%;
   transform: translateX(-50%);
-  padding: 4px 20px 6px;
+  padding: 4px 18px 6px;
   border-radius: 999px;
-  background: radial-gradient(ellipse at center, rgba(2, 6, 14, 0.72) 0%, rgba(2, 6, 14, 0.36) 66%, transparent 100%);
+  background: radial-gradient(ellipse at center, rgba(2, 6, 14, 0.78) 0%, rgba(2, 6, 14, 0.42) 68%, transparent 100%);
   text-align: center;
-  opacity: 0.86;
-  transition: opacity 0.9s ease, transform 0.6s ease;
+  opacity: 0.9;
+  transition: opacity 0.6s ease, transform 0.45s ease;
+  --biome-accent: #2ee6ff;
 }
 .glow-hud-biome.highlight {
   opacity: 1;
-  transform: translateX(-50%) scale(1.03);
+  transform: translateX(-50%) scale(1.045);
 }
 .glow-hud-biome-title {
-  font-size: 12.5px;
-  font-weight: 600;
-  letter-spacing: 0.34em;
-  color: #ecfdff;
-  text-shadow: var(--glow-hud-text-shadow, 0 1px 6px rgba(2, 5, 12, 0.96), 0 0 12px rgba(44, 246, 255, 0.58));
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  white-space: nowrap;
+  color: var(--biome-accent, #ecfdff);
+  text-shadow: 0 1px 6px rgba(2, 5, 12, 0.96), 0 0 14px color-mix(in srgb, var(--biome-accent, #2ee6ff) 55%, transparent);
 }
 .glow-hud-biome-line {
-  width: 132px;
-  height: 1px;
+  width: 164px;
+  height: 1.5px;
   margin: 4px auto 0;
-  background: linear-gradient(90deg, transparent, rgba(44, 246, 255, 0.85), transparent);
+  background: linear-gradient(90deg, transparent, var(--biome-accent, #2ee6ff), transparent);
 }
 @media (max-width: 960px) {
   .glow-hud-biome {
@@ -1566,8 +1573,22 @@ body.glow-touch-active .glow-hud-form-meta,
 }
 .glow-title-pill:hover,
 .glow-title-pill:focus-visible {
-  border-color: var(--pill-accent, #2cf6ff);
+  border-color: var(--pill-accent, #2ee6ff);
   color: #ffffff;
+}
+.glow-title-diplomacy {
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.055em;
+  color: rgba(214, 236, 248, 0.88);
+  padding-top: 4px;
+  margin-top: 1px;
+  border-top: 1px solid rgba(148, 200, 232, 0.14);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
 }
 .glow-title-pill.active {
   border-color: var(--pill-accent, #2cf6ff);
@@ -2528,6 +2549,7 @@ export class GlowHud {
   private titleFeedCaptionEl: HTMLSpanElement | null = null;
   private titleDifficultyGroupEl: HTMLDivElement | null = null;
   private titleAllegianceGroupEl: HTMLDivElement | null = null;
+  private titleDiplomacyPreviewEl: HTMLDivElement | null = null;
   private speedStreaksEl: HTMLDivElement | null = null;
   private normalBtnEl: HTMLButtonElement | null = null;
   private sandboxBtnEl: HTMLButtonElement | null = null;
@@ -2818,13 +2840,14 @@ export class GlowHud {
                 ${(['weavers', 'architects', 'reclaimers', 'archivists'] as const)
                   .map((fid) => {
                     const def = FACTION_DEFINITIONS[fid];
-                    const name = def.displayName.replace(/^The\s+/i, '').toUpperCase();
+                    const ident = FACTION_IDENTITIES[fid];
                     const active = fid === 'weavers' ? ' active' : '';
-                    return `<button type="button" class="glow-title-pill${active}" data-allegiance="${fid}" style="--pill-accent:${def.cssColor}" title="${def.displayName} — Friendly fire blocked">${name}</button>`;
+                    return `<button type="button" class="glow-title-pill${active}" data-allegiance="${fid}" style="--pill-accent:${def.cssColor}" title="${ident.coalitionName} · ${def.displayName} — Friendly fire blocked">${ident.glyph} ${def.shortCode}</button>`;
                   })
                   .join('')}
               </div>
             </div>
+            <div class="glow-title-diplomacy" data-ref="titleDiplomacyPreview">HARMONIC PACT · ALLY: ◎ ARV · ENEMIES: ▣ ARC, ▲ REC</div>
           </div>
           <div class="glow-hud-actions mode-rail-stack">
             <button type="button" class="glow-hud-btn" data-ref="normalBtn" data-mode="normal">
@@ -2989,6 +3012,7 @@ export class GlowHud {
     this.titleFeedCaptionEl = q<HTMLSpanElement>('titleFeedCaption');
     this.titleDifficultyGroupEl = q<HTMLDivElement>('titleDifficultyGroup');
     this.titleAllegianceGroupEl = q<HTMLDivElement>('titleAllegianceGroup');
+    this.titleDiplomacyPreviewEl = q<HTMLDivElement>('titleDiplomacyPreview');
     this.normalBtnEl = q<HTMLButtonElement>('normalBtn');
     this.normalResumeBadgeEl = q<HTMLSpanElement>('normalResumeBadge');
     this.normalDescEl = q<HTMLSpanElement>('normalDesc');
@@ -3334,9 +3358,19 @@ export class GlowHud {
   notifyBiome(biomeName: string): void {
     if (!this.biomeTitleEl) return;
     const formatted = formatBiomeTitle(biomeName);
-    if (formatted === this.lastBiomeId) return;
-    this.lastBiomeId = formatted;
-    this.biomeTitleEl.textContent = formatted;
+    this.notifyGridZone(formatted, '#2ee6ff');
+  }
+
+  /** Updates the top-center diegetic territory/border banner with dynamic faction/neutral accent and transition highlight. */
+  notifyGridZone(label: string, accentColor = '#2ee6ff'): void {
+    if (!this.biomeTitleEl) return;
+    const sig = `${label}|${accentColor}`;
+    if (sig === this.lastBiomeId) return;
+    this.lastBiomeId = sig;
+    this.biomeTitleEl.textContent = label;
+    if (this.biomeBannerEl?.style && typeof this.biomeBannerEl.style.setProperty === 'function') {
+      this.biomeBannerEl.style.setProperty('--biome-accent', accentColor);
+    }
     this.pulseClass('biome', this.biomeBannerEl, 'highlight', 2600);
   }
 
@@ -3364,7 +3398,7 @@ export class GlowHud {
     return this.hintsVisible;
   }
 
-  /** Syncs the Title Screen Run Setup Strip pills 2-way with SettingsStore difficulty & faction allegiance. */
+  /** Syncs the Title Screen Run Setup Strip pills & 1-line 2v2 diplomacy preview with SettingsStore. */
   setTitleRunSetup(difficulty: DifficultyId, allegianceFaction: FactionId): void {
     const groups: readonly [HTMLElement | null, string, string][] = [
       [this.titleDifficultyGroupEl, 'difficulty', difficulty],
@@ -3377,6 +3411,17 @@ export class GlowHud {
           child.classList.toggle('active', child.dataset[dataKey] === activeVal);
         }
       }
+    }
+    if (this.titleDiplomacyPreviewEl) {
+      const preview = formatDiplomacyPreview(allegianceFaction);
+      const ally = FACTION_IDENTITIES[getCoalitionAlly(allegianceFaction)];
+      const [enemyAId, enemyBId] = getCoalitionEnemies(allegianceFaction);
+      const enemyA = FACTION_IDENTITIES[enemyAId];
+      const enemyB = FACTION_IDENTITIES[enemyBId];
+      const home = FACTION_IDENTITIES[allegianceFaction];
+      this.titleDiplomacyPreviewEl.textContent = `${preview.coalitionLabel} · ALLY: ${ally.glyph} ${ally.shortCode} · ENEMIES: ${enemyA.glyph} ${enemyA.shortCode}, ${enemyB.glyph} ${enemyB.shortCode}`;
+      this.titleDiplomacyPreviewEl.title = `${preview.homeLine} | ${preview.allyLine} | ${preview.enemyLine}`;
+      this.titleDiplomacyPreviewEl.style.color = home.primaryHex;
     }
   }
 
@@ -3995,7 +4040,11 @@ export class GlowHud {
     }
 
     if (state.biomeLabel) {
-      this.notifyBiome(state.biomeLabel);
+      if (state.biomeAccent) {
+        this.notifyGridZone(state.biomeLabel, state.biomeAccent);
+      } else {
+        this.notifyBiome(state.biomeLabel);
+      }
     }
 
     if (this.telemetryVisible && state.telemetry && this.telemetryBodyEl) {

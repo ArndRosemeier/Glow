@@ -1,5 +1,10 @@
 import { getMusicTrackMeta, type MusicThemeMode } from '../audio/audioEngine.ts';
-import { FACTION_DEFINITIONS, type FactionId } from '../factions/factionSystem.ts';
+import {
+  FACTION_DEFINITIONS,
+  FACTION_IDENTITIES,
+  getCoalitionAlly,
+  type FactionId,
+} from '../factions/index.ts';
 import {
   DIFFICULTY_ORDER,
   DIFFICULTY_PRESETS,
@@ -79,6 +84,7 @@ export class SettingsModal extends BaseModal {
   private readonly store: SettingsStore;
   private readonly callbacks: SettingsModalCallbacks;
   private inActiveRun = false;
+  private gameMode: GameMode = 'normal';
   private activeTrackLabel = 'Ares Pulse';
   private difficultyDescEl: HTMLDivElement | null = null;
   private allegianceDescEl: HTMLDivElement | null = null;
@@ -122,7 +128,12 @@ export class SettingsModal extends BaseModal {
     this.unsub = this.store.subscribe((next) => this.syncControls(next));
   }
 
-  setGameMode(_mode: GameMode): void {
+  private isAllegianceLocked(): boolean {
+    return this.inActiveRun && this.gameMode !== 'sandbox';
+  }
+
+  setGameMode(mode: GameMode): void {
+    this.gameMode = mode;
     this.syncControls(this.store.get());
   }
 
@@ -131,6 +142,7 @@ export class SettingsModal extends BaseModal {
     if (this.returnTitleBtnEl) {
       this.returnTitleBtnEl.style.display = inRun ? 'inline-flex' : 'none';
     }
+    this.syncControls(this.store.get());
   }
 
   setActiveTrackLabel(label: string): void {
@@ -154,8 +166,9 @@ export class SettingsModal extends BaseModal {
 
     const allegianceBtnsHtml = ALLEGIANCE_ORDER.map((fid) => {
       const def = FACTION_DEFINITIONS[fid];
+      const ident = FACTION_IDENTITIES[fid];
       const shortName = def.displayName.replace(/^The\s+/i, '').toUpperCase();
-      return `<button type="button" class="gvec-seg-btn" data-val="${fid}" data-accent="${def.cssColor}" title="${def.displayName} — Friendly fire blocked" style="padding:5px 4px;font-size:9.5px;text-align:center;">${shortName}</button>`;
+      return `<button type="button" class="gvec-seg-btn" data-val="${fid}" data-accent="${def.cssColor}" title="${ident.coalitionName} · ${def.displayName} — Friendly fire blocked" style="padding:5px 4px;font-size:9.5px;text-align:center;">${ident.glyph} ${shortName}</button>`;
     }).join('');
 
     const poiTogglesHtml = POI_HUD_CATEGORY_META.map((meta) => {
@@ -485,6 +498,7 @@ export class SettingsModal extends BaseModal {
           if (key === 'difficulty' && val) {
             this.store.update({ difficulty: val as DifficultyId });
           } else if (key === 'allegianceFaction' && val) {
+            if (this.isAllegianceLocked()) return;
             this.store.update({ allegianceFaction: val as FactionId });
           } else if (key === 'targetingMode' && val) {
             this.store.update({ targetingMode: val as TargetingMode });
@@ -569,9 +583,14 @@ export class SettingsModal extends BaseModal {
       this.difficultyDescEl.style.color = diffPreset.accentColor;
     }
     const facDef = FACTION_DEFINITIONS[s.allegianceFaction];
+    const facIdent = FACTION_IDENTITIES[s.allegianceFaction];
+    const allyIdent = FACTION_IDENTITIES[getCoalitionAlly(s.allegianceFaction)];
+    const allegianceLocked = this.isAllegianceLocked();
     if (this.allegianceDescEl) {
-      this.allegianceDescEl.textContent = `${facDef.displayName} · Friendly fire blocked`;
-      this.allegianceDescEl.style.color = facDef.cssColor;
+      this.allegianceDescEl.textContent = allegianceLocked
+        ? `${facIdent.coalitionName} · LOCKED FOR RUN · START NEW RUN OR SANDBOX TO SWITCH`
+        : `${facIdent.coalitionName} · ALLY: ${allyIdent.glyph} ${allyIdent.shortCode} · FRIENDLY FIRE BLOCKED`;
+      this.allegianceDescEl.style.color = allegianceLocked ? '#f5d061' : facDef.cssColor;
     }
 
     if (this.targetingDescEl) {
@@ -594,12 +613,15 @@ export class SettingsModal extends BaseModal {
       this.returnTitleBtnEl.style.display = this.inActiveRun ? 'inline-flex' : 'none';
     }
 
-    const syncSeg = (segKey: string, activeVal: string, tintAccent = false): void => {
+    const syncSeg = (segKey: string, activeVal: string, tintAccent = false, locked = false): void => {
       root
         .querySelectorAll<HTMLButtonElement>(`[data-seg="${segKey}"] [data-val]`)
         .forEach((btn) => {
           const isActive = btn.dataset['val'] === activeVal;
           btn.classList.toggle('active', isActive);
+          btn.disabled = locked;
+          btn.style.cursor = locked ? 'not-allowed' : '';
+          btn.style.opacity = locked && !isActive ? '0.42' : '';
           if (tintAccent) {
             const acc = btn.dataset['accent'] ?? '';
             btn.style.borderColor = isActive && acc ? acc : '';
@@ -609,7 +631,7 @@ export class SettingsModal extends BaseModal {
         });
     };
     syncSeg('difficulty', s.difficulty, true);
-    syncSeg('allegianceFaction', s.allegianceFaction, true);
+    syncSeg('allegianceFaction', s.allegianceFaction, true, allegianceLocked);
     syncSeg('targetingMode', s.targetingMode);
     syncSeg('autoLockMode', s.autoLockMode);
     syncSeg('musicTheme', s.musicTheme);

@@ -76,8 +76,8 @@ export interface BuiltGraftPart {
 
 /**
  * Deterministic initial megastructure `buildStage` (`1..4`) for sector `(sx, sz, seed)`.
- * - Sector `(0, 0)` always spawns at Stage 4 so the spawn hero hall & collapse tests stay dramatic.
- * - Adjacent sectors `(1, 0)` and `(0, -1)` deterministically spawn at Stage 2 so players
+ * - Weaver inner sector `(-2, -2)` always spawns at Stage 4 so the sanctuary hero hall & collapse tests stay dramatic.
+ * - Adjacent Weaver sectors `(-3, -2)` and `(-1, -2)` deterministically spawn at Stage 2 so players
  *   quickly encounter active monumental Grand Plan construction nearby.
  * - Across the open world, ~35% of sectors begin in staged construction (`Stage 1` or `Stage 2`).
  */
@@ -86,8 +86,8 @@ export function resolveInitialMegastructureStage(
   sz: number,
   seed: number,
 ): 1 | 2 | 3 | 4 {
-  if (sx === 0 && sz === 0) return 4;
-  if ((sx === 1 && sz === 0) || (sx === 0 && sz === -1)) return 2;
+  if (sx === -2 && sz === -2) return 4;
+  if ((sx === -3 && sz === -2) || (sx === -1 && sz === -2)) return 2;
 
   const h = mixHash32(
     Math.imul(sx | 0, 374761393) ^

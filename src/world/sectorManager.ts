@@ -16,8 +16,11 @@ import {
   type FactionStructureBlueprintId,
 } from '../factions/index.ts';
 import {
+  PALETTE_BASE,
+  PALETTE_GLOW,
   SeededRandom,
   VectorMeshBuilder,
+  createSurfaceStyle,
   mixHash32,
   type Vec3,
 } from '../geometry/index.ts';
@@ -35,7 +38,11 @@ import {
 import {
   GRAFT_KIND_LABELS,
   MAX_GRAFTS_PER_HOST,
+  buildBorderCheckpointGeometry,
+  buildBorderPylonGeometry,
   buildCrossFactionGraftPart,
+  buildFactionLandmarkGeometry,
+  buildNeutralNexusHubGeometry,
   computeGraftAttachment,
   emitSectorMegacityLinks,
   emitSectorMegastructure,
@@ -51,6 +58,12 @@ import {
   type RegionalCenterpieceMeta,
   type StageAdvanceResult,
 } from './architecture/index.ts';
+import {
+  GRID_HALF_EXTENT,
+  classifyGridZone,
+  getBorderCheckpoints,
+  getBorderPerimeterPylons,
+} from './gridGeography.ts';
 import { evaluateDistrictZone, type DistrictZoneKind } from './districtZoning.ts';
 import {
   emitElasticBumpers,
@@ -66,7 +79,11 @@ import {
   emitSectorBlueprintVault,
   emitSectorRelicShrine,
 } from './formUnlockSites.ts';
-import { buildSectorHighwayGeometry, sampleHighwayAt } from './highwayNetwork.ts';
+import {
+  buildSectorHighwayGeometry,
+  getHighwayClearance,
+  sampleHighwayAt,
+} from './highwayNetwork.ts';
 import {
   DEFAULT_CEILING_SEARCH_HEIGHT,
   DEFAULT_PLAYER_HEIGHT,
@@ -82,7 +99,9 @@ import {
   buildSectorAbyssGeometry,
   buildSectorRiftPlumesGeometry,
   buildSectorTerrainGeometry,
+  evalBaseTerrainHeight,
   findNearestSolidRimPoint,
+  isChasmAt,
   sampleTerrainSurface,
   type SolidRimPoint,
 } from './terrainField.ts';
@@ -439,31 +458,55 @@ export function generateSectorData(
   // 2. Grounded arterial spline highways & viaduct bridges over rare rifts
   buildSectorHighwayGeometry(builder, sx, sz, seed, biomeId);
 
+  // 2a. Central Neutral Nexus Sanctuary (sector 0,0), 16 Fortified Border Checkpoints,
+  // 72 Perimeter Beacon Pylons & 3.2 km Perimeter Rim Beacons (single draw call, 0 new shaders)
+  if (sx === 0 && sz === 0) {
+    const nexusY = evalBaseTerrainHeight(0, 0, seed);
+    const nexusGeom = buildNeutralNexusHubGeometry();
+    builder.appendGeometry(nexusGeom, [0, nexusY, 0], 0);
+    nexusGeom.dispose();
+  }
+  emitSectorBorderFortifications(builder, sx, sz, seed);
+  emitSectorPerimeterRimBeacons(builder, sx, sz, seed);
+
+  const sectorZone = classifyGridZone(originX, originZ);
+  const isFactionTerritory = sectorZone.kind === 'faction' && sectorZone.factionId !== null;
+
   // 2b. True non-heightfield Mountain Bore Tunnels piercing mountain ridges along highways
   emitSectorMountainTunnels(ctx, biomeId);
 
-  // 2c. Colossal 200m+ sightline Regional Centerpieces (1 per 4x4 region + curated hero ring)
-  emitSectorRegionalCenterpiece(ctx, biomeId);
-
-  // 3. Combinatorial enterable indoor megastructure (emitted first so biome scatter respects its footprint)
-  if (districtZone.allowMegastructure) {
-    emitSectorMegastructure(ctx, biomeId);
+  // 2c. Colossal 200m+ sightline Regional Centerpieces (strictly outside Neutral Nexus & Frontier)
+  if (isFactionTerritory) {
+    emitSectorRegionalCenterpiece(ctx, biomeId);
   }
 
-  // 4. Dominant biome grounded architecture, terraces & sky landmarks
-  getBiomeGenerator(biomeId).generateSector(ctx);
+  // Keep Neutral Nexus (<= 200m), Neutral Frontier (|x| <= 95 / |z| <= 95) & Outer Rim stark,
+  // readable, and wide open for high-speed travel and border skirmishes!
+  if (isFactionTerritory && sectorZone.factionId) {
+    // 3. Combinatorial enterable indoor megastructure (emitted first so biome scatter respects its footprint)
+    if (districtZone.allowMegastructure) {
+      emitSectorMegastructure(ctx, biomeId);
+    }
 
-  // 4b. Interlocking Megacity Sky-Bridges & Cliff-Embedded Cantilevered Observation Galleries
-  emitSectorMegacityLinks(ctx, biomeId);
+    // 3b. Prominent Faction-Distinct Architectural Landmarks (Origami fins, Architect megacubes,
+    // Reclaimer armored bunkers + twin smokestacks, Archivist fluted obelisks + astrolabe domes)
+    emitSectorFactionLandmarks(ctx, sectorZone.factionId);
 
-  // 5. Physical Faction Relay Gate, high-sheen Mirror Monoliths & Kinetic Elastic Repulse Bumpers
-  emitSectorRelayGate(ctx, biomeId);
-  emitMirrorMonoliths(ctx);
-  emitElasticBumpers(ctx);
+    // 4. Dominant biome grounded architecture, terraces & sky landmarks
+    getBiomeGenerator(biomeId).generateSector(ctx);
 
-  // 6. Rare World Relic Shrines & Guarded Armored Blueprint Vaults (v0.006 form progression)
-  emitSectorRelicShrine(ctx, biomeId);
-  emitSectorBlueprintVault(ctx, biomeId);
+    // 4b. Interlocking Megacity Sky-Bridges & Cliff-Embedded Cantilevered Observation Galleries
+    emitSectorMegacityLinks(ctx, biomeId);
+
+    // 5. Physical Faction Relay Gate, high-sheen Mirror Monoliths & Kinetic Elastic Repulse Bumpers
+    emitSectorRelayGate(ctx, biomeId);
+    emitMirrorMonoliths(ctx);
+    emitElasticBumpers(ctx);
+
+    // 6. Rare World Relic Shrines & Guarded Armored Blueprint Vaults (v0.006 form progression)
+    emitSectorRelicShrine(ctx, biomeId);
+    emitSectorBlueprintVault(ctx, biomeId);
+  }
 
   return {
     sx,
@@ -485,6 +528,187 @@ export function generateSectorData(
     centerpieces,
     relicShrines,
   };
+}
+
+/**
+ * Emits all Fortified Border Checkpoints (16 total) and Perimeter Beacon Pylons (72 total)
+ * whose world coordinates map to sector `(sx, sz)`, grounded cleanly to terrain height.
+ */
+function emitSectorBorderFortifications(
+  builder: VectorMeshBuilder,
+  sx: number,
+  sz: number,
+  seed: number,
+): void {
+  const checkpoints = getBorderCheckpoints();
+  for (let i = 0; i < checkpoints.length; i++) {
+    const cp = checkpoints[i]!;
+    if (worldToSectorCoord(cp.x) !== sx || worldToSectorCoord(cp.z) !== sz) continue;
+    const baseY = evalBaseTerrainHeight(cp.x, cp.z, seed) - 0.35;
+    const geom = buildBorderCheckpointGeometry(cp.factionId);
+    builder.appendGeometry(geom, [cp.x, baseY, cp.z], cp.facingYaw);
+    geom.dispose();
+  }
+
+  const pylons = getBorderPerimeterPylons();
+  for (let i = 0; i < pylons.length; i++) {
+    const pylon = pylons[i]!;
+    if (worldToSectorCoord(pylon.x) !== sx || worldToSectorCoord(pylon.z) !== sz) continue;
+    // Skip any pylon sitting within 24m of a checkpoint arch so drive-through approaches stay open
+    let nearCheckpoint = false;
+    for (let j = 0; j < checkpoints.length; j++) {
+      const cp = checkpoints[j]!;
+      if (Math.hypot(pylon.x - cp.x, pylon.z - cp.z) < 28) {
+        nearCheckpoint = true;
+        break;
+      }
+    }
+    if (nearCheckpoint) continue;
+    const baseY = evalBaseTerrainHeight(pylon.x, pylon.z, seed) - 0.35;
+    const geom = buildBorderPylonGeometry(pylon.factionId);
+    builder.appendGeometry(geom, [pylon.x, baseY, pylon.z], 0);
+    geom.dispose();
+  }
+}
+
+const RIM_BEACON_POS = GRID_HALF_EXTENT - 20; // 1580m
+const RIM_POST_BASE_STYLE = createSurfaceStyle({
+  baseColor: PALETTE_BASE.obsidian,
+  glowColor: [1.0, 0.28, 0.36],
+  circuitDensity: 0.45,
+  emissiveStrength: 1.85,
+  roughness: 0.14,
+  edgeWidth: 1.35,
+});
+const RIM_POST_CROWN_STYLE = createSurfaceStyle({
+  baseColor: [0.85, 0.9, 0.96],
+  glowColor: PALETTE_GLOW.iceWhite,
+  circuitDensity: 0.55,
+  emissiveStrength: 2.45,
+  roughness: 0.08,
+  edgeWidth: 1.55,
+});
+
+/**
+ * Emits crisp glowing Perimeter Rim Beacons along `|x| = 1580` / `|z| = 1580` sectors so the
+ * bounded `3.2 km × 3.2 km` playable Grid perimeter is dramatically legible from afar.
+ */
+function emitSectorPerimeterRimBeacons(
+  builder: VectorMeshBuilder,
+  sx: number,
+  sz: number,
+  seed: number,
+): void {
+  const rimSector = worldToSectorCoord(RIM_BEACON_POS); // 10
+  const isXEdge = Math.abs(sx) === rimSector;
+  const isZEdge = Math.abs(sz) === rimSector;
+  if (!isXEdge && !isZEdge) return;
+
+  const emitPost = (wx: number, wz: number): void => {
+    if (Math.abs(wx) > RIM_BEACON_POS + 2 || Math.abs(wz) > RIM_BEACON_POS + 2) return;
+    if (isChasmAt(wx, wz, seed)) return;
+    const baseY = evalBaseTerrainHeight(wx, wz, seed) - 0.4;
+    builder.addTaperedPrism({
+      baseCenter: [wx, baseY, wz],
+      height: 28,
+      bottomRadius: 2.6,
+      topRadius: 1.1,
+      sides: 4,
+      phaseAngle: Math.PI / 4,
+      style: RIM_POST_BASE_STYLE,
+      capStyle: RIM_POST_CROWN_STYLE,
+    });
+    builder.addBox({
+      center: [wx, baseY + 29.8, wz],
+      size: [3.2, 3.2, 3.2],
+      rotation: [0, Math.PI / 4, 0],
+      style: RIM_POST_CROWN_STYLE,
+    });
+  };
+
+  if (isXEdge) {
+    const wx = Math.sign(sx) * RIM_BEACON_POS;
+    const zBase = sz * SECTOR_SIZE;
+    emitPost(wx, zBase - 40);
+    emitPost(wx, zBase + 40);
+  }
+  if (isZEdge) {
+    const wz = Math.sign(sz) * RIM_BEACON_POS;
+    const xBase = sx * SECTOR_SIZE;
+    emitPost(xBase - 40, wz);
+    emitPost(xBase + 40, wz);
+  }
+}
+
+/**
+ * Emits 1–2 prominent faction-distinct architectural landmarks in each faction quadrant sector
+ * (respecting highways, megastructures, tunnels, centerpieces, checkpoints, and border bands)
+ * so every quadrant's skyline is unmistakably defined by its faction's architectural grammar.
+ */
+function emitSectorFactionLandmarks(
+  ctx: SectorGenContext,
+  factionId: FactionId,
+): void {
+  const { sx, sz, seed, originX, originZ, rng, builder } = ctx;
+  const isSanctuarySector = Math.abs(sx) === 3 && Math.abs(sz) === 3;
+  const targetCount = isSanctuarySector ? 3 : 2;
+  const checkpoints = getBorderCheckpoints();
+  const placed: Array<readonly [number, number]> = [];
+
+  for (let slot = 0; slot < targetCount; slot++) {
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const lx = originX + rng.range(-56, 56);
+      const lz = originZ + rng.range(-56, 56);
+      const zone = classifyGridZone(lx, lz);
+      if (zone.kind !== 'faction' || zone.factionId !== factionId || zone.isBorderBand) continue;
+      if (
+        isChasmAt(lx, lz, seed) ||
+        isChasmAt(lx + 20, lz, seed) ||
+        isChasmAt(lx - 20, lz, seed) ||
+        isChasmAt(lx, lz + 20, seed) ||
+        isChasmAt(lx, lz - 20, seed)
+      ) {
+        continue;
+      }
+      if (getHighwayClearance(lx, lz, seed) < 26) continue;
+      if (ctx.isInsideMegastructure(lx, lz, 26)) continue;
+      if (ctx.isInsideTunnel(lx, lz, 24)) continue;
+      if (ctx.isInsideCenterpiece(lx, lz, 26)) continue;
+
+      let overlaps = false;
+      for (let p = 0; p < placed.length; p++) {
+        const prev = placed[p]!;
+        if (Math.hypot(lx - prev[0], lz - prev[1]) < 46) {
+          overlaps = true;
+          break;
+        }
+      }
+      if (overlaps) continue;
+
+      for (let c = 0; c < checkpoints.length; c++) {
+        const cp = checkpoints[c]!;
+        if (Math.hypot(lx - cp.x, lz - cp.z) < 42) {
+          overlaps = true;
+          break;
+        }
+      }
+      if (overlaps) continue;
+
+      const variant = (Math.abs(sx * 7 + sz * 13 + slot) % 3) as 0 | 1 | 2;
+      const scale = isSanctuarySector ? rng.range(1.0, 1.25) : rng.range(0.85, 1.18);
+      const yaw =
+        factionId === 'architects'
+          ? Math.floor(rng.range(0, 4)) * (Math.PI * 0.5)
+          : rng.range(0, Math.PI * 2);
+      const landmarkSeed = mixHash32(seed ^ Math.imul(sx, 9187) ^ Math.imul(sz, 3571) ^ (slot * 131));
+      const baseY = evalBaseTerrainHeight(lx, lz, seed) - 0.65;
+      const geom = buildFactionLandmarkGeometry(factionId, variant, scale, landmarkSeed);
+      builder.appendGeometry(geom, [lx, baseY, lz], yaw);
+      geom.dispose();
+      placed.push([lx, lz]);
+      break;
+    }
+  }
 }
 
 function pointInConvexXZ(x: number, z: number, verts: readonly Vec3[]): boolean {

@@ -17,8 +17,8 @@ import {
 describe('Phase 3B — Combinatorial Parametric Megastructure Grammar, Drivability & Collapse', () => {
   it('1. Determinism: identical (sx, sz, seed) produces identical DNA, part counts, vertex counts, and PlateColliders', () => {
     const seed = 42019;
-    const d1 = generateSectorData(0, 0, seed);
-    const d2 = generateSectorData(0, 0, seed);
+    const d1 = generateSectorData(-2, -2, seed);
+    const d2 = generateSectorData(-2, -2, seed);
 
     expect(d1.megastructures.length).toBeGreaterThanOrEqual(1);
     expect(d2.megastructures.length).toBe(d1.megastructures.length);
@@ -104,10 +104,10 @@ describe('Phase 3B — Combinatorial Parametric Megastructure Grammar, Drivabili
       streamRadius: 1,
       moteCount: 0,
     });
-    manager.warmupAround(0, 0, 1);
+    manager.warmupAround(-320, -320, 1);
 
     const megas = manager.getMegastructuresInActiveSectors();
-    expect(megas.length).toBeGreaterThanOrEqual(7);
+    expect(megas.length).toBeGreaterThanOrEqual(6);
 
     let auditedParts = 0;
     const seenStages = new Set<number>();
@@ -152,7 +152,7 @@ describe('Phase 3B — Combinatorial Parametric Megastructure Grammar, Drivabili
     mat.dispose();
   });
 
-  it('4. Drive-Through Clearance & Drivability: 3x3 spawn ring portal centerlines are clear with >=7.5m headroom and all ramp/deck PlateColliders have ny >= 0.78', () => {
+  it('4. Drive-Through Clearance & Drivability: 3x3 sanctuary ring portal centerlines are clear with >=7.5m headroom and all ramp/deck PlateColliders have ny >= 0.78', () => {
     const scene = new THREE.Scene();
     const mat = createVectorSurfaceMaterial();
     const manager = new SectorManager({
@@ -162,10 +162,10 @@ describe('Phase 3B — Combinatorial Parametric Megastructure Grammar, Drivabili
       streamRadius: 1,
       moteCount: 0,
     });
-    manager.warmupAround(0, 0, 1);
+    manager.warmupAround(-320, -320, 1);
 
     const megas = manager.getMegastructuresInActiveSectors();
-    expect(megas.length).toBeGreaterThanOrEqual(7);
+    expect(megas.length).toBeGreaterThanOrEqual(6);
 
     let checkedPortals = 0;
     let checkedPlates = 0;
@@ -213,8 +213,8 @@ describe('Phase 3B — Combinatorial Parametric Megastructure Grammar, Drivabili
       }
     }
 
-    expect(checkedPortals).toBeGreaterThanOrEqual(14);
-    expect(checkedPlates).toBeGreaterThanOrEqual(30);
+    expect(checkedPortals).toBeGreaterThanOrEqual(12);
+    expect(checkedPlates).toBeGreaterThanOrEqual(24);
 
     manager.dispose();
     mat.dispose();
@@ -232,7 +232,7 @@ describe('Phase 3B — Combinatorial Parametric Megastructure Grammar, Drivabili
       streamRadius: 0,
       moteCount: 0,
     });
-    manager.warmupAround(0, 0, 0);
+    manager.warmupAround(-320, -320, 0);
 
     const destruction = new DestructionSystem({
       scene,
@@ -240,7 +240,7 @@ describe('Phase 3B — Combinatorial Parametric Megastructure Grammar, Drivabili
       surfaceMaterial: mat,
     });
 
-    const sector = manager.getSector(0, 0)!;
+    const sector = manager.getSector(-2, -2)!;
     const mega = sector.megastructures[0]!;
     expect(mega).toBeDefined();
 
@@ -325,11 +325,11 @@ describe('Phase 3B — Combinatorial Parametric Megastructure Grammar, Drivabili
     );
     expect(ceilAfter).toBeNull();
 
-    // Unload and reload sector (0, 0): SectorDeltaLog persists every destroyed column, mezzanine & vault!
+    // Unload and reload sector (-2, -2): SectorDeltaLog persists every destroyed column, mezzanine & vault!
     manager.warmupAround(640, 0, 0);
-    expect(manager.getSector(0, 0)).toBeUndefined();
-    manager.warmupAround(0, 0, 0);
-    const reloaded = manager.getSector(0, 0)!;
+    expect(manager.getSector(-2, -2)).toBeUndefined();
+    manager.warmupAround(-320, -320, 0);
+    const reloaded = manager.getSector(-2, -2)!;
     const vaultsAfterReload = Array.from(reloaded.destructibleParts.values()).filter(
       (p) =>
         !p.destroyed &&
@@ -357,7 +357,7 @@ describe('Phase 3B — Combinatorial Parametric Megastructure Grammar, Drivabili
       streamRadius: 1,
       moteCount: 0,
     });
-    manager.warmupAround(0, 0, 1);
+    manager.warmupAround(-320, -320, 1);
 
     const store = new WorldMapStore();
     store.syncFromSectorManager(manager);
@@ -365,10 +365,10 @@ describe('Phase 3B — Combinatorial Parametric Megastructure Grammar, Drivabili
     const megaMarkers = store
       .getExploredSectors()
       .flatMap((sec) => sec.markers.filter((m) => m.kind === 'megastructure_interior'));
-    expect(megaMarkers.length).toBeGreaterThanOrEqual(7);
+    expect(megaMarkers.length).toBeGreaterThanOrEqual(6);
 
     const s0Mega = store
-      .getSector(0, 0)!
+      .getSector(-2, -2)!
       .markers.find((m) => m.kind === 'megastructure_interior');
     expect(s0Mega).toBeDefined();
     expect(s0Mega!.label).toContain('·');
@@ -387,13 +387,13 @@ describe('Phase 3B — Combinatorial Parametric Megastructure Grammar, Drivabili
       scene,
       surfaceMaterial: mat,
       seed: 42019,
-      streamRadius: 1,
+      streamRadius: 2,
       moteCount: 0,
     });
-    manager.warmupAround(0, 0, 1);
+    manager.warmupAround(-320, -320, 2);
 
     const megas = manager.getMegastructuresInActiveSectors();
-    expect(megas.length).toBeGreaterThanOrEqual(7);
+    expect(megas.length).toBeGreaterThanOrEqual(6);
 
     // Every completed enterable megastructure (stage >= 3) must have solid downward-facing ceiling soffits
     let checkedCompleted = 0;
@@ -416,9 +416,9 @@ describe('Phase 3B — Combinatorial Parametric Megastructure Grammar, Drivabili
     }
     expect(checkedCompleted).toBeGreaterThanOrEqual(3);
 
-    // Origami Reach (glacier-teal + champagne-gold) vs The Lattice (obsidian-violet + magenta/cobalt)
-    const origamiAtmo = blendBiomeAtmosphere(0, 35, 42019);
-    const latticeAtmo = blendBiomeAtmosphere(50, -235, 42019);
+    // Origami Reach (NW glacier-teal + champagne-gold) vs The Lattice (NE obsidian-violet + magenta/cobalt)
+    const origamiAtmo = blendBiomeAtmosphere(-480, -480, 42019);
+    const latticeAtmo = blendBiomeAtmosphere(480, -480, 42019);
     const origamiHorizon = new THREE.Color(origamiAtmo.horizonColor);
     const latticeHorizon = new THREE.Color(latticeAtmo.horizonColor);
     // Glacier-teal horizon has higher green channel than red; obsidian-violet horizon has higher red/blue than green

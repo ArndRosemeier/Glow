@@ -15,3 +15,4 @@ export * from './formUnlockSites.ts';
 export * from './sectorManager.ts';
 export * from './sovereignCoreSystem.ts';
 export * from './factionSpawns.ts';
+export * from './gridGeography.ts';

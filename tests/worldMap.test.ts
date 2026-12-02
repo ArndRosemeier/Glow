@@ -30,13 +30,13 @@ describe('v0.002 — Tactical World Map Store, Analytical Highways & Minimap Set
       streamRadius: 1,
       moteCount: 0,
     });
-    manager.warmupAround(0, 0, 1);
+    manager.warmupAround(-320, -320, 1);
 
     const store = new WorldMapStore();
     store.syncFromSectorManager(manager);
     expect(store.exploredCount).toBe(9);
 
-    const sec0 = store.getSector(0, 0);
+    const sec0 = store.getSector(-2, -2);
     expect(sec0).toBeDefined();
     expect(sec0!.elevationGrid.length).toBe(TOPO_GRID_N * TOPO_GRID_N);
     expect(sec0!.peakElevation).toBeGreaterThanOrEqual(sec0!.minElevation);
@@ -45,7 +45,7 @@ describe('v0.002 — Tactical World Map Store, Analytical Highways & Minimap Set
     expect(gateMarker).toBeDefined();
     expect(gateMarker!.live).toBe(true);
 
-    // Silence sector (0,0)'s Relay Gate and re-sync
+    // Silence sector (-2,-2)'s Relay Gate and re-sync
     const destruction = new DestructionSystem({ scene, sectorManager: manager, surfaceMaterial: mat });
     destruction.applyHit(
       gateMarker!.id,
@@ -54,40 +54,40 @@ describe('v0.002 — Tactical World Map Store, Analytical Highways & Minimap Set
       200,
     );
     store.syncFromSectorManager(manager);
-    const updatedGate = store.getSector(0, 0)!.markers.find((m) => m.kind === 'relay_gate');
+    const updatedGate = store.getSector(-2, -2)!.markers.find((m) => m.kind === 'relay_gate');
     expect(updatedGate).toBeDefined();
     expect(updatedGate!.live).toBe(false);
 
-    // Stream far away: newly visited sectors are added while sector (0,0) remains in explored history
-    manager.warmupAround(480, 0, 1);
+    // Stream far away: newly visited sectors are added while sector (-2,-2) remains in explored history
+    manager.warmupAround(480, 480, 1);
     store.syncFromSectorManager(manager);
     expect(store.exploredCount).toBeGreaterThanOrEqual(15);
-    expect(store.getSector(0, 0)).toBeDefined();
+    expect(store.getSector(-2, -2)).toBeDefined();
 
     // Forward-compatible v0.003 / v0.004 POI kinds register cleanly
     expect(
-      store.registerPoi(0, 0, {
+      store.registerPoi(-2, -2, {
         id: 'future_interior_0',
         kind: 'megastructure_interior',
         label: 'SPIRE CORE VAULT',
-        x: 24,
-        z: -18,
+        x: -300,
+        z: -330,
         live: true,
       }),
     ).toBe(true);
     expect(
-      store.registerPoi(0, 0, {
+      store.registerPoi(-2, -2, {
         id: 'future_grand_plan_0',
         kind: 'grand_plan_site',
         label: 'ARCHITECT CITADEL',
         factionId: 'architects',
-        x: -30,
-        z: 12,
+        x: -340,
+        z: -310,
         live: true,
       }),
     ).toBe(true);
 
-    const kinds = store.getSector(0, 0)!.markers.map((m) => m.kind);
+    const kinds = store.getSector(-2, -2)!.markers.map((m) => m.kind);
     expect(kinds).toContain('megastructure_interior');
     expect(kinds).toContain('grand_plan_site');
 

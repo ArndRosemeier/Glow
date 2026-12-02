@@ -11,6 +11,7 @@ import {
   type Vec3,
 } from '../geometry/index.ts';
 import { getDominantBiome } from './biomeField.ts';
+import { classifyGridZone } from './gridGeography.ts';
 import { getCorridorLateralDistance } from './highwayLayout.ts';
 import {
   BASE_HIGHWAY_Y,
@@ -44,6 +45,36 @@ export {
   evaluateChasmSignedDistance,
   isChasmAt,
   terrainPaletteForBiome,
+};
+
+const NEUTRAL_NEXUS_TERRAIN_PALETTE: BiomeTerrainPalette = {
+  base: [0.22, 0.26, 0.32],
+  altBase: [0.34, 0.39, 0.46],
+  glow: [0.88, 0.94, 1.0],
+  rimGlow: [1.0, 0.86, 0.45],
+  roughness: 0.16,
+  circuitDensity: 0.24,
+  emissiveStrength: 0.72,
+};
+
+const NEUTRAL_FRONTIER_TERRAIN_PALETTE: BiomeTerrainPalette = {
+  base: [0.095, 0.115, 0.15],
+  altBase: [0.14, 0.165, 0.21],
+  glow: [0.68, 0.78, 0.88],
+  rimGlow: [0.88, 0.94, 1.0],
+  roughness: 0.2,
+  circuitDensity: 0.22,
+  emissiveStrength: 0.56,
+};
+
+const OUTER_RIM_TERRAIN_PALETTE: BiomeTerrainPalette = {
+  base: [0.025, 0.028, 0.042],
+  altBase: [0.04, 0.032, 0.05],
+  glow: [1.0, 0.32, 0.38],
+  rimGlow: [0.92, 0.95, 1.0],
+  roughness: 0.22,
+  circuitDensity: 0.18,
+  emissiveStrength: 0.65,
 };
 
 const CELLS_PER_SECTOR = SECTOR_SIZE / TERRAIN_CELL_SIZE; // 10
@@ -380,7 +411,15 @@ export function buildSectorTerrainGeometry(
       const cx = (x0 + x1) * 0.5;
       const cz = (z0 + z1) * 0.5;
       const cellBiome = getDominantBiome(cx, cz, seed);
-      const pal = terrainPaletteForBiome(cellBiome);
+      const cellZone = classifyGridZone(cx, cz);
+      const pal =
+        cellZone.kind === 'nexus'
+          ? NEUTRAL_NEXUS_TERRAIN_PALETTE
+          : cellZone.kind === 'frontier'
+            ? NEUTRAL_FRONTIER_TERRAIN_PALETTE
+            : cellZone.kind === 'outer_rim'
+              ? OUTER_RIM_TERRAIN_PALETTE
+              : terrainPaletteForBiome(cellBiome);
 
       const h00 = heights[ix]![iz]!;
       const h10 = heights[ix + 1]![iz]!;

@@ -27,12 +27,15 @@ import {
   ALL_FACTION_IDS,
   FACTION_DEFINITIONS,
   FACTION_FORM_GIFTS,
+  FACTION_IDENTITIES,
   FactionSignalSystem,
   FactionSystem,
   SyncInteractionState,
   biomeToOwnerFaction,
   executeSyncInteraction,
   findNearestSyncCandidate,
+  getProtectedFactionsForAllegiance,
+  isCoalitionAlly,
   sanitizeFactionId,
   type AiWingmanCandidate,
   type FactionId,
@@ -171,6 +174,8 @@ import {
   RELIC_SHRINE_ABSORB_RADIUS,
   SectorManager,
   SovereignCoreSystem,
+  clampToPlayableGrid,
+  classifyGridZone,
   evalBaseTerrainHeight,
   evaluateNSHighway,
   resolveFactionHomeSpawn,
@@ -1172,8 +1177,9 @@ function bootstrap(): void {
     actorSystemRef?.setDifficulty(s.difficulty);
     sovereignCoreSystemRef?.setDifficulty(s.difficulty);
     factionSystemRef?.setAllegiance(s.allegianceFaction);
-    destructionRef?.setProtectedFaction(s.allegianceFaction);
-    actorSystemRef?.setPlayerAllegiance(s.allegianceFaction);
+    const protectedPair = getProtectedFactionsForAllegiance(s.allegianceFaction);
+    destructionRef?.setProtectedFactions(protectedPair);
+    actorSystemRef?.setProtectedFactions(protectedPair);
     syncActiveHomeSpawn(s.allegianceFaction);
     if (pledgedFactionId !== s.allegianceFaction) {
       pledgedFactionId = s.allegianceFaction;
@@ -1828,6 +1834,14 @@ function bootstrap(): void {
     surfaceMaterial: pipeline.vectorSurfaceMaterial,
     dataStreamSystem,
     onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
+    onNexusViolation: () => {
+      if (playing) {
+        hud.notifyWorldEvent(
+          'NEXUS PEACEKEEPER ALERT — CEASE FIRE IN NEUTRAL HUB!',
+          '#eaf4ff',
+        );
+      }
+    },
     onStructureBuilt: (event) => {
       if (playing && event.assistedByPlayer) {
         const def = FACTION_DEFINITIONS[event.factionId];
@@ -3964,7 +3978,10 @@ function bootstrap(): void {
     } else {
       fired = boltSystem.tryFire(tmpMuzzle, tmpAimOrigin, tmpAimDir, combatWorldQuery, { twinBolt });
     }
-    if (fired) clearCombatGrace();
+    if (fired) {
+      clearCombatGrace();
+      actorSystem.notifyPlayerWeaponFiredInNexus(controller.getState().position);
+    }
     return fired;
   };
 
@@ -3997,7 +4014,10 @@ function bootstrap(): void {
         targets: salvoTargets,
         maxBolts: maxLocks,
       }) > 0;
-    if (fired) clearCombatGrace();
+    if (fired) {
+      clearCombatGrace();
+      actorSystem.notifyPlayerWeaponFiredInNexus(controller.getState().position);
+    }
     return fired;
   };
 
@@ -4005,7 +4025,10 @@ function bootstrap(): void {
     getActiveFormVisual().getMuzzleWorldPosition(tmpMuzzle);
     cameraRig.getAimRay(tmpAimOrigin, tmpAimDir);
     const fired = seismicCannonSystem.tryFire(tmpMuzzle, tmpAimOrigin, tmpAimDir, combatWorldQuery);
-    if (fired) clearCombatGrace();
+    if (fired) {
+      clearCombatGrace();
+      actorSystem.notifyPlayerWeaponFiredInNexus(controller.getState().position);
+    }
     return fired;
   };
 
@@ -4014,6 +4037,7 @@ function bootstrap(): void {
       case 'hover_prism':
         // Continuous Beam Cutter is driven per-frame while fire is held
         clearCombatGrace();
+        actorSystem.notifyPlayerWeaponFiredInNexus(controller.getState().position);
         return true;
       case 'delta_wing':
         return tryFireShatterSalvo();
@@ -4038,6 +4062,51 @@ function bootstrap(): void {
       };
     });
 
+  let lastZoneBannerKey = '';
+  let perimeterRimToastCooldown = 0;
+  const resolveDiegeticZoneBanner = (
+    x: number,
+    z: number,
+  ): { readonly key: string; readonly label: string; readonly accent: string } => {
+    const zone = classifyGridZone(x, z);
+    if (zone.kind === 'nexus') {
+      return {
+        key: 'nexus',
+        label: '✦ NEUTRAL NEXUS · PEACEKEEPER HUB',
+        accent: '#eaf4ff',
+      };
+    }
+    if (zone.kind === 'frontier') {
+      return {
+        key: 'frontier',
+        label: '◈ NEUTRAL FRONTIER · UNCLAIMED',
+        accent: '#a2bdd4',
+      };
+    }
+    if (zone.kind === 'outer_rim') {
+      return {
+        key: 'outer_rim',
+        label: '▲ GRID PERIMETER RIM · BOUNDARY',
+        accent: '#ff5a6e',
+      };
+    }
+    const fid = zone.factionId!;
+    const ident = FACTION_IDENTITIES[fid];
+    const allegiance = factionSystem.getAllegiance();
+    const stanceTag =
+      fid === allegiance
+        ? 'HOME'
+        : isCoalitionAlly(fid, allegiance)
+          ? 'COALITION ALLY'
+          : 'HOSTILE';
+    const singularName = ident.name.replace(/S$/, '');
+    return {
+      key: `faction:${fid}:${stanceTag}`,
+      label: `${ident.glyph} ${singularName} TERRITORY · ${stanceTag}`,
+      accent: ident.primaryHex,
+    };
+  };
+
   const syncBiomeAndBackdrop = (
     state: CycleMotionState,
     focusPos: THREE.Vector3 = state.position,
@@ -4048,8 +4117,12 @@ function bootstrap(): void {
     const biomeInfo = sectorManager.getBiomeInfoAt(focusPos.x, focusPos.z);
     if (biomeInfo.id !== lastDominantBiomeId) {
       lastDominantBiomeId = biomeInfo.id;
-      if (playing) {
-        hud.notifyBiome(biomeInfo.displayName);
+    }
+    if (playing) {
+      const banner = resolveDiegeticZoneBanner(focusPos.x, focusPos.z);
+      if (banner.key !== lastZoneBannerKey) {
+        lastZoneBannerKey = banner.key;
+        hud.notifyGridZone(banner.label, banner.accent);
       }
     }
   };
@@ -4396,7 +4469,8 @@ function bootstrap(): void {
       muted: audio.isMuted,
       reticleNdcX: cameraRig.reticleNdc.x,
       reticleNdcY: cameraRig.reticleNdc.y,
-      biomeLabel: m.biomeInfo.displayName,
+      biomeLabel: resolveDiegeticZoneBanner(state.position.x, state.position.z).label,
+      biomeAccent: resolveDiegeticZoneBanner(state.position.x, state.position.z).accent,
       telemetry: {
         fps: smoothFps,
         frameTimeMs: smoothFrameMs,
@@ -4737,14 +4811,16 @@ function bootstrap(): void {
       saveController.recoverUnclaimedBlueprintCores(mode);
     }
     factionSystem.reset();
+    factionSystem.setAllegiance(declaredFaction);
     if (snapshot) {
       factionSystem.restoreStandings(snapshot.factionStandings);
     }
-    factionSystem.setAllegiance(declaredFaction);
-    destruction.setProtectedFaction(declaredFaction);
-    actorSystem.setPlayerAllegiance(declaredFaction);
+    const startProtectedPair = getProtectedFactionsForAllegiance(declaredFaction);
+    destruction.setProtectedFactions(startProtectedPair);
+    actorSystem.setProtectedFactions(startProtectedPair);
     actorSystem.clearHostilesAround(targetPos, 180);
     actorSystem.coolHeat(100);
+    lastZoneBannerKey = '';
     arrivalGraceRemainingSec = 5.0;
     factionSignalSystem.reset(worldMapStore);
     syncInteractionState.reset();
@@ -5242,6 +5318,25 @@ function bootstrap(): void {
         controller.setForwardSpeed(debugForcedSpeed);
       }
       state = controller.update(dt, mergedInput, combatWorldQuery);
+      perimeterRimToastCooldown = Math.max(0, perimeterRimToastCooldown - dt);
+      const rimClamp = clampToPlayableGrid(controller.position.x, controller.position.z, 24);
+      if (rimClamp.clamped) {
+        controller.position.x = rimClamp.x;
+        controller.position.z = rimClamp.z;
+        state.position.x = rimClamp.x;
+        state.position.z = rimClamp.z;
+        const vDotN =
+          controller.velocity.x * rimClamp.normalX + controller.velocity.z * rimClamp.normalZ;
+        if (vDotN < 0) {
+          controller.velocity.x -= 1.35 * vDotN * rimClamp.normalX;
+          controller.velocity.z -= 1.35 * vDotN * rimClamp.normalZ;
+          state.velocity.copy(controller.velocity);
+        }
+        if (perimeterRimToastCooldown <= 0) {
+          perimeterRimToastCooldown = 2.6;
+          hud.notifyWorldEvent('GRID PERIMETER RIM — TURNING INWARD', '#ff5a6e');
+        }
+      }
 
       if (!controller.isReassembling) {
         if ((mergedInput.fire || mouseFireHeld) && controller.activeFormId !== 'hover_prism') {
@@ -5465,8 +5560,11 @@ function bootstrap(): void {
       !controller.isReassembling &&
       controller.activeFormId === 'hover_prism' &&
       (mouseFireHeld || mergedInput.fire);
-    if (firingBeam && isCombatGraceActive()) {
-      clearCombatGrace();
+    if (firingBeam) {
+      if (isCombatGraceActive()) {
+        clearCombatGrace();
+      }
+      actorSystem.notifyPlayerWeaponFiredInNexus(state.position);
     }
     if (firingBeam !== prevFiringBeam) {
       prevFiringBeam = firingBeam;

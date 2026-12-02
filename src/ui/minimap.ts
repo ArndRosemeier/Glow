@@ -239,6 +239,20 @@ export class VectorMinimap {
     ctx.rect(0, 0, size, size);
     ctx.clip();
 
+    // 0. Central Neutral Nexus ring (200m radius) & Neutral Frontier edge markers
+    if (Math.hypot(state.playerX, state.playerZ) <= 200 + RADAR_RADIUS_METERS + 40) {
+      const [nx, ny] = worldToScreen(0, 0);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(nx, ny, 200 * pxPerMeter, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(226, 238, 250, 0.09)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(236, 246, 255, 0.55)';
+      ctx.lineWidth = 1.25;
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // 1. Explored sector biome tiles & subtle grid + rare fault rifts
     const halfSec = SECTOR_SIZE * 0.5;
     const cullRange = RADAR_RADIUS_METERS * 1.45 + SECTOR_SIZE;

@@ -155,27 +155,27 @@ export interface BiomeMapPalette {
 
 export const BIOME_MAP_PALETTE: Readonly<Record<BiomeId, BiomeMapPalette>> = {
   origamiReach: {
-    fill: 'rgba(14, 48, 72, 0.42)',
-    stroke: 'rgba(44, 246, 255, 0.24)',
-    accent: '#2cf6ff',
+    fill: 'rgba(14, 52, 72, 0.42)',
+    stroke: 'rgba(46, 230, 255, 0.28)',
+    accent: '#2ee6ff',
     displayName: 'ORIGAMI REACH',
   },
   lattice: {
-    fill: 'rgba(26, 28, 68, 0.44)',
-    stroke: 'rgba(130, 118, 255, 0.26)',
-    accent: '#7a8bff',
+    fill: 'rgba(38, 22, 74, 0.44)',
+    stroke: 'rgba(155, 107, 255, 0.3)',
+    accent: '#9b6bff',
     displayName: 'THE LATTICE',
   },
   alabasterArchive: {
-    fill: 'rgba(66, 56, 34, 0.36)',
-    stroke: 'rgba(255, 190, 46, 0.28)',
-    accent: '#ffbe2e',
+    fill: 'rgba(66, 56, 28, 0.38)',
+    stroke: 'rgba(245, 208, 97, 0.3)',
+    accent: '#f5d061',
     displayName: 'ALABASTER ARCHIVE',
   },
   overclockForge: {
-    fill: 'rgba(68, 26, 18, 0.44)',
-    stroke: 'rgba(255, 134, 26, 0.28)',
-    accent: '#ff861a',
+    fill: 'rgba(72, 24, 16, 0.44)',
+    stroke: 'rgba(255, 90, 42, 0.3)',
+    accent: '#ff5a2a',
     displayName: 'OVERCLOCK FORGE',
   },
 };

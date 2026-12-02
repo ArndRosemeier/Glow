@@ -1,5 +1,12 @@
-import { PALETTE_BASE, PALETTE_GLOW, type RgbTuple } from '../geometry/index.ts';
+import { PALETTE_BASE, type RgbTuple } from '../geometry/index.ts';
 import type { BiomeId } from '../world/sectorTypes.ts';
+import {
+  FACTION_IDENTITIES,
+  getCoalitionStandingsForAllegiance,
+  getProtectedFactionsForAllegiance,
+  isCoalitionAlly,
+  isCoalitionEnemy,
+} from './coalitions.ts';
 
 export type FactionId = 'architects' | 'reclaimers' | 'weavers' | 'archivists';
 export type FactionRole = 'builder' | 'destroyer';
@@ -37,6 +44,7 @@ export function sanitizeFactionId(
 
 export const HOSTILE_THRESHOLD = -25;
 export const ALLIED_THRESHOLD = 35;
+export const COALITION_ENEMY_STANDING_CAP = -30;
 
 /** Morphing form blueprint gifted by each faction upon reaching Allied standing (+35). */
 export const FACTION_FORM_GIFTS: Readonly<
@@ -52,6 +60,7 @@ export interface FactionDefinition {
   readonly id: FactionId;
   readonly displayName: string;
   readonly shortCode: 'ARC' | 'REC' | 'WVR' | 'ARV';
+  readonly glyph: string;
   readonly glowColor: RgbTuple;
   readonly glowHex: number;
   readonly cssColor: string;
@@ -68,12 +77,13 @@ export const FACTION_DEFINITIONS: Readonly<Record<FactionId, FactionDefinition>>
     id: 'architects',
     displayName: 'The Architects',
     shortCode: 'ARC',
-    glowColor: PALETTE_GLOW.cyan,
-    glowHex: 0x2cf6ff,
-    cssColor: '#2cf6ff',
+    glyph: FACTION_IDENTITIES.architects.glyph,
+    glowColor: FACTION_IDENTITIES.architects.primaryRgb,
+    glowHex: 0x9b6bff,
+    cssColor: FACTION_IDENTITIES.architects.primaryHex,
     baseColor: PALETTE_BASE.obsidian,
     homeBiome: 'lattice',
-    rival: 'reclaimers',
+    rival: 'weavers',
     role: 'builder',
     blueprintId: 'cyan_relay_dome',
     blueprintLabel: 'RELAY DOME',
@@ -82,12 +92,13 @@ export const FACTION_DEFINITIONS: Readonly<Record<FactionId, FactionDefinition>>
     id: 'reclaimers',
     displayName: 'The Reclaimers',
     shortCode: 'REC',
-    glowColor: PALETTE_GLOW.amber,
-    glowHex: 0xff861a,
-    cssColor: '#ff861a',
+    glyph: FACTION_IDENTITIES.reclaimers.glyph,
+    glowColor: FACTION_IDENTITIES.reclaimers.primaryRgb,
+    glowHex: 0xff5a2a,
+    cssColor: FACTION_IDENTITIES.reclaimers.primaryHex,
     baseColor: PALETTE_BASE.charcoal,
     homeBiome: 'overclockForge',
-    rival: 'architects',
+    rival: 'archivists',
     role: 'destroyer',
     blueprintId: 'amber_collector_pylon',
     blueprintLabel: 'COLLECTOR PYLON',
@@ -96,12 +107,13 @@ export const FACTION_DEFINITIONS: Readonly<Record<FactionId, FactionDefinition>>
     id: 'weavers',
     displayName: 'The Weavers',
     shortCode: 'WVR',
-    glowColor: PALETTE_GLOW.magenta,
-    glowHex: 0xff2e97,
-    cssColor: '#ff3ea5',
+    glyph: FACTION_IDENTITIES.weavers.glyph,
+    glowColor: FACTION_IDENTITIES.weavers.primaryRgb,
+    glowHex: 0x2ee6ff,
+    cssColor: FACTION_IDENTITIES.weavers.primaryHex,
     baseColor: PALETTE_BASE.slate,
     homeBiome: 'origamiReach',
-    rival: 'archivists',
+    rival: 'architects',
     role: 'builder',
     blueprintId: 'violet_fractal_cluster',
     blueprintLabel: 'FRACTAL CLUSTER',
@@ -110,12 +122,13 @@ export const FACTION_DEFINITIONS: Readonly<Record<FactionId, FactionDefinition>>
     id: 'archivists',
     displayName: 'The Archivists',
     shortCode: 'ARV',
-    glowColor: PALETTE_GLOW.gold,
-    glowHex: 0xffbe2e,
-    cssColor: '#ffbe2e',
+    glyph: FACTION_IDENTITIES.archivists.glyph,
+    glowColor: FACTION_IDENTITIES.archivists.primaryRgb,
+    glowHex: 0xf5d061,
+    cssColor: FACTION_IDENTITIES.archivists.primaryHex,
     baseColor: PALETTE_BASE.alabaster,
     homeBiome: 'alabasterArchive',
-    rival: 'weavers',
+    rival: 'reclaimers',
     role: 'builder',
     blueprintId: 'gold_ring_obelisk',
     blueprintLabel: 'RING OBELISK',
@@ -252,13 +265,17 @@ export class FactionSystem {
     this.reset();
   }
 
-  /** Declares the player's allied faction allegiance; floors negative standing to `>= 0` so the pledged faction is never hostile. */
+  /**
+   * Declares the player's allied faction allegiance and initializes permanent 2v2 coalition
+   * standings (`home: +60`, `coalitionAlly: +45`, both opposing coalition enemies: `-55`).
+   */
   setAllegiance(factionId: FactionId): void {
     const next = sanitizeFactionId(factionId, DEFAULT_ALLEGIANCE_FACTION);
     this.allegiance = next;
     this.allegianceDeclared = true;
-    if (this.getStanding(next) < 0) {
-      this.standings.set(next, 0);
+    const initial = getCoalitionStandingsForAllegiance(next);
+    for (const id of ALL_FACTION_IDS) {
+      this.standings.set(id, initial[id]);
     }
   }
 
@@ -267,16 +284,33 @@ export class FactionSystem {
     return this.allegiance;
   }
 
+  /** Returns both factions protected from friendly fire (`[homeFaction, coalitionAlly]`). */
+  getProtectedFactions(): readonly [FactionId, FactionId] {
+    return getProtectedFactionsForAllegiance(this.allegiance);
+  }
+
+  private clampForCoalition(factionId: FactionId, raw: number): number {
+    const clamped = clampStanding(raw);
+    if (!this.allegianceDeclared) return clamped;
+    if (isCoalitionAlly(factionId, this.allegiance)) {
+      return Math.max(ALLIED_THRESHOLD, clamped);
+    }
+    if (isCoalitionEnemy(factionId, this.allegiance)) {
+      return Math.min(COALITION_ENEMY_STANDING_CAP, clamped);
+    }
+    return clamped;
+  }
+
   getStanding(factionId: FactionId): number {
     return this.standings.get(factionId) ?? 0;
   }
 
   getStance(factionId: FactionId): FactionStance {
-    const raw = computeFactionStance(this.getStanding(factionId));
-    if (this.allegianceDeclared && factionId === this.allegiance && raw === 'hostile') {
-      return 'neutral';
+    if (this.allegianceDeclared) {
+      if (isCoalitionAlly(factionId, this.allegiance)) return 'allied';
+      if (isCoalitionEnemy(factionId, this.allegiance)) return 'hostile';
     }
-    return raw;
+    return computeFactionStance(this.getStanding(factionId));
   }
 
   isHostile(factionId: FactionId): boolean {
@@ -323,7 +357,7 @@ export class FactionSystem {
     if (!Number.isFinite(delta) || delta === 0) return null;
     const prevStanding = this.getStanding(factionId);
     const previousStance = this.getStance(factionId);
-    const nextStanding = clampStanding(prevStanding + delta);
+    const nextStanding = this.clampForCoalition(factionId, prevStanding + delta);
     this.standings.set(factionId, nextStanding);
 
     const stance = this.getStance(factionId);
@@ -377,13 +411,21 @@ export class FactionSystem {
   restoreStandings(standings: Readonly<Record<string, number>>): void {
     for (const id of ALL_FACTION_IDS) {
       const raw = standings[id];
-      this.standings.set(id, typeof raw === 'number' && Number.isFinite(raw) ? clampStanding(raw) : 0);
+      const val = typeof raw === 'number' && Number.isFinite(raw) ? raw : 0;
+      this.standings.set(id, this.clampForCoalition(id, val));
     }
   }
 
   reset(): void {
-    for (const id of ALL_FACTION_IDS) {
-      this.standings.set(id, 0);
+    if (this.allegianceDeclared) {
+      const initial = getCoalitionStandingsForAllegiance(this.allegiance);
+      for (const id of ALL_FACTION_IDS) {
+        this.standings.set(id, initial[id]);
+      }
+    } else {
+      for (const id of ALL_FACTION_IDS) {
+        this.standings.set(id, 0);
+      }
     }
     this.parcelsTransformed = 0;
   }

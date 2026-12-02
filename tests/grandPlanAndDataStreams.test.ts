@@ -25,18 +25,18 @@ import {
 } from '../src/world/index.ts';
 
 describe('v0.004 — Grand Plan Incremental Builders, Cross-Faction Grafting & Visible Data Streams', () => {
-  it('1. Staged Megastructures: spawns (0,0) at stage 4 and (1,0)/(0,-1) at stage 2, advances stages with Visual==Collider & PlateColliders, and persists across reload', () => {
+  it('1. Staged Megastructures: spawns (-2,-2) at stage 4 and (-3,-2)/(-1,-2) at stage 2, advances stages with Visual==Collider & PlateColliders, and persists across reload', () => {
     const seed = 42019;
-    expect(resolveInitialMegastructureStage(0, 0, seed)).toBe(4);
-    expect(resolveInitialMegastructureStage(1, 0, seed)).toBe(2);
-    expect(resolveInitialMegastructureStage(0, -1, seed)).toBe(2);
+    expect(resolveInitialMegastructureStage(-2, -2, seed)).toBe(4);
+    expect(resolveInitialMegastructureStage(-3, -2, seed)).toBe(2);
+    expect(resolveInitialMegastructureStage(-1, -2, seed)).toBe(2);
 
-    // Verify ~35% staged distribution across a 6x6 world sample (excluding fixed spawn & neighbors)
+    // Verify ~35% staged distribution across a 6x6 world sample (excluding fixed sanctuary & neighbors)
     let stagedCount = 0;
     let totalSampled = 0;
     for (let sx = -3; sx <= 3; sx++) {
       for (let sz = -3; sz <= 3; sz++) {
-        if ((sx === 0 && sz === 0) || (sx === 1 && sz === 0) || (sx === 0 && sz === -1)) continue;
+        if ((sx === -2 && sz === -2) || (sx === -3 && sz === -2) || (sx === -1 && sz === -2)) continue;
         totalSampled++;
         if (resolveInitialMegastructureStage(sx, sz, seed) < 4) stagedCount++;
       }
@@ -55,9 +55,9 @@ describe('v0.004 — Grand Plan Incremental Builders, Cross-Faction Grafting & V
       streamRadius: 1,
       moteCount: 0,
     });
-    manager.warmupAround(160, 0, 0);
+    manager.warmupAround(-480, -320, 0);
 
-    const sec = manager.getSector(1, 0)!;
+    const sec = manager.getSector(-3, -2)!;
     expect(sec).toBeDefined();
     const mega = sec.megastructures[0]!;
     expect(mega).toBeDefined();
@@ -106,11 +106,11 @@ describe('v0.004 — Grand Plan Incremental Builders, Cross-Faction Grafting & V
     expect(adv4.newStage).toBe(4);
     expect(deltaLog.getGrandPlanStage(mega.id)).toBe(4);
 
-    // Unload and reload sector (1,0): Stage 4 & hybrid faction persist in SectorDeltaLog!
+    // Unload and reload sector (-3,-2): Stage 4 & hybrid faction persist in SectorDeltaLog!
     manager.warmupAround(960, 0, 0);
-    expect(manager.getSector(1, 0)).toBeUndefined();
-    manager.warmupAround(160, 0, 0);
-    const reloaded = manager.getSector(1, 0)!;
+    expect(manager.getSector(-3, -2)).toBeUndefined();
+    manager.warmupAround(-480, -320, 0);
+    const reloaded = manager.getSector(-3, -2)!;
     const reloadedMega = reloaded.megastructures[0]!;
     expect(reloadedMega.currentStage).toBe(4);
     expect(reloadedMega.hybridFactionId).toBe(adoptingFaction);
@@ -161,10 +161,10 @@ describe('v0.004 — Grand Plan Incremental Builders, Cross-Faction Grafting & V
       streamRadius: 0,
       moteCount: 0,
     });
-    manager.warmupAround(0, 0, 0);
+    manager.warmupAround(-320, -320, 0);
 
     const destruction = new DestructionSystem({ scene, sectorManager: manager, surfaceMaterial: mat });
-    const sec = manager.getSector(0, 0)!;
+    const sec = manager.getSector(-2, -2)!;
     const mega = sec.megastructures[0]!;
     const hostPillar = Array.from(sec.destructibleParts.values()).find(
       (p) => p.spec.megastructureId === mega.id && p.spec.kind === 'pillar' && p.spec.buildStage === 0,
@@ -187,7 +187,7 @@ describe('v0.004 — Grand Plan Incremental Builders, Cross-Faction Grafting & V
       timestamp: 2000,
     };
 
-    const mounted = manager.mountGrandPlanAddition(0, 0, graftRecord, true);
+    const mounted = manager.mountGrandPlanAddition(-2, -2, graftRecord, true);
     expect(mounted).not.toBeNull();
     expect(mounted!.spec.supportParentIds).toContain(hostPillar.spec.id);
     expect(mounted!.spec.factionId).toBe(competingFaction);
@@ -200,11 +200,11 @@ describe('v0.004 — Grand Plan Incremental Builders, Cross-Faction Grafting & V
     expect(graftPlates.length).toBe(2);
     expect(graftPlates.every((p) => p.normal[1] >= 0.85)).toBe(true);
 
-    // Unload and reload sector (0,0): grafted addition survives in SectorDeltaLog!
+    // Unload and reload sector (-2,-2): grafted addition survives in SectorDeltaLog!
     manager.warmupAround(640, 0, 0);
-    expect(manager.getSector(0, 0)).toBeUndefined();
-    manager.warmupAround(0, 0, 0);
-    const reloaded = manager.getSector(0, 0)!;
+    expect(manager.getSector(-2, -2)).toBeUndefined();
+    manager.warmupAround(-320, -320, 0);
+    const reloaded = manager.getSector(-2, -2)!;
     expect(reloaded.destructibleParts.has(graftRecord.graftId)).toBe(true);
     expect(reloaded.plateColliders.filter((p) => p.plateId === graftRecord.graftId).length).toBe(2);
 
@@ -236,14 +236,14 @@ describe('v0.004 — Grand Plan Incremental Builders, Cross-Faction Grafting & V
       streamRadius: 1,
       moteCount: 0,
     });
-    manager.warmupAround(0, 0, 1);
+    manager.warmupAround(-320, -320, 1);
 
-    // Mount a cross-faction graft in (0,0) so both 'staged' (in (1,0)/(0,-1)) and 'grafted' POIs appear
-    const sec0 = manager.getSector(0, 0)!;
+    // Mount a cross-faction graft in (-2,-2) so both 'staged' (in (-3,-2)/(-1,-2)) and 'grafted' POIs appear
+    const sec0 = manager.getSector(-2, -2)!;
     const host = Array.from(sec0.destructibleParts.values()).find((p) => p.spec.kind === 'pillar')!;
     manager.mountGrandPlanAddition(
-      0,
-      0,
+      -2,
+      -2,
       {
         graftId: 'graft_map_poi_test',
         hostNodeId: host.spec.id,
@@ -341,7 +341,7 @@ describe('v0.004 — Grand Plan Incremental Builders, Cross-Faction Grafting & V
       streamRadius: 1,
       moteCount: 0,
     });
-    manager.warmupAround(160, 0, 0);
+    manager.warmupAround(-480, -320, 0);
     const factionSystem = new FactionSystem();
     const quantaSystem = new QuantaSystem({ scene, surfaceMaterial: mat });
     const destruction = new DestructionSystem({ scene, sectorManager: manager, surfaceMaterial: mat });
@@ -357,12 +357,12 @@ describe('v0.004 — Grand Plan Incremental Builders, Cross-Faction Grafting & V
       onDataStreamEmit: (kind) => emittedKinds.push(kind),
     });
 
-    const sec10 = manager.getSector(1, 0)!;
+    const sec10 = manager.getSector(-3, -2)!;
     const mega10 = sec10.megastructures[0]!;
     const demoRes = actorSystem.stageGrandPlanAndDataStreamDemo(
       mega10.id,
-      1,
-      0,
+      -3,
+      -2,
       new THREE.Vector3(mega10.center[0], mega10.center[1] + 5, mega10.center[2]),
       new THREE.Vector3(mega10.center[0] + 45, mega10.center[1] + 2, mega10.center[2] + 45),
     );

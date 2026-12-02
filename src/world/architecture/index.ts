@@ -7,3 +7,4 @@ export * from './grandPlanSystem.ts';
 export * from './mountainTunnel.ts';
 export * from './regionalCenterpieces.ts';
 export * from './megacityLinks.ts';
+export * from './factionArchitectures.ts';

@@ -45,14 +45,19 @@ function locateRealRiftCell(seed = TEST_SEED): { sx: number; sz: number; x: numb
     for (let gz = -64; gz <= 64; gz++) {
       const wx = gx * 16 + 8;
       const wz = gz * 16 + 8;
-      if (isChasmAt(wx, wz, seed)) {
-        return {
-          sx: Math.round(wx / SECTOR_SIZE),
-          sz: Math.round(wz / SECTOR_SIZE),
-          x: wx,
-          z: wz,
-        };
-      }
+      if (!isChasmAt(wx, wz, seed)) continue;
+      const rim = findNearestSolidRimPoint(wx, wz, seed);
+      if (!rim || rim.y > -4) continue;
+      const dx = rim.x - wx;
+      const dz = rim.z - wz;
+      const len = Math.hypot(dx, dz) || 1;
+      if (isChasmAt(rim.x + (dx / len) * 16, rim.z + (dz / len) * 16, seed)) continue;
+      return {
+        sx: Math.round(wx / SECTOR_SIZE),
+        sz: Math.round(wz / SECTOR_SIZE),
+        x: wx,
+        z: wz,
+      };
     }
   }
   throw new Error('Expected at least one real fault rift cell within scan radius');
@@ -286,17 +291,17 @@ describe('v0.007 Rift Updraft Advertising, Deforming Abyss Trampoline, Fall Dama
       streamRadius: 1,
       moteCount: 0,
     });
-    manager.warmupAround(0, 0, 1);
+    manager.warmupAround(-480, -480, 1);
 
     const bumpers = manager.getElasticBumpersInActiveSectors();
     expect(bumpers.length).toBeGreaterThanOrEqual(4);
-    const hero = bumpers.find((b) => b.meta.sx === 0 && b.meta.sz === 0);
+    const hero = bumpers.find((b) => b.meta.sx === -3 && b.meta.sz === -3);
     expect(hero).toBeDefined();
 
     // Sync to WorldMapStore and verify 'elastic_bumper' POI markers exist
     const mapStore = new WorldMapStore();
     mapStore.syncFromSectorManager(manager);
-    const originSector = mapStore.getSector(0, 0);
+    const originSector = mapStore.getSector(-3, -3);
     expect(originSector).toBeDefined();
     const bumperMarkers = originSector!.markers.filter((m) => m.kind === 'elastic_bumper');
     expect(bumperMarkers.length).toBeGreaterThanOrEqual(1);

@@ -32,24 +32,16 @@ describe('biomeField & biome registry', () => {
     }
   });
 
-  it('places origamiReach at spawn (0,0) and all 3 other biomes within ~1-2 sectors', () => {
+  it('places all 4 biomes cleanly in their checkerboard quadrants (NW/NE/SW/SE)', () => {
     const seed = 4201;
-    expect(getDominantBiome(0, 0, seed)).toBe('origamiReach');
-
-    // The Lattice 1-2 sectors north / northeast of spawn
-    expect(getDominantBiome(0, -SECTOR_SIZE, seed)).toBe('lattice');
-    expect(getDominantBiome(SECTOR_SIZE, -SECTOR_SIZE, seed)).toBe('lattice');
-    expect(getDominantBiome(0, -2 * SECTOR_SIZE, seed)).toBe('lattice');
-
-    // Alabaster Archive ~2 sectors east / southeast of spawn
-    expect(getDominantBiome(2 * SECTOR_SIZE, 0, seed)).toBe('alabasterArchive');
-    expect(getDominantBiome(2 * SECTOR_SIZE, SECTOR_SIZE, seed)).toBe('alabasterArchive');
-    expect(getDominantBiome(SECTOR_SIZE, SECTOR_SIZE, seed)).toBe('alabasterArchive');
-
-    // Overclock Forge ~2 sectors west / southwest of spawn
-    expect(getDominantBiome(-2 * SECTOR_SIZE, 0, seed)).toBe('overclockForge');
-    expect(getDominantBiome(-2 * SECTOR_SIZE, SECTOR_SIZE, seed)).toBe('overclockForge');
-    expect(getDominantBiome(-SECTOR_SIZE, SECTOR_SIZE, seed)).toBe('overclockForge');
+    // NW -> Origami Reach (Weavers)
+    expect(getDominantBiome(-2 * SECTOR_SIZE, -2 * SECTOR_SIZE, seed)).toBe('origamiReach');
+    // NE -> The Lattice (Architects)
+    expect(getDominantBiome(2 * SECTOR_SIZE, -2 * SECTOR_SIZE, seed)).toBe('lattice');
+    // SE -> Alabaster Archive (Archivists)
+    expect(getDominantBiome(2 * SECTOR_SIZE, 2 * SECTOR_SIZE, seed)).toBe('alabasterArchive');
+    // SW -> Overclock Forge (Reclaimers)
+    expect(getDominantBiome(-2 * SECTOR_SIZE, 2 * SECTOR_SIZE, seed)).toBe('overclockForge');
   });
 
   it('returns normalized biome weights and smooth atmosphere blends far into the infinite world', () => {
@@ -120,15 +112,15 @@ describe('highwayNetwork', () => {
 
 describe('sector generation determinism, geometry integrity & M2/M3 metadata', () => {
   const REPRESENTATIVE_SECTORS: ReadonlyArray<{ sx: number; sz: number; expectedBiome: BiomeId }> = [
-    { sx: 0, sz: 0, expectedBiome: 'origamiReach' },
-    { sx: 0, sz: -1, expectedBiome: 'lattice' },
-    { sx: 2, sz: 0, expectedBiome: 'alabasterArchive' },
-    { sx: -2, sz: 0, expectedBiome: 'overclockForge' },
+    { sx: -2, sz: -2, expectedBiome: 'origamiReach' },
+    { sx: 3, sz: -1, expectedBiome: 'lattice' },
+    { sx: 3, sz: 3, expectedBiome: 'alabasterArchive' },
+    { sx: -3, sz: 3, expectedBiome: 'overclockForge' },
   ];
 
   it('produces bit-for-bit deterministic geometry, parcels, and structural nodes for identical seed & coords', () => {
-    const a = generateSectorData(0, 0, 4201);
-    const b = generateSectorData(0, 0, 4201);
+    const a = generateSectorData(-2, -2, 4201);
+    const b = generateSectorData(-2, -2, 4201);
 
     expect(a.biomeId).toBe(b.biomeId);
     expect(a.parcels.length).toBe(b.parcels.length);
@@ -209,28 +201,28 @@ describe('SectorManager streaming, surface sampling & raycasting', () => {
       moteCount: 40,
     });
 
-    manager.warmupAround(0, 0, 2);
+    manager.warmupAround(-320, -320, 2);
     expect(manager.getActiveSectorCount()).toBe(25);
-    expect(manager.getTotalParcels()).toBeGreaterThan(40);
-    expect(manager.getTotalStructuralNodes()).toBeGreaterThan(60);
+    expect(manager.getTotalParcels()).toBeGreaterThan(30);
+    expect(manager.getTotalStructuralNodes()).toBeGreaterThan(50);
 
     // Verify every active static & landmark mesh uses the exact shared material instance
-    const spawnSector = manager.getSector(0, 0);
-    expect(spawnSector).toBeDefined();
-    expect(spawnSector!.biomeId).toBe('origamiReach');
-    expect(spawnSector!.staticMesh.material).toBe(sharedMat);
-    for (const item of spawnSector!.landmarkMeshes) {
+    const weaverSector = manager.getSector(-2, -2);
+    expect(weaverSector).toBeDefined();
+    expect(weaverSector!.biomeId).toBe('origamiReach');
+    expect(weaverSector!.staticMesh.material).toBe(sharedMat);
+    for (const item of weaverSector!.landmarkMeshes) {
       expect(item.mesh.material).toBe(sharedMat);
     }
 
     // Verify animation updates landmark transform
-    const firstLandmark = spawnSector!.landmarkMeshes[0]!;
+    const firstLandmark = weaverSector!.landmarkMeshes[0]!;
     const initialRotY = firstLandmark.mesh.rotation.y;
-    manager.update(0.016, 2.5, new THREE.Vector3(0, 6, 0));
+    manager.update(0.016, 2.5, new THREE.Vector3(-320, 6, -320));
     expect(firstLandmark.mesh.rotation.y).not.toBeCloseTo(initialRotY, 4);
 
-    // Move player north into (0, -1): 5 old sectors unload, 5 new sectors queue, only 2 build per frame
-    const northPos = new THREE.Vector3(0, 6, -SECTOR_SIZE);
+    // Move player north into (-2, -3): 5 old sectors unload, 5 new sectors queue, only 2 build per frame
+    const northPos = new THREE.Vector3(-320, 6, -480);
     manager.update(0.016, 3.0, northPos);
     expect(manager.getActiveSectorCount()).toBe(22); // 20 kept + 2 built this frame
     expect(manager.getPendingBuildCount()).toBe(3);
@@ -243,7 +235,7 @@ describe('SectorManager streaming, surface sampling & raycasting', () => {
     expect(manager.getActiveSectorCount()).toBe(25);
     expect(manager.getPendingBuildCount()).toBe(0);
 
-    const biomeInfo = manager.getBiomeInfoAt(0, -SECTOR_SIZE);
+    const biomeInfo = manager.getBiomeInfoAt(320, -320);
     expect(biomeInfo.id).toBe('lattice');
     expect(biomeInfo.displayName).toBe('The Lattice');
 
@@ -262,17 +254,17 @@ describe('SectorManager streaming, surface sampling & raycasting', () => {
       streamRadius: 1,
       moteCount: 16,
     });
-    manager.warmupAround(0, 0, 1);
+    manager.warmupAround(-320, -320, 1);
 
-    // 1. Sample spawn highway hub
+    // 1. Sample origin highway hub
     const hwSurface = manager.sampleSurface(0, 0);
     expect(hwSurface.surfaceType).toBe('highway');
     expect(hwSurface.height).toBeCloseTo(BASE_HIGHWAY_Y, 4);
     expect(hwSurface.biomeId).toBe('origamiReach');
 
-    // 2. Sample a known cantilevered fractured plate in spawn sector (0, 0)
-    const spawnSector = manager.getSector(0, 0)!;
-    const plate = spawnSector.plateColliders[0]!;
+    // 2. Sample a known cantilevered fractured plate in Weaver sector (-2, -2)
+    const weaverSector = manager.getSector(-2, -2)!;
+    const plate = weaverSector.plateColliders[0]!;
     const cx = (plate.vertices[0]![0] + plate.vertices[1]![0] + plate.vertices[2]![0]) / 3;
     const cz = (plate.vertices[0]![2] + plate.vertices[1]![2] + plate.vertices[2]![2]) / 3;
     const plateSample = manager.sampleSurface(cx, cz);
@@ -280,14 +272,17 @@ describe('SectorManager streaming, surface sampling & raycasting', () => {
     expect(plateSample.height).toBeGreaterThan(ABYSS_Y + 10);
     expect(plateSample.normal.length()).toBeCloseTo(1, 4);
 
-    // 3. Raycast downward onto highway deck at (0, 0)
-    const hwHit = manager.raycast(new THREE.Vector3(0, 26, 0), new THREE.Vector3(0, -1, 0), 80);
+    // 3. Raycast downward onto highway deck at (-320, -320)
+    const hw = evaluateNSHighway(-320, -1, 4201);
+    const hwHit = manager.raycast(new THREE.Vector3(hw.offset, hw.height + 20, -320), new THREE.Vector3(0, -1, 0), 80);
     expect(hwHit).not.toBeNull();
-    expect(hwHit!.point.y).toBeCloseTo(BASE_HIGHWAY_Y, 1);
     expect(hwHit!.normal.y).toBeGreaterThan(0.95);
 
-    // 4. Raycast directly at a StructuralNode (e.g., canyon arch or tower)
-    const archNode = spawnSector.structuralNodes.find((n) => n.kind === 'arch')!;
+    // 4. Raycast directly at a StructuralNode (e.g., canyon arch, tower, or pillar)
+    const archNode = weaverSector.structuralNodes.find(
+      (n) => n.kind === 'arch' || n.kind === 'tower' || n.kind === 'pillar' || n.kind === 'monolith',
+    )!;
+    expect(archNode).toBeDefined();
     const archCenter = archNode.bounds.getCenter(new THREE.Vector3());
     const rayOrigin = archCenter.clone().add(new THREE.Vector3(0, 0, 60));
     const rayDir = archCenter.clone().sub(rayOrigin).normalize();

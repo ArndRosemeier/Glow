@@ -4,6 +4,7 @@ import type { MatchModeSnapshot } from '../net/protocol.ts';
 import type { RemoteMapPilot } from '../net/remotePlayers.ts';
 import {
   SECTOR_SIZE,
+  getBorderCheckpoints,
   worldToSectorCoord,
   type SovereignCoreMapSnapshot,
 } from '../world/index.ts';
@@ -459,12 +460,65 @@ export class WorldMapModal extends BaseModal {
     ctx.fillStyle = '#02060f';
     ctx.fillRect(0, 0, cssW, cssH);
 
+    // 1b. Bounded 3.2 km × 3.2 km Checkerboard Quadrants, Neutral Frontier & Central Neutral Nexus
+    const [rimL, rimT] = worldToScreen(-1600, -1600);
+    const [rimR, rimB] = worldToScreen(1600, 1600);
+    const [frNegX, frNegZ] = worldToScreen(-95, -95);
+    const [frPosX, frPosZ] = worldToScreen(95, 95);
+    const [nxX, nxY] = worldToScreen(0, 0);
+
+    // Subtle 4-quadrant checkerboard faction washes (NW ◇ WVR, NE ▣ ARC, SW ▲ REC, SE ◎ ARV)
+    const quadRects: ReadonlyArray<{
+      readonly x: number;
+      readonly y: number;
+      readonly w: number;
+      readonly h: number;
+      readonly fill: string;
+      readonly accent: string;
+      readonly label: string;
+      readonly cx: number;
+      readonly cz: number;
+    }> = [
+      { x: rimL, y: rimT, w: frNegX - rimL, h: frNegZ - rimT, fill: 'rgba(46, 230, 255, 0.065)', accent: 'rgba(46, 230, 255, 0.42)', label: '◇ WEAVERS · NW', cx: -860, cz: -860 },
+      { x: frPosX, y: rimT, w: rimR - frPosX, h: frNegZ - rimT, fill: 'rgba(155, 107, 255, 0.065)', accent: 'rgba(155, 107, 255, 0.44)', label: '▣ ARCHITECTS · NE', cx: 860, cz: -860 },
+      { x: rimL, y: frPosZ, w: frNegX - rimL, h: rimB - frPosZ, fill: 'rgba(255, 90, 42, 0.065)', accent: 'rgba(255, 90, 42, 0.44)', label: '▲ RECLAIMERS · SW', cx: -860, cz: 860 },
+      { x: frPosX, y: frPosZ, w: rimR - frPosX, h: rimB - frPosZ, fill: 'rgba(245, 208, 97, 0.065)', accent: 'rgba(245, 208, 97, 0.44)', label: '◎ ARCHIVISTS · SE', cx: 860, cz: 860 },
+    ];
+    for (const q of quadRects) {
+      ctx.fillStyle = q.fill;
+      ctx.fillRect(q.x, q.y, q.w, q.h);
+      const [lx, ly] = worldToScreen(q.cx, q.cz);
+      if (lx > -120 && lx < cssW + 120 && ly > -40 && ly < cssH + 40) {
+        ctx.fillStyle = q.accent;
+        ctx.font = '700 10px monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(q.label, lx, ly);
+      }
+    }
+
+    // Neutral Frontier cross-corridors (|x| <= 95 and |z| <= 95)
+    ctx.fillStyle = 'rgba(196, 214, 232, 0.065)';
+    ctx.fillRect(frNegX, rimT, frPosX - frNegX, rimB - rimT);
+    ctx.fillRect(rimL, frNegZ, rimR - rimL, frPosZ - frNegZ);
+    ctx.strokeStyle = 'rgba(208, 224, 240, 0.18)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([5, 5]);
+    ctx.strokeRect(frNegX, rimT, frPosX - frNegX, rimB - rimT);
+    ctx.strokeRect(rimL, frNegZ, rimR - rimL, frPosZ - frNegZ);
+    ctx.setLineDash([]);
+
+    // Bounded 3.2 km × 3.2 km Perimeter Rim frame
+    ctx.strokeStyle = 'rgba(255, 86, 102, 0.58)';
+    ctx.lineWidth = 2.0;
+    ctx.strokeRect(rimL, rimT, rimR - rimL, rimB - rimT);
+
     // Subtle unexplored sector blueprint grid
     const sxMin = worldToSectorCoord(minWorldX) - 1;
     const sxMax = worldToSectorCoord(maxWorldX) + 1;
     const szMin = worldToSectorCoord(minWorldZ) - 1;
     const szMax = worldToSectorCoord(maxWorldZ) + 1;
-    ctx.strokeStyle = 'rgba(44, 246, 255, 0.06)';
+    ctx.strokeStyle = 'rgba(46, 230, 255, 0.06)';
     ctx.lineWidth = 1;
     for (let sx = sxMin; sx <= sxMax + 1; sx++) {
       const [px] = worldToScreen((sx - 0.5) * SECTOR_SIZE, this.panZ);
@@ -479,6 +533,43 @@ export class WorldMapModal extends BaseModal {
       ctx.moveTo(0, py);
       ctx.lineTo(cssW, py);
       ctx.stroke();
+    }
+
+    // White-silver Central Neutral Nexus sanctuary ring (200m radius) & 16 Fortified Border Checkpoints
+    const nexusPx = 200 * scale;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(nxX, nxY, nexusPx, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(226, 238, 250, 0.11)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(236, 246, 255, 0.72)';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    if (nexusPx >= 18) {
+      ctx.fillStyle = 'rgba(242, 248, 255, 0.85)';
+      ctx.font = '700 8.5px monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('✦ NEXUS', nxX, nxY - Math.min(nexusPx * 0.45, 16));
+    }
+    ctx.restore();
+
+    const checkpoints = getBorderCheckpoints();
+    for (let i = 0; i < checkpoints.length; i++) {
+      const cp = checkpoints[i]!;
+      const [cpx, cpy] = worldToScreen(cp.x, cp.z);
+      if (cpx < -12 || cpx > cssW + 12 || cpy < -12 || cpy > cssH + 12) continue;
+      const col = FACTION_DEFINITIONS[cp.factionId].cssColor;
+      ctx.save();
+      ctx.translate(cpx, cpy);
+      ctx.fillStyle = col;
+      ctx.strokeStyle = '#040a14';
+      ctx.lineWidth = 1;
+      const w = cp.axis === 'x' ? 4 : 7;
+      const h = cp.axis === 'x' ? 7 : 4;
+      ctx.fillRect(-w * 0.5, -h * 0.5, w, h);
+      ctx.strokeRect(-w * 0.5, -h * 0.5, w, h);
+      ctx.restore();
     }
 
     // 2. Explored sectors (biome tint, border, coordinate label, rare fault rifts)

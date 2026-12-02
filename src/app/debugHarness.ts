@@ -1253,7 +1253,11 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
     },
     stageHoverPrismBeamDemo: () => {
       ctx.resetInputs();
-      const mirrors = sectorManager.getMirrorMonolithsInActiveSectors();
+      let mirrors = sectorManager.getMirrorMonolithsInActiveSectors();
+      if (mirrors.length === 0) {
+        sectorManager.warmupAround(-320, -320, 1);
+        mirrors = sectorManager.getMirrorMonolithsInActiveSectors();
+      }
       if (mirrors.length === 0) return null;
       const playerPos = controller.getState().position;
       mirrors.sort((a, b) => {
@@ -1418,11 +1422,11 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
     },
     stageSiegeShockwaveDemo: () => {
       ctx.resetInputs();
-      sectorManager.warmupAround(0, 0, 2);
+      sectorManager.warmupAround(-320, -320, 1);
       settingsStore.update({ showTelemetry: false });
       const mega = sectorManager
         .getMegastructuresInActiveSectors()
-        .find((m) => m.sx === 0 && m.sz === 0);
+        .find((m) => m.sx === -2 && m.sz === -2);
       const targetPos = mega
         ? new THREE.Vector3(mega.center[0] + 10, mega.center[1], mega.center[2] + 10)
         : new THREE.Vector3(14, 0, 14);
@@ -1462,10 +1466,10 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
     stageRelicAndVaultDemo: () => {
       ctx.resetInputs();
       settingsStore.update({ showTelemetry: false });
-      // Ensure nearest curated Relic Shrine (0, 1) is visible and unclaimed for close-up inspection
-      sectorManager.warmupAround(0, 0, 2);
+      // Ensure nearest curated Relic Shrine (-1, -1) is visible and unclaimed for close-up inspection
+      sectorManager.warmupAround(-160, -160, 1);
       const shrines = sectorManager.getRelicShrinesInActiveSectors();
-      const shrine = shrines.find((s) => s.spec.sx === 0 && s.spec.sz === 1) ?? shrines[0] ?? null;
+      const shrine = shrines.find((s) => s.spec.sx === -1 && s.spec.sz === -1) ?? shrines[0] ?? null;
       const vaults = sectorManager.getBlueprintVaultsInActiveSectors();
       const vault = vaults.find((v) => v.live) ?? vaults[0] ?? null;
       if (!shrine && !vault) return null;
@@ -1612,10 +1616,10 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
       ctx.resetInputs();
       ctx.setDebugForcedSpeed(null);
       settingsStore.update({ showTelemetry: false });
-      sectorManager.warmupAround(0, 0, 2);
+      sectorManager.warmupAround(-480, -480, 1);
 
       const bumpers = sectorManager.getElasticBumpersInActiveSectors();
-      const hero = bumpers.find((b) => b.meta.sx === 0 && b.meta.sz === 0) ?? bumpers[0];
+      const hero = bumpers.find((b) => b.meta.sx === -3 && b.meta.sz === -3) ?? bumpers[0];
       if (!hero) return null;
 
       const [cx, cy, cz] = hero.meta.center;
@@ -1951,8 +1955,8 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
       settingsStore.update({ showTelemetry: false });
       ctx.requestFormMorph(VECTOR_CYCLE_FORM_ID, { free: true });
 
-      // Warm up around spawn vista and pick a live Relay Gate to frame an unmistakable [E] Sync + Signal tableau
-      sectorManager.warmupAround(0, 0, 2);
+      // Warm up Weaver territory and pick a live Relay Gate to frame an unmistakable [E] Sync + Signal tableau
+      sectorManager.warmupAround(-320, -320, 1);
       const gates = sectorManager.getRelayGatesInActiveSectors().filter((g) => g.live);
       const anchorGate = gates[0];
       const basePos = anchorGate

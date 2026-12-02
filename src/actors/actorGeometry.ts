@@ -989,3 +989,100 @@ export function orientUnitBeamMesh(
   mesh.scale.set(width, width, dist);
   mesh.visible = true;
 }
+
+/**
+ * White-Silver Neutral Nexus Peacekeeper Sentinel: alabaster-silver diamond core,
+ * twin tilted silver-gold gyro rings, and twin forward deterrent emitter blades
+ * sharing canonical `tronVectorSurface` (0 new shaders).
+ */
+export function buildPeacekeeperGeometry(): THREE.BufferGeometry {
+  const builder = new VectorMeshBuilder();
+  const silverHull = createSurfaceStyle({
+    baseColor: [0.84, 0.88, 0.94],
+    glowColor: PALETTE_GLOW.iceWhite,
+    circuitDensity: 0.34,
+    emissiveStrength: 1.35,
+    roughness: 0.14,
+    edgeWidth: 1.25,
+  });
+  const titaniumCore = createSurfaceStyle({
+    baseColor: [0.16, 0.2, 0.28],
+    glowColor: [1.0, 0.86, 0.42],
+    circuitDensity: 0.48,
+    emissiveStrength: 1.75,
+    roughness: 0.12,
+    edgeWidth: 1.3,
+  });
+  const whiteGlow = createSurfaceStyle({
+    baseColor: [0.92, 0.96, 1.0],
+    glowColor: PALETTE_GLOW.iceWhite,
+    circuitDensity: 0.6,
+    emissiveStrength: 2.55,
+    roughness: 0.08,
+    edgeWidth: 1.5,
+  });
+
+  // Central faceted diamond sentinel chassis
+  builder.addPolyhedron({
+    center: [0, 0.4, 0],
+    radius: 1.65,
+    kind: 'diamond',
+    scale: [1.0, 1.35, 1.0],
+    style: silverHull,
+  });
+
+  // Dark-titanium equatorial collar & gold-lined emitter eye
+  builder.addTaperedPrism({
+    baseCenter: [0, -0.35, 0],
+    height: 1.5,
+    bottomRadius: 1.25,
+    topRadius: 1.25,
+    sides: 6,
+    style: titaniumCore,
+    capStyle: whiteGlow,
+  });
+
+  // Concentric Peacekeeper halo ring truss
+  builder.addRingTruss({
+    center: [0, 0.4, 0],
+    radius: 3.1,
+    tubeWidth: 0.32,
+    tubeDepth: 0.24,
+    segments: 16,
+    rotation: [Math.PI * 0.5 + 0.32, 0.2, 0],
+    style: silverHull,
+    accentStyle: whiteGlow,
+  });
+  builder.addRingTruss({
+    center: [0, 0.4, 0],
+    radius: 2.45,
+    tubeWidth: 0.22,
+    tubeDepth: 0.18,
+    segments: 14,
+    rotation: [Math.PI * 0.5 - 0.44, -0.3, 0.24],
+    style: titaniumCore,
+    accentStyle: whiteGlow,
+  });
+
+  // Twin forward swept white-silver deterrent emitter wings
+  for (const side of [-1, 1] as const) {
+    builder.addBox({
+      center: [side * 2.15, 0.25, -0.4],
+      size: [0.46, 0.55, 2.8],
+      rotation: [0, side * 0.14, 0],
+      style: silverHull,
+    });
+    builder.addTaperedPrism({
+      baseCenter: [side * 2.25, 0.25, -2.0],
+      height: 0.9,
+      bottomRadius: 0.28,
+      topRadius: 0.06,
+      sides: 4,
+      phaseAngle: Math.PI / 4,
+      style: whiteGlow,
+      capStyle: whiteGlow,
+    });
+  }
+
+  return builder.toBufferGeometry();
+}

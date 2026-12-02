@@ -10,6 +10,8 @@ import {
   FACTION_DEFINITIONS,
   FactionSystem,
   biomeToOwnerFaction,
+  getProtectedFactionsForAllegiance,
+  isCoalitionEnemy,
   pickCompetingFaction,
   type FactionId,
   type FactionStructureBlueprintId,
@@ -28,8 +30,11 @@ import { createRibbonEffectMaterial } from '../render/index.ts';
 import {
   ABYSS_Y,
   GRAFT_KIND_LABELS,
+  NEXUS_PEACEKEEPER_RADIUS,
   SECTOR_SIZE,
   getDominantBiome,
+  getNexusPeacekeeperAnchors,
+  isInsideNeutralNexus,
   worldToSectorCoord,
   type BiomeId,
   type GrandPlanTarget,
@@ -40,6 +45,7 @@ import {
   buildBuilderDroneGeometry,
   buildEnforcerGeometry,
   buildHarvesterGeometry,
+  buildPeacekeeperGeometry,
   buildWireframeScaffoldGeometry,
   createUnitBeamGeometry,
   getFactionBlueprintSpec,
@@ -57,7 +63,7 @@ import type { TargetableEntity } from '../player/targetingSystem.ts';
 import type { QuantaSystem } from './quantaSystem.ts';
 
 export type HostileActorRole = 'enforcer' | 'interceptor' | 'aegis_bastion' | 'null_reaper';
-export type ActorRole = 'harvester' | 'builder' | HostileActorRole;
+export type ActorRole = 'harvester' | 'builder' | 'peacekeeper' | HostileActorRole;
 export type GridHeatTier = 0 | 1 | 2 | 3 | 4;
 
 export function isHostileActorRole(role: ActorRole): role is HostileActorRole {
@@ -72,6 +78,7 @@ export function isHostileActorRole(role: ActorRole): role is HostileActorRole {
 export function formatActorRoleLabel(role: ActorRole): string {
   if (role === 'aegis_bastion') return 'AEGIS BASTION';
   if (role === 'null_reaper') return 'NULL-REAPER';
+  if (role === 'peacekeeper') return 'NEXUS PEACEKEEPER';
   return role.toUpperCase();
 }
 
@@ -232,6 +239,7 @@ export interface ActorSystemStats {
   readonly total: number;
   readonly harvesters: number;
   readonly builders: number;
+  readonly peacekeepers: number;
   readonly enforcers: number;
   readonly interceptors: number;
   readonly aegisBastions: number;
@@ -239,6 +247,7 @@ export interface ActorSystemStats {
   readonly totalHostiles: number;
   readonly gridHeat: number;
   readonly gridHeatTier: GridHeatTier;
+  readonly nexusViolationRemaining: number;
   readonly builtStructures: number;
   readonly distantTransforms: number;
   readonly activeHostileBolts: number;
@@ -273,6 +282,7 @@ export interface ActorSystemOptions {
   ) => void;
   onGateDispatchStart?: (event: GateDispatchEvent) => void;
   onSkirmishBolt?: (event: SkirmishBoltEvent) => void;
+  onNexusViolation?: (remainingSec: number) => void;
   maxHarvesters?: number;
   maxBuilders?: number;
   maxEnforcers?: number;
@@ -700,6 +710,7 @@ export class ActorSystem {
   ) => void;
   private readonly onGateDispatchStart?: (event: GateDispatchEvent) => void;
   private readonly onSkirmishBolt?: (event: SkirmishBoltEvent) => void;
+  private readonly onNexusViolation?: (remainingSec: number) => void;
 
   private readonly maxHarvesters: number;
   private readonly maxBuilders: number;
@@ -713,15 +724,18 @@ export class ActorSystem {
   private readonly enforcerGeoms = new Map<FactionId, THREE.BufferGeometry>();
   private readonly archetypeGeoms = new Map<string, THREE.BufferGeometry>();
   private readonly scaffoldGeoms = new Map<FactionId, THREE.BufferGeometry>();
+  private readonly peacekeeperGeom: THREE.BufferGeometry;
   private readonly unitBeamGeom: THREE.BufferGeometry;
 
   private readonly harvesterBeamMat: THREE.ShaderMaterial;
   private readonly builderBeamMats = new Map<FactionId, THREE.ShaderMaterial>();
   private readonly hostileBoltMat: THREE.ShaderMaterial;
+  private readonly peacekeeperBoltMat: THREE.ShaderMaterial;
   private readonly dispatchBeamMat: THREE.ShaderMaterial;
 
   private readonly actors: ActorEntity[] = [];
   private readonly hostileBolts: HostileBolt[] = [];
+  private readonly peacekeeperBolts: HostileBolt[] = [];
   private readonly dispatchBeams: DispatchBeamSlot[] = [];
   private readonly relayGates = new Map<string, RelayGateRuntimeState>();
   private readonly knownStagedMegas = new Map<
@@ -739,9 +753,11 @@ export class ActorSystem {
   private gridHeat = 0;
   private heatCooldownDelay = 0;
   private heatCooldownMultiplier = 1.0;
+  private nexusViolationTimer = 0;
   private difficultyId: DifficultyId = DEFAULT_DIFFICULTY;
   private difficultyPreset: DifficultyPreset = getDifficultyPreset(DEFAULT_DIFFICULTY);
   private playerAllegiance: FactionId | null = null;
+  private readonly protectedFactions = new Set<FactionId>();
   private readonly lastHeatSourcePos = new THREE.Vector3();
 
   private readonly tmpVecA = new THREE.Vector3();
@@ -765,6 +781,7 @@ export class ActorSystem {
     this.onPlayerHit = options.onPlayerHit;
     this.onGateDispatchStart = options.onGateDispatchStart;
     this.onSkirmishBolt = options.onSkirmishBolt;
+    this.onNexusViolation = options.onNexusViolation;
 
     this.maxHarvesters = Math.max(0, Math.floor(options.maxHarvesters ?? DEFAULT_MAX_HARVESTERS));
     this.maxBuilders = Math.max(0, Math.floor(options.maxBuilders ?? DEFAULT_MAX_BUILDERS));
@@ -779,8 +796,9 @@ export class ActorSystem {
     this.group.name = 'GlowLivingActors';
     options.scene.add(this.group);
 
-    // Pre-build all actor, archetype, scaffold, and beam geometries once at boot
+    // Pre-build all actor, archetype, peacekeeper, scaffold, and beam geometries once at boot
     this.unitBeamGeom = createUnitBeamGeometry(1.0);
+    this.peacekeeperGeom = buildPeacekeeperGeometry();
     const advancedRoles: readonly Exclude<HostileActorRole, 'enforcer'>[] = [
       'interceptor',
       'aegis_bastion',
@@ -834,6 +852,18 @@ export class ActorSystem {
     });
     options.onMaterialCreated?.(this.hostileBoltMat);
 
+    this.peacekeeperBoltMat = createRibbonEffectMaterial({
+      mode: 'bolt',
+      color: 0xdceeff,
+      coreColor: 0xffffff,
+      intensity: 4.2,
+      opacity: 0.98,
+      pulseSpeed: 4.8,
+      tailFade: 0.55,
+      additive: true,
+    });
+    options.onMaterialCreated?.(this.peacekeeperBoltMat);
+
     this.dispatchBeamMat = createRibbonEffectMaterial({
       mode: 'bolt',
       color: 0xff2c58,
@@ -865,6 +895,29 @@ export class ActorSystem {
         targetActorId: null,
         age: 0,
         maxAge: 2.6,
+        active: false,
+      });
+    }
+
+    // Pre-allocate 8 white-silver Neutral Peacekeeper deterrent bolts (0 runtime compiles)
+    for (let i = 0; i < 8; i++) {
+      const mesh = new THREE.Mesh(this.unitBeamGeom, this.peacekeeperBoltMat);
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      this.group.add(mesh);
+      this.peacekeeperBolts.push({
+        mesh,
+        position: new THREE.Vector3(),
+        velocity: new THREE.Vector3(),
+        factionId: 'archivists',
+        damage: 24,
+        beamLength: 5.2,
+        beamWidth: 0.44,
+        hitRadius: 3.1,
+        sourceActorId: null,
+        targetActorId: null,
+        age: 0,
+        maxAge: 2.2,
         active: false,
       });
     }
@@ -939,14 +992,94 @@ export class ActorSystem {
     return this.difficultyId;
   }
 
-  /** Sets the player's declared faction allegiance (blocks player friendly fire & prevents allied hostility). */
+  /**
+   * Sets the player's protected allied factions (home faction + permanent coalition ally).
+   * Blocks player friendly fire, target lock-on, and hostile aggro for all protected factions.
+   */
+  setProtectedFactions(factions: readonly FactionId[] | null): void {
+    this.protectedFactions.clear();
+    if (!factions || factions.length === 0) {
+      this.playerAllegiance = null;
+      return;
+    }
+    for (let i = 0; i < factions.length; i++) {
+      this.protectedFactions.add(factions[i]!);
+    }
+    this.playerAllegiance = factions[0]!;
+  }
+
+  /**
+   * Sets the player's declared faction allegiance, automatically protecting BOTH the home
+   * faction and its permanent 2v2 coalition ally from friendly fire and hostile aggro.
+   */
   setPlayerAllegiance(factionId: FactionId | null): void {
-    this.playerAllegiance = factionId;
+    if (!factionId) {
+      this.setProtectedFactions(null);
+      return;
+    }
+    this.setProtectedFactions(getProtectedFactionsForAllegiance(factionId));
   }
 
   /** Returns the player's declared faction allegiance, or `null` if unset. */
   getPlayerAllegiance(): FactionId | null {
     return this.playerAllegiance;
+  }
+
+  /** Returns all currently protected allied factions (home + coalition ally). */
+  getProtectedFactions(): FactionId[] {
+    return Array.from(this.protectedFactions);
+  }
+
+  /** True when the given faction is currently protected from friendly fire and hostile aggro. */
+  isFactionProtected(factionId: FactionId | null | undefined): boolean {
+    return !!factionId && this.protectedFactions.has(factionId);
+  }
+
+  /**
+   * Flags a `12s` Neutral Nexus Peacekeeper cease-fire violation if the player fires inside
+   * the Central Neutral Nexus (`<= 200m`). Returns `true` when triggered.
+   */
+  notifyPlayerWeaponFiredInNexus(playerPos: THREE.Vector3): boolean {
+    if (!isInsideNeutralNexus(playerPos.x, playerPos.z)) return false;
+    const wasViolating = this.nexusViolationTimer > 0;
+    this.nexusViolationTimer = 12.0;
+    if (!wasViolating) {
+      this.onNexusViolation?.(this.nexusViolationTimer);
+    }
+    return true;
+  }
+
+  /** Remaining seconds on the active Neutral Nexus Peacekeeper violation timer (`0` when clear). */
+  getNexusViolationRemaining(): number {
+    return this.nexusViolationTimer;
+  }
+
+  /** Ensures all 4 cardinal Neutral Nexus Peacekeeper sentinels are active at their patrol gates. */
+  ensureNexusPeacekeepers(): number {
+    const anchors = getNexusPeacekeeperAnchors();
+    const existingIds = new Set<string>();
+    for (const actor of this.actors) {
+      if (actor.role === 'peacekeeper') {
+        existingIds.add(actor.id);
+      }
+    }
+    let spawned = 0;
+    for (let i = 0; i < anchors.length; i++) {
+      const anchor = anchors[i]!;
+      if (existingIds.has(anchor.id)) continue;
+      const groundY = this.sampleTerrainY(anchor.x, anchor.z, 6.0);
+      const pos = new THREE.Vector3(anchor.x, groundY + 8.5, anchor.z);
+      const pk = this.createActor('peacekeeper', 'archivists', pos);
+      pk.id = anchor.id;
+      pk.mesh.name = anchor.id;
+      pk.homePos.copy(pos);
+      pk.targetPos.copy(pos);
+      pk.phase = anchor.patrolAngle;
+      pk.fireCooldown = 0.15;
+      pk.state = 'patrol';
+      spawned++;
+    }
+    return spawned;
   }
 
   /** Returns the effective hostile actor cap for the given (or current) Grid Heat tier. */
@@ -963,7 +1096,7 @@ export class ActorSystem {
     const radiusSq = safeRadius * safeRadius;
     for (const actor of this.actors) {
       if (!isHostileActorRole(actor.role)) continue;
-      if (this.playerAllegiance !== null && actor.factionId === this.playerAllegiance) continue;
+      if (this.isFactionProtected(actor.factionId)) continue;
       if (actor.position.distanceToSquared(center) <= radiusSq) {
         return true;
       }
@@ -1010,6 +1143,15 @@ export class ActorSystem {
         bolt.targetActorId = null;
       }
     }
+    for (const bolt of this.peacekeeperBolts) {
+      if (bolt.active) {
+        bolt.active = false;
+        bolt.mesh.visible = false;
+        bolt.sourceActorId = null;
+        bolt.targetActorId = null;
+      }
+    }
+    this.nexusViolationTimer = 0;
 
     return cleared;
   }
@@ -1071,6 +1213,7 @@ export class ActorSystem {
   }
 
   private getGeometryForRole(role: ActorRole, factionId: FactionId): THREE.BufferGeometry {
+    if (role === 'peacekeeper') return this.peacekeeperGeom;
     if (role === 'harvester') return this.harvesterGeoms.get(factionId)!;
     if (role === 'builder') return this.builderGeoms.get(factionId)!;
     if (role === 'enforcer') return this.enforcerGeoms.get(factionId)!;
@@ -1082,6 +1225,7 @@ export class ActorSystem {
     const mesh = new THREE.Mesh(geom, this.surfaceMaterial);
     mesh.position.copy(pos);
     if (role === 'enforcer') mesh.scale.setScalar(1.28);
+    else if (role === 'peacekeeper') mesh.scale.setScalar(1.35);
     else if (role === 'interceptor') mesh.scale.setScalar(1.05);
     else if (role === 'aegis_bastion') mesh.scale.setScalar(1.15);
     else if (role === 'null_reaper') mesh.scale.setScalar(1.18);
@@ -1125,17 +1269,19 @@ export class ActorSystem {
     }
 
     const baseMaxHp =
-      role === 'harvester'
-        ? 70
-        : role === 'builder'
-          ? 60
-          : role === 'interceptor'
-            ? 42
-            : role === 'aegis_bastion'
-              ? 140
-              : role === 'null_reaper'
-                ? 115
-                : 55;
+      role === 'peacekeeper'
+        ? 999
+        : role === 'harvester'
+          ? 70
+          : role === 'builder'
+            ? 60
+            : role === 'interceptor'
+              ? 42
+              : role === 'aegis_bastion'
+                ? 140
+                : role === 'null_reaper'
+                  ? 115
+                  : 55;
     const maxHp = isHostileActorRole(role)
       ? scaleDifficultyInt(baseMaxHp, this.difficultyPreset.enemyHpMultiplier, 10)
       : baseMaxHp;
@@ -1471,7 +1617,7 @@ export class ActorSystem {
 
           if (role && gate.live) {
             const heatTier = computeGridHeatTier(this.gridHeat).tier;
-            const alliedGate = this.playerAllegiance !== null && fid === this.playerAllegiance;
+            const alliedGate = this.isFactionProtected(fid);
             const stillHostile =
               !isHostileActorRole(role) ||
               (!alliedGate && (this.factionSystem.getStance(fid) === 'hostile' || heatTier >= 2));
@@ -1591,10 +1737,21 @@ export class ActorSystem {
   }
 
   private maintainPopulation(playerPos: THREE.Vector3): void {
+    const distFromNexus = Math.hypot(playerPos.x, playerPos.z);
+    if (distFromNexus <= 420) {
+      this.ensureNexusPeacekeepers();
+    }
+
     // Prune distant non-working utility actors to stay focused around the player
     for (let i = this.actors.length - 1; i >= 0; i--) {
       const a = this.actors[i]!;
       if (a.demoLockTimer > 0) continue;
+      if (a.role === 'peacekeeper') {
+        if (distFromNexus > 520) {
+          this.removeActorAt(i);
+        }
+        continue;
+      }
       if (isHostileActorRole(a.role)) continue; // Hostiles disengage & fly back to home gate
       if (a.position.distanceTo(playerPos) > ACTOR_DESPAWN_RADIUS) {
         this.removeActorAt(i);
@@ -1608,18 +1765,17 @@ export class ActorSystem {
     const playerBiomeFaction = biomeToOwnerFaction(
       this.sectorManager.getBiomeInfoAt(playerPos.x, playerPos.z).id,
     );
-    const inPeacefulHomeTerritory =
-      this.playerAllegiance !== null &&
-      playerBiomeFaction === this.playerAllegiance &&
+    const inSafeHaven =
+      (this.isFactionProtected(playerBiomeFaction) || isInsideNeutralNexus(playerPos.x, playerPos.z)) &&
       heatTier === 0;
-    if (hostileCap > 0 && !inPeacefulHomeTerritory && (hostileSet.size > 0 || heatTier >= 2)) {
+    if (hostileCap > 0 && !inSafeHaven && (hostileSet.size > 0 || heatTier >= 2)) {
       const counts = this.countHostilesAndPending();
       let hostileSlots = hostileCap - counts.total;
       if (hostileSlots > 0) {
         const eligible: Array<{ gate: RelayGateRuntimeState; dist: number }> = [];
         for (const gate of this.relayGates.values()) {
           if (!gate.live || gate.dispatching) continue;
-          if (this.playerAllegiance !== null && gate.factionId === this.playerAllegiance) continue;
+          if (this.isFactionProtected(gate.factionId)) continue;
           if (!hostileSet.has(gate.factionId) && heatTier < 2) continue;
           if (gate.cooldownRemaining > 0 || gate.waveRemaining <= 0) continue;
           const dist = Math.hypot(gate.position[0] - playerPos.x, gate.position[2] - playerPos.z);
@@ -2273,11 +2429,12 @@ export class ActorSystem {
   }
 
   private findRivalSkirmishTarget(actor: ActorEntity): ActorEntity | null {
-    const rivalFaction = FACTION_DEFINITIONS[actor.factionId].rival;
+    if (actor.role === 'peacekeeper') return null;
     let best: ActorEntity | null = null;
     let bestDist = SKIRMISH_DETECT_RADIUS;
     for (const other of this.actors) {
-      if (other === actor || other.factionId !== rivalFaction) continue;
+      if (other === actor || other.role === 'peacekeeper') continue;
+      if (!isCoalitionEnemy(actor.factionId, other.factionId)) continue;
       const d = actor.position.distanceTo(other.position);
       if (d <= bestDist) {
         bestDist = d;
@@ -2316,8 +2473,7 @@ export class ActorSystem {
     }
 
     const heatTier = computeGridHeatTier(this.gridHeat).tier;
-    const alliedToPlayer =
-      this.playerAllegiance !== null && actor.factionId === this.playerAllegiance;
+    const alliedToPlayer = this.isFactionProtected(actor.factionId);
     const stillHostile =
       !alliedToPlayer &&
       (this.factionSystem.getStance(actor.factionId) === 'hostile' ||
@@ -2656,7 +2812,8 @@ export class ActorSystem {
   getTargetableActors(): TargetableEntity[] {
     const out: TargetableEntity[] = [];
     for (const actor of this.actors) {
-      if (this.playerAllegiance !== null && actor.factionId === this.playerAllegiance) continue;
+      if (actor.role === 'peacekeeper') continue;
+      if (this.isFactionProtected(actor.factionId)) continue;
       const def = FACTION_DEFINITIONS[actor.factionId];
       const targetKind: TargetableEntity['kind'] = isHostileActorRole(actor.role)
         ? 'enforcer'
@@ -2690,7 +2847,7 @@ export class ActorSystem {
 
     for (const gate of this.relayGates.values()) {
       if (!gate.live) continue;
-      if (this.playerAllegiance !== null && gate.factionId === this.playerAllegiance) continue;
+      if (this.isFactionProtected(gate.factionId)) continue;
       const def = FACTION_DEFINITIONS[gate.factionId];
       const hostile = this.factionSystem.getStance(gate.factionId) === 'hostile';
       const remainingHp = this.destructionSystem.getRemainingHp(gate.gateId, 110);
@@ -2733,11 +2890,13 @@ export class ActorSystem {
   /** Returns compact live actor snapshots for the Minimap & Tactical World Map. */
   getMapActors(): MapActorSnapshot[] {
     return this.actors.map((actor) => {
-      const alliedToPlayer =
-        this.playerAllegiance !== null && actor.factionId === this.playerAllegiance;
+      const alliedToPlayer = this.isFactionProtected(actor.factionId);
       const hostile =
-        !alliedToPlayer &&
-        (isHostileActorRole(actor.role) || this.factionSystem.getStance(actor.factionId) === 'hostile');
+        actor.role === 'peacekeeper'
+          ? this.nexusViolationTimer > 0
+          : !alliedToPlayer &&
+            (isHostileActorRole(actor.role) ||
+              this.factionSystem.getStance(actor.factionId) === 'hostile');
       const headingRad =
         actor.velocity.x * actor.velocity.x + actor.velocity.z * actor.velocity.z > 0.25
           ? Math.atan2(-actor.velocity.x, -actor.velocity.z)
@@ -3168,7 +3327,21 @@ export class ActorSystem {
     const opts: DamageActorOptions | undefined = isVec ? options : hitPointOrOptions;
     const source: DamageSource = opts?.source ?? 'player';
     const byPlayer = source === 'player';
-    if (byPlayer && this.playerAllegiance !== null && actor.factionId === this.playerAllegiance) {
+    if (actor.role === 'peacekeeper') {
+      if (byPlayer) {
+        this.notifyPlayerWeaponFiredInNexus(actor.position);
+      }
+      return {
+        handled: false,
+        friendlyFireBlocked: true,
+        destroyed: false,
+        remainingHp: actor.hp,
+        appliedDamage: 0,
+        factionId: actor.factionId,
+        role: actor.role,
+      };
+    }
+    if (byPlayer && this.isFactionProtected(actor.factionId)) {
       return {
         handled: false,
         friendlyFireBlocked: true,
@@ -3258,7 +3431,10 @@ export class ActorSystem {
     if (!actor) {
       return { handled: false, stunned: false, destroyed: false, remainingHp: 0, stunRemaining: 0 };
     }
-    if (source === 'player' && this.playerAllegiance !== null && actor.factionId === this.playerAllegiance) {
+    if (actor.role === 'peacekeeper' || (source === 'player' && this.isFactionProtected(actor.factionId))) {
+      if (actor.role === 'peacekeeper' && source === 'player') {
+        this.notifyPlayerWeaponFiredInNexus(actor.position);
+      }
       return {
         handled: false,
         friendlyFireBlocked: true,
@@ -3342,7 +3518,26 @@ export class ActorSystem {
       this.gridHeat = Math.max(0, this.gridHeat - effectiveCoolRate * safeDt);
     }
 
+    // Neutral Nexus Peacekeeper violation timer (clears immediately when player exits Nexus buffer)
+    if (this.nexusViolationTimer > 0) {
+      if (!isInsideNeutralNexus(playerPos.x, playerPos.z, true)) {
+        this.nexusViolationTimer = 0;
+      } else {
+        this.nexusViolationTimer = Math.max(0, this.nexusViolationTimer - safeDt);
+      }
+    }
+
     this.updateRelayGates(safeDt, elapsedSec, playerPos);
+
+    if (Math.hypot(playerPos.x, playerPos.z) <= 420) {
+      let pkCount = 0;
+      for (let i = 0; i < this.actors.length; i++) {
+        if (this.actors[i]!.role === 'peacekeeper') pkCount++;
+      }
+      if (pkCount < 4) {
+        this.ensureNexusPeacekeepers();
+      }
+    }
 
     this.spawnCheckTimer -= safeDt;
     if (this.spawnCheckTimer <= 0) {
@@ -3367,6 +3562,8 @@ export class ActorSystem {
         this.updateHarvester(actor, safeDt, elapsedSec, playerPos);
       } else if (actor.role === 'builder') {
         this.updateBuilder(actor, safeDt, elapsedSec, playerPos);
+      } else if (actor.role === 'peacekeeper') {
+        this.updatePeacekeeper(actor, safeDt, elapsedSec, playerPos, allowCombatFire);
       } else {
         const shouldDespawn = this.updateHostileActor(
           actor,
@@ -3383,6 +3580,159 @@ export class ActorSystem {
     }
 
     this.updateHostileBolts(safeDt, playerPos, allowCombatFire);
+    this.updatePeacekeeperBolts(safeDt, playerPos, allowCombatFire);
+  }
+
+  private updatePeacekeeper(
+    actor: ActorEntity,
+    dt: number,
+    elapsedSec: number,
+    playerPos: THREE.Vector3,
+    allowCombatFire: boolean,
+  ): void {
+    // 1. Graceful orbital patrol around assigned cardinal Nexus gate
+    const orbitAngle = actor.phase + elapsedSec * 0.42;
+    const desiredX = actor.homePos.x + Math.cos(orbitAngle) * 14.0;
+    const desiredZ = actor.homePos.z + Math.sin(orbitAngle) * 14.0;
+    const groundY = this.sampleTerrainY(desiredX, desiredZ, actor.homePos.y - 8.5);
+    const desiredY = groundY + 8.5 + Math.sin(elapsedSec * 1.9 + actor.phase) * 1.1;
+    actor.targetPos.set(desiredX, desiredY, desiredZ);
+    this.steerToward(actor, actor.targetPos, 26, dt, elapsedSec);
+
+    actor.fireCooldown = Math.max(0, actor.fireCooldown - dt);
+
+    // 2. Priority 1: Immediately intercept ANY hostile faction actor entering NEXUS_PEACEKEEPER_RADIUS (235m)
+    let intruder: ActorEntity | null = null;
+    let bestDist = 260;
+    for (const other of this.actors) {
+      if (!isHostileActorRole(other.role)) continue;
+      if (Math.hypot(other.position.x, other.position.z) > NEXUS_PEACEKEEPER_RADIUS) continue;
+      const d = actor.position.distanceTo(other.position);
+      if (d < bestDist) {
+        bestDist = d;
+        intruder = other;
+      }
+    }
+
+    if (intruder) {
+      this.setActorFacing(actor, intruder.position, dt, 0);
+      if (actor.fireCooldown <= 0) {
+        this.firePeacekeeperBolt(actor, intruder.position, intruder.id, 24);
+        actor.fireCooldown = 0.45;
+      }
+      return;
+    }
+
+    // 3. Priority 2: Enforce Neutral Nexus cease-fire if the local player opened fire inside the Nexus
+    if (
+      allowCombatFire &&
+      this.nexusViolationTimer > 0 &&
+      isInsideNeutralNexus(playerPos.x, playerPos.z, true)
+    ) {
+      this.setActorFacing(actor, playerPos, dt, 0);
+      if (actor.fireCooldown <= 0 && actor.position.distanceTo(playerPos) <= 240) {
+        this.firePeacekeeperBolt(actor, playerPos, null, 10);
+        actor.fireCooldown = 0.75;
+      }
+      return;
+    }
+
+    // 4. Peaceful vigilance: face outward toward the Neutral Frontier
+    this.tmpVecD.set(actor.homePos.x * 1.6, actor.position.y, actor.homePos.z * 1.6);
+    this.setActorFacing(actor, this.tmpVecD, dt, 0);
+  }
+
+  private firePeacekeeperBolt(
+    shooter: ActorEntity,
+    targetPos: THREE.Vector3,
+    targetActorId: string | null,
+    damage: number,
+  ): void {
+    const slot = this.peacekeeperBolts.find((b) => !b.active);
+    if (!slot) return;
+    slot.position.copy(shooter.position);
+    this.tmpVecA.subVectors(targetPos, shooter.position);
+    if (this.tmpVecA.lengthSq() < 1e-4) {
+      this.tmpVecA.set(0, 0, -1);
+    } else {
+      this.tmpVecA.normalize();
+    }
+    slot.velocity.copy(this.tmpVecA).multiplyScalar(155);
+    slot.damage = damage;
+    slot.sourceActorId = shooter.id;
+    slot.targetActorId = targetActorId;
+    slot.age = 0;
+    slot.maxAge = 2.2;
+    slot.active = true;
+    this.tmpVecB.copy(slot.position).addScaledVector(this.tmpVecA, slot.beamLength);
+    this.orientBeam(slot.mesh, slot.position, this.tmpVecB, slot.beamWidth);
+  }
+
+  private updatePeacekeeperBolts(
+    dt: number,
+    playerPos: THREE.Vector3,
+    allowPlayerDamage: boolean,
+  ): void {
+    for (const bolt of this.peacekeeperBolts) {
+      if (!bolt.active) continue;
+      bolt.age += dt;
+      if (bolt.age >= bolt.maxAge) {
+        bolt.active = false;
+        bolt.mesh.visible = false;
+        bolt.sourceActorId = null;
+        bolt.targetActorId = null;
+        continue;
+      }
+
+      bolt.position.addScaledVector(bolt.velocity, dt);
+      const dir = this.tmpVecA.copy(bolt.velocity).normalize();
+      this.tmpVecB.copy(bolt.position).addScaledVector(dir, -bolt.beamLength);
+      this.orientBeam(bolt.mesh, this.tmpVecB, bolt.position, bolt.beamWidth);
+
+      if (bolt.targetActorId) {
+        const target = this.actors.find((a) => a.id === bolt.targetActorId);
+        if (target) {
+          this.tmpVecC.subVectors(target.position, bolt.position);
+          const distToTarget = this.tmpVecC.length();
+          if (distToTarget > 1e-3) {
+            this.tmpVecC.multiplyScalar(1 / distToTarget);
+            const speed = bolt.velocity.length() || 118;
+            bolt.velocity.lerp(this.tmpVecC.multiplyScalar(speed), Math.min(1, dt * 8.5));
+          }
+          if (distToTarget <= target.hitRadius + bolt.hitRadius + 2.6) {
+            // Deterrent white-silver impact + radial pushback driving hostile intruders out of the Nexus
+            const radialLen = Math.hypot(target.position.x, target.position.z) || 1;
+            target.velocity.x += (target.position.x / radialLen) * 34;
+            target.velocity.z += (target.position.z / radialLen) * 34;
+            this.damageActor(target.id, bolt.damage, {
+              shieldPiercing: true,
+              hitPoint: bolt.position.clone(),
+              hitDir: dir.clone(),
+              source: 'skirmish',
+            });
+            bolt.active = false;
+            bolt.mesh.visible = false;
+            bolt.sourceActorId = null;
+            bolt.targetActorId = null;
+            continue;
+          }
+        }
+      } else if (allowPlayerDamage && this.nexusViolationTimer > 0) {
+        this.tmpVecC.set(playerPos.x, playerPos.y + 1.0, playerPos.z);
+        if (bolt.position.distanceTo(this.tmpVecC) <= bolt.hitRadius) {
+          this.onPlayerHit?.(
+            this.scaleHostileDamage(bolt.damage),
+            'archivists',
+            bolt.position.clone(),
+            dir.clone(),
+          );
+          bolt.active = false;
+          bolt.mesh.visible = false;
+          bolt.sourceActorId = null;
+          bolt.targetActorId = null;
+        }
+      }
+    }
   }
 
   /**
@@ -3746,6 +4096,7 @@ export class ActorSystem {
   getStats(): ActorSystemStats {
     let harvesters = 0;
     let builders = 0;
+    let peacekeepers = 0;
     let enforcers = 0;
     let interceptors = 0;
     let aegisBastions = 0;
@@ -3753,6 +4104,7 @@ export class ActorSystem {
     for (const a of this.actors) {
       if (a.role === 'harvester') harvesters++;
       else if (a.role === 'builder') builders++;
+      else if (a.role === 'peacekeeper') peacekeepers++;
       else if (a.role === 'interceptor') interceptors++;
       else if (a.role === 'aegis_bastion') aegisBastions++;
       else if (a.role === 'null_reaper') nullReapers++;
@@ -3778,6 +4130,7 @@ export class ActorSystem {
       total: this.actors.length,
       harvesters,
       builders,
+      peacekeepers,
       enforcers,
       interceptors,
       aegisBastions,
@@ -3785,6 +4138,7 @@ export class ActorSystem {
       totalHostiles: enforcers + interceptors + aegisBastions + nullReapers,
       gridHeat: heat.value,
       gridHeatTier: heat.tier,
+      nexusViolationRemaining: this.nexusViolationTimer,
       builtStructures: this.sectorManager.deltaLog.getTotalBuiltStructureCount(),
       distantTransforms: this.distantTransforms,
       activeHostileBolts,
@@ -3807,6 +4161,12 @@ export class ActorSystem {
       bolt.sourceActorId = null;
       bolt.targetActorId = null;
     }
+    for (const bolt of this.peacekeeperBolts) {
+      bolt.active = false;
+      bolt.mesh.visible = false;
+      bolt.sourceActorId = null;
+      bolt.targetActorId = null;
+    }
     for (const slot of this.dispatchBeams) {
       slot.gateId = null;
       slot.mesh.visible = false;
@@ -3814,6 +4174,7 @@ export class ActorSystem {
     this.relayGates.clear();
     this.gridHeat = 0;
     this.heatCooldownDelay = 0;
+    this.nexusViolationTimer = 0;
     this.lastHeatSourcePos.set(0, 0, 0);
     this.spawnCheckTimer = 0.4;
     this.abstractReuseTimer = 0;
@@ -3832,10 +4193,12 @@ export class ActorSystem {
     for (const g of this.enforcerGeoms.values()) g.dispose();
     for (const g of this.archetypeGeoms.values()) g.dispose();
     for (const g of this.scaffoldGeoms.values()) g.dispose();
+    this.peacekeeperGeom.dispose();
     this.unitBeamGeom.dispose();
     this.harvesterBeamMat.dispose();
     for (const m of this.builderBeamMats.values()) m.dispose();
     this.hostileBoltMat.dispose();
+    this.peacekeeperBoltMat.dispose();
     this.dispatchBeamMat.dispose();
   }
 }

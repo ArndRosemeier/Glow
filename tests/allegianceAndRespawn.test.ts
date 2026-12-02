@@ -130,39 +130,53 @@ function makeBaseSavePayload(overrides: Partial<SaveSnapshotPayload> = {}): Save
 }
 
 describe('v0.030 — Declarable Faction Allegiance, Friendly-Fire Guard & Safe Respawn', () => {
-  it('guarantees FactionSystem allegiance defaults to weavers, floors negative standing, and never returns hostile', () => {
+  it('guarantees FactionSystem allegiance enforces permanent 2v2 coalition war rules (home + ally allied >= +35, enemies <= -30)', () => {
     const factions = new FactionSystem();
     expect(factions.getAllegiance()).toBe('weavers');
     expect(factions.isHostile('weavers')).toBe(false);
 
-    // Once pledged, even if weavers standing drops below -25, declared allegiance is never hostile
+    // Once pledged, home & coalition ally stay permanently allied (>= +35), never hostile
     factions.setAllegiance('weavers');
-    factions.adjustStanding('weavers', -60);
-    expect(factions.getStance('weavers')).toBe('neutral');
+    expect(factions.getStanding('weavers')).toBe(60);
+    expect(factions.getStanding('archivists')).toBe(45);
+    expect(factions.getStanding('architects')).toBe(-55);
+    expect(factions.getStanding('reclaimers')).toBe(-55);
+
+    factions.adjustStanding('weavers', -100);
+    factions.adjustStanding('archivists', -100);
+    expect(factions.getStanding('weavers')).toBe(35);
+    expect(factions.getStanding('archivists')).toBe(35);
+    expect(factions.getStance('weavers')).toBe('allied');
+    expect(factions.getStance('archivists')).toBe('allied');
     expect(factions.isHostile('weavers')).toBe(false);
-    expect(factions.getHostileFactions()).not.toContain('weavers');
+    expect(factions.isHostile('archivists')).toBe(false);
+    expect(factions.getHostileFactions()).toEqual(['architects', 'reclaimers']);
 
-    // Push architects hostile, then pledge architects -> floors standing to >= 0 and removes hostility
-    factions.adjustStanding('architects', -50);
+    // Opposing coalition enemies remain permanently hostile (<= -30)
+    factions.adjustStanding('architects', 100);
+    expect(factions.getStanding('architects')).toBe(-30);
     expect(factions.getStance('architects')).toBe('hostile');
-    expect(factions.isHostile('architects')).toBe(true);
 
+    // Switching allegiance (e.g. on Title Screen / Sandbox) flips coalition standings cleanly
     factions.setAllegiance('architects');
     expect(factions.getAllegiance()).toBe('architects');
-    expect(factions.getStanding('architects')).toBeGreaterThanOrEqual(0);
-    expect(factions.getStance('architects')).toBe('neutral');
-    expect(factions.isHostile('architects')).toBe(false);
+    expect(factions.getStanding('architects')).toBe(60);
+    expect(factions.getStanding('reclaimers')).toBe(45);
+    expect(factions.getStance('architects')).toBe('allied');
+    expect(factions.getStance('reclaimers')).toBe('allied');
+    expect(factions.isHostile('weavers')).toBe(true);
+    expect(factions.isHostile('archivists')).toBe(true);
   });
 
   it('blocks player friendly-fire on protected faction structures & Relay Gates while allowing rival structures, Blueprint Vaults, and AI hits', () => {
     const h = createHarness();
-    const sector0 = h.sectorManager.getSector(0, 0)!;
-    const owner0 = biomeToOwnerFaction(sector0.biomeId);
+    const sectorW = h.sectorManager.getSector(-1, -1)!;
+    const owner0 = biomeToOwnerFaction(sectorW.biomeId);
     h.destructionSystem.setProtectedFaction(owner0);
     expect(h.destructionSystem.getProtectedFaction()).toBe(owner0);
 
     // 1. Allied regular structure -> blocked for source='player'
-    const alliedPart = Array.from(sector0.destructibleParts.values()).find(
+    const alliedPart = Array.from(sectorW.destructibleParts.values()).find(
       (p) =>
         p.spec.kind !== 'blueprint_vault' &&
         p.spec.kind !== 'relay_gate' &&

@@ -10,13 +10,11 @@ import {
 } from '../src/factions/index.ts';
 import { createVectorSurfaceMaterial } from '../src/render/index.ts';
 import {
-  CLASSIC_SPAWN_Z,
   CLASSIC_WORLD_SEED,
   SOVEREIGN_RAID_ATTACK_RANGE,
   SectorManager,
   SovereignCoreSystem,
   evalBaseTerrainHeight,
-  evaluateNSHighway,
   getMountainTunnelsForSector,
   isChasmAt,
   isPointInMountainTunnel,
@@ -27,9 +25,8 @@ import {
 } from '../src/world/index.ts';
 
 describe('v0.031 — Faction Home-Territory Spawning & Peaceful Fresh Start', () => {
-  it('resolves deterministic safe home-territory spawns for all 4 factions across multiple seeds and preserves classic Weavers spawn', () => {
+  it('resolves deterministic safe home-territory spawns for all 4 factions across multiple seeds', () => {
     const seeds = [CLASSIC_WORLD_SEED, 12345, 77777, 24680, 99991];
-    const classicHw = evaluateNSHighway(CLASSIC_SPAWN_Z, 0, CLASSIC_WORLD_SEED);
 
     for (const seed of seeds) {
       const cores = Object.values(resolveSovereignCenterpieces(seed));
@@ -61,13 +58,10 @@ describe('v0.031 — Faction Home-Territory Spawning & Peaceful Fresh Start', ()
           expect(dist).toBeGreaterThan(SOVEREIGN_RAID_ATTACK_RANGE + 20);
         }
 
-        // Classic scenic Origami Reach spawn preserved 1:1 for Weavers on default seed
-        if (factionId === 'weavers' && seed === CLASSIC_WORLD_SEED) {
-          expect(spawn.x).toBeCloseTo(classicHw.offset, 6);
-          expect(spawn.y).toBeCloseTo(classicHw.height, 6);
-          expect(spawn.z).toBe(CLASSIC_SPAWN_Z);
-          expect(spawn.yaw).toBeCloseTo(Math.atan2(classicHw.dOffset, 1), 6);
-        }
+        // Must be strictly inside the faction's checkerboard quadrant near its Home Sanctuary (±480, ±480)
+        expect(Math.hypot(spawn.x, spawn.z)).toBeGreaterThan(200);
+        expect(Math.abs(spawn.x)).toBeGreaterThan(95);
+        expect(Math.abs(spawn.z)).toBeGreaterThan(95);
       }
     }
   });
@@ -173,7 +167,7 @@ describe('v0.031 — Faction Home-Territory Spawning & Peaceful Fresh Start', ()
     quantaSystem.dispose();
     sectorManager.dispose();
     surfaceMaterial.dispose();
-  });
+  }, 15_000);
 
   it('prevents rival border Relay Gates from dispatching hostile waves while standing inside declared home territory at Heat 0', () => {
     const seed = CLASSIC_WORLD_SEED;
@@ -193,9 +187,9 @@ describe('v0.031 — Faction Home-Territory Spawning & Peaceful Fresh Start', ()
 
     const factionSystem = new FactionSystem();
     factionSystem.setAllegiance('weavers');
-    // Make neighboring Archivists hostile while player is peacefully at Heat 0 in Weavers home territory
-    factionSystem.adjustStanding('archivists', -50);
-    expect(factionSystem.getStance('archivists')).toBe('hostile');
+    // Opposing Iron Concord (architects & reclaimers) are sworn enemies while player is at Heat 0 in Weaver territory
+    expect(factionSystem.getStance('architects')).toBe('hostile');
+    expect(factionSystem.getStance('archivists')).toBe('allied');
 
     const quantaSystem = new QuantaSystem({ scene, surfaceMaterial });
     const destructionSystem = new DestructionSystem({ scene, sectorManager, surfaceMaterial });

@@ -596,10 +596,10 @@ describe('Phase 3A — True 3D Multi-Level Surface/Ceiling Physics, Multi-Suppor
     ]);
 
     const sectors: ReadonlyArray<{ sx: number; sz: number; biome: BiomeId }> = [
-      { sx: 0, sz: 0, biome: 'origamiReach' },
-      { sx: 0, sz: -1, biome: 'lattice' },
-      { sx: 2, sz: 0, biome: 'alabasterArchive' },
-      { sx: -2, sz: 0, biome: 'overclockForge' },
+      { sx: -2, sz: -2, biome: 'origamiReach' },
+      { sx: 2, sz: -2, biome: 'lattice' },
+      { sx: 2, sz: 2, biome: 'alabasterArchive' },
+      { sx: -2, sz: 2, biome: 'overclockForge' },
     ];
 
     for (const s of sectors) {

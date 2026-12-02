@@ -59,11 +59,18 @@ const CORRIDOR_OUTER_SPEC: DistrictZoneSpec = {
  * - `corridor` (~35%, plus spawn showcase): balanced architectural canyons & landmarks
  */
 export function evaluateDistrictZone(sx: number, sz: number, seed: number): DistrictZoneSpec {
-  // Preserve curated 3x3 spawn ring & primary biome hub anchors (2,0) Alabaster / (-2,0) Forge
+  // Preserve curated 3x3 spawn ring, 4 Faction Home Sanctuaries (±3, ±3), Weaver sanctuary ring,
+  // and primary biome hub anchors
   if (Math.abs(sx) <= 1 && Math.abs(sz) <= 1) {
     if (sz === -1 && (sx === 0 || sx === 1)) {
       return MEGACITY_SPEC;
     }
+    return CORRIDOR_SPAWN_SPEC;
+  }
+  if (Math.abs(sx) === 3 && Math.abs(sz) === 3) {
+    return CORRIDOR_SPAWN_SPEC;
+  }
+  if (sx >= -3 && sx <= -1 && sz >= -3 && sz <= -1) {
     return CORRIDOR_SPAWN_SPEC;
   }
   if (sz === 0 && (sx === 2 || sx === -2)) {

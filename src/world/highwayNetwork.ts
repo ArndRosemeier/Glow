@@ -92,9 +92,19 @@ function evalGroundedCorridorHeight(
 ): number {
   const sampleAt = (s: number): number => {
     const lat = evaluateHighwayLateral(s, gridIndex, isNS, seed).offset;
-    return isNS
-      ? evalBaseTerrainHeight(lat, s, seed)
-      : evalBaseTerrainHeight(s, lat, seed);
+    const w = HIGHWAY_HALF_WIDTH;
+    if (isNS) {
+      return Math.max(
+        evalBaseTerrainHeight(lat, s, seed),
+        evalBaseTerrainHeight(lat - w, s, seed),
+        evalBaseTerrainHeight(lat + w, s, seed),
+      );
+    }
+    return Math.max(
+      evalBaseTerrainHeight(s, lat, seed),
+      evalBaseTerrainHeight(s, lat - w, seed),
+      evalBaseTerrainHeight(s, lat + w, seed),
+    );
   };
 
   // Wide 7-tap ±96m longitudinal filter + ±112m far chord-bridging envelope so highways

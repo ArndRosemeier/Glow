@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.031';
+export const APP_VERSION = '0.032';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,16 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.032',
+    title: 'Bounded 3.2 km Checkerboard Grid, Central Neutral Nexus & Peacekeepers, Fortified Borders & Permanent 2v2 Coalition War',
+    date: '2026-12-02',
+    highlights: [
+      'Bounded 3.2 km × 3.2 km Checkerboard Grid & Stark Neutral Corridors (`src/world/gridGeography.ts`): locked the 4 factions into symmetric checkerboard quadrants (`NW` Origami Reach / Weavers `◇ #2ee6ff`, `NE` The Lattice / Architects `▣ #9b6bff`, `SW` Overclock Forge / Reclaimers `▲ #ff5a2a`, `SE` Alabaster Archive / Archivists `◎ #f5d061`) separated by a `190 m` Neutral Frontier cross and bounded by a glowing `±1,600 m` Perimeter Rim with smooth inward turnback, anchoring every faction’s Home Sanctuary cleanly at `(±480, ±480)` facing the Central Neutral Nexus.',
+      'Central Neutral Nexus Sanctuary, White-Silver Peacekeepers & 16 Fortified Border Checkpoints: mounted the gleaming Central Neutral Nexus Cathedral at `(0, 0)` patrolled by 4 cardinal white-silver Peacekeeper sentinels that actively intercept hostile intruders within `235 m` and enforce a `12 s` cease-fire rule inside the `200 m` Neutral Hub without altering standings or Grid Heat; fortified all 4 faction frontiers with 16 drive-through Border Checkpoints, 72 Perimeter Beacon Pylons, and 12 unmistakable faction-distinct architectural landmarks (Origami fins, Architect megacubes, Reclaimer sloped armored bunkers with twin smokestacks, Archivist fluted obelisks and astrolabe domes) — all on the exact 4 canonical shaders with 0 runtime compiles.',
+      'Permanent 2v2 Coalition War, Ally Friendly-Fire Shield & Tactical Map Overhaul (`src/factions/coalitions.ts`): locked permanent 2v2 coalitions (`Harmonic Pact`: Weavers + Archivists vs `Iron Concord`: Architects + Reclaimers) with full friendly-fire protection and safe-haven immunity across both Home Faction and Coalition Ally, run-locked Allegiance in Normal/Rogue settings (unlocked on Title Screen & Sandbox), a compact Title Screen diplomacy preview, diegetic territory/border-crossing HUD banners, and a checkerboard World Map displaying the red `3.2 km` Perimeter Rim, Neutral Frontier cross, white-silver Nexus ring, and all 16 Border Checkpoints.',
+    ],
+  },
   {
     version: '0.031',
     title: 'Faction Home-Territory Spawning & Guaranteed Peaceful Game Start',
