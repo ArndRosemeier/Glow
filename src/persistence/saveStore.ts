@@ -737,6 +737,39 @@ export function toSaveSlotSummary(snapshot: GameSaveSnapshot): SaveSlotSummary {
   };
 }
 
+/**
+ * Returns `true` iff `slot` exists and its saved allegiance matches `selectedFaction`
+ * (legacy saves missing `allegianceFaction` sanitize to `DEFAULT_ALLEGIANCE_FACTION`).
+ */
+export function doesSaveMatchAllegiance(
+  slot: SaveSlotSummary | null | undefined,
+  selectedFaction: FactionId,
+): boolean {
+  if (!slot) return false;
+  return sanitizeFactionId(slot.allegianceFaction, DEFAULT_ALLEGIANCE_FACTION) === selectedFaction;
+}
+
+/**
+ * Resolves which existing save slot (if any) clicking `NORMAL` or `ROGUE` on the Start Screen
+ * should auto-resume. Only resumes when the saved slot's allegiance matches `selectedFaction`
+ * so switching allegiance on the Start Screen or in the 3D Hangar starts a fresh run with the
+ * player's chosen faction & vehicle instead of silently restoring an older faction's save.
+ */
+export function resolveTitleStartResumeSlot(
+  mode: 'normal' | 'sandbox' | 'rogue',
+  selectedFaction: FactionId,
+  normalLatest: SaveSlotSummary | null,
+  rogueSlot: SaveSlotSummary | null,
+): SaveSlotSummary | null {
+  if (mode === 'normal') {
+    return doesSaveMatchAllegiance(normalLatest, selectedFaction) ? normalLatest : null;
+  }
+  if (mode === 'rogue') {
+    return doesSaveMatchAllegiance(rogueSlot, selectedFaction) ? rogueSlot : null;
+  }
+  return null;
+}
+
 function sortNewestFirst(a: GameSaveSnapshot, b: GameSaveSnapshot): number {
   if (b.savedAtMs !== a.savedAtMs) return b.savedAtMs - a.savedAtMs;
   if (a.kind !== b.kind) return a.kind === 'manual' ? -1 : 1;

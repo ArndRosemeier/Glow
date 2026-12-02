@@ -208,3 +208,24 @@ Healthy StarCraft-style asymmetric rock-paper-scissors triangle without any auto
   - `npm run balance:sim`: exit `0` (all 4 balance gates passing across `3,640` simulated battles).
   - `python3 scripts/verify-visual.py`: exit `0` — `52/52` screenshots captured (`1280×720` + `1024×768`), `0` console/page errors, `v0.035`, `4` canonical shaders, `0` runtime compiles, `0` budget violations.
   - `python3 scripts/playtest-session.py`: exit `0` — `7/7` scenarios verified, `8/8` screenshots captured, `0` console/page errors, `4` canonical shaders, `0` runtime compiles, `v0.035`.
+
+---
+
+## 10. Glow v0.036 — Faction-Aware Title Start & Save Resume, Strict Single-Vehicle Visibility, and Live HUD Weapon Readout Sync
+
+- [x] **Faction-Aware Start Screen Resume (`src/persistence/saveStore.ts`, `src/main.ts`)**:
+  - Added pure helpers `doesSaveMatchAllegiance()` and `resolveTitleStartResumeSlot()` in `src/persistence/saveStore.ts` so `startMode()` in `src/main.ts` only auto-resumes an existing Normal/Rogue save when that save's allegiance matches the player's currently selected `allegianceFaction` on the Start Screen (via Start Screen Allegiance pills, 3D Vehicle Hangar `★ DECLARE ALLEGIANCE`, or Settings `FACTION ALLEGIANCE`).
+  - Choosing a new faction when an older save exists for a different faction now starts a clean run in the newly selected faction's home territory and unique 3D starter vehicle (`Silkblade Runner`, `Vector Strider`, `Forge Ram`, or `Astrolabe Chariot`) while preserving earlier saves intact in `SAVES`.
+  - Hardened `applyPlayerFactionVehicles()` in `src/main.ts` to hide all non-active visuals across all 4 factions so strictly one `(factionId, activeFormId)` 3D vehicle is ever visible in the scene.
+- [x] **Faction-Aware Title Mode Badges & HUD Form Strip Weapon Sync (`src/ui/hud.ts`, `src/main.ts`)**:
+  - Updated `GlowHud.setSaveSlotsSummary()` and `GlowHud.setTitleRunSetup()` to share `refreshTitleSaveBadges()`, immediately switching the `NORMAL` and `ROGUE` Title Screen buttons between `CONTINUE ◇ WVR: <save>` (when the save matches the selected faction) and `NEW RUN · ▲ REC` / `NEW IRONMAN · ▲ REC` (showing the chosen faction's starter vehicle name when allegiance differs from the saved run).
+  - Fixed `GlowHud.renderFormStrip()` cache signature (`lastFormStripSignature`) to include `shortLabel`, `displayName`, `weaponLabel`, and `accentColor` so switching factions immediately updates the bottom HUD weapon readout (`SILK PULSE BOLT`, `LATTICE RAIL-BOLT`, `TWIN-SLUG AUTOCANNON`, `HARMONIC BOLT`) instead of staying stuck on Weavers' weapon name.
+- [x] **Regression Tests & Live Playwright Verification (`tests/factionStartVehicle.test.ts`, `scripts/playtest-session.py`)**:
+  - Added `tests/factionStartVehicle.test.ts` verifying all 4 distinct 3D faction starter meshes, `doesSaveMatchAllegiance` / `resolveTitleStartResumeSlot` across matching, mismatched, and legacy saves, dynamic Title Screen resume/new-run badges, and live HUD form-strip weapon label updates.
+  - Added Scenario 7e in `scripts/playtest-session.py` exercising real UI clicks (`Reclaimers` & `Archivists` Start Screen pills + `Architects` via 3D Hangar `★ DECLARE ALLEGIANCE`) with an existing autosave from another faction and asserting exact `allegianceFaction`, `activeVehicleId`, `activeVehicleName`, `biomeId`, `NEW RUN` badge, and live `[data-ref="formWeapon"]` text.
+- [x] **Release Verification (`v0.036`)**:
+  - `npm run check`: exit `0` (`tsc --noEmit`, Vitest `52/52` files / `391/391` tests including `tests/factionStartVehicle.test.ts`, `test:tools` `50/50` tests, `dup:candidates`, `repeated:code`, `vite build`).
+  - `npm run balance:sim`: exit `0` (all 4 balance gates passing across 3,640 simulated battles).
+  - `python3 scripts/verify-visual.py`: exit `0` — `52/52` screenshots captured (`1280×720` + `1024×768`), `0` console/page errors, `v0.036`, `4` canonical shaders, `0` runtime compiles, `0` budget violations.
+  - `python3 scripts/playtest-session.py`: exit `0` — `7/7` scenarios verified (including Scenario 7e), `8/8` screenshots captured, `0` console/page errors, `4` canonical shaders, `0` runtime compiles, `v0.036`.
+

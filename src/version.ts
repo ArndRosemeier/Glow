@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.035';
+export const APP_VERSION = '0.036';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,16 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.036',
+    title: 'Faction-Aware Title Start & Save Resume, Strict Single-Vehicle Visibility, and Live HUD Weapon Readout Sync',
+    date: '2026-12-02',
+    highlights: [
+      'Faction-Aware Start Screen Resume (`src/persistence/saveStore.ts`, `src/main.ts`): fixed a critical bug where clicking `NORMAL` or `ROGUE` after choosing a new faction on the Start Screen, in the 3D Vehicle Hangar (`★ DECLARE ALLEGIANCE`), or in Settings silently auto-resumed an older autosave/manual save and overwrote the chosen faction & vehicle back to the old save’s faction. Starting with a newly chosen faction now launches a fresh run in that faction’s home biome and unique 3D starter vehicle (`Silkblade Runner`, `Vector Strider`, `Forge Ram`, or `Astrolabe Chariot`) while keeping previous saves safe in `SAVES`.',
+      'Live Faction-Aware Title Mode Badges (`src/ui/hud.ts`): switching Allegiance pills on the Start Screen (or declaring Allegiance in the 3D Hangar / Settings) now immediately updates the `NORMAL` and `ROGUE` buttons between `CONTINUE ◇ WVR: <save>` (when the latest save matches the selected faction) and `NEW RUN · ▲ REC` (showing the new faction’s starter vehicle name and noting that the prior save stays preserved in `SAVES`).',
+      'Live HUD Form Strip Weapon Sync & Strict Single-Visual Guard (`src/ui/hud.ts`, `src/main.ts`, `tests/factionStartVehicle.test.ts`): fixed a HUD cache-signature bug in `GlowHud.renderFormStrip()` that left the bottom HUD weapon readout stuck on Weavers’ `SILK PULSE BOLT` after switching factions, hardened `applyPlayerFactionVehicles()` to hide all non-active faction visuals across all 4 factions, and added Vitest + live Playwright regression checks.',
+    ],
+  },
   {
     version: '0.035',
     title: 'All-Solid World Projectile Collision, Tunnel & Roof Occlusion, and Wall-Safe NPC Steering',

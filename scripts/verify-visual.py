@@ -2042,8 +2042,8 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.035", (
-            f"Expected version === '0.035', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.036", (
+            f"Expected version === '0.036', got {final_stats.get('version')}"
         )
         assert (
             s1_stats.get("activeMusicTrack") == "ares_pulse"
@@ -2559,7 +2559,7 @@ def main() -> int:
         assert len(shot_reports) == 52, f"Expected 52 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 52/52 screenshots captured, 0 errors, v0.035, 4 shaders, "
+            "\nVISUAL VERIFICATION PASSED: 52/52 screenshots captured, 0 errors, v0.036, 4 shaders, "
             "0 runtime compiles, Interactive 3D Vehicle Hangar (Showcase + Compare 4 Factions) & "
             "strict Title Screen melody-only gameplaySfxBusGain === 0 verified."
         )

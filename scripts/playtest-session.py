@@ -1458,6 +1458,72 @@ def main() -> int:
                     "activeHostileBoltsAfterLiveFrames": post_spawn["activeHostileBolts"],
                 }
 
+            # 7e. v0.036 Faction-Aware Title Start (with existing autosave) & HUD Weapon Readout Check
+            print("[Scenario 7e] v0.036 Start Screen & 3D Hangar Faction Switch with Existing Save...")
+            page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.clearAllSaves();
+                    d.setAllegiance('weavers');
+                    d.startMode('normal', { fresh: true });
+                    d.triggerAutosave();
+                    d.returnToTitle();
+                }"""
+            )
+            run_live_sim(page, 0.15)
+            ui_faction_start_checks: dict[str, Any] = {}
+            expected_ui_starts = [
+                ("reclaimers", "reclaimers_forge_ram", "Forge Ram", "overclockForge", "TWIN-SLUG AUTOCANNON", "pill"),
+                ("archivists", "archivists_astrolabe_chariot", "Astrolabe Chariot", "alabasterArchive", "HARMONIC BOLT", "pill"),
+                ("architects", "architects_vector_strider", "Vector Strider", "lattice", "LATTICE RAIL-BOLT", "hangar"),
+            ]
+            for fac_id, exp_veh_id, exp_veh_name, exp_biome, exp_weapon, via in expected_ui_starts:
+                if via == "pill":
+                    page.click(f'[data-ref="titleAllegianceGroup"] [data-allegiance="{fac_id}"]')
+                    run_live_sim(page, 0.1)
+                else:
+                    page.click('[data-ref="modeHangarBtn"]')
+                    run_live_sim(page, 0.15)
+                    page.click(f'[data-fi="{fac_id}"][data-si="cycle"]')
+                    run_live_sim(page, 0.1)
+                    page.click('[data-ref="btnAllegiance"]')
+                    run_live_sim(page, 0.1)
+                    page.keyboard.press("Escape")
+                    run_live_sim(page, 0.1)
+
+                pre_badge = page.evaluate(
+                    """() => ({
+                        badge: document.querySelector('[data-ref="normalResumeBadge"]')?.textContent?.trim() || '',
+                        hasResume: document.querySelector('[data-ref="normalBtn"]')?.classList.contains('has-resume') || false,
+                        newFaction: document.querySelector('[data-ref="normalBtn"]')?.classList.contains('new-faction-run') || false,
+                    })"""
+                )
+                assert pre_badge["hasResume"] is False and pre_badge["newFaction"] is True, (
+                    f"[{fac_id}] Expected NEW RUN badge on Normal button when older save is different faction: {pre_badge}"
+                )
+                page.click('[data-ref="normalBtn"]')
+                run_live_sim(page, 0.25)
+                started = page.evaluate(
+                    """() => {
+                        const s = window.__GLOW_DEBUG__.getStats();
+                        return {
+                            allegiance: s.allegianceFaction,
+                            activeVehicleId: s.activeVehicleId,
+                            activeVehicleName: s.activeVehicleName,
+                            biomeId: s.biomeId,
+                            formWeapon: document.querySelector('[data-ref="formWeapon"]')?.textContent?.trim() || '',
+                        };
+                    }"""
+                )
+                assert started["allegiance"] == fac_id, f"[{fac_id}] Wrong allegiance after Normal click: {started}"
+                assert started["activeVehicleId"] == exp_veh_id, f"[{fac_id}] Wrong activeVehicleId: {started}"
+                assert started["activeVehicleName"] == exp_veh_name, f"[{fac_id}] Wrong activeVehicleName: {started}"
+                assert started["biomeId"] == exp_biome, f"[{fac_id}] Wrong biomeId: {started}"
+                assert started["formWeapon"] == exp_weapon, f"[{fac_id}] Stale HUD weapon label: {started}"
+                ui_faction_start_checks[fac_id] = {"via": via, "preBadge": pre_badge, "started": started}
+                page.evaluate("() => window.__GLOW_DEBUG__.returnToTitle()")
+                run_live_sim(page, 0.15)
+
             # Restore default Weavers allegiance cleanly before final cleanup
             page.evaluate("() => window.__GLOW_DEBUG__.setAllegiance('weavers')")
 
@@ -1489,6 +1555,7 @@ def main() -> int:
                     "cancelledOnFire": fire_cancel_check["afterFireSec"] == 0,
                 },
                 "factionHomeSpawnChecks": faction_spawn_checks,
+                "uiFactionStartChecks": ui_faction_start_checks,
             }
             report["screenshots"].append({"name": "pt08_live_match_playtest", "png": inspect_png(pt08_path)})
             report["consoleErrors"] = console_errors

@@ -4,12 +4,13 @@ import {
   formatDiplomacyPreview,
   getCoalitionAlly,
   getCoalitionEnemies,
+  sanitizeFactionId,
   type FactionId,
   type FactionSignalHudSnapshot,
   type FactionStandingEntry,
   type SyncCandidate,
 } from '../factions/index.ts';
-import { getFactionPitchCard } from '../factions/factionVehicles.ts';
+import { getFactionPitchCard, getFactionVehicle } from '../factions/factionVehicles.ts';
 import {
   DIFFICULTY_ORDER,
   DIFFICULTY_PRESETS,
@@ -29,7 +30,10 @@ import {
   MAX_TOTAL_REMOTE_SLOTS,
   type ProjectedRemoteLabel,
 } from '../net/remotePlayers.ts';
-import type { SaveSlotSummary } from '../persistence/saveStore.ts';
+import {
+  doesSaveMatchAllegiance,
+  type SaveSlotSummary,
+} from '../persistence/saveStore.ts';
 import type {
   SovereignCampaignProgress,
   SovereignRaidHudSnapshot,
@@ -48,6 +52,7 @@ export interface FormStripSlotHud {
   readonly id: PlayerFormId;
   readonly slot: 1 | 2 | 3 | 4;
   readonly shortLabel: FormShortLabel;
+  readonly displayName?: string;
   readonly weaponLabel: string;
   readonly controlHint: string;
   readonly unlocked: boolean;
@@ -2338,6 +2343,13 @@ body.glow-touch-active .glow-hud-form-meta,
   border-color: rgba(255, 190, 46, 0.88);
   box-shadow: 0 0 20px rgba(255, 46, 151, 0.35), inset 0 0 14px rgba(255, 190, 46, 0.14);
 }
+.glow-hud-btn.new-faction-run .glow-hud-resume-badge {
+  display: inline-block;
+  border-color: rgba(36, 255, 158, 0.82);
+  background: rgba(36, 255, 158, 0.16);
+  color: #b4ffdc;
+  text-shadow: 0 0 8px rgba(36, 255, 158, 0.55);
+}
 .glow-hud-save-count {
   display: inline-flex;
   align-items: center;
@@ -2773,6 +2785,9 @@ export class GlowHud {
   private titleDiplomacyPreviewEl: HTMLDivElement | null = null;
   private selectedAllegiance: FactionId = 'weavers';
   private previewedAllegiance: FactionId | null = null;
+  private cachedNormalLatest: SaveSlotSummary | null = null;
+  private cachedRogueSlot: SaveSlotSummary | null = null;
+  private cachedSaveTotalCount = 0;
   private speedStreaksEl: HTMLDivElement | null = null;
   private normalBtnEl: HTMLButtonElement | null = null;
   private sandboxBtnEl: HTMLButtonElement | null = null;
@@ -3275,6 +3290,7 @@ export class GlowHud {
       e.stopPropagation();
       this.selectedAllegiance = facId;
       this.renderTitleFactionPitch(facId);
+      this.refreshTitleSaveBadges();
       this.callbacks.onTitleInteract?.();
       this.callbacks.onSelectAllegiance?.(facId);
     });
@@ -3452,32 +3468,70 @@ export class GlowHud {
     rogueSlot: SaveSlotSummary | null,
     totalCount: number,
   ): void {
-    this.normalBtnEl?.classList.toggle('has-resume', normalLatest !== null);
+    this.cachedNormalLatest = normalLatest;
+    this.cachedRogueSlot = rogueSlot;
+    this.cachedSaveTotalCount = Math.max(0, Math.floor(totalCount));
+    this.refreshTitleSaveBadges();
+  }
+
+  private refreshTitleSaveBadges(): void {
+    const normalLatest = this.cachedNormalLatest;
+    const rogueSlot = this.cachedRogueSlot;
+    const selFaction = this.selectedAllegiance;
+    const selDef = FACTION_DEFINITIONS[selFaction];
+    const selIdent = FACTION_IDENTITIES[selFaction];
+    const selStarter = getFactionVehicle(selFaction, 'cycle');
+
+    const normalMatches = doesSaveMatchAllegiance(normalLatest, selFaction);
+    const normalDifferentFaction = normalLatest !== null && !normalMatches;
+    this.normalBtnEl?.classList.toggle('has-resume', normalMatches);
+    this.normalBtnEl?.classList.toggle('new-faction-run', normalDifferentFaction);
     if (this.normalResumeBadgeEl) {
-      this.normalResumeBadgeEl.textContent = normalLatest
-        ? `CONTINUE: ${normalLatest.name}`
-        : 'CONTINUE RUN';
+      if (normalMatches && normalLatest) {
+        this.normalResumeBadgeEl.textContent = `CONTINUE ${selIdent.glyph} ${selDef.shortCode}: ${normalLatest.name}`;
+      } else if (normalDifferentFaction) {
+        this.normalResumeBadgeEl.textContent = `NEW RUN · ${selIdent.glyph} ${selDef.shortCode}`;
+      } else {
+        this.normalResumeBadgeEl.textContent = 'CONTINUE RUN';
+      }
     }
     if (this.normalDescEl) {
-      this.normalDescEl.textContent = normalLatest
-        ? `Resume ${normalLatest.kind === 'autosave' ? 'autosave' : 'save'} · ${normalLatest.unlockedCount}/4 forms · ${Math.floor(normalLatest.quanta)} Q`
-        : 'Unlock all 4 forms · harvest Quanta · safe base respawn';
+      if (normalMatches && normalLatest) {
+        this.normalDescEl.textContent = `Resume ${normalLatest.kind === 'autosave' ? 'autosave' : 'save'} · ${normalLatest.unlockedCount}/4 forms · ${Math.floor(normalLatest.quanta)} Q`;
+      } else if (normalDifferentFaction && normalLatest) {
+        const savedDef = FACTION_DEFINITIONS[sanitizeFactionId(normalLatest.allegianceFaction)];
+        this.normalDescEl.textContent = `New ${selDef.displayName} run (${selStarter.displayName}) · ${savedDef.shortCode} save kept in SAVES`;
+      } else {
+        this.normalDescEl.textContent = 'Unlock all 4 forms · harvest Quanta · safe base respawn';
+      }
     }
 
-    this.rogueBtnEl?.classList.toggle('has-resume', rogueSlot !== null);
+    const rogueMatches = doesSaveMatchAllegiance(rogueSlot, selFaction);
+    const rogueDifferentFaction = rogueSlot !== null && !rogueMatches;
+    this.rogueBtnEl?.classList.toggle('has-resume', rogueMatches);
+    this.rogueBtnEl?.classList.toggle('new-faction-run', rogueDifferentFaction);
     if (this.rogueResumeBadgeEl) {
-      this.rogueResumeBadgeEl.textContent = rogueSlot
-        ? `RESUME: ${rogueSlot.name} [${rogueSlot.kind === 'manual' ? 'MANUAL' : 'AUTO'}]`
-        : 'RESUME IRONMAN RUN';
+      if (rogueMatches && rogueSlot) {
+        this.rogueResumeBadgeEl.textContent = `RESUME ${selIdent.glyph} ${selDef.shortCode}: ${rogueSlot.name} [${rogueSlot.kind === 'manual' ? 'MANUAL' : 'AUTO'}]`;
+      } else if (rogueDifferentFaction) {
+        this.rogueResumeBadgeEl.textContent = `NEW IRONMAN · ${selIdent.glyph} ${selDef.shortCode}`;
+      } else {
+        this.rogueResumeBadgeEl.textContent = 'RESUME IRONMAN RUN';
+      }
     }
     if (this.rogueDescEl) {
-      this.rogueDescEl.textContent = rogueSlot
-        ? 'Single Ironman save · consumed on load · permadeath at 0 HP'
-        : 'High-stakes Ironman · single save · permadeath at 0 HP';
+      if (rogueMatches && rogueSlot) {
+        this.rogueDescEl.textContent = 'Single Ironman save · consumed on load · permadeath at 0 HP';
+      } else if (rogueDifferentFaction && rogueSlot) {
+        const savedDef = FACTION_DEFINITIONS[sanitizeFactionId(rogueSlot.allegianceFaction)];
+        this.rogueDescEl.textContent = `Fresh ${selDef.displayName} Ironman (${selStarter.displayName}) · replaces ${savedDef.shortCode} save`;
+      } else {
+        this.rogueDescEl.textContent = 'High-stakes Ironman · single save · permadeath at 0 HP';
+      }
     }
 
     if (this.modeSavesCountEl) {
-      this.modeSavesCountEl.textContent = String(Math.max(0, Math.floor(totalCount)));
+      this.modeSavesCountEl.textContent = String(this.cachedSaveTotalCount);
     }
   }
 
@@ -3678,6 +3732,7 @@ export class GlowHud {
       }
     }
     this.renderTitleFactionPitch(allegianceFaction);
+    this.refreshTitleSaveBadges();
   }
 
   private renderTitleFactionPitch(allegianceFaction: FactionId): void {
@@ -3883,7 +3938,7 @@ export class GlowHud {
     this.lastFormActiveId = activeFormId;
     this.lastFormSlots = slots;
     if (!this.formSlotsEl) return;
-    const sig = `${activeFormId}|${slots.map((s) => `${s.id}:${s.unlocked ? 1 : 0}:${this.highlightedFormSlots.has(s.id) ? 1 : 0}`).join(',')}`;
+    const sig = `${activeFormId}|${slots.map((s) => `${s.id}:${s.shortLabel}:${s.displayName ?? ''}:${s.weaponLabel}:${s.accentColor}:${s.unlocked ? 1 : 0}:${this.highlightedFormSlots.has(s.id) ? 1 : 0}`).join(',')}`;
     if (sig === this.lastFormStripSignature) return;
     this.lastFormStripSignature = sig;
 
@@ -3898,10 +3953,11 @@ export class GlowHud {
         const spotMarkup = isSpotlight
           ? '<span class="glow-form-spot-ring" aria-hidden="true"></span><span class="glow-form-new-badge">NEW</span>'
           : '';
+        const slotTitle = s.displayName ? `${s.displayName} · ${s.weaponLabel}` : s.weaponLabel;
         return `
           <div class="glow-form-slot-wrap${isSpotlight ? ' spotlight' : ''}" style="--slot-accent:${s.accentColor}">
             ${spotMarkup}
-            <button type="button" class="${cls}" data-form-id="${s.id}" style="--slot-accent:${s.accentColor}">
+            <button type="button" class="${cls}" data-form-id="${s.id}" style="--slot-accent:${s.accentColor}" title="${slotTitle}">
               <span class="glow-form-slot-key">[${s.slot}]</span>
               ${lockSvg}<span>${s.shortLabel}</span>
             </button>
@@ -3914,6 +3970,9 @@ export class GlowHud {
     if (activeSlot) {
       if (this.formWeaponEl) {
         this.formWeaponEl.textContent = activeSlot.weaponLabel;
+        this.formWeaponEl.title = activeSlot.displayName
+          ? `${activeSlot.displayName} · ${activeSlot.weaponLabel}`
+          : activeSlot.weaponLabel;
         this.formWeaponEl.style.color = activeSlot.accentColor;
       }
       if (this.formHintEl) {

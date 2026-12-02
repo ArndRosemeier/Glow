@@ -105,7 +105,10 @@ import {
   type WorldHit,
   type WorldQuery,
 } from './player/index.ts';
-import type { GameSaveSnapshot } from './persistence/saveStore.ts';
+import {
+  resolveTitleStartResumeSlot,
+  type GameSaveSnapshot,
+} from './persistence/saveStore.ts';
 import {
   GLOW_PROTOCOL_VERSION,
   GlowNetSession,
@@ -1205,20 +1208,21 @@ function bootstrap(): void {
     if (!nextSlotMap) return;
 
     const activeSlotId: PlayerFormId = controllerRef?.activeFormId ?? VECTOR_CYCLE_FORM_ID;
-    const prevSlotMap = formVisuals;
     activeVehicleFaction = factionId;
 
     for (const formId of ALL_PLAYER_FORM_IDS) {
       formRegistry.replace(createFactionFormDefinition(factionId, formId));
     }
 
-    if (prevSlotMap !== nextSlotMap) {
-      for (const vis of prevSlotMap.values()) {
+    // Guarantee strictly zero stale visuals remain visible from any other faction
+    for (const [fid, slotMap] of factionFormVisuals.entries()) {
+      if (fid === factionId) continue;
+      for (const vis of slotMap.values()) {
         vis.setVisible(false);
         vis.resetTrail();
       }
-      formVisuals = nextSlotMap;
     }
+    formVisuals = nextSlotMap;
 
     for (const [id, vis] of formVisuals.entries()) {
       vis.resetTrail();
@@ -4208,6 +4212,7 @@ function bootstrap(): void {
         id: def.id,
         slot: def.slot,
         shortLabel: def.shortLabel,
+        displayName: def.displayName,
         weaponLabel: def.weaponLabel,
         controlHint: def.controlHint,
         unlocked: canMorphTo(def.id),
@@ -5041,28 +5046,34 @@ function bootstrap(): void {
       saveController.saveBeforeExit();
     }
 
-    if (!forceFresh && !options?.preserveNetSession) {
-      if (mode === 'normal') {
-        const latestNormal = saveController.getLatestNormalSlot();
-        if (latestNormal) {
-          saveController.loadSlot(latestNormal.id);
-          return;
-        }
-      } else if (mode === 'rogue') {
-        const rogueSummary = saveController.getRogueSaveSummary();
-        if (rogueSummary) {
-          saveController.loadSlot(rogueSummary.id);
-          return;
-        }
-      }
+    const selectedFaction = settingsStore.get().allegianceFaction;
+    const latestNormal = mode === 'normal' ? saveController.getLatestNormalSlot() : null;
+    const rogueSummary = mode === 'rogue' ? saveController.getRogueSaveSummary() : null;
+    const resumeSlot =
+      !forceFresh && !options?.preserveNetSession
+        ? resolveTitleStartResumeSlot(mode, selectedFaction, latestNormal, rogueSummary)
+        : null;
+
+    if (resumeSlot) {
+      saveController.loadSlot(resumeSlot.id);
+      return;
     }
+
+    // Starting Normal with a newly selected faction that differs from an older save starts a clean
+    // run for that faction while leaving the previous faction's saves intact in SAVES.
+    const startingDifferentFactionNormal =
+      mode === 'normal' &&
+      !forceFresh &&
+      !options?.preserveNetSession &&
+      latestNormal !== null &&
+      resumeSlot === null;
 
     if (mode === 'rogue') {
       saveController.wipeRogueSave();
       upgradeStore.wipeRogueRun();
       upgradeStore.resetRogueRuntime();
       formUnlockStore.resetRogueRun();
-    } else if (mode === 'normal' && forceFresh) {
+    } else if (mode === 'normal' && (forceFresh || startingDifferentFactionNormal)) {
       upgradeStore.resetNormalProgress();
       formUnlockStore.resetNormalProgress();
     }
