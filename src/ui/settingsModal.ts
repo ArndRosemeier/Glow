@@ -34,6 +34,7 @@ import { BaseModal } from './baseModal.ts';
 export interface SettingsModalCallbacks {
   onClose?: () => void;
   onOpenSaves?: () => void;
+  onOpenHangar?: () => void;
   onReplayOnboarding?: () => void;
   onReturnToTitle?: () => void;
   onCycleMusicTheme?: () => void;
@@ -217,7 +218,7 @@ export class SettingsModal extends BaseModal {
         <div class="gvec-row" style="flex-direction:column;align-items:stretch;gap:6px;">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
             <div class="gvec-row-label">Faction Allegiance</div>
-            <div style="font-family:var(--font-mono);font-size:8.8px;letter-spacing:0.1em;color:var(--gvec-text-dim);text-transform:uppercase;">2V2 COALITION · UNIQUE 4-VEHICLE FLEET</div>
+            <button type="button" class="gvec-icon-btn" data-action="open-hangar" data-ref="openHangarBtn" style="padding:3px 9px;font-size:9px;border-color:rgba(46,230,255,0.62);color:#aef9ff;" title="Inspect all 16 Faction Vehicles in interactive 3D (I)">&#9672; 3D VEHICLE HANGAR [I]</button>
           </div>
           <div class="gvec-seg-group" data-seg="allegianceFaction" style="width:100%;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;">
             ${allegianceBtnsHtml}
@@ -479,6 +480,7 @@ export class SettingsModal extends BaseModal {
 
     this.bindAction('reset', () => this.store.resetDefaults(), this.callbacks.onUiInteract);
     this.bindAction('open-saves', () => this.callbacks.onOpenSaves?.(), this.callbacks.onUiInteract);
+    this.bindAction('open-hangar', () => this.callbacks.onOpenHangar?.(), this.callbacks.onUiInteract);
     this.bindAction('return-title', () => this.callbacks.onReturnToTitle?.(), this.callbacks.onUiInteract);
     this.bindAction('cycle-track', () => this.callbacks.onCycleMusicTheme?.(), this.callbacks.onUiInteract);
     this.bindAction('replay-onboarding', () => this.callbacks.onReplayOnboarding?.(), this.callbacks.onUiInteract);

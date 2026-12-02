@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.033';
+export const APP_VERSION = '0.034';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,16 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.034',
+    title: 'In-Game Interactive 3D Vehicle Hangar, Synchronized 4-Faction Comparison & Direct Allegiance Switching',
+    date: '2026-12-02',
+    highlights: [
+      'Interactive 3D Vehicle Hangar Modal (`src/ui/vehicleHangarModal.ts`, `[I]`): inspect all 16 real faction vehicle meshes directly at runtime from `buildFactionVehicleGeometry` & `buildFactionVehicleParts` on an isolated WebGL2 Tron Vector turntable (with ACES filmic shading, `aEdgeDist` clean quad-edge suppression, Holo Wireframe mode, glowing floor grid, live animated sub-parts, Test Siege Recoil on Siege Monoliths, drag/pinch orbit-zoom, and 2D Canvas fallback) while keeping Glow’s main `ShaderRegistry` untouched (`4` canonical shaders, `0` runtime compiles).',
+      'Synchronized 2×2 Compare 4 Factions Mode & Balanced Telemetry Table: toggle into `Compare 4 Factions` to orbit all 4 factions’ `[1]`–`[4]` chassis side-by-side at equalized 3D scale via WebGL2 scissor viewports alongside a balanced telemetry comparison table with one-click `Inspect` jump into Showcase Mode.',
+      'Start Screen, Pause Menu & Mid-Run Access + In-Hangar Allegiance Switching: added prominent `◈ 3D HANGAR` button in the Start Screen utility bar, compact `3D VIEW ↗` trigger on the Start Screen Faction Pitch header, `◈ 3D VEHICLE HANGAR [I]` inside the `ESC` Pause/Settings Menu, `3D [I]` on the top-right HUD, and a live `★ DECLARE ALLEGIANCE` button inside the Hangar (updating the Start Screen live 3D vehicle immediately, or showing `ALLEGIANCE LOCKED IN RUN` mid-run).',
+    ],
+  },
   {
     version: '0.033',
     title: 'StarCraft-Asymmetric 16-Vehicle Faction Fleets, 24 Faction NPC Silhouettes, Harmonic Shields, Balance Simulator & Title Pitch Cards',

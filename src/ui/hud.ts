@@ -159,6 +159,7 @@ export interface GlowHudCallbacks {
   onOpenChangelog?: () => void;
   onOpenWorldMap?: () => void;
   onOpenFieldGuide?: () => void;
+  onOpenHangar?: (factionId?: FactionId) => void;
   onOpenSignals?: () => void;
   onOpenMultiplayer?: () => void;
   onCopyRoomInvite?: () => void;
@@ -1596,44 +1597,83 @@ body.glow-touch-active .glow-hud-form-meta,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 5px 8px;
+  flex-wrap: nowrap;
+  gap: 6px;
+  min-width: 0;
 }
 .glow-title-pitch-id {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
+  overflow: hidden;
 }
 .glow-title-pitch-name {
   font-family: var(--font-mono);
   font-size: 10.5px;
   font-weight: 700;
-  letter-spacing: 0.12em;
+  letter-spacing: 0.1em;
   color: var(--fac-accent, #2ee6ff);
   text-transform: uppercase;
+  white-space: nowrap;
   text-shadow: 0 0 10px color-mix(in srgb, var(--fac-accent, #2ee6ff) 45%, transparent);
 }
 .glow-title-pitch-doctrine {
-  padding: 1px 6px;
+  padding: 1px 5px;
   border: 1px solid color-mix(in srgb, var(--fac-accent, #2ee6ff) 52%, transparent);
   background: color-mix(in srgb, var(--fac-accent, #2ee6ff) 14%, rgba(4, 12, 24, 0.8));
   clip-path: var(--gvec-chamfer-sm);
   font-family: var(--font-mono);
-  font-size: 7.8px;
+  font-size: 7.6px;
   font-weight: 700;
-  letter-spacing: 0.09em;
+  letter-spacing: 0.07em;
   color: #eefcff;
   text-transform: uppercase;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.glow-title-pitch-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 .glow-title-pitch-biome {
   font-family: var(--font-mono);
-  font-size: 8px;
-  letter-spacing: 0.08em;
-  color: rgba(186, 224, 244, 0.8);
+  font-size: 7.6px;
+  letter-spacing: 0.06em;
+  color: rgba(186, 224, 244, 0.78);
   text-transform: uppercase;
   white-space: nowrap;
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.glow-title-pitch-3d-btn {
+  appearance: none;
+  -webkit-appearance: none;
+  pointer-events: auto;
+  padding: 2px 6px;
+  border: 1px solid color-mix(in srgb, var(--fac-accent, #2ee6ff) 72%, rgba(255, 255, 255, 0.25));
+  background: color-mix(in srgb, var(--fac-accent, #2ee6ff) 18%, rgba(4, 12, 24, 0.92));
+  clip-path: var(--gvec-chamfer-sm);
+  color: #f4feff;
+  font-family: var(--font-mono);
+  font-size: 7.8px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+  outline: none;
+  transition: background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.glow-title-pitch-3d-btn:hover,
+.glow-title-pitch-3d-btn:focus-visible {
+  background: color-mix(in srgb, var(--fac-accent, #2ee6ff) 34%, rgba(8, 22, 42, 0.96));
+  border-color: #ffffff;
+  box-shadow: 0 0 10px color-mix(in srgb, var(--fac-accent, #2ee6ff) 45%, transparent);
 }
 .glow-title-pitch-summary {
   margin: 0;
@@ -1890,14 +1930,14 @@ body.glow-touch-active .glow-hud-form-meta,
 .glow-hud-title-util {
   margin-top: 7px;
   display: grid;
-  grid-template-columns: 1.15fr 1fr 1fr;
-  gap: 7px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
 }
 .glow-hud-title-util .gvec-btn {
   flex-direction: row;
-  padding: 5px 8px;
-  font-size: 9.2px;
-  letter-spacing: 0.1em;
+  padding: 5px 4px;
+  font-size: 8.6px;
+  letter-spacing: 0.06em;
   white-space: nowrap;
 }
 .glow-hud-stats-grid {
@@ -2616,7 +2656,10 @@ function buildTitleFactionPitchInnerHtml(factionId: FactionId): string {
         <span class="glow-title-pitch-name">${pitch.glyph} ${def.displayName.toUpperCase()}</span>
         <span class="glow-title-pitch-doctrine">${pitch.doctrineTitle}</span>
       </span>
-      <span class="glow-title-pitch-biome">${FACTION_ARCH_TAG[factionId]}</span>
+      <span class="glow-title-pitch-right">
+        <span class="glow-title-pitch-biome">${FACTION_ARCH_TAG[factionId]}</span>
+        <button type="button" class="glow-title-pitch-3d-btn" data-action="open-hangar" data-ref="titlePitchHangarBtn" data-hangar-faction="${factionId}" title="Inspect ${def.displayName} 4-vehicle fleet in interactive 3D Hangar">3D VIEW &#8599;</button>
+      </span>
     </div>
     <p class="glow-title-pitch-summary" data-ref="titleFactionSummary"><strong>${pitch.pitchSummary}</strong> ${pitch.combatStyleBlurb}</p>
     <div class="glow-title-fleet" data-ref="titleFactionFleet">${fleetHtml}</div>
@@ -2815,6 +2858,7 @@ export class GlowHud {
 
       <div class="glow-hud-top-actions">
         <button type="button" class="gvec-icon-btn" data-ref="multiplayerBtn" data-open-mp="true" title="Online Multiplayer &amp; Modes (P)">NET <span class="glow-kbd-hint">[P]</span></button>
+        <button type="button" class="gvec-icon-btn" data-ref="hudHangarBtn" data-action="open-hangar" title="3D Vehicle Hangar (I)">3D <span class="glow-kbd-hint">[I]</span></button>
         <button type="button" class="gvec-icon-btn" data-ref="fieldGuideBtn" title="Animated Field Manual (H)">GUIDE <span class="glow-kbd-hint">[H]</span></button>
         <button type="button" class="gvec-icon-btn" data-ref="upgradesBtn" title="Core Subroutines &amp; Overclocks (B)">MODS <span class="glow-kbd-hint">[B]</span></button>
         <button type="button" class="gvec-icon-btn" data-ref="worldMapBtn" title="Tactical World Map (M)">MAP <span class="glow-kbd-hint">[M]</span></button>
@@ -2968,7 +3012,7 @@ export class GlowHud {
       <div class="glow-hud-sync-prompt" data-ref="syncPrompt"></div>
 
       <div class="glow-hud-hints" data-ref="hints">
-        1-4 Morph &middot; V Overdrive &middot; G Repair &middot; Z/X/B Mods &middot; RMB Steer &middot; MMB/Alt Look &middot; E Sync &middot; K Saves &middot; M Map &middot; H Guide &middot; ESC
+        1-4 Morph &middot; V Overdrive &middot; G Repair &middot; Z/X/B Mods &middot; RMB Steer &middot; MMB/Alt Look &middot; E Sync &middot; K Saves &middot; M Map &middot; I Hangar &middot; H Guide &middot; ESC
       </div>
 
       <div class="glow-hud-form-strip" data-ref="formStrip">
@@ -3066,6 +3110,7 @@ export class GlowHud {
           </div>
           <div class="glow-hud-title-util">
             <button type="button" class="gvec-btn gvec-btn-ghost" data-ref="modeSavesBtn" style="border-color:rgba(44,246,255,0.48);color:#cefaff;">&#9672; SAVES<span class="glow-hud-save-count" data-ref="modeSavesCount">0</span></button>
+            <button type="button" class="gvec-btn gvec-btn-ghost" data-ref="modeHangarBtn" data-action="open-hangar" style="border-color:rgba(46,230,255,0.62);color:#aef9ff;" title="Inspect all 16 Faction Vehicles in 3D (I)">&#9672; 3D HANGAR</button>
             <button type="button" class="gvec-btn gvec-btn-ghost" data-ref="modeWhatsNewBtn">&#10022; WHAT&apos;S NEW</button>
             <button type="button" class="gvec-btn gvec-btn-ghost" data-ref="modeSettingsBtn">&#9881; SETTINGS</button>
           </div>
@@ -3320,6 +3365,24 @@ export class GlowHud {
     this.statusAudioEl?.addEventListener('click', (e) => {
       e.stopPropagation();
       this.callbacks.onToggleMute?.();
+    });
+    this.titleFactionPitchEl?.addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-action="open-hangar"]');
+      if (!btn) return;
+      e.stopPropagation();
+      this.callbacks.onTitleInteract?.();
+      const facId = (btn.dataset['hangarFaction'] as FactionId | undefined) ?? this.selectedAllegiance;
+      this.callbacks.onOpenHangar?.(facId);
+    });
+
+    q<HTMLButtonElement>('hudHangarBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onOpenHangar?.();
+    });
+    q<HTMLButtonElement>('modeHangarBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onTitleInteract?.();
+      this.callbacks.onOpenHangar?.(this.selectedAllegiance);
     });
     q<HTMLButtonElement>('hudSavesBtn')?.addEventListener('click', (e) => {
       e.stopPropagation();

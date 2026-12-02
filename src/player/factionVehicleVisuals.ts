@@ -1395,6 +1395,30 @@ export function buildFactionVehicleParts(
   return PARTS_BUILDERS[key](pal);
 }
 
+export interface FactionVehicleHangarLayout {
+  readonly hoverBaseY: number;
+  readonly hoverBobAmp: number;
+  readonly hoverBobFreq: number;
+  readonly turretPivot?: Vec3;
+}
+
+/**
+ * Exposes canonical hover bob and turret pivot parameters for a faction vehicle
+ * so the 3D Vehicle Hangar animates sub-parts identically to live gameplay.
+ */
+export function getFactionVehicleHangarLayout(
+  factionId: FactionId,
+  slotFormId: PlayerFormId,
+): FactionVehicleHangarLayout {
+  const layout = VISUAL_LAYOUTS[vehicleKey(factionId, slotFormId)];
+  return {
+    hoverBaseY: layout.hoverBaseY,
+    hoverBobAmp: layout.hoverBobAmp,
+    hoverBobFreq: layout.hoverBobFreq,
+    turretPivot: layout.turretPivot,
+  };
+}
+
 function getCachedVehicleBundle(
   factionId: FactionId,
   slotFormId: PlayerFormId,

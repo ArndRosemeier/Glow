@@ -152,6 +152,7 @@ import {
   TouchControlsOverlay,
   UpgradeModal,
   VectorMinimap,
+  VehicleHangarModal,
   WorldMapModal,
   WorldMapStore,
   applyCanvasTouchLock,
@@ -551,10 +552,15 @@ function bootstrap(): void {
     hudRef?.notifyWorldEvent('ONBOARDING HINTS REPLAY ENABLED', '#2cf6ff');
   };
 
+  let openVehicleHangarRef: ((factionId?: FactionId) => void) | null = null;
+
   const settingsModal = new SettingsModal(appContainer, settingsStore, {
     onUiInteract: () => playUiChime(0.45, 1.18),
     onOpenSaves: () => {
       saveController.openModal();
+    },
+    onOpenHangar: () => {
+      openVehicleHangarRef?.();
     },
     onReplayOnboarding: () => {
       replayOnboardingHints();
@@ -592,6 +598,17 @@ function bootstrap(): void {
     onReplayOnboarding: () => {
       replayOnboardingHints();
       fieldGuideModal.close();
+    },
+    onClose: () => {
+      resetInputs();
+    },
+  });
+
+  const vehicleHangarModal = new VehicleHangarModal(appContainer, {
+    onUiInteract: () => playUiChime(0.45, 1.18),
+    onSelectAllegiance: (allegianceFaction) => {
+      playUiChime(0.5, 1.26);
+      settingsStore.update({ allegianceFaction });
     },
     onClose: () => {
       resetInputs();
@@ -809,6 +826,7 @@ function bootstrap(): void {
     if (keep !== 'changelog') changelogModal.close();
     if (keep !== 'worldMap') worldMapModal.close();
     if (keep !== 'fieldGuide') fieldGuideModal.close();
+    if (keep !== 'vehicleHangar') vehicleHangarModal.close();
     if (keep !== 'signals') signalModal.close();
     if (keep !== 'multiplayer') multiplayerModal.close();
     if (keep !== 'upgrades') upgradeModal.close();
@@ -820,6 +838,7 @@ function bootstrap(): void {
     changelogModal.isOpen ||
     worldMapModal.isOpen ||
     fieldGuideModal.isOpen ||
+    vehicleHangarModal.isOpen ||
     signalModal.isOpen ||
     multiplayerModal.isOpen ||
     upgradeModal.isOpen ||
@@ -842,6 +861,19 @@ function bootstrap(): void {
       onboardingGuideRef?.markCompleted('tactical_map');
     }
   };
+
+  const openVehicleHangar = (factionId?: FactionId): void => {
+    playUiChime(0.5, 1.22);
+    resetInputs();
+    closeOtherModals('vehicleHangar');
+    const activeFac = factionId ?? settingsStore.get().allegianceFaction;
+    const activeForm = playing ? controllerRef?.activeFormId : undefined;
+    vehicleHangarModal.toggle({
+      factionId: activeFac,
+      slotFormId: activeForm,
+    });
+  };
+  openVehicleHangarRef = openVehicleHangar;
 
   const openSignalModal = (): void => {
     playUiChime(0.5, 1.2);
@@ -1121,6 +1153,7 @@ function bootstrap(): void {
     },
     onOpenWorldMap: () => openWorldMap(),
     onOpenFieldGuide: () => openFieldGuide(),
+    onOpenHangar: (factionId) => openVehicleHangar(factionId),
     onOpenSignals: () => openSignalModal(),
     onOpenMultiplayer: () => openMultiplayerModal(),
     onCopyRoomInvite: () => {
@@ -1233,6 +1266,7 @@ function bootstrap(): void {
       syncMultiplayerModalRef?.();
     }
     hud.setTitleRunSetup(s.difficulty, s.allegianceFaction);
+    vehicleHangarModal.setActiveAllegiance(s.allegianceFaction);
     touchControls.setMode(s.touchControls);
     syncTouchUiState();
     hud.setHintsVisible(s.showHints);
@@ -1446,6 +1480,7 @@ function bootstrap(): void {
           playing = false;
           clearCombatGrace();
           settingsModal.setInActiveRun(false);
+          vehicleHangarModal.setInActiveRun(false);
           resetInputs();
           debugForcedSpeed = null;
           upgradeStore.wipeRogueRun();
@@ -4726,6 +4761,7 @@ function bootstrap(): void {
     celebrationFx.reset();
     hud.clearFormSlotHighlights();
     settingsModal.setInActiveRun(false);
+    vehicleHangarModal.setInActiveRun(false);
     onboardingGuide.setVisible(false);
     hud.showBootOverlay();
     saveController.syncSaveBadges();
@@ -4766,6 +4802,7 @@ function bootstrap(): void {
     ribbonTrapActorCooldowns.clear();
     resetInputs();
     settingsModal.setGameMode(mode);
+    vehicleHangarModal.setGameMode(mode);
     closeOtherModals();
 
     if (snapshot) {
@@ -4975,6 +5012,7 @@ function bootstrap(): void {
     audio.playSfx('ui_chime', { volume: 0.72 });
     minimap.setVisible(settingsStore.get().showMinimap);
     settingsModal.setInActiveRun(true);
+    vehicleHangarModal.setInActiveRun(true, mode);
     syncUpgradeModifiers({ silent: true });
     syncUpgradeModal();
     saveController.syncSaveBadges();
@@ -5115,6 +5153,8 @@ function bootstrap(): void {
         worldMapModal.close();
       } else if (fieldGuideModal.isOpen) {
         fieldGuideModal.close();
+      } else if (vehicleHangarModal.isOpen) {
+        vehicleHangarModal.close();
       } else if (signalModal.isOpen) {
         signalModal.close();
       } else if (changelogModal.isOpen) {
@@ -5128,6 +5168,7 @@ function bootstrap(): void {
     onOpenMultiplayer: openMultiplayerModal,
     onOpenWorldMap: openWorldMap,
     onOpenFieldGuide: openFieldGuide,
+    onOpenVehicleHangar: () => openVehicleHangar(),
     onOpenSignals: openSignalModal,
     onToggleTelemetry: () => {
       settingsStore.update({ showTelemetry: !settingsStore.get().showTelemetry });
@@ -5263,6 +5304,7 @@ function bootstrap(): void {
       changelogModal,
       worldMapModal,
       fieldGuideModal,
+      vehicleHangarModal,
       signalModal,
       multiplayerModal,
       upgradeModal,

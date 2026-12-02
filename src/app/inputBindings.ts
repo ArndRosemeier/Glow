@@ -30,6 +30,7 @@ export interface InputBindingsContext {
   onOpenMultiplayer: () => void;
   onOpenWorldMap: () => void;
   onOpenFieldGuide: () => void;
+  onOpenVehicleHangar?: () => void;
   onOpenSignals: () => void;
   onToggleTelemetry: () => void;
   onCycleTabLock: () => void;
@@ -171,6 +172,11 @@ export function installInputBindings(ctx: InputBindingsContext): InputBindingHan
     if (e.code === 'KeyH') {
       e.preventDefault();
       if (!e.repeat) ctx.onOpenFieldGuide();
+      return;
+    }
+    if (e.code === 'KeyI') {
+      e.preventDefault();
+      if (!e.repeat) ctx.onOpenVehicleHangar?.();
       return;
     }
     if (e.code === 'KeyJ') {

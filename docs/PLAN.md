@@ -169,3 +169,23 @@ Healthy StarCraft-style asymmetric rock-paper-scissors triangle without any auto
 - [x] **Playwright Visual Verification (`python3 scripts/verify-visual.py`)**: exit `0` — `50/50` screenshots captured (`1280×720` + `1024×768` responsive checks), `0` console/page errors, `v0.033`, `4` canonical shaders, `0` runtime compiles, `0` budget violations, `cardScrollOverflow === 0`, `diplomacyUnclipped === true`, `pillsUnclipped === true`.
 - [x] **Playwright Live Playtest (`python3 scripts/playtest-session.py`)**: exit `0` — `7/7` scenarios verified (`rightVistaClearRatio = 0.55`, 14s idle zero-unintended-rewards check, all 4 morph forms + flight/afterburner/shockwave, full Sovereign Core raid & liberation, Save/Load + Rogue Ironman single-slot, live Faction War, 5-tier difficulty & 4-faction home-territory peaceful spawn), `8/8` screenshots captured, `0` console/page errors, `4` canonical shaders, `0` runtime compiles.
 
+---
+
+## 8. Glow v0.034 — In-Game Interactive 3D Vehicle Hangar
+
+- [x] **Interactive 3D Vehicle Hangar Modal (`src/ui/vehicleHangarModal.ts`, extends `BaseModal`)**:
+  - **Live Direct Runtime Geometry**: Extracts vertex buffers (`position`, `normal`, `aEdgeDist`, `aBaseColor`, `aGlowColor`, `aMatParams`) directly at runtime from `buildFactionVehicleGeometry` and `buildFactionVehicleParts` (with canonical `hoverBaseY`/`hoverBobAmp`/`turretPivot` from `getFactionVehicleHangarLayout`), cached once in memory after first `open()` with immediate temporary `BufferGeometry.dispose()`.
+  - **Isolated WebGL2 Tron Vector Renderer + 2D Canvas Fallback**: Self-contained modal `<canvas>` with ACES-inspired filmic lighting, `aEdgeDist` clean quad-edge suppression, Fresnel neon rim glow, Holo Wireframe toggle, glowing floor grid + turntable ring + forward chevron, live animated sub-parts (`spin`, `tumble`, `orbit`, `flutter`, `turret`, `cannonRecoil`), and 2D Canvas fallback — keeping Glow's main Three.js `ShaderRegistry` untouched (`4` canonical shaders, `0` runtime compiles).
+  - **Clean GPU Lifecycle**: Lazy WebGL2 init on first `open()`, immediate `cancelAnimationFrame` on `close()`, and full GL VAO/VBO/program teardown on `dispose()`.
+  - **Showcase & Synchronized 2×2 Compare 4 Factions Modes**: Drag/pinch orbit & zoom, double-click reset cam, Auto-Rotate / Holo Wire / Parts toggles, `Test Siege Recoil` on Siege Monoliths, 4×4 Faction × Slot matrix, balanced 1–5 stat bars, 9 telemetry tiles, animated sub-parts badges, full Faction Doctrine/Pitch card, 2×2 WebGL2 scissor comparison turntable at equalized 3D scale with 4-row telemetry table & one-click `Inspect`, and live `★ DECLARE ALLEGIANCE` button (unlocked on Start Screen & Sandbox, locked mid-run as `ALLEGIANCE LOCKED IN RUN`).
+- [x] **Triggers, Hotkey & Debug Harness (`src/ui/hud.ts`, `src/ui/settingsModal.ts`, `src/app/inputBindings.ts`, `src/main.ts`, `src/app/debugHarness.ts`)**:
+  - Start Screen 4-column utility bar (`SAVES`, `3D HANGAR`, `WHAT'S NEW`, `SETTINGS`) + compact `3D VIEW ↗` button on the Faction Pitch card header (zero added vertical height; `cardScrollOverflow === 0`).
+  - `ESC` Pause / Settings Menu `◈ 3D VEHICLE HANGAR [I]` button, top-right HUD `3D [I]` trigger, and unused `KeyI` hotkey pausing gameplay simulation cleanly while open.
+  - Debug Harness methods `openVehicleHangar(opts)`, `closeVehicleHangar()`, `isVehicleHangarOpen()`, `getVehicleHangarState()`, plus `vehicleHangarOpen` in `getStats()`.
+- [x] **Release Verification (`v0.034`)**:
+  - `npm run check`: exit `0` (`tsc --noEmit`, Vitest `50/50` files / `383/383` tests including `tests/vehicleHangarModal.test.ts`, `test:tools` `50/50` tests, `dup:candidates`, `repeated:code`, `vite build`).
+  - `npm run balance:sim`: exit `0` (all 4 balance gates passing across 3,640 simulated battles).
+  - `python3 scripts/verify-visual.py`: exit `0` — `52/52` screenshots captured (`1280×720` + `1024×768`), `0` console/page errors, `v0.034`, `4` canonical shaders, `0` runtime compiles, `0` budget violations, verified `51_vehicle_hangar_showcase.png` (`webgl2: true`, `16` cached meshes, `516` tris, `142` distinct canvas pixel values, unclipped at `1280×720` & `1024×768`) & `52_vehicle_hangar_compare.png` (`4` scissor quadrants, `4` comparison rows).
+  - `python3 scripts/playtest-session.py`: exit `0` — `7/7` scenarios verified, `8/8` screenshots captured, `0` console/page errors, `4` canonical shaders, `0` runtime compiles, `v0.034`.
+
+

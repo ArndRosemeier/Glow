@@ -1887,14 +1887,144 @@ def main() -> int:
                     };
                 }"""
             )
-            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            s50_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
                     "shot": "50_neutral_nexus_and_border",
                     "png": inspect_png(s50_path),
-                    "stats": final_stats,
+                    "stats": s50_stats,
                     "setup": s50_setup,
                     "probe": s50_probe,
+                }
+            )
+
+            # Shot 51: In-Game Interactive 3D Vehicle Hangar — Showcase Mode (Reclaimers Foundry Dreadnought)
+            s51_setup = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.openVehicleHangar({ factionId: 'reclaimers', slotFormId: 'siege_monolith', mode: 'showcase' });
+                    return {
+                        open: d.isVehicleHangarOpen(),
+                        state: d.getVehicleHangarState(),
+                    };
+                }"""
+            )
+            wait_frames(page, 2)
+            s51_path = OUT_DIR / "51_vehicle_hangar_showcase.png"
+            capture_png(cdp, page, s51_path)
+            s51_probe = page.evaluate(
+                """() => {
+                    const panel = document.querySelector('[data-ref="hangarPanel"]');
+                    const canvas = document.querySelector('[data-ref="hangarCanvas"]');
+                    const closeBtn = document.querySelector('[data-ref="vehicleHangarModal"] [data-action="close"]');
+                    const recoilBtn = document.querySelector('[data-ref="btnRecoil"]');
+                    const pr = panel ? panel.getBoundingClientRect() : null;
+                    const cr = canvas ? canvas.getBoundingClientRect() : null;
+                    const br = closeBtn ? closeBtn.getBoundingClientRect() : null;
+                    let canvasNonBlank = false;
+                    let canvasDistinct = 0;
+                    if (canvas && canvas.width > 0 && canvas.height > 0) {
+                        const tmp = document.createElement('canvas');
+                        tmp.width = 64;
+                        tmp.height = 36;
+                        const c2d = tmp.getContext('2d');
+                        if (c2d) {
+                            c2d.drawImage(canvas, 0, 0, 64, 36);
+                            const img = c2d.getImageData(0, 0, 64, 36).data;
+                            const vals = new Set();
+                            let minC = 255;
+                            let maxC = 0;
+                            for (let i = 0; i < img.length; i += 16) {
+                                const r = img[i], g = img[i + 1], b = img[i + 2];
+                                vals.add(r); vals.add(g); vals.add(b);
+                                minC = Math.min(minC, r, g, b);
+                                maxC = Math.max(maxC, r, g, b);
+                            }
+                            canvasDistinct = vals.size;
+                            canvasNonBlank = (maxC - minC) >= 24 && vals.size >= 8;
+                        }
+                    }
+                    return {
+                        vw: window.innerWidth,
+                        vh: window.innerHeight,
+                        panel: pr ? { left: pr.left, right: pr.right, top: pr.top, bottom: pr.bottom, width: pr.width, height: pr.height } : null,
+                        canvasRect: cr ? { width: cr.width, height: cr.height } : null,
+                        closeInBounds: Boolean(br && pr && br.right <= pr.right + 1 && br.top >= pr.top - 1),
+                        recoilVisible: Boolean(recoilBtn && !recoilBtn.classList.contains('gvec-vh-hidden')),
+                        canvasNonBlank,
+                        canvasDistinct,
+                    };
+                }"""
+            )
+            page.set_viewport_size({"width": 1024, "height": 768})
+            wait_frames(page, 1)
+            s51_tablet = page.evaluate(
+                """() => {
+                    const panel = document.querySelector('[data-ref="hangarPanel"]');
+                    const closeBtn = document.querySelector('[data-ref="vehicleHangarModal"] [data-action="close"]');
+                    const pr = panel ? panel.getBoundingClientRect() : null;
+                    const br = closeBtn ? closeBtn.getBoundingClientRect() : null;
+                    return {
+                        vw: window.innerWidth,
+                        vh: window.innerHeight,
+                        panel: pr ? { left: pr.left, right: pr.right, top: pr.top, bottom: pr.bottom } : null,
+                        closeInBounds: Boolean(br && pr && br.right <= pr.right + 1 && br.top >= pr.top - 1),
+                    };
+                }"""
+            )
+            page.set_viewport_size({"width": 1280, "height": 720})
+            s51_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "51_vehicle_hangar_showcase",
+                    "png": inspect_png(s51_path),
+                    "stats": s51_stats,
+                    "setup": s51_setup,
+                    "probe": s51_probe,
+                    "tablet": s51_tablet,
+                }
+            )
+
+            # Shot 52: In-Game Interactive 3D Vehicle Hangar — Compare 4 Factions Mode (2x2 Scissor Turntable)
+            s52_setup = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.openVehicleHangar({ slotFormId: 'delta_wing', mode: 'compare' });
+                    return {
+                        open: d.isVehicleHangarOpen(),
+                        state: d.getVehicleHangarState(),
+                    };
+                }"""
+            )
+            wait_frames(page, 2)
+            s52_path = OUT_DIR / "52_vehicle_hangar_compare.png"
+            capture_png(cdp, page, s52_path)
+            s52_probe = page.evaluate(
+                """() => {
+                    const panel = document.querySelector('[data-ref="hangarPanel"]');
+                    const quads = document.querySelectorAll('[data-ref="compareHud"] .gvec-vh-quad').length;
+                    const rows = document.querySelectorAll('[data-ref="compareTableBody"] tr').length;
+                    const pr = panel ? panel.getBoundingClientRect() : null;
+                    const d = window.__GLOW_DEBUG__;
+                    d.closeVehicleHangar();
+                    return {
+                        vw: window.innerWidth,
+                        vh: window.innerHeight,
+                        panel: pr ? { left: pr.left, right: pr.right, top: pr.top, bottom: pr.bottom } : null,
+                        quadCount: quads,
+                        rowCount: rows,
+                        closedAfter: !d.isVehicleHangarOpen(),
+                    };
+                }"""
+            )
+            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "52_vehicle_hangar_compare",
+                    "png": inspect_png(s52_path),
+                    "stats": final_stats,
+                    "setup": s52_setup,
+                    "probe": s52_probe,
                 }
             )
 
@@ -1912,8 +2042,8 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.033", (
-            f"Expected version === '0.033', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.034", (
+            f"Expected version === '0.034', got {final_stats.get('version')}"
         )
         assert (
             s1_stats.get("activeMusicTrack") == "ares_pulse"
@@ -2391,11 +2521,47 @@ def main() -> int:
             and s50_probe["biomeRect"]["left"] >= 0
             and s50_probe["biomeRect"]["right"] <= s50_probe["vw"]
         ), f"Expected Shot 50 Central Neutral Nexus banner & 4 white-silver Peacekeepers: {s50_probe}"
-        assert len(shot_reports) == 50, f"Expected 50 screenshots, got {len(shot_reports)}"
+        assert (
+            s51_setup.get("open") is True
+            and s51_setup.get("state", {}).get("webgl2") is True
+            and s51_setup.get("state", {}).get("cachedVehicleCount") == 16
+            and s51_setup.get("state", {}).get("mode") == "showcase"
+            and s51_setup.get("state", {}).get("activeTriCount", 0) > 100
+            and s51_stats.get("vehicleHangarOpen") is True
+            and s51_probe.get("canvasNonBlank") is True
+            and s51_probe.get("recoilVisible") is True
+            and s51_probe.get("closeInBounds") is True
+            and s51_probe.get("panel") is not None
+            and s51_probe["panel"]["left"] >= 0
+            and s51_probe["panel"]["right"] <= s51_probe["vw"] + 1
+            and s51_probe["panel"]["top"] >= 0
+            and s51_probe["panel"]["bottom"] <= s51_probe["vh"] + 1
+            and s51_tablet.get("closeInBounds") is True
+            and s51_tablet.get("panel") is not None
+            and s51_tablet["panel"]["left"] >= 0
+            and s51_tablet["panel"]["right"] <= s51_tablet["vw"] + 1
+            and s51_tablet["panel"]["top"] >= 0
+            and s51_tablet["panel"]["bottom"] <= s51_tablet["vh"] + 1
+        ), f"Expected Shot 51 Interactive 3D Vehicle Hangar Showcase (WebGL2, 16 meshes, non-blank canvas, unclipped at 1280x720 & 1024x768): {s51_setup} / {s51_probe} / {s51_tablet}"
+        assert (
+            s52_setup.get("open") is True
+            and s52_setup.get("state", {}).get("mode") == "compare"
+            and s52_probe.get("quadCount") == 4
+            and s52_probe.get("rowCount") == 4
+            and s52_probe.get("closedAfter") is True
+            and s52_probe.get("panel") is not None
+            and s52_probe["panel"]["left"] >= 0
+            and s52_probe["panel"]["right"] <= s52_probe["vw"] + 1
+            and s52_probe["panel"]["top"] >= 0
+            and s52_probe["panel"]["bottom"] <= s52_probe["vh"] + 1
+            and final_stats.get("vehicleHangarOpen") is False
+        ), f"Expected Shot 52 3D Vehicle Hangar Compare 4 Factions (4 quadrants, 4 rows, clean close): {s52_setup} / {s52_probe}"
+        assert len(shot_reports) == 52, f"Expected 52 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 50/50 screenshots captured, 0 errors, v0.033, 4 shaders, "
-            "0 runtime compiles, strict Title Screen melody-only gameplaySfxBusGain === 0 verified."
+            "\nVISUAL VERIFICATION PASSED: 52/52 screenshots captured, 0 errors, v0.034, 4 shaders, "
+            "0 runtime compiles, Interactive 3D Vehicle Hangar (Showcase + Compare 4 Factions) & "
+            "strict Title Screen melody-only gameplaySfxBusGain === 0 verified."
         )
         return 0
     finally:

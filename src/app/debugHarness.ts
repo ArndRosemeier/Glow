@@ -109,6 +109,9 @@ import {
   type TouchControlsMode,
   type TouchControlsOverlay,
   type UpgradeModal,
+  type VehicleHangarModal,
+  type VehicleHangarOpenOptions,
+  type VehicleHangarStateSnapshot,
   type WorldMapModal,
   type WorldMapStore,
 } from '../ui/index.ts';
@@ -133,6 +136,7 @@ export type ModalKey =
   | 'changelog'
   | 'worldMap'
   | 'fieldGuide'
+  | 'vehicleHangar'
   | 'signals'
   | 'multiplayer'
   | 'upgrades'
@@ -196,6 +200,7 @@ export interface GlowDebugStats {
   changelogOpen: boolean;
   worldMapOpen: boolean;
   fieldGuideOpen: boolean;
+  vehicleHangarOpen: boolean;
   signalModalOpen: boolean;
   multiplayerModalOpen: boolean;
   remotePilotCount: number;
@@ -306,6 +311,10 @@ export interface GlowDebugHook {
   setWorldMapOpen(open: boolean): void;
   setFieldGuideOpen(open: boolean): void;
   openFieldGuideChapter(id: FieldGuideChapterId): void;
+  openVehicleHangar(opts?: VehicleHangarOpenOptions): void;
+  closeVehicleHangar(): void;
+  isVehicleHangarOpen(): boolean;
+  getVehicleHangarState(): VehicleHangarStateSnapshot;
   setSignalModalOpen(open: boolean): void;
   setMultiplayerModalOpen(open: boolean): void;
   setUpgradeModalOpen(open: boolean): void;
@@ -648,6 +657,7 @@ export interface GlowDebugContext {
   changelogModal: ChangelogModal;
   worldMapModal: WorldMapModal;
   fieldGuideModal: FieldGuideModal;
+  vehicleHangarModal: VehicleHangarModal;
   signalModal: SignalModal;
   multiplayerModal: MultiplayerModal;
   upgradeModal: UpgradeModal;
@@ -819,6 +829,7 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
     changelogModal,
     worldMapModal,
     fieldGuideModal,
+    vehicleHangarModal,
     signalModal,
     multiplayerModal,
     upgradeModal,
@@ -931,6 +942,11 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
     setFieldGuideOpen: (open: boolean) => setDebugModalOpen('fieldGuide', open, fieldGuideModal),
     openFieldGuideChapter: (id: FieldGuideChapterId) =>
       openExclusiveDebugModal('fieldGuide', () => fieldGuideModal.openChapter(id)),
+    openVehicleHangar: (opts?: VehicleHangarOpenOptions) =>
+      openExclusiveDebugModal('vehicleHangar', () => vehicleHangarModal.open(opts)),
+    closeVehicleHangar: () => setDebugModalOpen('vehicleHangar', false, vehicleHangarModal),
+    isVehicleHangarOpen: () => vehicleHangarModal.isOpen,
+    getVehicleHangarState: () => vehicleHangarModal.getState(),
     setSignalModalOpen: (open: boolean) =>
       setDebugModalOpen('signals', open, signalModal, () => ctx.refreshSignalsModal()),
     setMultiplayerModalOpen: (open: boolean) =>
@@ -3107,6 +3123,7 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
         changelogOpen: changelogModal.isOpen,
         worldMapOpen: worldMapModal.isOpen,
         fieldGuideOpen: fieldGuideModal.isOpen,
+        vehicleHangarOpen: vehicleHangarModal.isOpen,
         signalModalOpen: signalModal.isOpen,
         multiplayerModalOpen: multiplayerModal.isOpen,
         remotePilotCount: remotePlayerManager.getActiveCount(),
