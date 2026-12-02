@@ -95,6 +95,15 @@ import {
   createWallCollisionAccumulator,
 } from './meshWallCollider.ts';
 import {
+  moveEntity as resolveEntityMove,
+  stepProjectile as resolveProjectileStep,
+  type MoveEntityOptions,
+  type MoveEntityResult,
+  type SolidRaycastHitScratch,
+  type StepProjectileOptions,
+  type StepProjectileResult,
+} from './entityMotion.ts';
+import {
   buildFarHorizonTerrainGeometry,
   buildSectorAbyssGeometry,
   buildSectorRiftPlumesGeometry,
@@ -2110,6 +2119,7 @@ export class SectorManager {
     z: number,
     radius = 0.85,
     maxSearchHeight = DEFAULT_CEILING_SEARCH_HEIGHT,
+    ignoreSourceId?: string,
   ): CeilingSample | null {
     let bestHeight = Infinity;
     let bestNormalX = 0;
@@ -2121,6 +2131,7 @@ export class SectorManager {
       x,
       z,
       (collider) => {
+        if (ignoreSourceId !== undefined && collider.sourceId === ignoreSourceId) return;
         const hit = collider.sampleCeiling(x, y, z, radius, maxSearchHeight);
         if (hit && hit.height < bestHeight) {
           bestHeight = hit.height;
@@ -2168,6 +2179,58 @@ export class SectorManager {
   }
 
   /**
+   * Zero-allocation two-sided raycast against ALL live rendered solid geometry
+   * (`staticWallCollider` + live `destructibleParts` + live `elasticBumpers`) across all
+   * overlapping active sectors, writing closest distance and oriented unit normal into `out`.
+   */
+  raycastSolidInto(
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxDist: number,
+    out: SolidRaycastHitScratch,
+    includeCeilings = true,
+    includeSurfaces = true,
+    ignoreSourceId?: string,
+  ): boolean {
+    const dirLenSq = dir.lengthSq();
+    if (maxDist <= 1e-4 || dirLenSq < 1e-12) return false;
+
+    const invLen = 1 / Math.sqrt(dirLenSq);
+    this.scratchLosDir.set(dir.x * invLen, dir.y * invLen, dir.z * invLen);
+    const endX = origin.x + this.scratchLosDir.x * maxDist;
+    const endZ = origin.z + this.scratchLosDir.z * maxDist;
+
+    let bestDist = maxDist;
+    let hitFound = false;
+    const tmpHit: SolidRaycastHitScratch = { distance: 0, nx: 0, ny: 1, nz: 0 };
+
+    this.forEachRaySegmentCollider(origin.x, origin.z, endX, endZ, (collider) => {
+      if (ignoreSourceId !== undefined && collider.sourceId === ignoreSourceId) return;
+      if (
+        collider.raycastInto(
+          origin,
+          this.scratchLosDir,
+          bestDist,
+          tmpHit,
+          includeCeilings,
+          includeSurfaces,
+        ) &&
+        tmpHit.distance > 1e-4 &&
+        tmpHit.distance < bestDist
+      ) {
+        bestDist = tmpHit.distance;
+        out.distance = tmpHit.distance;
+        out.nx = tmpHit.nx;
+        out.ny = tmpHit.ny;
+        out.nz = tmpHit.nz;
+        hitFound = true;
+      }
+    });
+
+    return hitFound;
+  }
+
+  /**
    * Raycasts against ALL live rendered solid geometry (`staticWallCollider` + live
    * `destructibleParts` + live `elasticBumpers`) — walls, ceilings/undersides, and upward
    * roofs/decks/bridges/mountain crests/terrain — across every active sector overlapping the
@@ -2181,39 +2244,28 @@ export class SectorManager {
     includeSurfaces = true,
     ignoreSourceId?: string,
   ): { distance: number; point: THREE.Vector3; normal: THREE.Vector3 } | null {
-    const dirLenSq = dir.lengthSq();
-    if (maxDist <= 1e-4 || dirLenSq < 1e-12) return null;
-
-    const invLen = 1 / Math.sqrt(dirLenSq);
-    this.scratchLosDir.set(dir.x * invLen, dir.y * invLen, dir.z * invLen);
-    const endX = origin.x + this.scratchLosDir.x * maxDist;
-    const endZ = origin.z + this.scratchLosDir.z * maxDist;
-
-    let bestDist = maxDist;
-    let bestPoint: THREE.Vector3 | null = null;
-    let bestNormal: THREE.Vector3 | null = null;
-
-    this.forEachRaySegmentCollider(origin.x, origin.z, endX, endZ, (collider) => {
-      if (ignoreSourceId !== undefined && collider.sourceId === ignoreSourceId) return;
-      const hit = collider.raycast(
+    const hit: SolidRaycastHitScratch = { distance: 0, nx: 0, ny: 1, nz: 0 };
+    if (
+      !this.raycastSolidInto(
         origin,
-        this.scratchLosDir,
-        bestDist,
+        dir,
+        maxDist,
+        hit,
         includeCeilings,
         includeSurfaces,
-      );
-      if (hit && hit.distance > 1e-4 && hit.distance < bestDist) {
-        bestDist = hit.distance;
-        bestPoint = hit.point;
-        bestNormal = hit.normal;
-      }
-    });
-
-    if (!bestPoint || !bestNormal) return null;
+        ignoreSourceId,
+      )
+    ) {
+      return null;
+    }
     return {
-      distance: bestDist,
-      point: bestPoint,
-      normal: bestNormal,
+      distance: hit.distance,
+      point: new THREE.Vector3(
+        origin.x + this.scratchLosDir.x * hit.distance,
+        origin.y + this.scratchLosDir.y * hit.distance,
+        origin.z + this.scratchLosDir.z * hit.distance,
+      ),
+      normal: new THREE.Vector3(hit.nx, hit.ny, hit.nz),
     };
   }
 
@@ -2260,6 +2312,31 @@ export class SectorManager {
   }
 
   /**
+   * Single canonical solid-world entity movement resolver shared by all autonomous actors,
+   * AI pilots, quanta shards, debris, and world movers. Zero-allocation when `out` is reused.
+   */
+  moveEntity(
+    position: THREE.Vector3,
+    delta: THREE.Vector3,
+    opts: MoveEntityOptions,
+    out?: MoveEntityResult,
+  ): MoveEntityResult {
+    return resolveEntityMove(this, position, delta, opts, out);
+  }
+
+  /**
+   * Single canonical solid-world projectile collision step shared by all player and NPC weapons.
+   */
+  stepProjectile(
+    prevPos: THREE.Vector3,
+    nextPos: THREE.Vector3,
+    opts?: StepProjectileOptions,
+    out?: StepProjectileResult,
+  ): StepProjectileResult {
+    return resolveProjectileStep(this, prevPos, nextPos, opts, out);
+  }
+
+  /**
    * Unified, allocation-free line-of-sight query across ALL solid world geometry:
    * - Walls, tunnel liners, portal headwalls, buildings, pillars, landmarks & Relay Gates
    * - Tunnel vaulted ceilings, building undersides & overhangs (`ny <= -0.45`)
@@ -2286,7 +2363,7 @@ export class SectorManager {
     const dirY = dy * invDist;
     const dirZ = dz * invDist;
 
-    const startOffset = Math.min(0.18, dist * 0.2);
+    const startOffset = Math.min(0.05, dist * 0.1);
     const effectiveMargin = Math.min(Math.max(0, targetMargin), dist * 0.25);
     const rayLen = dist - startOffset - effectiveMargin;
     if (rayLen <= 1e-4) return true;
@@ -2532,6 +2609,7 @@ export class SectorManager {
     stepUpClearance = DEFAULT_STEP_UP_CLEARANCE,
     playerHeight = DEFAULT_PLAYER_HEIGHT,
     maxWallNormalY = WALL_NORMAL_Y_MAX,
+    ignoreSourceId?: string,
   ): {
     pushX: number;
     pushZ: number;
@@ -2551,6 +2629,7 @@ export class SectorManager {
         x,
         z,
         (collider) => {
+          if (ignoreSourceId !== undefined && collider.sourceId === ignoreSourceId) return;
           const beforeX = accum.pushX;
           const beforeZ = accum.pushZ;
           collider.resolveCircle(

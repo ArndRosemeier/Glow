@@ -1,5 +1,11 @@
 import * as THREE from 'three';
 import { createRibbonEffectMaterial } from '../render/index.ts';
+import {
+  ProjectileBody,
+  createStepProjectileResult,
+  type ReadonlyVec3,
+  type StepProjectileResult,
+} from '../world/entityMotion.ts';
 import type { EnergyPool } from './energyPool.ts';
 import { alignPlanarEffectToNormal, resolveAimWorldPoint } from './formShared.ts';
 import { clampScalar, type WorldQuery } from './types.ts';
@@ -48,10 +54,11 @@ export interface SeismicFireOptions {
   readonly damageMultiplier?: number;
 }
 
+/** Pooled Seismic Cannon shell; position is owned by `body` and MUST advance via `SectorManager.stepProjectile`. */
 interface PooledShell {
   mesh: THREE.Mesh;
-  position: THREE.Vector3;
-  prevPosition: THREE.Vector3;
+  readonly body: ProjectileBody;
+  readonly position: ReadonlyVec3;
   velocity: THREE.Vector3;
   age: number;
   maxAge: number;
@@ -140,6 +147,8 @@ export class SeismicCannonSystem {
 
   private readonly tmpDir = new THREE.Vector3();
   private readonly tmpTarget = new THREE.Vector3();
+  private readonly tmpNextPos = new THREE.Vector3();
+  private readonly tmpStepResult: StepProjectileResult = createStepProjectileResult();
 
   constructor(options: SeismicCannonSystemOptions) {
     this.group.name = 'SeismicCannonSystem';
@@ -181,10 +190,11 @@ export class SeismicCannonSystem {
       mesh.visible = false;
       mesh.frustumCulled = false;
       this.group.add(mesh);
+      const body = new ProjectileBody();
       this.shells.push({
         mesh,
-        position: new THREE.Vector3(),
-        prevPosition: new THREE.Vector3(),
+        body,
+        position: body.position,
         velocity: new THREE.Vector3(),
         age: 0,
         maxAge: 3.4,
@@ -377,8 +387,7 @@ export class SeismicCannonSystem {
     slot.damageMultiplier = damageMultiplier;
     slot.age = 0;
     slot.maxAge = 3.4;
-    slot.position.copy(origin);
-    slot.prevPosition.copy(origin);
+    slot.body.launchFrom(origin);
     slot.velocity.copy(unitDir).multiplyScalar(this.shellSpeed);
     slot.mesh.position.copy(origin);
     slot.mesh.visible = true;
@@ -398,30 +407,28 @@ export class SeismicCannonSystem {
     for (const shell of this.shells) {
       if (!shell.active) continue;
       shell.age += safeDt;
-      shell.prevPosition.copy(shell.position);
       shell.velocity.y -= this.gravity * safeDt;
+      this.tmpNextPos.copy(shell.velocity).multiplyScalar(safeDt);
 
-      const stepLen = shell.velocity.length() * safeDt;
-      if (stepLen > 1e-5) {
-        this.tmpDir.copy(shell.velocity).divideScalar(shell.velocity.length());
-        const hit = world.raycast(shell.prevPosition, this.tmpDir, stepLen + 0.5);
-        if (hit) {
-          this.detonateShell(shell, hit.point, hit.normal);
-          continue;
-        }
-      }
-
-      shell.position.addScaledVector(shell.velocity, safeDt);
-      shell.mesh.position.copy(shell.position);
-      shell.mesh.rotation.x += safeDt * 7.5;
-      shell.mesh.rotation.y += safeDt * 5.2;
-
-      const surface = world.sampleSurface(shell.position.x, shell.position.z, shell.position.y);
-      if (surface.surfaceType !== 'abyss' && shell.position.y <= surface.height + 0.35) {
-        const impactPoint = new THREE.Vector3(shell.position.x, surface.height, shell.position.z);
-        this.detonateShell(shell, impactPoint, surface.normal);
+      const stepRes = shell.body.step(
+        world,
+        this.tmpNextPos,
+        {
+          pad: 0.5,
+          floorMargin: 0.35,
+          checkDestructibles: true,
+          referenceY: shell.position.y,
+        },
+        this.tmpStepResult,
+      );
+      if (stepRes.hitWorld) {
+        this.detonateShell(shell, stepRes.hitPoint.clone(), stepRes.hitNormal.clone());
         continue;
       }
+
+      shell.mesh.position.set(shell.position.x, shell.position.y, shell.position.z);
+      shell.mesh.rotation.x += safeDt * 7.5;
+      shell.mesh.rotation.y += safeDt * 5.2;
 
       if (shell.age >= shell.maxAge) {
         shell.active = false;

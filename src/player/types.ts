@@ -53,6 +53,13 @@ export const ALL_PLAYER_FORM_IDS: readonly PlayerFormId[] = [
   'siege_monolith',
 ];
 
+import type {
+  MoveEntityOptions,
+  MoveEntityResult,
+  StepProjectileOptions,
+  StepProjectileResult,
+} from '../world/entityMotion.ts';
+
 export interface WorldQuery {
   sampleSurface(x: number, z: number, referenceY?: number, maxStepUp?: number): SurfaceSample;
   sampleCeiling?(
@@ -77,6 +84,18 @@ export interface WorldQuery {
     playerHeight?: number,
     maxWallNormalY?: number,
   ): HorizontalCollisionResult | null;
+  moveEntity?(
+    position: THREE.Vector3,
+    delta: THREE.Vector3,
+    opts: MoveEntityOptions,
+    out?: MoveEntityResult,
+  ): MoveEntityResult;
+  stepProjectile?(
+    prevPos: THREE.Vector3,
+    nextPos: THREE.Vector3,
+    opts?: StepProjectileOptions,
+    out?: StepProjectileResult,
+  ): StepProjectileResult;
   findNearestSolidRim?(x: number, z: number): SolidRimTarget | null;
 }
 

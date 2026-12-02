@@ -1,7 +1,24 @@
 import * as THREE from 'three';
 import { SeededRandom } from '../geometry/index.ts';
 import type { PlayerFormId, WorldQuery } from '../player/types.ts';
+import {
+  WorldBody,
+  createMoveEntityResult,
+  type MoveEntityOptions,
+  type MoveEntityResult,
+  type ReadonlyVec3,
+} from '../world/entityMotion.ts';
 import { buildQuantaShardGeometry } from './actorGeometry.ts';
+
+export interface QuantaWorldQuery {
+  hasLineOfSight?(from: THREE.Vector3, to: THREE.Vector3, targetMargin?: number): boolean;
+  moveEntity?(
+    position: THREE.Vector3,
+    delta: THREE.Vector3,
+    opts: MoveEntityOptions,
+    out?: MoveEntityResult,
+  ): MoveEntityResult;
+}
 
 export type QuantaTier = 1 | 2 | 3;
 
@@ -50,9 +67,11 @@ export interface QuantaSystemOptions {
   onBlueprintCollect?: (event: BlueprintCoreDropEvent) => void;
 }
 
+/** Pooled collectible Quanta shard; position is owned by `body` and MUST move via `SectorManager.moveEntity`. */
 interface PooledQuanta {
   mesh: THREE.Mesh;
-  position: THREE.Vector3;
+  readonly body: WorldBody;
+  readonly position: ReadonlyVec3;
   velocity: THREE.Vector3;
   hoverY: number;
   phase: number;
@@ -98,6 +117,8 @@ export class QuantaSystem {
   private readonly rng = new SeededRandom(0x517cc1b7);
   private readonly tmpTarget = new THREE.Vector3();
   private readonly tmpDelta = new THREE.Vector3();
+  private readonly tmpMoveDelta = new THREE.Vector3();
+  private readonly tmpMoveRes: MoveEntityResult = createMoveEntityResult();
   private cursor = 0;
   private totalCollected = 0;
 
@@ -123,9 +144,11 @@ export class QuantaSystem {
       mesh.visible = false;
       mesh.frustumCulled = true;
       this.group.add(mesh);
+      const body = new WorldBody();
       this.pool.push({
         mesh,
-        position: new THREE.Vector3(),
+        body,
+        position: body.position,
         velocity: new THREE.Vector3(),
         hoverY: 2.0,
         phase: (i / maxShards) * Math.PI * 2,
@@ -217,9 +240,9 @@ export class QuantaSystem {
     slot.blueprintVaultId = vaultId;
     slot.baseScale = 2.15;
     slot.mesh.geometry = this.geometries[3];
-    slot.position.set(origin.x, Math.max(origin.y + 1.4, hoverY), origin.z);
+    slot.body.placeAt(origin.x, Math.max(origin.y + 1.4, hoverY), origin.z);
     slot.velocity.set(0, 5.2, 0);
-    slot.mesh.position.copy(slot.position);
+    slot.mesh.position.set(slot.position.x, slot.position.y, slot.position.z);
     slot.mesh.scale.setScalar(slot.baseScale);
     slot.mesh.visible = true;
   }
@@ -259,20 +282,31 @@ export class QuantaSystem {
       slot.blueprintVaultId = null;
       slot.baseScale = spec.scale;
       slot.mesh.geometry = this.geometries[tier];
-      slot.position.set(sx, Math.max(origin.y + 0.8, hoverY), sz);
+      slot.body.placeAt(origin.x, Math.max(origin.y + 0.8, hoverY), origin.z);
+      slot.body.move(
+        world,
+        this.tmpMoveDelta.set(sx - origin.x, 0, sz - origin.z),
+        { radius: 0.45, headClearance: 0.45, minGroundClearance: 0.35, maxCeilingDrop: true },
+        this.tmpMoveRes,
+      );
       slot.velocity.set(
         Math.cos(angle) * this.rng.range(2.2, 5.2),
         this.rng.range(3.5, 6.5),
         Math.sin(angle) * this.rng.range(2.2, 5.2),
       );
-      slot.mesh.position.copy(slot.position);
+      slot.mesh.position.set(slot.position.x, slot.position.y, slot.position.z);
       slot.mesh.scale.setScalar(spec.scale);
       slot.mesh.visible = true;
     }
   }
 
-  /** Steps hover bobbing, magnetic pull toward player, and collection within collectRadius. */
-  update(dt: number, elapsedSec: number, playerPos: THREE.Vector3): number {
+  /** Steps hover bobbing, LOS-gated magnetic pull toward player, solid-world motion, and collection. */
+  update(
+    dt: number,
+    elapsedSec: number,
+    playerPos: THREE.Vector3,
+    world?: QuantaWorldQuery,
+  ): number {
     const safeDt = Math.max(0, Math.min(dt, 0.05));
     if (safeDt <= 0) return 0;
 
@@ -298,10 +332,19 @@ export class QuantaSystem {
         ? BLUEPRINT_COLLECT_RADIUS
         : this.collectRadius + (q.tier - 1) * 0.45;
 
-      this.tmpDelta.subVectors(this.tmpTarget, q.position);
+      this.tmpDelta.set(
+        this.tmpTarget.x - q.position.x,
+        this.tmpTarget.y - q.position.y,
+        this.tmpTarget.z - q.position.z,
+      );
       const distSq = this.tmpDelta.lengthSq();
+      const withinMagnet = distSq <= magRadius * magRadius;
+      const hasClearPath =
+        !withinMagnet ||
+        !world?.hasLineOfSight ||
+        world.hasLineOfSight(q.body.asReadonlyVector3(), this.tmpTarget, 0.35);
 
-      if (distSq <= colRadius * colRadius) {
+      if (distSq <= colRadius * colRadius && hasClearPath) {
         const bpForm = q.blueprintFormId;
         const bpVault = q.blueprintVaultId;
         const tier = q.tier;
@@ -315,12 +358,12 @@ export class QuantaSystem {
           this.onBlueprintCollect?.({
             formId: bpForm,
             vaultId: bpVault,
-            position: q.position.clone(),
+            position: q.body.clonePosition(),
           });
         } else {
           const spec = QUANTA_TIER_SPECS[tier];
           const energyValue = tier === 1 ? this.energyPerShard : spec.energyValue;
-          const posClone = q.position.clone();
+          const posClone = q.body.clonePosition();
           this.onCollect?.(energyValue, this.totalCollected, posClone);
           this.onQuantaCollect?.({
             tier,
@@ -333,13 +376,12 @@ export class QuantaSystem {
         continue;
       }
 
-      if (distSq <= magRadius * magRadius) {
+      if (withinMagnet && hasClearPath) {
         const dist = Math.sqrt(distSq);
         const pullT = 1 - dist / magRadius;
         const pullSpeed = (isBlueprint ? 18 : 14 + (q.tier - 1) * 2) + pullT * 42;
         this.tmpDelta.divideScalar(Math.max(dist, 1e-4));
         q.velocity.lerp(this.tmpDelta.multiplyScalar(pullSpeed), Math.min(1, safeDt * 8.5));
-        q.position.addScaledVector(q.velocity, safeDt);
       } else {
         // Gentle settle toward hover altitude + bobbing
         q.velocity.x *= Math.max(0, 1 - safeDt * 3.8);
@@ -350,10 +392,27 @@ export class QuantaSystem {
             (isBlueprint ? 0.6 : 0.42 + (q.tier - 1) * 0.12);
         q.velocity.y += (targetY - q.position.y) * 7.0 * safeDt;
         q.velocity.y *= Math.max(0, 1 - safeDt * 4.5);
-        q.position.addScaledVector(q.velocity, safeDt);
       }
 
-      q.mesh.position.copy(q.position);
+      q.body.move(
+        world,
+        this.tmpMoveDelta.set(
+          q.velocity.x * safeDt,
+          q.velocity.y * safeDt,
+          q.velocity.z * safeDt,
+        ),
+        {
+          radius: 0.45,
+          headClearance: 0.45,
+          minGroundClearance: 0.35,
+          maxCeilingDrop: true,
+          velocity: q.velocity,
+          velocityBounce: 1.35,
+        },
+        this.tmpMoveRes,
+      );
+
+      q.mesh.position.set(q.position.x, q.position.y, q.position.z);
       q.mesh.rotation.y = elapsedSec * (isBlueprint ? 3.2 : 2.2 + (q.tier - 1) * 0.45) + q.phase;
       q.mesh.rotation.x = Math.sin(elapsedSec * 1.6 + q.phase) * 0.25;
 

@@ -26,8 +26,8 @@ import {
   hubSignedDistance,
   isInsideHubOctagon,
 } from './highwayLayout.ts';
-import { ABYSS_Y, SECTOR_SIZE, smoothstep, type BiomeId } from './sectorTypes.ts';
-import { ORIGIN_GROUND_Y, evalBaseTerrainHeight, isChasmAt } from './terrainBase.ts';
+import { ABYSS_Y, ORIGIN_GROUND_Y, SECTOR_SIZE, smoothstep, type BiomeId } from './sectorTypes.ts';
+import { evalBaseTerrainHeight, isChasmAt } from './terrainBase.ts';
 
 export {
   HIGHWAY_HALF_WIDTH,

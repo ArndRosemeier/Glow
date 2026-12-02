@@ -22,6 +22,12 @@ export const SECTOR_SIZE = 160;
 /** Elevation of the glowing sub-grid circuit chasm floor in meters. */
 export const ABYSS_Y = -58;
 
+/** Base elevation at the world origin hub (0, 0) so grounded highways meet spawn cleanly. */
+export const ORIGIN_GROUND_Y = 5.78;
+
+/** Coarse triangular facet spacing in meters (divides SECTOR_SIZE = 160m cleanly into 10x10 cells). */
+export const TERRAIN_CELL_SIZE = 16;
+
 export type SurfaceType = 'highway' | 'plate' | 'canyon' | 'abyss';
 
 export interface SurfaceSample {

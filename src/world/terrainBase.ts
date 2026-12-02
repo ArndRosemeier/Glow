@@ -7,16 +7,12 @@ import {
 } from '../geometry/index.ts';
 import { sampleBiomeWeights } from './biomeField.ts';
 import { getCorridorLateralDistance } from './highwayLayout.ts';
-import { smoothstep, type BiomeId } from './sectorTypes.ts';
+import { ORIGIN_GROUND_Y, TERRAIN_CELL_SIZE, smoothstep, type BiomeId } from './sectorTypes.ts';
 
-/** Coarse triangular facet spacing in meters (divides SECTOR_SIZE = 160m cleanly into 10x10 cells). */
-export const TERRAIN_CELL_SIZE = 16;
+export { ORIGIN_GROUND_Y, TERRAIN_CELL_SIZE };
 
 /** Macro cell spacing (meters) between rare localized geological fault rifts. */
 const RIFT_CELL_SIZE = 680;
-
-/** Base elevation at the world origin hub (0, 0) so grounded highways meet spawn cleanly. */
-export const ORIGIN_GROUND_Y = 5.78;
 
 /**
  * Curated Origami Reach mountain peaks framing the spawn vista and distant northern skyline.

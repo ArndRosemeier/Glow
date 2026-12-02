@@ -1201,20 +1201,19 @@ export class MeshWallCollider {
   }
 
   /**
-   * Grid-accelerated two-sided Möller–Trumbore raycast against this mesh's live solid triangles
-   * (walls, ceilings/undersides, and upward-facing roofs/decks/bridges/terrain).
-   * Returns exact world-space hit point and outward unit triangle facet normal (oriented
-   * opposing the incoming ray so mirror reflections and camera boom pull-ins work cleanly).
+   * Zero-allocation two-sided grid-accelerated Möller–Trumbore raycast writing distance,
+   * oriented unit facet normal (opposing incoming ray), and triangle index into `out`.
    */
-  raycast(
+  raycastInto(
     origin: THREE.Vector3,
     dir: THREE.Vector3,
     maxDist: number,
+    out: { distance: number; nx: number; ny: number; nz: number; triangleIndex?: number },
     includeCeilings = true,
     includeSurfaces = true,
-  ): MeshRaycastHit | null {
+  ): boolean {
     if (!this.runRaycastInternal(origin, dir, maxDist, includeCeilings, includeSurfaces)) {
-      return null;
+      return false;
     }
 
     const bestT = raycastScratch.bestT;
@@ -1236,22 +1235,57 @@ export class MeshWallCollider {
     let nx = tArr[off + 9]!;
     let ny = tArr[off + 10]!;
     let nz = tArr[off + 11]!;
-    // Ensure facet normal opposes the incoming ray direction
     if (nx * dx + ny * dy + nz * dz > 0) {
       nx = -nx;
       ny = -ny;
       nz = -nz;
     }
+    const nLen = Math.hypot(nx, ny, nz) || 1;
 
+    out.distance = bestT;
+    out.nx = nx / nLen;
+    out.ny = ny / nLen;
+    out.nz = nz / nLen;
+    out.triangleIndex = triIndexOffset + bestTri;
+    return true;
+  }
+
+  /**
+   * Grid-accelerated two-sided Möller–Trumbore raycast against this mesh's live solid triangles
+   * (walls, ceilings/undersides, and upward-facing roofs/decks/bridges/terrain).
+   * Returns exact world-space hit point and outward unit triangle facet normal (oriented
+   * opposing the incoming ray so mirror reflections and camera boom pull-ins work cleanly).
+   */
+  raycast(
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxDist: number,
+    includeCeilings = true,
+    includeSurfaces = true,
+  ): MeshRaycastHit | null {
+    if (
+      !this.raycastInto(
+        origin,
+        dir,
+        maxDist,
+        raycastHitScratch,
+        includeCeilings,
+        includeSurfaces,
+      )
+    ) {
+      return null;
+    }
+
+    const bestT = raycastHitScratch.distance;
     return {
       point: new THREE.Vector3(
-        origin.x + dx * bestT,
-        origin.y + dy * bestT,
-        origin.z + dz * bestT,
+        origin.x + raycastScratch.dx * bestT,
+        origin.y + raycastScratch.dy * bestT,
+        origin.z + raycastScratch.dz * bestT,
       ),
-      normal: new THREE.Vector3(nx, ny, nz).normalize(),
+      normal: new THREE.Vector3(raycastHitScratch.nx, raycastHitScratch.ny, raycastHitScratch.nz),
       distance: bestT,
-      triangleIndex: triIndexOffset + bestTri,
+      triangleIndex: raycastHitScratch.triangleIndex,
     };
   }
 }
@@ -1263,4 +1297,12 @@ const raycastScratch = {
   dx: 0,
   dy: 0,
   dz: 0,
+};
+
+const raycastHitScratch = {
+  distance: 0,
+  nx: 0,
+  ny: 1,
+  nz: 0,
+  triangleIndex: 0,
 };

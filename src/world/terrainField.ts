@@ -25,12 +25,12 @@ import {
 import {
   ABYSS_Y,
   SECTOR_SIZE,
+  TERRAIN_CELL_SIZE,
   smoothstep,
   type BiomeId,
   type RiftRimAnchor,
 } from './sectorTypes.ts';
 import {
-  TERRAIN_CELL_SIZE,
   evalBaseTerrainHeight,
   evaluateChasmSignedDistance,
   isCellChasm,

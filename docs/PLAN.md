@@ -229,3 +229,23 @@ Healthy StarCraft-style asymmetric rock-paper-scissors triangle without any auto
   - `python3 scripts/verify-visual.py`: exit `0` — `52/52` screenshots captured (`1280×720` + `1024×768`), `0` console/page errors, `v0.036`, `4` canonical shaders, `0` runtime compiles, `0` budget violations.
   - `python3 scripts/playtest-session.py`: exit `0` — `7/7` scenarios verified (including Scenario 7e), `8/8` screenshots captured, `0` console/page errors, `4` canonical shaders, `0` runtime compiles, `v0.036`.
 
+---
+
+## 11. Glow v0.037 — Canonical Entity Motion (`moveEntity`), Unified Projectile Stepping (`stepProjectile`), Zero Wall-Clipping Across All Mobs & World Laws Enforcement
+
+- [x] **Single Canonical `moveEntity(...)` & `WorldBody` (`src/world/entityMotion.ts`, `src/world/sectorManager.ts`, `src/world/meshWallCollider.ts`, `src/world/architecture/mountainTunnel.ts`)**:
+  - Centralized ALL non-player 3D solid-world movement behind one zero-allocation `SectorManager.moveEntity(...)` gateway: 2-iteration two-sided solid sweep-and-slide (`raycastSolidInto`), horizontal hull push-out with zero-crossing ray guard, overhead ceiling clearance (`sampleCeiling`), terrain floor clamp, final full-pad zero-crossing barrier, and selective `ignoreSourceId` (used ONLY for a mob exiting/docking at its own Relay Gate within 12m, never ignoring tunnel walls/mountains/other buildings).
+  - Sealed EVERY moving entity class: `harvester` & `builder` utility drones (previously exempted from wall collision), Neutral `peacekeeper` sentinels, hostile `enforcer` / `interceptor` / `aegis_bastion` / `null_reaper` (including stunned drift & kinetic knockback), all 4 `AiPilotSystem` vehicle forms (`cycle`, `hover_prism`, `delta_wing`, `siege_monolith`), `QuantaSystem` shards (plus LOS-gated magnetic pull), `DestructionSystem` tumbling debris, and `CourierPacketFx` companion orbs.
+  - Rooted interior Mountain Bore Tunnel liner side walls deep into bedrock (`dy = -8.0m` below road deck instead of `-0.6m`) so ground-hugging entities can never slip underneath tunnel walls, tightened `isPointInsideTunnelBore()` so outside pilots never snap into tunnels, and moved `ORIGIN_GROUND_Y` / `TERRAIN_CELL_SIZE` into leaf module `src/world/sectorTypes.ts` to prevent circular bundle TDZ.
+- [x] **Single Canonical `stepProjectile(...)` & `ProjectileBody` (`src/world/entityMotion.ts`, `src/actors/actorSystem.ts`, `src/player/energyBoltSystem.ts`, `src/player/seismicCannonSystem.ts`)**:
+  - Unified projectile world-collision stepping across hostile NPC bolts, Peacekeeper bolts, player Energy Bolts, and Seismic Cannon shells behind one zero-allocation `stepProjectile(...)` + `testProjectileSegmentTarget(...)` contract, tightened `hasLineOfSight` start offset (`0.05m`), and guarded Interceptor wingtip bolt origins against curved-wall poke-through.
+- [x] **By-Construction World Laws Enforcement (`AGENTS.md`, `tests/worldLaws.test.ts`, `tests/mobWallCollision.test.ts`)**:
+  - Compile-time encapsulated `ActorEntity`, `HostileBolt`, `ActiveBolt`, `PooledShell`, and `PooledQuanta` spatial positions behind `WorldBody` / `ProjectileBody` (`readonly position: ReadonlyVec3`) with canonical pointer comments.
+  - Added `/home/antigravity/ArndRosemeier/Glow/AGENTS.md` documenting Glow's World Laws canonical entrypoints and 4-gate verification loop, `tests/worldLaws.test.ts` static architectural guard tests, and `tests/mobWallCollision.test.ts` end-to-end zero-clipping regression tests across every moving entity type.
+- [x] **Release Verification (`v0.037`)**:
+  - `npm run check`: exit `0` (`tsc --noEmit`, Vitest `54/54` files / `401/401` tests including `tests/mobWallCollision.test.ts` & `tests/worldLaws.test.ts`, `test:tools` `50/50` tests, `dup:candidates`, `repeated:code`, `vite build`).
+  - `npm run balance:sim`: exit `0` (all 4 balance gates passing across 3,640 simulated battles).
+  - `python3 scripts/verify-visual.py`: exit `0` — `52/52` screenshots captured (`1280×720` + `1024×768`), `0` console/page errors, `v0.037`, `4` canonical shaders, `0` runtime compiles, `0` budget violations.
+  - `python3 scripts/playtest-session.py`: exit `0` — `7/7` scenarios verified, `8/8` screenshots captured, `0` console/page errors, `4` canonical shaders, `0` runtime compiles, `v0.037`.
+
+

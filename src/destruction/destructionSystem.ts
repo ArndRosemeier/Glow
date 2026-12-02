@@ -206,6 +206,17 @@ export class DestructionSystem {
   private readonly tmpUp = new THREE.Vector3(0, 1, 0);
   private readonly tmpCenter = new THREE.Vector3();
   private readonly tmpSize = new THREE.Vector3();
+  private readonly tmpMoveDelta = new THREE.Vector3();
+  private readonly tmpMoveRes = {
+    blocked: false,
+    hitWall: false,
+    hitCeiling: false,
+    hitFloor: false,
+    hitNormalX: 0,
+    hitNormalY: 0,
+    hitNormalZ: 0,
+    movedDist: 0,
+  };
 
   constructor(options: DestructionSystemOptions) {
     this.scene = options.scene;
@@ -963,16 +974,41 @@ export class DestructionSystem {
       }
 
       shard.velocity.y -= SHARD_GRAVITY * safeDt;
-      shard.position.addScaledVector(shard.velocity, safeDt);
-
-      const surface = world.sampleSurface(shard.position.x, shard.position.z);
-      if (surface.surfaceType !== 'abyss' && shard.position.y <= surface.height + 0.32 && shard.velocity.y < 0) {
-        shard.position.y = surface.height + 0.32;
-        shard.velocity.y = -shard.velocity.y * 0.42;
-        shard.velocity.x *= 0.76;
-        shard.velocity.z *= 0.76;
-        shard.angularVelocity.multiplyScalar(0.75);
-        shard.bounces++;
+      if (world.moveEntity) {
+        const res = world.moveEntity(
+          shard.position,
+          this.tmpMoveDelta.set(
+            shard.velocity.x * safeDt,
+            shard.velocity.y * safeDt,
+            shard.velocity.z * safeDt,
+          ),
+          {
+            radius: 0.35,
+            headClearance: 0.35,
+            minGroundClearance: 0.32,
+            maxCeilingDrop: true,
+            velocity: shard.velocity,
+            velocityBounce: 1.42,
+          },
+          this.tmpMoveRes,
+        );
+        if (res.blocked) {
+          shard.velocity.x *= 0.78;
+          shard.velocity.z *= 0.78;
+          shard.angularVelocity.multiplyScalar(0.75);
+          shard.bounces++;
+        }
+      } else {
+        shard.position.addScaledVector(shard.velocity, safeDt);
+        const surface = world.sampleSurface(shard.position.x, shard.position.z);
+        if (surface.surfaceType !== 'abyss' && shard.position.y <= surface.height + 0.32 && shard.velocity.y < 0) {
+          shard.position.y = surface.height + 0.32;
+          shard.velocity.y = -shard.velocity.y * 0.42;
+          shard.velocity.x *= 0.76;
+          shard.velocity.z *= 0.76;
+          shard.angularVelocity.multiplyScalar(0.75);
+          shard.bounces++;
+        }
       }
 
       if (shard.position.y < ABYSS_Y - 6) {

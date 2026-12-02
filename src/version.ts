@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.036';
+export const APP_VERSION = '0.037';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,16 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.037',
+    title: 'Canonical Entity Motion (`moveEntity`), Unified Projectile Stepping (`stepProjectile`), Zero Wall-Clipping Across All Mobs & World Laws Guards',
+    date: '2026-12-02',
+    highlights: [
+      'Single Canonical `moveEntity(...)` & `WorldBody` (`src/world/entityMotion.ts`, `src/world/sectorManager.ts`, `src/world/meshWallCollider.ts`, `src/world/architecture/mountainTunnel.ts`): centralized ALL non-player 3D solid-world locomotion behind one zero-allocation sweep-and-slide gateway (two-sided wall/ceiling/roof/mountain-shell ray sweep + horizontal hull push-out with zero-crossing guard + ceiling/floor clamps + final full-pad zero-crossing barrier + selective `ignoreSourceId` for home Relay Gate emergence). Sealed every moving entity class — utility `harvester` & `builder` drones, Neutral `peacekeeper` sentinels, hostile `enforcer`/`interceptor`/`aegis_bastion`/`null_reaper` (including stunned drift & kinetic knockback), all 4 `AiPilotSystem` vehicle forms, `QuantaSystem` shards (plus LOS-gated magnet pull), `DestructionSystem` tumbling debris, and `CourierPacketFx` companion orbs — rooted interior tunnel liner walls deep into bedrock (`-8.0m` below road deck) so ground movers cannot slip underneath tunnel liners, and tightened `isPointInsideTunnelBore()` so outside pilots never snap into tunnels.',
+      'Single Canonical `stepProjectile(...)` & `ProjectileBody` (`src/world/entityMotion.ts`, `src/actors/actorSystem.ts`, `src/player/energyBoltSystem.ts`, `src/player/seismicCannonSystem.ts`): unified projectile world-collision stepping across hostile NPC bolts, Peacekeeper bolts, player Energy Bolts, and Seismic Cannon shells behind one zero-allocation `stepProjectile(...)` + `testProjectileSegmentTarget(...)` contract, tightened `hasLineOfSight` start offset (`0.05m`), and guarded Interceptor wingtip bolt origins against curved-wall poke-through.',
+      'By-Construction World Laws Enforcement (`AGENTS.md`, `tests/worldLaws.test.ts`, `tests/mobWallCollision.test.ts`): compile-time encapsulated actor/bolt/shell/quanta spatial positions behind `WorldBody`/`ProjectileBody` (`readonly position: ReadonlyVec3`) with canonical pointer comments, documented Glow’s canonical entrypoints in `AGENTS.md`, and added static architectural guard tests plus end-to-end zero-clipping regression coverage across every moving entity type.',
+    ],
+  },
   {
     version: '0.036',
     title: 'Faction-Aware Title Start & Save Resume, Strict Single-Vehicle Visibility, and Live HUD Weapon Readout Sync',

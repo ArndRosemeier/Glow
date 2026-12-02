@@ -494,6 +494,8 @@ export class CourierPacketFx {
     return this._visible;
   }
 
+  private readonly tmpMoveDelta = new THREE.Vector3();
+
   update(
     dt: number,
     elapsedSec: number,
@@ -501,6 +503,13 @@ export class CourierPacketFx {
     playerPos: THREE.Vector3,
     playerYaw: number,
     urgencyRatio = 0,
+    world?: {
+      moveEntity?: (
+        position: THREE.Vector3,
+        delta: THREE.Vector3,
+        opts: { radius: number; headClearance?: number; minGroundClearance?: number; maxCeilingDrop?: boolean },
+      ) => unknown;
+    },
   ): void {
     this._visible = active;
     this.group.visible = active;
@@ -526,18 +535,39 @@ export class CourierPacketFx {
     const lateral = 2.05 + Math.sin(orbit) * 0.38;
     const bob = Math.cos(orbit * 1.4) * 0.25;
 
+    this.anchorPos.set(playerPos.x, playerPos.y + 1.2, playerPos.z);
     this.targetPos.set(
       playerPos.x + backX * 1.35 + rightX * lateral,
       playerPos.y + 2.05 + bob,
       playerPos.z + backZ * 1.35 + rightZ * lateral,
     );
+    if (world?.moveEntity) {
+      this.tmpMoveDelta.subVectors(this.targetPos, this.anchorPos);
+      this.targetPos.copy(this.anchorPos);
+      world.moveEntity(this.targetPos, this.tmpMoveDelta, {
+        radius: 0.45,
+        headClearance: 0.45,
+        minGroundClearance: 0.4,
+        maxCeilingDrop: true,
+      });
+    }
 
     if (!this.initialized || this.currentPos.distanceToSquared(this.targetPos) > 900) {
       this.currentPos.copy(this.targetPos);
       this.initialized = true;
     } else {
       const follow = 1 - Math.exp(-safeDt * 12);
-      this.currentPos.lerp(this.targetPos, follow);
+      this.tmpMoveDelta.subVectors(this.targetPos, this.currentPos).multiplyScalar(follow);
+      if (world?.moveEntity) {
+        world.moveEntity(this.currentPos, this.tmpMoveDelta, {
+          radius: 0.45,
+          headClearance: 0.45,
+          minGroundClearance: 0.4,
+          maxCeilingDrop: true,
+        });
+      } else {
+        this.currentPos.add(this.tmpMoveDelta);
+      }
     }
 
     const pulse = 1.0 + Math.sin(elapsedSec * (6 + urgencyRatio * 10)) * 0.12;
@@ -549,7 +579,6 @@ export class CourierPacketFx {
     this.haloMesh.rotation.set(Math.PI * 0.5 + Math.sin(elapsedSec * 2.2) * 0.35, elapsedSec * 2.4, 0);
     this.haloMesh.scale.setScalar(1.0 + Math.sin(elapsedSec * 5.0) * 0.1);
 
-    this.anchorPos.set(playerPos.x, playerPos.y + 1.2, playerPos.z);
     orientUnitBeamMesh(this.tetherMesh, this.anchorPos, this.currentPos, 0.12, 0.2);
 
     if (urgencyRatio > 0.72) {

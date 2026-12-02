@@ -314,18 +314,18 @@ export function isPointInsideTunnelBore(
 ): MountainTunnelSpec | null {
   for (let i = 0; i < tunnels.length; i++) {
     const t = tunnels[i]!;
-    if (y > t.floorY + t.height + 2.0) continue;
+    if (y < t.floorY - 1.5 || y > t.floorY + t.height - 0.1) continue;
 
     const along = t.axis === 'ew' ? x : z;
     const rawStart = t.axis === 'ew' ? t.startX : t.startZ;
     const rawEnd = t.axis === 'ew' ? t.endX : t.endZ;
-    const minAlong = Math.min(rawStart, rawEnd) - 6;
-    const maxAlong = Math.max(rawStart, rawEnd) + 6;
+    const minAlong = Math.min(rawStart, rawEnd) - 2;
+    const maxAlong = Math.max(rawStart, rawEnd) + 2;
     if (along < minAlong || along > maxAlong) continue;
 
     const latCenter = evaluateHighwayLateral(along, t.gridIndex, t.axis === 'ns', seed).offset;
     const lateral = Math.abs((t.axis === 'ew' ? z : x) - latCenter);
-    if (lateral < t.width * 0.5 + 1.5) {
+    if (lateral <= t.width * 0.5 - 0.15) {
       return t;
     }
   }
@@ -559,15 +559,16 @@ export function emitSectorMountainTunnels(
       stations.push(st);
 
       // 8-vertex chamfered hexagonal interior bore profile (24m wide x 15m tall clear)
+      // Root lower liner skirts deep into bedrock (-8.0m) so ground movers cannot slip underneath
       const inn: Vec3[] = [
-        stationPoint(st, -halfW, -0.6),
+        stationPoint(st, -halfW, -8.0),
         stationPoint(st, -halfW, 2.2),
         stationPoint(st, -halfW, 9.6),
         stationPoint(st, -6.8, h),
         stationPoint(st, 6.8, h),
         stationPoint(st, halfW, 9.6),
         stationPoint(st, halfW, 2.2),
-        stationPoint(st, halfW, -0.6),
+        stationPoint(st, halfW, -8.0),
       ];
       innerRings.push(inn);
 

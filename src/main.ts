@@ -185,6 +185,7 @@ import {
   evalBaseTerrainHeight,
   evaluateNSHighway,
   resolveFactionHomeSpawn,
+  stepProjectile,
   worldToSectorCoord,
   type SovereignRaidHudSnapshot,
 } from './world/index.ts';
@@ -2526,6 +2527,9 @@ function bootstrap(): void {
         maxWallNormalY,
       ),
     findNearestSolidRim: (x, z) => sectorManager.findNearestSolidRim(x, z),
+    moveEntity: (pos, delta, opts, out) => sectorManager.moveEntity(pos, delta, opts, out),
+    stepProjectile: (prevPos, nextPos, opts, out) =>
+      stepProjectile(combatWorldQuery, prevPos, nextPos, opts, out),
     raycast: (origin, direction, maxDistance): WorldHit | null => {
       let bestHit = sectorManager.raycast(origin, direction, maxDistance);
       let bestDist = bestHit ? bestHit.distance : maxDistance;
@@ -5866,15 +5870,7 @@ function bootstrap(): void {
         sampleGroundY: (x, z) => sectorManager.sampleSurface(x, z).height,
         hasLineOfSight: (from, to, ignoreSourceId) =>
           sectorManager.hasLineOfSight(from, to, 0.65, ignoreSourceId),
-        resolveObstaclePush: (x, y, z, radius) => {
-          const pdx = x - state.position.x;
-          const pdz = z - state.position.z;
-          if (pdx * pdx + pdz * pdz > 220 * 220) return null;
-          if (y > evalBaseTerrainHeight(x, z, activeWorldSeed) + 48) return null;
-          const push = sectorManager.resolveHorizontalCollision(x, y, z, radius);
-          if (!push) return null;
-          return { x: x + push.pushX, z: z + push.pushZ, blocked: true };
-        },
+        moveEntity: (pos, delta, opts, out) => sectorManager.moveEntity(pos, delta, opts, out),
       });
 
       for (const m of aiEvents.morphs) {
@@ -6143,6 +6139,7 @@ function bootstrap(): void {
       state.position,
       state.yaw,
       courierUrgency,
+      sectorManager,
     );
 
     latestSyncCandidate = activePlay
@@ -6197,7 +6194,7 @@ function bootstrap(): void {
     const frameAtmo = sectorManager.getBlendedAtmosphere(activeFocusPos.x, activeFocusPos.z);
     dataStreamSystem.update(dt, elapsedSec, activeFocusPos, frameAtmo.auroraColor);
     if (playing) {
-      quantaSystem.update(dt, elapsedSec, state.position);
+      quantaSystem.update(dt, elapsedSec, state.position, sectorManager);
     }
     const liveDeltaLocks = upgradeStore.getModifiers(controller.mode).deltaMaxLocks;
     latestTargetingHud = targetingSystem.update(

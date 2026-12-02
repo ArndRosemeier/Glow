@@ -39,15 +39,24 @@ import {
   ABYSS_Y,
   GRAFT_KIND_LABELS,
   NEXUS_PEACEKEEPER_RADIUS,
+  ProjectileBody,
   SECTOR_SIZE,
+  WorldBody,
+  createMoveEntityResult,
+  createStepProjectileResult,
   getDominantBiome,
   getNexusPeacekeeperAnchors,
   isInsideNeutralNexus,
+  isPointInMountainTunnel,
+  testProjectileSegmentTarget,
   worldToSectorCoord,
   type BiomeId,
   type GrandPlanTarget,
+  type MoveEntityResult,
+  type ReadonlyVec3,
   type SectorManager,
   type SpatialParcel,
+  type StepProjectileResult,
 } from '../world/index.ts';
 import {
   addAstrolabeRings,
@@ -312,12 +321,14 @@ export interface ActorSystemOptions {
 
 type BuilderTaskKind = 'parcel' | 'stage_expansion' | 'cross_faction_graft' | null;
 
+/** Spatial position owned by `body`; MUST move via `SectorManager.moveEntity` (through `moveActor`). */
 interface ActorEntity {
   id: string;
   role: ActorRole;
   factionId: FactionId;
   mesh: THREE.Mesh;
-  position: THREE.Vector3;
+  readonly body: WorldBody;
+  readonly position: ReadonlyVec3;
   velocity: THREE.Vector3;
   targetPos: THREE.Vector3;
   facingDir: THREE.Vector3;
@@ -368,13 +379,18 @@ interface ActorEntity {
   reaperTelegraphTimer: number;
   reaperAimPos: THREE.Vector3;
   sightBeamMesh: THREE.Mesh | null;
+  // Obstacle avoidance steering state (populated when moveEntity reports a solid hit)
+  avoidTimer: number;
+  avoidDir: THREE.Vector3;
   // Demo freeze timer (briefly holds staged tableau steady for inspection)
   demoLockTimer: number;
 }
 
+/** Spatial position owned by `body`; MUST advance via `SectorManager.stepProjectile` (through `body.step`). */
 interface HostileBolt {
   mesh: THREE.Mesh;
-  position: THREE.Vector3;
+  readonly body: ProjectileBody;
+  readonly position: ReadonlyVec3;
   velocity: THREE.Vector3;
   factionId: FactionId;
   damage: number;
@@ -444,20 +460,28 @@ const HEAT_TIER_HOSTILE_CAPS: readonly number[] = [4, 4, 5, 6, 7];
 
 /** Computes capped linear predictive lead target (`leadTime = clamp(dist / boltSpeed, 0, maxLeadSec)`). */
 export function computePredictiveLeadTarget(
-  shooterPos: THREE.Vector3,
-  targetPos: THREE.Vector3,
-  targetVelocity: THREE.Vector3 | undefined,
+  shooterPos: ReadonlyVec3,
+  targetPos: ReadonlyVec3,
+  targetVelocity: ReadonlyVec3 | undefined,
   boltSpeed: number,
   maxLeadSec = 0.55,
   out: THREE.Vector3 = new THREE.Vector3(),
 ): THREE.Vector3 {
-  out.copy(targetPos);
+  out.set(targetPos.x, targetPos.y, targetPos.z);
   if (!targetVelocity || boltSpeed <= 1e-4 || maxLeadSec <= 0) {
     return out;
   }
-  const dist = shooterPos.distanceTo(targetPos);
+  const dist = Math.hypot(
+    targetPos.x - shooterPos.x,
+    targetPos.y - shooterPos.y,
+    targetPos.z - shooterPos.z,
+  );
   const leadTime = Math.max(0, Math.min(maxLeadSec, dist / boltSpeed));
-  return out.addScaledVector(targetVelocity, leadTime);
+  return out.set(
+    out.x + targetVelocity.x * leadTime,
+    out.y + targetVelocity.y * leadTime,
+    out.z + targetVelocity.z * leadTime,
+  );
 }
 
 /** Maps numeric Grid Heat (`0..100`) to tier `0..4` and readable status badge. */
@@ -972,9 +996,13 @@ export class ActorSystem {
   private readonly tmpVecB = new THREE.Vector3();
   private readonly tmpVecC = new THREE.Vector3();
   private readonly tmpVecD = new THREE.Vector3();
-  private readonly tmpBoltPrev = new THREE.Vector3();
+  private readonly tmpLosFrom = new THREE.Vector3();
+  private readonly tmpLosTo = new THREE.Vector3();
   private readonly tmpBoltDir = new THREE.Vector3();
   private readonly tmpBoltHitPoint = new THREE.Vector3();
+  private readonly tmpMoveDelta = new THREE.Vector3();
+  private readonly tmpMoveResult: MoveEntityResult = createMoveEntityResult();
+  private readonly tmpProjectileResult: StepProjectileResult = createStepProjectileResult();
   private readonly tmpRay = new THREE.Ray();
   private readonly tmpSphere = new THREE.Sphere();
 
@@ -1094,9 +1122,11 @@ export class ActorSystem {
       mesh.visible = false;
       mesh.frustumCulled = false;
       this.group.add(mesh);
+      const body = new ProjectileBody();
       this.hostileBolts.push({
         mesh,
-        position: new THREE.Vector3(),
+        body,
+        position: body.position,
         velocity: new THREE.Vector3(),
         factionId: 'reclaimers',
         damage: HOSTILE_BOLT_DAMAGE,
@@ -1117,9 +1147,11 @@ export class ActorSystem {
       mesh.visible = false;
       mesh.frustumCulled = false;
       this.group.add(mesh);
+      const body = new ProjectileBody();
       this.peacekeeperBolts.push({
         mesh,
-        position: new THREE.Vector3(),
+        body,
+        position: body.position,
         velocity: new THREE.Vector3(),
         factionId: 'archivists',
         damage: 24,
@@ -1251,7 +1283,7 @@ export class ActorSystem {
    * Flags a `12s` Neutral Nexus Peacekeeper cease-fire violation if the player fires inside
    * the Central Neutral Nexus (`<= 200m`). Returns `true` when triggered.
    */
-  notifyPlayerWeaponFiredInNexus(playerPos: THREE.Vector3): boolean {
+  notifyPlayerWeaponFiredInNexus(playerPos: ReadonlyVec3): boolean {
     if (!isInsideNeutralNexus(playerPos.x, playerPos.z)) return false;
     const wasViolating = this.nexusViolationTimer > 0;
     this.nexusViolationTimer = 12.0;
@@ -1309,7 +1341,7 @@ export class ActorSystem {
     for (const actor of this.actors) {
       if (!isHostileActorRole(actor.role)) continue;
       if (this.isFactionProtected(actor.factionId)) continue;
-      if (actor.position.distanceToSquared(center) <= radiusSq) {
+      if (actor.body.distanceToSquared(center) <= radiusSq) {
         return true;
       }
     }
@@ -1329,7 +1361,7 @@ export class ActorSystem {
     for (let i = this.actors.length - 1; i >= 0; i--) {
       const actor = this.actors[i]!;
       if (!isHostileActorRole(actor.role)) continue;
-      if (actor.position.distanceToSquared(center) <= radiusSq) {
+      if (actor.body.distanceToSquared(center) <= radiusSq) {
         removedIds.add(actor.id);
         this.removeActorAt(i);
         cleared++;
@@ -1521,12 +1553,14 @@ export class ActorSystem {
               ? 3.6
               : 3.8;
 
+    const body = new WorldBody(pos.x, pos.y, pos.z);
     const entity: ActorEntity = {
       id,
       role,
       factionId,
       mesh,
-      position: pos.clone(),
+      body,
+      position: body.position,
       velocity: new THREE.Vector3(),
       targetPos: pos.clone(),
       facingDir: new THREE.Vector3(0, 0, 1),
@@ -1576,6 +1610,8 @@ export class ActorSystem {
       reaperTelegraphTimer: 0,
       reaperAimPos: pos.clone(),
       sightBeamMesh,
+      avoidTimer: 0,
+      avoidDir: new THREE.Vector3(),
       demoLockTimer: 0,
     };
 
@@ -1584,15 +1620,17 @@ export class ActorSystem {
   }
 
   private emitActorDataStream(
-    from: THREE.Vector3,
-    to: THREE.Vector3,
+    from: ReadonlyVec3,
+    to: ReadonlyVec3,
     colorHex: number,
     kind: DataStreamKind,
     durationOverride?: number,
   ): void {
-    const emitted = this.dataStreamSystem?.emitStream(from, to, colorHex, kind, durationOverride);
+    const fromVec = from instanceof THREE.Vector3 ? from : this.tmpLosFrom.set(from.x, from.y, from.z);
+    const toVec = to instanceof THREE.Vector3 ? to : this.tmpLosTo.set(to.x, to.y, to.z);
+    const emitted = this.dataStreamSystem?.emitStream(fromVec, toVec, colorHex, kind, durationOverride);
     if (emitted || !this.dataStreamSystem) {
-      this.onDataStreamEmit?.(kind, from, to);
+      this.onDataStreamEmit?.(kind, fromVec, toVec);
     }
   }
 
@@ -1938,7 +1976,7 @@ export class ActorSystem {
     return surf.surfaceType !== 'abyss' ? surf.height : fallbackY;
   }
 
-  private pickNearestLiveUtilityGate(playerPos: THREE.Vector3): RelayGateRuntimeState | null {
+  private pickNearestLiveUtilityGate(playerPos: ReadonlyVec3): RelayGateRuntimeState | null {
     let best: RelayGateRuntimeState | null = null;
     let bestDist = Infinity;
     for (const gate of this.relayGates.values()) {
@@ -1984,7 +2022,7 @@ export class ActorSystem {
         continue;
       }
       if (isHostileActorRole(a.role)) continue; // Hostiles disengage & fly back to home gate
-      if (a.position.distanceTo(playerPos) > ACTOR_DESPAWN_RADIUS) {
+      if (a.body.distanceTo(playerPos) > ACTOR_DESPAWN_RADIUS) {
         this.removeActorAt(i);
       }
     }
@@ -2108,6 +2146,7 @@ export class ActorSystem {
         Math.max(playerPos.y + 18, 18),
         playerPos.z + Math.sin(ang) * 72,
       );
+      this.sanitizePatrolTarget(actor.targetPos);
     }
   }
 
@@ -2135,7 +2174,7 @@ export class ActorSystem {
     part.spec.bounds.getCenter(this.tmpVecA);
 
     if (actor.demoLockTimer <= 0) {
-      const toVantage = actor.position.distanceTo(actor.targetPos);
+      const toVantage = actor.body.distanceTo(actor.targetPos);
       if (actor.state !== 'working') {
         this.steerToward(actor, actor.targetPos, 22, dt, elapsedSec);
         if (toVantage < 6.5) {
@@ -2143,15 +2182,19 @@ export class ActorSystem {
           actor.cutTickTimer = 0.2;
         }
       } else {
-        // Gentle orbital hover while slicing
+        // Gentle orbital hover while slicing (routed through canonical moveEntity)
         const hoverY = actor.targetPos.y + Math.sin(elapsedSec * 1.4 + actor.phase) * 0.9;
-        actor.position.y += (hoverY - actor.position.y) * Math.min(1, dt * 3);
-        actor.mesh.position.copy(actor.position);
+        const dy = (hoverY - actor.position.y) * Math.min(1, dt * 3);
+        this.moveActor(actor, 0, dy, 0);
       }
     } else {
       const hoverY = actor.targetPos.y + Math.sin(elapsedSec * 1.6 + actor.phase) * 0.35;
-      actor.position.set(actor.targetPos.x, hoverY, actor.targetPos.z);
-      actor.mesh.position.copy(actor.position);
+      this.moveActor(
+        actor,
+        actor.targetPos.x - actor.position.x,
+        hoverY - actor.position.y,
+        actor.targetPos.z - actor.position.z,
+      );
     }
 
     // Face target structure
@@ -2188,11 +2231,11 @@ export class ActorSystem {
   }
 
   private emitHarvesterHandoffStream(harvester: ActorEntity): void {
-    let bestTarget: THREE.Vector3 | null = null;
+    let bestTarget: ReadonlyVec3 | null = null;
     let bestDist = Infinity;
     for (const other of this.actors) {
       if (other.role !== 'builder') continue;
-      const d = harvester.position.distanceTo(other.position);
+      const d = harvester.body.distanceTo(other.position);
       if (d < bestDist && d > 1.0) {
         bestDist = d;
         bestTarget = other.position;
@@ -2340,6 +2383,7 @@ export class ActorSystem {
       Math.max(playerPos.y + 16, 16),
       playerPos.z + Math.sin(ang) * 68,
     );
+    this.sanitizePatrolTarget(actor.targetPos);
   }
 
   private hideBuilderProjections(actor: ActorEntity): void {
@@ -2356,7 +2400,7 @@ export class ActorSystem {
     // Collaborating Builder peer-to-peer blueprint handshake if another Builder is nearby
     for (const other of this.actors) {
       if (other !== actor && other.role === 'builder') {
-        const d = actor.position.distanceTo(other.position);
+        const d = actor.body.distanceTo(other.position);
         if (d > 4 && d < 85) {
           this.emitActorDataStream(actor.position, other.position, colorHex, 'builder_blueprint');
           break;
@@ -2385,7 +2429,7 @@ export class ActorSystem {
     const hasTask = Boolean(actor.builderTaskKind && (actor.targetParcelId || actor.grandPlanTargetId));
     if (!hasTask) {
       this.hideBuilderProjections(actor);
-      if (actor.demoLockTimer <= 0 && actor.position.distanceTo(actor.targetPos) < 8) {
+      if (actor.demoLockTimer <= 0 && actor.body.distanceTo(actor.targetPos) < 8) {
         this.pickBuilderParcel(actor, playerPos);
       } else if (actor.demoLockTimer <= 0) {
         // Immediately notice newly cleared parcels or Grand Plan targets while patrolling
@@ -2416,12 +2460,16 @@ export class ActorSystem {
       return;
     }
 
-    // Working state: hover over parcel or Grand Plan anchor, project glowing wireframe scaffold & twin beams
+    // Working state: hover over parcel or Grand Plan anchor via canonical moveEntity
     const hoverOffset = actor.builderTaskKind === 'parcel' ? 17.5 : 15.5;
     const hoverY =
       actor.parcelGroundPos.y + hoverOffset + Math.sin(elapsedSec * (overcharged ? 5.2 : 2.1) + actor.phase) * 0.45;
-    actor.position.set(actor.parcelGroundPos.x, hoverY, actor.parcelGroundPos.z);
-    actor.mesh.position.copy(actor.position);
+    this.moveActor(
+      actor,
+      actor.parcelGroundPos.x - actor.position.x,
+      hoverY - actor.position.y,
+      actor.parcelGroundPos.z - actor.position.z,
+    );
     actor.mesh.rotation.y = elapsedSec * (overcharged ? 3.2 : 1.25) + actor.phase;
 
     if (actor.demoLockTimer <= 0) {
@@ -2585,13 +2633,14 @@ export class ActorSystem {
       actor.position.y + 6,
       actor.position.z + this.rng.range(-45, 45),
     );
+    this.sanitizePatrolTarget(actor.targetPos);
     void def;
   }
 
   private spawnCombatBolt(params: {
     actor: ActorEntity;
-    origin: THREE.Vector3;
-    targetPos: THREE.Vector3;
+    origin: ReadonlyVec3;
+    targetPos: ReadonlyVec3;
     speed: number;
     damage: number;
     beamLength: number;
@@ -2604,7 +2653,11 @@ export class ActorSystem {
     const slot = this.hostileBolts.find((b) => !b.active);
     if (!slot) return false;
 
-    this.tmpVecB.subVectors(params.targetPos, params.origin);
+    this.tmpVecB.set(
+      params.targetPos.x - params.origin.x,
+      params.targetPos.y - params.origin.y,
+      params.targetPos.z - params.origin.z,
+    );
     if (this.tmpVecB.lengthSq() < 1e-4) return false;
     this.tmpVecB.normalize();
 
@@ -2619,21 +2672,26 @@ export class ActorSystem {
     slot.sourceActorId = params.actor.id;
     slot.targetActorId = params.targetActorId ?? null;
     slot.mesh.material = params.material ?? this.hostileBoltMat;
-    slot.position.copy(params.origin).addScaledVector(this.tmpVecB, 2.0);
+    slot.body.launchFrom(params.origin, this.tmpVecB, 2.0);
     slot.velocity.copy(this.tmpVecB).multiplyScalar(params.speed);
 
-    this.tmpVecC.copy(slot.position).addScaledVector(this.tmpVecB, slot.beamLength);
-    this.orientBeam(slot.mesh, slot.position, this.tmpVecC, slot.beamWidth);
+    const slotPos = slot.body.asReadonlyVector3();
+    this.tmpVecC.copy(slotPos).addScaledVector(this.tmpVecB, slot.beamLength);
+    this.orientBeam(slot.mesh, slotPos, this.tmpVecC, slot.beamWidth);
     return true;
   }
 
   private setActorFacing(
     actor: ActorEntity,
-    lookTarget: THREE.Vector3,
+    lookTarget: ReadonlyVec3,
     dt: number,
     maxTurnRateRadSec = 0,
   ): void {
-    this.tmpVecA.subVectors(lookTarget, actor.position);
+    this.tmpVecA.set(
+      lookTarget.x - actor.position.x,
+      lookTarget.y - actor.position.y,
+      lookTarget.z - actor.position.z,
+    );
     if (this.tmpVecA.lengthSq() < 1e-5) return;
     this.tmpVecA.normalize();
 
@@ -2666,7 +2724,7 @@ export class ActorSystem {
     for (const other of this.actors) {
       if (other === actor || other.role === 'peacekeeper') continue;
       if (!isCoalitionEnemy(actor.factionId, other.factionId)) continue;
-      const d = actor.position.distanceTo(other.position);
+      const d = actor.body.distanceTo(other.position);
       if (d <= bestDist) {
         bestDist = d;
         best = other;
@@ -2685,8 +2743,12 @@ export class ActorSystem {
   ): boolean {
     if (actor.demoLockTimer > 0) {
       const hoverY = actor.targetPos.y + Math.sin(elapsedSec * 2.2 + actor.phase) * 0.4;
-      actor.position.set(actor.targetPos.x, hoverY, actor.targetPos.z);
-      actor.mesh.position.copy(actor.position);
+      this.moveActor(
+        actor,
+        actor.targetPos.x - actor.position.x,
+        hoverY - actor.position.y,
+        actor.targetPos.z - actor.position.z,
+      );
       this.tmpVecD.set(playerPos.x, playerPos.y + 1.5, playerPos.z);
       this.setActorFacing(actor, this.tmpVecD, dt, 0);
       return false;
@@ -2697,8 +2759,13 @@ export class ActorSystem {
       actor.reaperTelegraphTimer = 0;
       if (actor.sightBeamMesh) actor.sightBeamMesh.visible = false;
       actor.velocity.multiplyScalar(Math.max(0, 1 - dt * 5));
-      actor.position.addScaledVector(actor.velocity, dt);
-      const jitter = Math.sin(elapsedSec * 48 + actor.phase) * 0.25;
+      this.moveActor(
+        actor,
+        actor.velocity.x * dt,
+        actor.velocity.y * dt,
+        actor.velocity.z * dt,
+      );
+      const jitter = Math.sin(elapsedSec * 48 + actor.phase) * 0.16;
       actor.mesh.position.set(actor.position.x + jitter, actor.position.y, actor.position.z - jitter);
       return false;
     }
@@ -2711,7 +2778,7 @@ export class ActorSystem {
         heatTier >= 2 ||
         actor.homeGateId === null);
     const playerDistFromHome = playerPos.distanceTo(actor.homePos);
-    const playerDistFromSelf = actor.position.distanceTo(playerPos);
+    const playerDistFromSelf = actor.body.distanceTo(playerPos);
     const rival = this.findRivalSkirmishTarget(actor);
 
     if (
@@ -2733,9 +2800,9 @@ export class ActorSystem {
       this.steerToward(actor, actor.homePos, 32, dt, elapsedSec);
       this.setActorFacing(actor, actor.homePos, dt, 0);
       if (!homeGate || !homeGate.live) {
-        return actor.position.distanceTo(actor.homePos) < 8.5 || playerDistFromSelf > 165;
+        return actor.body.distanceTo(actor.homePos) < 8.5 || playerDistFromSelf > 165;
       }
-      return actor.position.distanceTo(actor.homePos) < 7.5;
+      return actor.body.distanceTo(actor.homePos) < 7.5;
     }
 
     // Living Inter-Faction Border Skirmishes: engage nearby rival faction actors when player is out of aggro or further away
@@ -2748,7 +2815,7 @@ export class ActorSystem {
       rival &&
       (!playerAggro ||
         playerDistFromSelf > 95 ||
-        actor.position.distanceTo(rival.position) < playerDistFromSelf * 0.85)
+        actor.body.distanceTo(rival.position) < playerDistFromSelf * 0.85)
     ) {
       if (actor.sightBeamMesh) actor.sightBeamMesh.visible = false;
       actor.reaperTelegraphTimer = 0;
@@ -2762,7 +2829,7 @@ export class ActorSystem {
       this.setActorFacing(actor, rival.position, dt, actor.role === 'aegis_bastion' ? 2.2 : 0);
 
       actor.fireCooldown -= dt;
-      if (actor.fireCooldown <= 0 && actor.position.distanceTo(rival.position) <= SKIRMISH_DETECT_RADIUS + 8) {
+      if (actor.fireCooldown <= 0 && actor.body.distanceTo(rival.position) <= SKIRMISH_DETECT_RADIUS + 8) {
         if (!this.hasCombatLineOfSight(actor.position, rival.position)) {
           actor.fireCooldown = 0.25;
         } else {
@@ -2787,8 +2854,8 @@ export class ActorSystem {
               attackerFactionId: actor.factionId,
               targetId: rival.id,
               targetFactionId: rival.factionId,
-              origin: actor.position.clone(),
-              targetPos: rival.position.clone(),
+              origin: actor.body.clonePosition(),
+              targetPos: rival.body.clonePosition(),
             });
           }
         }
@@ -2816,7 +2883,7 @@ export class ActorSystem {
     actor.enforcerAlertCooldown -= dt;
     if (actor.enforcerAlertCooldown <= 0 && playerDistFromSelf < 115) {
       actor.enforcerAlertCooldown = 6.5;
-      if (actor.position.distanceTo(actor.homePos) > 2.5) {
+      if (actor.body.distanceTo(actor.homePos) > 2.5) {
         this.emitActorDataStream(actor.position, actor.homePos, 0xff2c58, 'enforcer_alert');
       }
     }
@@ -2939,6 +3006,9 @@ export class ActorSystem {
           actor.position.y - 0.1,
           actor.position.z + (sideZ / sideLen) * wing,
         );
+        if (!this.hasCombatLineOfSight(actor.position, origin)) {
+          origin.copy(actor.position);
+        }
         this.spawnCombatBolt({
           actor,
           origin,
@@ -3133,7 +3203,7 @@ export class ActorSystem {
         label: `${def.shortCode} ${roleLabel}`,
         kind: targetKind,
         accentColor,
-        position: actor.position.clone(),
+        position: actor.body.clonePosition(),
         velocity: actor.velocity.clone(),
         hp: actor.hp,
         maxHp: actor.maxHp,
@@ -3237,7 +3307,7 @@ export class ActorSystem {
       id: actor.id,
       role: actor.role,
       factionId: actor.factionId,
-      position: actor.position.clone(),
+      position: actor.body.clonePosition(),
       state: actor.state,
       builderTaskKind: actor.builderTaskKind,
       grandPlanMegaId: actor.grandPlanMegaId,
@@ -3286,7 +3356,7 @@ export class ActorSystem {
     for (const b of this.hostileBolts) {
       if (!b.active) continue;
       out.push({
-        position: b.position.clone(),
+        position: b.body.clonePosition(),
         velocity: b.velocity.clone(),
         damage: b.damage,
         factionId: b.factionId,
@@ -3317,7 +3387,7 @@ export class ActorSystem {
     const def = FACTION_DEFINITIONS[target.factionId];
     this.destructionSystem.spawnActorShatterBurst(hitPoint, hitDir, def.baseColor, def.glowColor);
     if (target.hp <= 0) {
-      const pos = target.position.clone();
+      const pos = target.body.clonePosition();
       const role = target.role;
       const factionId = target.factionId;
       const actorId = target.id;
@@ -3334,77 +3404,25 @@ export class ActorSystem {
   }
 
   /** Unified all-solid LOS check (walls, ceilings, roofs, buildings, destructibles & terrain). */
-  private hasCombatLineOfSight(from: THREE.Vector3, to: THREE.Vector3): boolean {
+  private hasCombatLineOfSight(from: ReadonlyVec3, to: ReadonlyVec3): boolean {
     if (typeof this.sectorManager.hasLineOfSight === 'function') {
-      return this.sectorManager.hasLineOfSight(from, to, 0.65);
+      return this.sectorManager.hasLineOfSight(
+        this.tmpLosFrom.set(from.x, from.y, from.z),
+        this.tmpLosTo.set(to.x, to.y, to.z),
+        0.65,
+      );
     }
     return true;
   }
 
-  /**
-   * Computes closest solid-world or terrain impact distance along `prevPos -> nextPos`
-   * (walls, tunnel ceilings, roofs/decks, destructibles, bumpers & terrain), or `Infinity`.
-   */
-  private computeBoltWorldHitDist(
-    prevPos: THREE.Vector3,
-    nextPos: THREE.Vector3,
-    stepDir: THREE.Vector3,
-    stepLen: number,
-  ): number {
-    let worldHitDist = Infinity;
-    if (stepLen > 1e-4 && typeof this.sectorManager.raycastSolidDistance === 'function') {
-      const solidDist = this.sectorManager.raycastSolidDistance(prevPos, stepDir, stepLen);
-      if (solidDist > 0 && solidDist < worldHitDist) {
-        worldHitDist = solidDist;
-      }
-    }
-    const groundY = this.sampleTerrainY(nextPos.x, nextPos.z, ABYSS_Y);
-    if (groundY > ABYSS_Y + 0.5 && nextPos.y <= groundY + 0.12) {
-      const floorThresh = groundY + 0.12;
-      const denom = prevPos.y - nextPos.y;
-      const tFloor =
-        prevPos.y > floorThresh && denom > 1e-5
-          ? stepLen * ((prevPos.y - floorThresh) / denom)
-          : 0;
-      if (tFloor < worldHitDist) {
-        worldHitDist = Math.max(0, tFloor);
-      }
-    }
-    return worldHitDist;
-  }
-
-  /**
-   * Tests whether a projectile segment `prevPos -> prevPos + stepDir * stepLen` hits a sphere
-   * `(targetPos, hitRadius)` STRICTLY BEFORE any world obstacle (`worldHitDist`), and without
-   * reaching through a thin wall/ceiling/roof between closest point and target center.
-   */
-  private testBoltSegmentHitTarget(
-    prevPos: THREE.Vector3,
-    stepDir: THREE.Vector3,
-    stepLen: number,
-    targetPos: THREE.Vector3,
-    hitRadius: number,
-    worldHitDist: number,
-  ): boolean {
-    let proj = 0;
-    if (stepLen > 1e-4) {
-      const rawProj =
-        (targetPos.x - prevPos.x) * stepDir.x +
-        (targetPos.y - prevPos.y) * stepDir.y +
-        (targetPos.z - prevPos.z) * stepDir.z;
-      proj = Math.max(0, Math.min(stepLen, rawProj));
-    }
-    this.tmpBoltHitPoint.copy(prevPos).addScaledVector(stepDir, proj);
-    if (this.tmpBoltHitPoint.distanceToSquared(targetPos) > hitRadius * hitRadius) {
-      return false;
-    }
-    if (worldHitDist <= proj) {
-      return false;
-    }
-    if (!this.hasCombatLineOfSight(this.tmpBoltHitPoint, targetPos)) {
-      return false;
-    }
-    return true;
+  private stepBoltBody(bolt: HostileBolt, dt: number): StepProjectileResult {
+    this.tmpMoveDelta.copy(bolt.velocity).multiplyScalar(dt);
+    return bolt.body.step(
+      this.sectorManager,
+      this.tmpMoveDelta,
+      { floorMargin: 0.12, checkDestructibles: false, referenceY: bolt.position.y },
+      this.tmpProjectileResult,
+    );
   }
 
   private updateHostileBolts(dt: number, playerPos: THREE.Vector3, allowPlayerDamage: boolean): void {
@@ -3418,22 +3436,17 @@ export class ActorSystem {
         continue;
       }
 
-      this.tmpBoltPrev.copy(bolt.position);
-      bolt.position.addScaledVector(bolt.velocity, dt);
-      this.tmpBoltDir.subVectors(bolt.position, this.tmpBoltPrev);
+      const stepRes = this.stepBoltBody(bolt, dt);
+      const prevPos = bolt.body.asReadonlyPrevVector3();
+      const curPos = bolt.body.asReadonlyVector3();
+      this.tmpBoltDir.subVectors(curPos, prevPos);
       const stepLen = this.tmpBoltDir.length();
       if (stepLen > 1e-4) {
         this.tmpBoltDir.divideScalar(stepLen);
       } else {
         this.tmpBoltDir.set(0, 0, -1);
       }
-
-      const worldHitDist = this.computeBoltWorldHitDist(
-        this.tmpBoltPrev,
-        bolt.position,
-        this.tmpBoltDir,
-        stepLen,
-      );
+      const worldHitDist = stepRes.hitWorld ? stepRes.hitDist : Infinity;
 
       // Inter-faction skirmish bolt hits rival actors without penalizing player standing
       if (bolt.targetActorId !== null) {
@@ -3442,13 +3455,15 @@ export class ActorSystem {
           const candidate = this.actors[i]!;
           if (candidate.id === bolt.sourceActorId || candidate.factionId === bolt.factionId) continue;
           if (
-            this.testBoltSegmentHitTarget(
-              this.tmpBoltPrev,
+            testProjectileSegmentTarget(
+              this.sectorManager,
+              prevPos,
               this.tmpBoltDir,
               stepLen,
               candidate.position,
               candidate.hitRadius + 1.2,
               worldHitDist,
+              this.tmpBoltHitPoint,
             )
           ) {
             hitIdx = i;
@@ -3464,13 +3479,15 @@ export class ActorSystem {
         }
       } else if (
         allowPlayerDamage &&
-        this.testBoltSegmentHitTarget(
-          this.tmpBoltPrev,
+        testProjectileSegmentTarget(
+          this.sectorManager,
+          prevPos,
           this.tmpBoltDir,
           stepLen,
           this.tmpVecA,
           bolt.hitRadius,
           worldHitDist,
+          this.tmpBoltHitPoint,
         )
       ) {
         bolt.active = false;
@@ -3492,9 +3509,98 @@ export class ActorSystem {
       }
 
       this.tmpVecB.copy(bolt.velocity).normalize();
-      this.tmpVecC.copy(bolt.position).addScaledVector(this.tmpVecB, bolt.beamLength);
-      this.orientBeam(bolt.mesh, bolt.position, this.tmpVecC, bolt.beamWidth);
+      this.tmpVecC.copy(curPos).addScaledVector(this.tmpVecB, bolt.beamLength);
+      this.orientBeam(bolt.mesh, curPos, this.tmpVecC, bolt.beamWidth);
     }
+  }
+
+  /** Raises random utility patrol waypoints cleanly above mountain overburden ridges. */
+  private sanitizePatrolTarget(targetPos: THREE.Vector3): void {
+    const groundY = this.sampleTerrainY(targetPos.x, targetPos.z, targetPos.y - 16);
+    targetPos.y = Math.max(targetPos.y, groundY + 16);
+    if (typeof this.sectorManager.getTunnelsInActiveSectors === 'function') {
+      const tunnels = this.sectorManager.getTunnelsInActiveSectors();
+      if (tunnels.length > 0 && isPointInMountainTunnel(targetPos.x, targetPos.z, tunnels, this.sectorManager.seed, 8)) {
+        let ridgeTop = targetPos.y;
+        for (let i = 0; i < tunnels.length; i++) {
+          const t = tunnels[i]!;
+          ridgeTop = Math.max(ridgeTop, t.floorY + t.ridgeHeight + 24);
+        }
+        targetPos.y = ridgeTop;
+      }
+    }
+  }
+
+  /**
+   * Single internal actor-motion gateway: routes EVERY actor translation across ALL 7 roles
+   * (`harvester`, `builder`, `peacekeeper`, `enforcer`, `interceptor`, `aegis_bastion`, `null_reaper`)
+   * through `SectorManager.moveEntity(...)`, ignoring ONLY the actor's own home Relay Gate while
+   * clearing or docking within 12m (never tunnel walls, ceilings, mountains, or other buildings).
+   */
+  private moveActor(
+    actor: ActorEntity,
+    dx: number,
+    dy: number,
+    dz: number,
+    goal?: THREE.Vector3,
+  ): MoveEntityResult {
+    const ignoreGateId =
+      actor.homeGateId !== null && actor.body.distanceTo(actor.homePos) < 12
+        ? actor.homeGateId
+        : undefined;
+    const radius = Math.max(1.5, actor.hitRadius * 0.62);
+    const headClearance = Math.max(1.0, actor.hitRadius * 0.36);
+
+    const res = actor.body.move(
+      this.sectorManager,
+      this.tmpMoveDelta.set(dx, dy, dz),
+      {
+        radius,
+        headClearance,
+        minGroundClearance: 1.4,
+        maxCeilingDrop: true,
+        ignoreSourceId: ignoreGateId,
+        velocity: actor.velocity,
+      },
+      this.tmpMoveResult,
+    );
+    actor.mesh.position.set(actor.position.x, actor.position.y, actor.position.z);
+
+    if (res.blocked && goal) {
+      const nx = res.hitNormalX;
+      const ny = res.hitNormalY;
+      const nz = res.hitNormalZ;
+      const gdx = goal.x - actor.position.x;
+      const gdy = goal.y - actor.position.y;
+      const gdz = goal.z - actor.position.z;
+
+      if (ny <= -0.45) {
+        // Ceiling contact: glide horizontally along the bore toward goal with slight downward clearance
+        const hLen = Math.hypot(gdx, gdz);
+        if (hLen > 1e-3) {
+          actor.avoidDir.set(gdx / hLen, -0.25, gdz / hLen).normalize();
+        } else {
+          actor.avoidDir.set(nx, -0.5, nz).normalize();
+        }
+      } else if (ny >= 0.65) {
+        // Mountain slope or roof from above: climb cleanly up & over the ridge crest
+        actor.avoidDir.set(nx * 0.45, Math.max(0.6, ny), nz * 0.45).normalize();
+      } else {
+        // Steep wall or tunnel liner: skirt smoothly along wall tangent toward goal (+ gentle climb if open sky)
+        const hLen = Math.hypot(nx, nz) || 1;
+        const hnx = nx / hLen;
+        const hnz = nz / hLen;
+        const tanAx = -hnz;
+        const tanAz = hnx;
+        const dotGoal = tanAx * gdx + tanAz * gdz;
+        const side = Math.abs(dotGoal) > 0.5 ? (dotGoal >= 0 ? 1 : -1) : actor.orbitSide;
+        const climbBias = !res.hitCeiling && gdy > -4 ? 0.35 : 0;
+        actor.avoidDir.set(tanAx * side + hnx * 0.2, climbBias, tanAz * side + hnz * 0.2).normalize();
+      }
+      actor.avoidTimer = Math.max(actor.avoidTimer, 0.65);
+    }
+
+    return res;
   }
 
   private steerToward(
@@ -3504,137 +3610,33 @@ export class ActorSystem {
     dt: number,
     elapsedSec: number,
   ): void {
+    if (actor.avoidTimer > 0) {
+      actor.avoidTimer = Math.max(0, actor.avoidTimer - dt);
+    }
+
     this.tmpVecC.subVectors(goal, actor.position);
     const dist = this.tmpVecC.length();
     if (dist > 0.2) {
       const desiredSpeed = Math.min(maxSpeed, dist * 1.4);
-      this.tmpVecC.multiplyScalar(desiredSpeed / dist);
+      this.tmpVecC.divideScalar(dist);
+      if (actor.avoidTimer > 0 && actor.avoidDir.lengthSq() > 0.25) {
+        const blend = Math.min(0.75, actor.avoidTimer);
+        this.tmpVecC.lerp(actor.avoidDir, blend).normalize();
+      }
+      this.tmpVecC.multiplyScalar(desiredSpeed);
       actor.velocity.lerp(this.tmpVecC, Math.min(1, dt * 3.4));
     } else {
       actor.velocity.multiplyScalar(Math.max(0, 1 - dt * 4));
     }
 
-    const prevX = actor.position.x;
-    const prevY = actor.position.y;
-    const prevZ = actor.position.z;
-
-    actor.position.addScaledVector(actor.velocity, dt);
-    actor.position.y += Math.sin(elapsedSec * 1.9 + actor.phase) * 0.015;
-
-    if (isHostileActorRole(actor.role)) {
-      const nearOwnGate =
-        actor.homeGateId !== null && actor.position.distanceTo(actor.homePos) < 12;
-      const dockingHome = actor.state === 'return' && nearOwnGate;
-      if (!dockingHome) {
-        const ignoreGateId = nearOwnGate && actor.homeGateId ? actor.homeGateId : undefined;
-
-        // 1. Horizontal wall push-out (tunnel side walls, portal headwalls, buildings & pillars)
-        if (!nearOwnGate && typeof this.sectorManager.resolveHorizontalCollision === 'function') {
-          const hullRadius = Math.max(1.5, actor.hitRadius * 0.65);
-          const push = this.sectorManager.resolveHorizontalCollision(
-            actor.position.x,
-            actor.position.y - 1.2,
-            actor.position.z,
-            hullRadius,
-            0.35,
-            2.6,
-          );
-          if (push) {
-            actor.position.x += push.pushX;
-            actor.position.z += push.pushZ;
-            const vn = actor.velocity.x * push.normalX + actor.velocity.z * push.normalZ;
-            if (vn < 0) {
-              actor.velocity.x -= vn * push.normalX * 1.15;
-              actor.velocity.z -= vn * push.normalZ * 1.15;
-            }
-          }
-        }
-
-        // 2. Overhead ceiling clamp so drones inside tunnels/megastructures never clip up through vaults
-        if (typeof this.sectorManager.sampleCeiling === 'function') {
-          const ceil = this.sectorManager.sampleCeiling(
-            actor.position.x,
-            prevY - 0.5,
-            actor.position.z,
-            1.1,
-            4.5,
-          );
-          if (ceil && prevY < ceil.height && actor.position.y > ceil.height - 1.1) {
-            actor.position.y = ceil.height - 1.1;
-            if (actor.velocity.y > 0) actor.velocity.y = 0;
-          }
-        }
-
-        // 3. Terrain floor clamp so drones stay cleanly above ridges and terrain
-        const groundY = this.sampleTerrainY(actor.position.x, actor.position.z, ABYSS_Y);
-        if (groundY > ABYSS_Y + 0.5 && actor.position.y < groundY + 1.4) {
-          actor.position.y = groundY + 1.4;
-          if (actor.velocity.y < 0) actor.velocity.y = 0;
-        }
-
-        // 4. Final two-sided segment barrier against ALL solid triangles (walls, tunnel liners,
-        //    ceilings, roofs & buildings): guarantees prev -> next can NEVER cross any solid face
-        //    (front- or back-facing), sliding smoothly along the surface tangent instead.
-        const moveDx = actor.position.x - prevX;
-        const moveDy = actor.position.y - prevY;
-        const moveDz = actor.position.z - prevZ;
-        const moveDist = Math.hypot(moveDx, moveDy, moveDz);
-        if (moveDist > 1e-3 && typeof this.sectorManager.raycastWalls === 'function') {
-          this.tmpBoltPrev.set(prevX, prevY, prevZ);
-          this.tmpBoltDir.set(moveDx / moveDist, moveDy / moveDist, moveDz / moveDist);
-          const segHit = this.sectorManager.raycastWalls(
-            this.tmpBoltPrev,
-            this.tmpBoltDir,
-            moveDist + 0.35,
-            true,
-            true,
-            ignoreGateId,
-          );
-          if (segHit) {
-            const nx = segHit.normal.x;
-            const ny = segHit.normal.y;
-            const nz = segHit.normal.z;
-            const vn = actor.velocity.x * nx + actor.velocity.y * ny + actor.velocity.z * nz;
-            if (vn < 0) {
-              actor.velocity.x -= vn * nx;
-              actor.velocity.y -= vn * ny;
-              actor.velocity.z -= vn * nz;
-            }
-            const moveDotN = moveDx * nx + moveDy * ny + moveDz * nz;
-            const slideDx = moveDx - moveDotN * nx;
-            const slideDy = moveDy - moveDotN * ny;
-            const slideDz = moveDz - moveDotN * nz;
-            const slideLen = Math.hypot(slideDx, slideDy, slideDz);
-            let slid = false;
-            if (slideLen > 1e-3 && typeof this.sectorManager.raycastSolidDistance === 'function') {
-              this.tmpBoltHitPoint.set(slideDx / slideLen, slideDy / slideLen, slideDz / slideLen);
-              const slideHit = this.sectorManager.raycastSolidDistance(
-                this.tmpBoltPrev,
-                this.tmpBoltHitPoint,
-                slideLen + 0.35,
-                true,
-                true,
-                ignoreGateId,
-              );
-              if (slideHit < 0) {
-                actor.position.set(prevX + slideDx, prevY + slideDy, prevZ + slideDz);
-                slid = true;
-              }
-            }
-            if (!slid) {
-              const safeDist = Math.max(0, segHit.distance - 0.35);
-              actor.position.set(
-                prevX + this.tmpBoltDir.x * safeDist,
-                prevY + this.tmpBoltDir.y * safeDist,
-                prevZ + this.tmpBoltDir.z * safeDist,
-              );
-            }
-          }
-        }
-      }
-    }
-
-    actor.mesh.position.copy(actor.position);
+    const bobDy = Math.sin(elapsedSec * 1.9 + actor.phase) * 0.015;
+    this.moveActor(
+      actor,
+      actor.velocity.x * dt,
+      actor.velocity.y * dt + bobDy,
+      actor.velocity.z * dt,
+      goal,
+    );
   }
 
   /**
@@ -3743,7 +3745,7 @@ export class ActorSystem {
     let bestHit: ActorHit | null = null;
 
     for (const actor of this.actors) {
-      this.tmpSphere.set(actor.position, actor.hitRadius);
+      this.tmpSphere.set(actor.body.asReadonlyVector3(), actor.hitRadius);
       const hit = this.tmpRay.intersectSphere(this.tmpSphere, this.tmpVecB);
       if (!hit) continue;
       const dist = origin.distanceTo(hit);
@@ -3754,7 +3756,7 @@ export class ActorSystem {
           role: actor.role,
           factionId: actor.factionId,
           point: hit.clone(),
-          normal: hit.clone().sub(actor.position).normalize(),
+          normal: hit.clone().sub(actor.body.asReadonlyVector3()).normalize(),
           distance: dist,
         };
       }
@@ -3785,14 +3787,14 @@ export class ActorSystem {
     }> = [];
 
     for (const actor of this.actors) {
-      const centerDist = actor.position.distanceTo(center);
+      const centerDist = actor.body.distanceTo(center);
       const effectiveDist = Math.max(0, centerDist - actor.hitRadius);
       if (effectiveDist <= radius) {
         out.push({
           actorId: actor.id,
           role: actor.role,
           factionId: actor.factionId,
-          position: actor.position.clone(),
+          position: actor.body.clonePosition(),
           distance: effectiveDist,
           hitRadius: actor.hitRadius,
         });
@@ -3882,7 +3884,7 @@ export class ActorSystem {
         role: actor.role,
       };
     }
-    const resolvedHitPoint = isVec ? hitPointOrOptions : (opts?.hitPoint ?? actor.position);
+    const resolvedHitPoint = isVec ? hitPointOrOptions : (opts?.hitPoint ?? actor.body.asReadonlyVector3());
     const resolvedHitDir = hitDir ?? opts?.hitDir ?? this.tmpVecC.set(0, 0, -1);
 
     let shieldDeflected = false;
@@ -3942,7 +3944,7 @@ export class ActorSystem {
     }
 
     // Actor shattered!
-    const pos = actor.position.clone();
+    const pos = actor.body.clonePosition();
     const role = actor.role;
     const factionId = actor.factionId;
 
@@ -4013,7 +4015,7 @@ export class ActorSystem {
     if (damage > 0) {
       const dmgRes = this.damageActor(actorId, damage, {
         shieldPiercing: true,
-        hitPoint: actor.position.clone(),
+        hitPoint: actor.body.clonePosition(),
         hitDir: new THREE.Vector3(0, 1, 0),
         source,
       });
@@ -4044,7 +4046,7 @@ export class ActorSystem {
     const actor = this.actors.find((a) => a.id === actorId);
     if (!actor) return false;
     actor.velocity.add(impulse);
-    actor.mesh.position.copy(actor.position.addScaledVector(impulse, 0.14));
+    this.moveActor(actor, impulse.x * 0.14, impulse.y * 0.14, impulse.z * 0.14);
     return true;
   }
 
@@ -4168,7 +4170,7 @@ export class ActorSystem {
     for (const other of this.actors) {
       if (!isHostileActorRole(other.role)) continue;
       if (Math.hypot(other.position.x, other.position.z) > NEXUS_PEACEKEEPER_RADIUS) continue;
-      const d = actor.position.distanceTo(other.position);
+      const d = actor.body.distanceTo(other.position);
       if (d < bestDist && this.hasCombatLineOfSight(actor.position, other.position)) {
         bestDist = d;
         intruder = other;
@@ -4194,7 +4196,7 @@ export class ActorSystem {
       this.setActorFacing(actor, this.tmpVecD, dt, 0);
       if (
         actor.fireCooldown <= 0 &&
-        actor.position.distanceTo(playerPos) <= 240 &&
+        actor.body.distanceTo(playerPos) <= 240 &&
         this.hasCombatLineOfSight(actor.position, this.tmpVecD)
       ) {
         this.firePeacekeeperBolt(actor, this.tmpVecD, null, 10);
@@ -4210,14 +4212,18 @@ export class ActorSystem {
 
   private firePeacekeeperBolt(
     shooter: ActorEntity,
-    targetPos: THREE.Vector3,
+    targetPos: ReadonlyVec3,
     targetActorId: string | null,
     damage: number,
   ): void {
     const slot = this.peacekeeperBolts.find((b) => !b.active);
     if (!slot) return;
-    slot.position.copy(shooter.position);
-    this.tmpVecA.subVectors(targetPos, shooter.position);
+    slot.body.launchFrom(shooter.position);
+    this.tmpVecA.set(
+      targetPos.x - shooter.position.x,
+      targetPos.y - shooter.position.y,
+      targetPos.z - shooter.position.z,
+    );
     if (this.tmpVecA.lengthSq() < 1e-4) {
       this.tmpVecA.set(0, 0, -1);
     } else {
@@ -4230,8 +4236,9 @@ export class ActorSystem {
     slot.age = 0;
     slot.maxAge = 2.2;
     slot.active = true;
-    this.tmpVecB.copy(slot.position).addScaledVector(this.tmpVecA, slot.beamLength);
-    this.orientBeam(slot.mesh, slot.position, this.tmpVecB, slot.beamWidth);
+    const slotPos = slot.body.asReadonlyVector3();
+    this.tmpVecB.copy(slotPos).addScaledVector(this.tmpVecA, slot.beamLength);
+    this.orientBeam(slot.mesh, slotPos, this.tmpVecB, slot.beamWidth);
   }
 
   private updatePeacekeeperBolts(
@@ -4254,22 +4261,17 @@ export class ActorSystem {
         continue;
       }
 
-      this.tmpBoltPrev.copy(bolt.position);
-      bolt.position.addScaledVector(bolt.velocity, dt);
-      this.tmpBoltDir.subVectors(bolt.position, this.tmpBoltPrev);
+      const stepRes = this.stepBoltBody(bolt, dt);
+      const prevPos = bolt.body.asReadonlyPrevVector3();
+      const curPos = bolt.body.asReadonlyVector3();
+      this.tmpBoltDir.subVectors(curPos, prevPos);
       const stepLen = this.tmpBoltDir.length();
       if (stepLen > 1e-4) {
         this.tmpBoltDir.divideScalar(stepLen);
       } else {
         this.tmpBoltDir.set(0, 0, -1);
       }
-
-      const worldHitDist = this.computeBoltWorldHitDist(
-        this.tmpBoltPrev,
-        bolt.position,
-        this.tmpBoltDir,
-        stepLen,
-      );
+      const worldHitDist = stepRes.hitWorld ? stepRes.hitDist : Infinity;
 
       const dir = this.tmpVecA.copy(bolt.velocity);
       if (dir.lengthSq() > 1e-6) dir.normalize();
@@ -4278,7 +4280,11 @@ export class ActorSystem {
       if (bolt.targetActorId) {
         const target = this.actors.find((a) => a.id === bolt.targetActorId);
         if (target) {
-          this.tmpVecC.subVectors(target.position, bolt.position);
+          this.tmpVecC.set(
+            target.position.x - bolt.position.x,
+            target.position.y - bolt.position.y,
+            target.position.z - bolt.position.z,
+          );
           const distToTarget = this.tmpVecC.length();
           if (distToTarget > 1e-3) {
             this.tmpVecC.multiplyScalar(1 / distToTarget);
@@ -4286,13 +4292,15 @@ export class ActorSystem {
             bolt.velocity.lerp(this.tmpVecC.multiplyScalar(speed), Math.min(1, dt * 8.5));
           }
           if (
-            this.testBoltSegmentHitTarget(
-              this.tmpBoltPrev,
+            testProjectileSegmentTarget(
+              this.sectorManager,
+              prevPos,
               this.tmpBoltDir,
               stepLen,
               target.position,
               target.hitRadius + bolt.hitRadius + 2.6,
               worldHitDist,
+              this.tmpBoltHitPoint,
             )
           ) {
             // Deterrent white-silver impact + radial pushback driving hostile intruders out of the Nexus
@@ -4312,13 +4320,15 @@ export class ActorSystem {
       } else if (allowPlayerDamage && this.nexusViolationTimer > 0) {
         this.tmpVecC.set(playerPos.x, playerPos.y + 1.0, playerPos.z);
         if (
-          this.testBoltSegmentHitTarget(
-            this.tmpBoltPrev,
+          testProjectileSegmentTarget(
+            this.sectorManager,
+            prevPos,
             this.tmpBoltDir,
             stepLen,
             this.tmpVecC,
             bolt.hitRadius,
             worldHitDist,
+            this.tmpBoltHitPoint,
           )
         ) {
           this.onPlayerHit?.(
@@ -4337,8 +4347,8 @@ export class ActorSystem {
         continue;
       }
 
-      this.tmpVecB.copy(bolt.position).addScaledVector(dir, -bolt.beamLength);
-      this.orientBeam(bolt.mesh, this.tmpVecB, bolt.position, bolt.beamWidth);
+      this.tmpVecB.copy(curPos).addScaledVector(dir, -bolt.beamLength);
+      this.orientBeam(bolt.mesh, this.tmpVecB, curPos, bolt.beamWidth);
     }
   }
 

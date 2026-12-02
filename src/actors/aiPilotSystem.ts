@@ -16,6 +16,7 @@ import {
 import { clampScalar, type PlayerFormId } from '../player/types.ts';
 import {
   ABYSS_Y,
+  createMoveEntityResult,
   evalBaseTerrainHeight,
   evaluateEWHighway,
   evaluateHighwayLateral,
@@ -28,6 +29,8 @@ import {
   type ElasticBumperMeta,
   type MegastructureMeta,
   type MountainTunnelSpec,
+  type MoveEntityOptions,
+  type MoveEntityResult,
   type RelayGateSnapshot,
 } from '../world/index.ts';
 
@@ -151,7 +154,14 @@ export interface AiUpdateContext {
     to: THREE.Vector3,
     ignoreSourceId?: string,
   ) => boolean;
-  /** Optional horizontal obstacle push-out query preventing AI pilots from phasing through buildings/towers. */
+  /** Canonical solid-world entity movement function (`SectorManager.moveEntity`). */
+  readonly moveEntity?: (
+    position: THREE.Vector3,
+    delta: THREE.Vector3,
+    opts: MoveEntityOptions,
+    out?: MoveEntityResult,
+  ) => MoveEntityResult;
+  /** Legacy horizontal obstacle push-out fallback for headless unit tests without SectorManager. */
   readonly resolveObstaclePush?: (
     x: number,
     y: number,
@@ -228,6 +238,7 @@ interface AiGoal {
   readonly bumper?: ElasticBumperMeta;
 }
 
+/** Autonomous 4-form AI pilot state; per-frame motion MUST route through `SectorManager.moveEntity` and shots through `hasLineOfSight`. */
 export interface AiPilotState {
   readonly pilotId: number;
   readonly rosterIndex: number;
@@ -403,6 +414,10 @@ export class AiPilotSystem {
   private readonly pilots = new Map<number, AiPilotState>();
   private readonly losFrom = new THREE.Vector3();
   private readonly losTo = new THREE.Vector3();
+  private readonly tmpMovePos = new THREE.Vector3();
+  private readonly tmpMoveDelta = new THREE.Vector3();
+  private readonly tmpMoveVel = new THREE.Vector3();
+  private readonly tmpMoveRes: MoveEntityResult = createMoveEntityResult();
   private seed: number;
 
   constructor(seed = 1337) {
@@ -936,8 +951,8 @@ export class AiPilotSystem {
         pilot.abyssSlingshotActive = overAbyss && pilot.activeFormId === 'delta_wing';
       }
 
-      // 3. Kinematic integration, obstacle avoidance/push-out, tunnel bore clamping & watchdog
-      this.stepKinematics(pilot, goal, safeDt, ctx, activeTunnel, lockedTunnel, events);
+      // 3. Kinematic integration, canonical moveEntity solid collision, tunnel bore guidance & watchdog
+      this.stepKinematics(pilot, goal, safeDt, ctx, tunnels, activeTunnel, lockedTunnel, events);
 
       // 4. LOS-gated combat, realistic accuracy, structure sieges & wingman firing
       this.stepCombat(pilot, goal, safeDt, ctx, allPilots, wingmanOwner, events);
@@ -1238,6 +1253,7 @@ export class AiPilotSystem {
     goal: AiGoal,
     dt: number,
     ctx: AiUpdateContext,
+    tunnels: readonly MountainTunnelSpec[],
     activeTunnel: MountainTunnelSpec | null,
     lockedTunnel: MountainTunnelSpec | null,
     events: AiPilotFrameEvents,
@@ -1317,14 +1333,30 @@ export class AiPilotSystem {
       dx = pilot.watchdogTargetX - pilot.x;
       dz = pilot.watchdogTargetZ - pilot.z;
     } else {
-      // Proactive obstacle look-ahead around skyscrapers, towers, and solid colliders
+      // Proactive obstacle look-ahead around skyscrapers, tunnel walls, mountains, and solid colliders
       const curFwdX = -Math.sin(pilot.yaw);
       const curFwdZ = -Math.cos(pilot.yaw);
       const curRightX = Math.cos(pilot.yaw);
       const curRightZ = -Math.sin(pilot.yaw);
       const lookAhead = pilot.activeFormId === 'delta_wing' ? 16 : 11;
 
-      if (ctx.resolveObstaclePush) {
+      if (ctx.moveEntity) {
+        this.tmpMovePos.set(pilot.x, pilot.y, pilot.z);
+        this.tmpMoveDelta.set(curFwdX * lookAhead, 0, curFwdZ * lookAhead);
+        const probe = ctx.moveEntity(
+          this.tmpMovePos,
+          this.tmpMoveDelta,
+          { radius: pilotRadius, maxCeilingDrop: false },
+          this.tmpMoveRes,
+        );
+        if (probe.blocked) {
+          if (pilot.obstacleAvoidDir === 0) {
+            const normDotRight = probe.hitNormalX * curRightX + probe.hitNormalZ * curRightZ;
+            pilot.obstacleAvoidDir = normDotRight >= 0 ? 1 : -1;
+          }
+          pilot.obstacleAvoidSec = Math.max(pilot.obstacleAvoidSec, 0.7);
+        }
+      } else if (ctx.resolveObstaclePush) {
         const probeX = pilot.x + curFwdX * lookAhead;
         const probeZ = pilot.z + curFwdZ * lookAhead;
         const probe = ctx.resolveObstaclePush(probeX, pilot.y, probeZ, pilotRadius);
@@ -1412,17 +1444,16 @@ export class AiPilotSystem {
     pilot.vx += (desiredVx - pilot.vx) * accelAlpha;
     pilot.vz += (desiredVz - pilot.vz) * accelAlpha;
 
-    pilot.x += pilot.vx * dt;
-    pilot.z += pilot.vz * dt;
+    const prevX = pilot.x;
+    const prevY = pilot.y;
+    const prevZ = pilot.z;
 
-    // Hard solid-obstacle push-out (prevents AI pilots from phasing through skyscrapers & towers)
-    if (!activeTunnel) {
-      this.applySolidObstaclePushOut(pilot, ctx, pilotRadius, goal);
-    }
+    let nextX = prevX + pilot.vx * dt;
+    let nextZ = prevZ + pilot.vz * dt;
 
     // Strictly clamp lateral offset inside active tunnel bore walls (±(width*0.5 - 2.2) = ±9.8m)
     if (activeTunnel) {
-      const along = activeTunnel.axis === 'ew' ? pilot.x : pilot.z;
+      const along = activeTunnel.axis === 'ew' ? nextX : nextZ;
       const latCenter = evaluateHighwayLateral(
         along,
         activeTunnel.gridIndex,
@@ -1431,17 +1462,130 @@ export class AiPilotSystem {
       ).offset;
       const maxLat = Math.max(2.0, activeTunnel.width * 0.5 - 2.2);
       if (activeTunnel.axis === 'ew') {
-        const clampedZ = clampScalar(pilot.z, latCenter - maxLat, latCenter + maxLat);
-        if (clampedZ !== pilot.z) {
-          pilot.z = clampedZ;
+        const clampedZ = clampScalar(nextZ, latCenter - maxLat, latCenter + maxLat);
+        if (clampedZ !== nextZ) {
+          nextZ = clampedZ;
           pilot.vz *= 0.25;
         }
       } else {
-        const clampedX = clampScalar(pilot.x, latCenter - maxLat, latCenter + maxLat);
-        if (clampedX !== pilot.x) {
-          pilot.x = clampedX;
+        const clampedX = clampScalar(nextX, latCenter - maxLat, latCenter + maxLat);
+        if (clampedX !== nextX) {
+          nextX = clampedX;
           pilot.vx *= 0.25;
         }
+      }
+    }
+
+    // Vertical flight / hover / ground tracking (with mountain overburden ridge awareness outside tunnels)
+    const groundY = groundYAt(nextX, nextZ, ctx.seed, ctx.sampleGroundY);
+    let mountainMinY = groundY;
+    if (
+      !activeTunnel &&
+      (pilot.activeFormId === 'delta_wing' || pilot.activeFormId === 'hover_prism') &&
+      tunnels.length > 0 &&
+      isPointInMountainTunnel(nextX, nextZ, tunnels, ctx.seed, 6)
+    ) {
+      for (let i = 0; i < tunnels.length; i++) {
+        const t = tunnels[i]!;
+        if (pilot.y > t.floorY + t.height) {
+          mountainMinY = Math.max(mountainMinY, t.floorY + t.ridgeHeight + 22.0);
+        }
+      }
+    }
+
+    let nextY = prevY;
+    if (activeTunnel) {
+      const floorY = activeTunnel.floorY + 1.05;
+      const ceilingMaxY = activeTunnel.floorY + AI_TUNNEL_MAX_CLEARANCE_Y;
+      nextY = clampScalar(floorY, activeTunnel.floorY + 0.5, ceilingMaxY);
+      pilot.vy = 0;
+      pilot.grounded = true;
+      pilot.pitchAngle = 0;
+    } else if (pilot.activeFormId === 'delta_wing') {
+      const minCruiseY = Math.max(groundY + 14.0, mountainMinY, ABYSS_Y + 34.0);
+      const targetY = Math.max(minCruiseY, goal.y);
+      const dy = targetY - prevY;
+      pilot.vy = clampScalar(dy * 2.4, -36, 42);
+      nextY = prevY + pilot.vy * dt;
+      if (nextY < groundY + 4.5) {
+        nextY = groundY + 4.5;
+        pilot.vy = Math.max(0, pilot.vy);
+      }
+      pilot.grounded = false;
+      pilot.pitchAngle = clampScalar(pilot.vy / 48, -0.5, 0.5);
+    } else if (pilot.activeFormId === 'hover_prism') {
+      const targetY = Math.max(groundY + 3.2, mountainMinY, goal.y);
+      const dy = targetY - prevY;
+      pilot.vy = clampScalar(dy * 3.2, -22, 26);
+      nextY = prevY + pilot.vy * dt;
+      pilot.grounded = nextY <= groundY + 3.6;
+      pilot.pitchAngle = clampScalar(pilot.vy / 36, -0.35, 0.35);
+    } else {
+      const targetY = groundY + 1.05;
+      pilot.vy = (targetY - prevY) * Math.min(1, dt * 14);
+      nextY = targetY;
+      pilot.grounded = true;
+      pilot.pitchAngle = 0;
+    }
+
+    if (ctx.moveEntity) {
+      this.tmpMovePos.set(prevX, prevY, prevZ);
+      this.tmpMoveDelta.set(nextX - prevX, nextY - prevY, nextZ - prevZ);
+      this.tmpMoveVel.set(pilot.vx, pilot.vy, pilot.vz);
+      const headClearance = pilot.activeFormId === 'siege_monolith' ? 1.5 : 1.0;
+      const minGroundClearance = activeTunnel
+        ? 0
+        : pilot.activeFormId === 'delta_wing'
+          ? 4.5
+          : pilot.activeFormId === 'hover_prism'
+            ? 2.0
+            : 0.8;
+      const res = ctx.moveEntity(
+        this.tmpMovePos,
+        this.tmpMoveDelta,
+        {
+          radius: pilotRadius,
+          headClearance,
+          minGroundClearance,
+          maxCeilingDrop: true,
+          velocity: this.tmpMoveVel,
+        },
+        this.tmpMoveRes,
+      );
+      pilot.x = this.tmpMovePos.x;
+      pilot.y = this.tmpMovePos.y;
+      pilot.z = this.tmpMovePos.z;
+      pilot.vx = this.tmpMoveVel.x;
+      pilot.vy = this.tmpMoveVel.y;
+      pilot.vz = this.tmpMoveVel.z;
+
+      if (res.blocked) {
+        const goalDx = goal.x - pilot.x;
+        const goalDz = goal.z - pilot.z;
+        const hLen = Math.hypot(res.hitNormalX, res.hitNormalZ);
+        if (hLen > 1e-3) {
+          const hnx = res.hitNormalX / hLen;
+          const hnz = res.hitNormalZ / hLen;
+          const rightTanDot = -hnz * goalDx + hnx * goalDz;
+          pilot.obstacleAvoidDir = rightTanDot >= 0 ? 1 : -1;
+        } else if (pilot.obstacleAvoidDir === 0) {
+          pilot.obstacleAvoidDir = pilot.rosterIndex % 2 === 0 ? 1 : -1;
+        }
+        pilot.obstacleAvoidSec = Math.max(pilot.obstacleAvoidSec, 0.85);
+        if (
+          (pilot.activeFormId === 'delta_wing' || pilot.activeFormId === 'hover_prism') &&
+          !res.hitCeiling &&
+          res.hitNormalY > -0.35
+        ) {
+          pilot.vy = Math.max(pilot.vy, 14);
+        }
+      }
+    } else {
+      pilot.x = nextX;
+      pilot.y = nextY;
+      pilot.z = nextZ;
+      if (!activeTunnel) {
+        this.applySolidObstaclePushOut(pilot, ctx, pilotRadius, goal);
       }
     }
 
@@ -1454,42 +1598,6 @@ export class AiPilotSystem {
         pilot.tunnelExitDir = 0;
         pilot.inTunnel = false;
       }
-    }
-
-    // Vertical flight / hover / ground tracking with strict tunnel ceiling clamp
-    const groundY = groundYAt(pilot.x, pilot.z, ctx.seed, ctx.sampleGroundY);
-    if (activeTunnel) {
-      const floorY = activeTunnel.floorY + 1.05;
-      const ceilingMaxY = activeTunnel.floorY + AI_TUNNEL_MAX_CLEARANCE_Y;
-      pilot.y = clampScalar(floorY, activeTunnel.floorY + 0.5, ceilingMaxY);
-      pilot.vy = 0;
-      pilot.grounded = true;
-      pilot.pitchAngle = 0;
-    } else if (pilot.activeFormId === 'delta_wing') {
-      const minCruiseY = Math.max(groundY + 14.0, ABYSS_Y + 34.0);
-      const targetY = Math.max(minCruiseY, goal.y);
-      const dy = targetY - pilot.y;
-      pilot.vy = clampScalar(dy * 2.4, -36, 42);
-      pilot.y += pilot.vy * dt;
-      if (pilot.y < groundY + 4.5) {
-        pilot.y = groundY + 4.5;
-        pilot.vy = Math.max(0, pilot.vy);
-      }
-      pilot.grounded = false;
-      pilot.pitchAngle = clampScalar(pilot.vy / 48, -0.5, 0.5);
-    } else if (pilot.activeFormId === 'hover_prism') {
-      const targetY = Math.max(groundY + 3.2, goal.y);
-      const dy = targetY - pilot.y;
-      pilot.vy = clampScalar(dy * 3.2, -22, 26);
-      pilot.y += pilot.vy * dt;
-      pilot.grounded = pilot.y <= groundY + 3.6;
-      pilot.pitchAngle = clampScalar(pilot.vy / 36, -0.35, 0.35);
-    } else {
-      const targetY = groundY + 1.05;
-      pilot.vy = (targetY - pilot.y) * Math.min(1, dt * 14);
-      pilot.y = targetY;
-      pilot.grounded = true;
-      pilot.pitchAngle = 0;
     }
 
     // Check Elastic Bumper impact for 1.8s overspeed slingshot

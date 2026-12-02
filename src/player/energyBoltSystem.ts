@@ -1,5 +1,11 @@
 import * as THREE from 'three';
 import { createRibbonEffectMaterial } from '../render/index.ts';
+import {
+  ProjectileBody,
+  createStepProjectileResult,
+  type ReadonlyVec3,
+  type StepProjectileResult,
+} from '../world/entityMotion.ts';
 import type { EnergyPool } from './energyPool.ts';
 import { alignPlanarEffectToNormal, resolveAimWorldPoint } from './formShared.ts';
 import type { WorldHit, WorldQuery } from './types.ts';
@@ -40,10 +46,11 @@ export interface EnergyBoltSystemOptions {
   onMaterialCreated?: (material: THREE.ShaderMaterial) => void;
 }
 
+/** Pooled player Energy Bolt; position is owned by `body` and MUST advance via `SectorManager.stepProjectile`. */
 interface ActiveBolt {
   mesh: THREE.Mesh;
-  position: THREE.Vector3;
-  prevPosition: THREE.Vector3;
+  readonly body: ProjectileBody;
+  readonly position: ReadonlyVec3;
   direction: THREE.Vector3;
   homingTargetId: string | null;
   bounces: number;
@@ -185,6 +192,8 @@ export class EnergyBoltSystem {
   private readonly tmpLookTarget = new THREE.Vector3();
   private readonly tmpNormal = new THREE.Vector3();
   private readonly tmpIncoming = new THREE.Vector3();
+  private readonly tmpNextPos = new THREE.Vector3();
+  private readonly tmpStepResult: StepProjectileResult = createStepProjectileResult();
 
   constructor(options: EnergyBoltSystemOptions) {
     this.group.name = 'EnergyBoltSystem';
@@ -240,10 +249,11 @@ export class EnergyBoltSystem {
       mesh.visible = false;
       mesh.frustumCulled = false;
       this.group.add(mesh);
+      const body = new ProjectileBody();
       this.bolts.push({
         mesh,
-        position: new THREE.Vector3(),
-        prevPosition: new THREE.Vector3(),
+        body,
+        position: body.position,
         direction: new THREE.Vector3(0, 0, -1),
         homingTargetId: null,
         bounces: 0,
@@ -402,8 +412,12 @@ export class EnergyBoltSystem {
   }
 
   private orientBoltMesh(bolt: ActiveBolt): void {
-    bolt.mesh.position.copy(bolt.position);
-    this.tmpLookTarget.copy(bolt.position).add(bolt.direction);
+    bolt.mesh.position.set(bolt.position.x, bolt.position.y, bolt.position.z);
+    this.tmpLookTarget.set(
+      bolt.position.x + bolt.direction.x,
+      bolt.position.y + bolt.direction.y,
+      bolt.position.z + bolt.direction.z,
+    );
     bolt.mesh.lookAt(this.tmpLookTarget);
   }
 
@@ -419,8 +433,7 @@ export class EnergyBoltSystem {
     slot.age = 0;
     slot.maxAge = Math.max(1.2, Math.min(3.2, this.boltMaxRange / Math.max(40, this.boltSpeed)));
     slot.bounces = 0;
-    slot.position.copy(origin);
-    slot.prevPosition.copy(origin);
+    slot.body.launchFrom(origin);
     slot.direction.copy(direction).normalize();
     slot.homingTargetId = homingTargetId;
     this.orientBoltMesh(slot);
@@ -636,7 +649,11 @@ export class EnergyBoltSystem {
 
       if (bolt.homingTargetId && resolveTargetPos) {
         if (resolveTargetPos(bolt.homingTargetId, this.tmpTarget)) {
-          this.tmpDir.subVectors(this.tmpTarget, bolt.position);
+          this.tmpDir.set(
+            this.tmpTarget.x - bolt.position.x,
+            this.tmpTarget.y - bolt.position.y,
+            this.tmpTarget.z - bolt.position.z,
+          );
           const distToTarget = this.tmpDir.length();
           if (distToTarget > 0.25) {
             this.tmpDir.divideScalar(distToTarget);
@@ -650,27 +667,22 @@ export class EnergyBoltSystem {
 
       let remainingDist = stepLen;
       for (let sub = 0; sub < maxSubsteps && bolt.active && remainingDist > 1e-4; sub++) {
-        bolt.prevPosition.copy(bolt.position);
-        let hit = world.raycast(bolt.prevPosition, bolt.direction, remainingDist + 0.45);
-
+        this.tmpNextPos.copy(bolt.direction).multiplyScalar(remainingDist);
+        const stepRes = bolt.body.step(
+          world,
+          this.tmpNextPos,
+          {
+            pad: 0.45,
+            floorMargin: 0,
+            checkDestructibles: true,
+            referenceY: bolt.position.y,
+          },
+          this.tmpStepResult,
+        );
+        const hit = stepRes.worldHit;
         if (!hit) {
-          bolt.position.addScaledVector(bolt.direction, remainingDist);
-          const surface = world.sampleSurface(
-            bolt.position.x,
-            bolt.position.z,
-            bolt.prevPosition.y,
-          );
-          if (surface.surfaceType !== 'abyss' && bolt.position.y <= surface.height) {
-            hit = {
-              point: new THREE.Vector3(bolt.position.x, surface.height, bolt.position.z),
-              normal: surface.normal.clone().normalize(),
-              distance: Math.min(remainingDist, bolt.prevPosition.distanceTo(bolt.position)),
-              surfaceClass: 'indestructible',
-            };
-          } else {
-            remainingDist = 0;
-            break;
-          }
+          remainingDist = 0;
+          break;
         }
 
         // Backward-compatible default: omitted surfaceClass is treated as 'destructible'
@@ -693,7 +705,7 @@ export class EnergyBoltSystem {
           this.tmpIncoming.copy(bolt.direction);
           const dotVN = bolt.direction.dot(this.tmpNormal);
           bolt.direction.addScaledVector(this.tmpNormal, -2 * dotVN).normalize();
-          bolt.position.copy(hit.point).addScaledVector(this.tmpNormal, RICOCHET_NORMAL_OFFSET);
+          bolt.body.reboundTo(hit.point, this.tmpNormal, RICOCHET_NORMAL_OFFSET);
           bolt.bounces += 1;
           bolt.maxAge = Math.min(RICOCHET_MAX_AGE_SEC, bolt.maxAge + RICOCHET_LIFE_BONUS_SEC);
           if (!bolt.cosmetic) {
@@ -706,7 +718,7 @@ export class EnergyBoltSystem {
           // Re-acquire homing target inside the reflected cone if available
           bolt.homingTargetId =
             !bolt.cosmetic && findRicochetTarget
-              ? findRicochetTarget(bolt.position, bolt.direction)
+              ? findRicochetTarget(bolt.body.asReadonlyVector3(), bolt.direction)
               : null;
 
           if (!bolt.cosmetic) {

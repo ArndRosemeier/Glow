@@ -1,0 +1,28 @@
+# Working in Glow (for coding agents)
+
+Glow is a browser-based 3D Tron-vector action world (TypeScript + Three.js + Vite).
+Preserve the canonical seams below instead of adding parallel collision, projectile, shader, or save paths.
+
+## World Laws — Canonical Entrypoints
+
+| Domain | Canonical Entrypoint | Invariant / Rule |
+| --- | --- | --- |
+| Non-player entity movement | `SectorManager.moveEntity` / `WorldBody` ([`src/world/entityMotion.ts`](src/world/entityMotion.ts)) | Every moving mob, AI pilot, shard, debris, and companion FX MUST translate via `moveEntity` (`WorldBody.move`). Never mutate entity `.position` directly per frame or bypass walls/ceilings for utility/peacekeeper/stun/knockback paths. |
+| Projectiles & Line of Sight | `SectorManager.stepProjectile` / `ProjectileBody` & `SectorManager.hasLineOfSight` ([`src/world/entityMotion.ts`](src/world/entityMotion.ts), [`src/world/sectorManager.ts`](src/world/sectorManager.ts)) | Every hostile bolt, peacekeeper bolt, player energy bolt, and seismic shell MUST step through `stepProjectile` (`ProjectileBody.step`) and guard target hits with `testProjectileSegmentTarget`. All solid geometry (walls, ceilings, roofs, terrain, destructibles) lives behind `SectorManager` — never import `meshWallCollider` in `src/actors/` or `src/player/`. |
+| Faction vehicles & NPC combat | [`src/factions/factionVehicles.ts`](src/factions/factionVehicles.ts) | Single source of truth for all 16 faction player vehicles and 24 NPC profiles. Verify balance changes with `npm run balance:sim`. |
+| Meshes & Shaders | `VectorMeshBuilder` ([`src/geometry/`](src/geometry/)) & [`src/render/shaderRegistry.ts`](src/render/shaderRegistry.ts) | Exactly **4 canonical shaders**, **0 runtime shader compiles** after prewarm. Never create ad-hoc `ShaderMaterial` pipelines outside the canonical registry. |
+| Damage & reward attribution | `DamageSource` ([`src/destruction/destructionSystem.ts`](src/destruction/destructionSystem.ts)) | Always pass explicit `source` (`'player' \| 'ai' \| 'skirmish' \| 'ambient'`) so only player actions award player score/quanta/heat. |
+| Saves & Start Screen resume | [`src/persistence/saveStore.ts`](src/persistence/saveStore.ts) | Only auto-resume a save whose faction matches the selected Start Screen allegiance; switching allegiance launches a fresh run while preserving prior saves. |
+
+## Verification Loop (4 Mandatory Release Gates)
+
+1. `npm run check` — runs `typecheck`, `vitest`, `test:tools`, `dup:candidates`, `repeated:code`, and `vite build`. All must exit `0`.
+2. `npm run balance:sim` — deterministic headless Monte Carlo duel balance verification across all factions.
+3. `python3 scripts/verify-visual.py` — Playwright WebGL2 visual verification (`0` console/page errors, `4` canonical shaders, `0` runtime compiles, `0` budget violations).
+4. `python3 scripts/playtest-session.py` — live scripted playtest scenarios (`0` console/page errors, `4` shaders, `0` runtime compiles).
+
+## Versioning & Conventions
+
+- Keep `package.json` `"version"`, `src/version.ts` (`APP_VERSION` + `CHANGELOG`), `scripts/verify-visual.py`, and `docs/PLAN.md` strictly synchronized on every `0.001` bump.
+- Keep hot per-frame movement and projectile loops zero-allocation (reuse scratch vectors and `MoveEntityResult`/`StepProjectileResult`).
+- Never weaken QA gates or architectural tests (`tests/worldLaws.test.ts`, `tests/mobWallCollision.test.ts`, `tests/projectileAndLosOcclusion.test.ts`) to get green.
