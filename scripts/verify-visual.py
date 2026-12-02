@@ -2017,14 +2017,43 @@ def main() -> int:
                     };
                 }"""
             )
-            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            s52_after_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
                     "shot": "52_vehicle_hangar_compare",
                     "png": inspect_png(s52_path),
-                    "stats": final_stats,
+                    "stats": s52_after_stats,
                     "setup": s52_setup,
                     "probe": s52_probe,
+                }
+            )
+
+            # Shot 53: Unmistakable Luminous World Perimeter Energy Barrier (v0.038)
+            # Position player ~55m south of the North ±1600m perimeter on the unobstructed N-S arterial
+            # corridor angled slightly along the barrier so the towering 5-tier energy curtain,
+            # eye-level chevron warning lattice, white-hot laser rails, Rim Beacon stanchions,
+            # grounded emitter sill, and localized proximity deflection ripple all frame cleanly!
+            s53_setup = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.teleportTo(0, -1545, 0.34);
+                    return {
+                        barrier: d.getPerimeterBarrierState(),
+                    };
+                }"""
+            )
+            wait_frames(page, 6)
+            s53_path = OUT_DIR / "53_perimeter_energy_barrier.png"
+            capture_png(cdp, page, s53_path)
+            s53_barrier = page.evaluate("() => window.__GLOW_DEBUG__.getPerimeterBarrierState()")
+            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "53_perimeter_energy_barrier",
+                    "png": inspect_png(s53_path),
+                    "stats": final_stats,
+                    "setup": s53_setup,
+                    "barrier": s53_barrier,
                 }
             )
 
@@ -2042,8 +2071,8 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.037", (
-            f"Expected version === '0.037', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.038", (
+            f"Expected version === '0.038', got {final_stats.get('version')}"
         )
         assert (
             s1_stats.get("activeMusicTrack") == "ares_pulse"
@@ -2556,12 +2585,24 @@ def main() -> int:
             and s52_probe["panel"]["bottom"] <= s52_probe["vh"] + 1
             and final_stats.get("vehicleHangarOpen") is False
         ), f"Expected Shot 52 3D Vehicle Hangar Compare 4 Factions (4 quadrants, 4 rows, clean close): {s52_setup} / {s52_probe}"
-        assert len(shot_reports) == 52, f"Expected 52 screenshots, got {len(shot_reports)}"
+        assert (
+            s53_barrier is not None
+            and s53_barrier.get("nearestSide") == "north"
+            and s53_barrier.get("extent") == 1600
+            and s53_barrier.get("minY", 0) <= -20
+            and s53_barrier.get("maxY", 0) >= 160
+            and s53_barrier.get("visibleSides", 0) >= 1
+            and s53_barrier.get("proximity", 0) > 0.5
+            and final_stats.get("registeredShaders") == 4
+            and final_stats.get("runtimeCompiles") == 0
+            and final_stats.get("budgetViolations") == 0
+        ), f"Expected Shot 53 World Perimeter Energy Barrier (north ±1600m, full vertical span, active proximity surge, 4 shaders, 0 runtime compiles, 0 budget violations): {s53_barrier} / {final_stats}"
+        assert len(shot_reports) == 53, f"Expected 53 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 52/52 screenshots captured, 0 errors, v0.037, 4 shaders, "
-            "0 runtime compiles, Interactive 3D Vehicle Hangar (Showcase + Compare 4 Factions) & "
-            "strict Title Screen melody-only gameplaySfxBusGain === 0 verified."
+            "\nVISUAL VERIFICATION PASSED: 53/53 screenshots captured, 0 errors, v0.038, 4 shaders, "
+            "0 runtime compiles, Luminous World Perimeter Energy Barrier, Interactive 3D Vehicle Hangar "
+            "(Showcase + Compare 4 Factions) & strict Title Screen melody-only gameplaySfxBusGain === 0 verified."
         )
         return 0
     finally:

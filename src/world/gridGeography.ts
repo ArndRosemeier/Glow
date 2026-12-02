@@ -5,6 +5,12 @@ import type { BiomeId } from './sectorTypes.ts';
 /** Half-extent of the bounded 3.2 km × 3.2 km Grid (-1600..+1600 on X and Z). */
 export const GRID_HALF_EXTENT = 1600;
 
+/** Canonical world-perimeter energy barrier plane coordinate (`±1600m` on X and Z). */
+export const GRID_PERIMETER_BARRIER_EXTENT = GRID_HALF_EXTENT;
+
+/** Distance (meters) from any perimeter barrier plane where the localized proximity surge engages. */
+export const PERIMETER_BARRIER_PROXIMITY_RADIUS = 140;
+
 /** Soft playable boundary before the outer abyss rim at 1600m. */
 export const GRID_PLAYABLE_SOFT_LIMIT = 1540;
 

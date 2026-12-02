@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.037';
+export const APP_VERSION = '0.038';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,16 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.038',
+    title: 'Unmistakable Luminous World Perimeter Energy Barrier, Corner Containment Spires & Unified Physics Alignment',
+    date: '2026-12-02',
+    highlights: [
+      'Multi-Layered Tron World Perimeter Energy Barrier (`src/world/perimeterBarrier.ts`): replaced the invisible world-edge pushback with a towering, unmistakable 4-sided containment energy wall spanning `-28m` below canyon valleys up to `+192m` past Delta-Wing flight altitude along all `12.8 km` of the `±1600m` Grid border — combining a 5-tier translucent laser crimson-magenta containment curtain, 8 white-hot horizontal laser rails, dense eye-level warning chevron X-lattices, monumental sky diamond cross-braces, vertical Rim Beacon phase columns, grounded obsidian-crimson emitter sills & cross-conduit girders, and 4 colossal Corner Containment Bastion Spires with quadrant faction couplers, all strictly on canonical `tronRibbonEffect` + `tronVectorSurface` shaders (`4` shaders, `0` runtime compiles).',
+      'Dynamic Proximity Deflection Surge & Horizon Mist Fade: smoothly emerges from horizon fog inside `1040m` (clearly legible from `500m+` away while keeping central Nexus and Home Sanctuary vistas clean), and ignites a localized high-voltage hexagonal/chevron deflection ripple and electric repulsion core gliding directly abreast of the player within `140m` (strictly zero per-frame allocations).',
+      'Exact Single-Source-of-Truth Physics Alignment (`GRID_PERIMETER_BARRIER_EXTENT`, `src/world/entityMotion.ts`, `src/world/sectorManager.ts`, `src/main.ts`, `tests/perimeterBarrier.test.ts`): unified player perimeter clamping (`FORM_COLLISION_RADIUS + 0.35m`), `moveEntity` mob/AI/shard clamping, `stepProjectile` bolt/shell impact planes, and all Perimeter Rim Beacons flush onto `±1600m` so vehicles, mobs, and projectiles meet the luminous barrier cleanly with zero invisible-wall gap.',
+    ],
+  },
   {
     version: '0.037',
     title: 'Canonical Entity Motion (`moveEntity`), Unified Projectile Stepping (`stepProjectile`), Zero Wall-Clipping Across All Mobs & World Laws Guards',

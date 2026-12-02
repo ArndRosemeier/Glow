@@ -59,7 +59,7 @@ import {
   type StageAdvanceResult,
 } from './architecture/index.ts';
 import {
-  GRID_HALF_EXTENT,
+  GRID_PERIMETER_BARRIER_EXTENT,
   classifyGridZone,
   getBorderCheckpoints,
   getBorderPerimeterPylons,
@@ -580,27 +580,27 @@ function emitSectorBorderFortifications(
   }
 }
 
-const RIM_BEACON_POS = GRID_HALF_EXTENT - 20; // 1580m
+const RIM_BEACON_POS = GRID_PERIMETER_BARRIER_EXTENT; // 1600m — aligned 1:1 with the Perimeter Energy Barrier
 const RIM_POST_BASE_STYLE = createSurfaceStyle({
   baseColor: PALETTE_BASE.obsidian,
-  glowColor: [1.0, 0.28, 0.36],
+  glowColor: [1.0, 0.2, 0.38],
   circuitDensity: 0.45,
-  emissiveStrength: 1.85,
+  emissiveStrength: 1.95,
   roughness: 0.14,
-  edgeWidth: 1.35,
+  edgeWidth: 1.4,
 });
 const RIM_POST_CROWN_STYLE = createSurfaceStyle({
   baseColor: [0.85, 0.9, 0.96],
   glowColor: PALETTE_GLOW.iceWhite,
   circuitDensity: 0.55,
-  emissiveStrength: 2.45,
+  emissiveStrength: 2.5,
   roughness: 0.08,
   edgeWidth: 1.55,
 });
 
 /**
- * Emits crisp glowing Perimeter Rim Beacons along `|x| = 1580` / `|z| = 1580` sectors so the
- * bounded `3.2 km × 3.2 km` playable Grid perimeter is dramatically legible from afar.
+ * Emits crisp glowing Perimeter Rim Beacons along `|x| = 1600` / `|z| = 1600` sectors so the
+ * bounded `3.2 km × 3.2 km` playable Grid perimeter stanchions lock flush into the energy barrier.
  */
 function emitSectorPerimeterRimBeacons(
   builder: VectorMeshBuilder,
@@ -615,6 +615,7 @@ function emitSectorPerimeterRimBeacons(
 
   const emitPost = (wx: number, wz: number): void => {
     if (Math.abs(wx) > RIM_BEACON_POS + 2 || Math.abs(wz) > RIM_BEACON_POS + 2) return;
+    if (Math.abs(wx) > RIM_BEACON_POS - 24 && Math.abs(wz) > RIM_BEACON_POS - 24) return;
     if (isChasmAt(wx, wz, seed)) return;
     const baseY = evalBaseTerrainHeight(wx, wz, seed) - 0.4;
     builder.addTaperedPrism({

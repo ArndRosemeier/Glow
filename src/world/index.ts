@@ -17,3 +17,4 @@ export * from './sovereignCoreSystem.ts';
 export * from './factionSpawns.ts';
 export * from './gridGeography.ts';
 export * from './entityMotion.ts';
+export * from './perimeterBarrier.ts';

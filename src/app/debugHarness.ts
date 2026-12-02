@@ -121,6 +121,7 @@ import {
   evaluateEWHighway,
   evaluateNSHighway,
   isChasmAt,
+  type PerimeterBarrierState,
   type SectorManager,
   type SovereignCampaignProgress,
   type SovereignCoreId,
@@ -577,6 +578,7 @@ export interface GlowDebugHook {
   damageActor(actorId: string, amount: number): ActorDamageResult;
   getActorStats(): ActorSystemStats;
   getFactionStandings(): FactionStandingEntry[];
+  getPerimeterBarrierState(): Readonly<PerimeterBarrierState> | null;
   getStats(): GlowDebugStats;
 }
 
@@ -610,6 +612,7 @@ export interface GlowDebugContext {
   skyDomeMesh: THREE.Mesh;
   sectorManager: SectorManager;
   sovereignCoreSystem: SovereignCoreSystem;
+  getPerimeterBarrierState?: () => Readonly<PerimeterBarrierState>;
   controller: CycleController;
   cameraRig: CameraRig;
   titleCameraDirector: TitleCameraDirector;
@@ -3046,6 +3049,7 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
     },
     getActorStats: () => actorSystem.getStats(),
     getFactionStandings: () => factionSystem.getAllStandings(),
+    getPerimeterBarrierState: () => ctx.getPerimeterBarrierState?.() ?? null,
     getStats: (): GlowDebugStats => {
       const state = controller.getState();
       const m = ctx.sampleEngineMetrics(state);

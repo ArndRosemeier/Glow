@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { SurfaceSample, WorldHit } from '../player/types.ts';
+import { GRID_PERIMETER_BARRIER_EXTENT } from './gridGeography.ts';
 import { WALL_NORMAL_Y_MAX } from './meshWallCollider.ts';
 import { ABYSS_Y } from './sectorTypes.ts';
 import { evalBaseTerrainHeight, isChasmAt } from './terrainBase.ts';
@@ -421,6 +422,24 @@ export function moveEntity(
     }
   }
 
+  // 6. Canonical world-perimeter energy barrier clamp (±GRID_PERIMETER_BARRIER_EXTENT - radius)
+  //    so no mob, AI pilot, shard, or debris ever flies or drifts past the luminous map border.
+  const perimeterLimit = Math.max(0, GRID_PERIMETER_BARRIER_EXTENT - radius);
+  if (curX > perimeterLimit) {
+    curX = perimeterLimit;
+    hasPrimaryNormal = recordHitNormal(out, -1, 0, 0, hasPrimaryNormal);
+  } else if (curX < -perimeterLimit) {
+    curX = -perimeterLimit;
+    hasPrimaryNormal = recordHitNormal(out, 1, 0, 0, hasPrimaryNormal);
+  }
+  if (curZ > perimeterLimit) {
+    curZ = perimeterLimit;
+    hasPrimaryNormal = recordHitNormal(out, 0, 0, -1, hasPrimaryNormal);
+  } else if (curZ < -perimeterLimit) {
+    curZ = -perimeterLimit;
+    hasPrimaryNormal = recordHitNormal(out, 0, 0, 1, hasPrimaryNormal);
+  }
+
   position.set(curX, curY, curZ);
   out.movedDist = Math.hypot(curX - prevX, curY - prevY, curZ - prevZ);
 
@@ -482,7 +501,6 @@ export function stepProjectile(
         out.hitPoint.copy(hit.point);
         out.hitNormal.copy(hit.normal);
         out.worldHit = hit;
-        return out;
       }
     } else if (typeof world.raycastSolidInto === 'function') {
       if (
@@ -527,7 +545,72 @@ export function stepProjectile(
     }
   }
 
-  if (checkTerrain) {
+  // Canonical world-perimeter energy barrier plane intersection (±GRID_PERIMETER_BARRIER_EXTENT)
+  // so no projectile ever flies beyond the luminous map boundary.
+  const limit = GRID_PERIMETER_BARRIER_EXTENT;
+  let perimT = Infinity;
+  let perimNx = 0;
+  let perimNz = 0;
+
+  if (nextPos.x >= limit || prevPos.x >= limit) {
+    const t =
+      prevPos.x >= limit ? 0 : dx > 1e-6 ? Math.max(0, Math.min(1, (limit - prevPos.x) / dx)) : 0;
+    if (t < perimT) {
+      perimT = t;
+      perimNx = -1;
+      perimNz = 0;
+    }
+  } else if (nextPos.x <= -limit || prevPos.x <= -limit) {
+    const t =
+      prevPos.x <= -limit ? 0 : dx < -1e-6 ? Math.max(0, Math.min(1, (-limit - prevPos.x) / dx)) : 0;
+    if (t < perimT) {
+      perimT = t;
+      perimNx = 1;
+      perimNz = 0;
+    }
+  }
+
+  if (nextPos.z >= limit || prevPos.z >= limit) {
+    const t =
+      prevPos.z >= limit ? 0 : dz > 1e-6 ? Math.max(0, Math.min(1, (limit - prevPos.z) / dz)) : 0;
+    if (t < perimT) {
+      perimT = t;
+      perimNx = 0;
+      perimNz = -1;
+    }
+  } else if (nextPos.z <= -limit || prevPos.z <= -limit) {
+    const t =
+      prevPos.z <= -limit ? 0 : dz < -1e-6 ? Math.max(0, Math.min(1, (-limit - prevPos.z) / dz)) : 0;
+    if (t < perimT) {
+      perimT = t;
+      perimNx = 0;
+      perimNz = 1;
+    }
+  }
+
+  if (perimT <= 1) {
+    const perimDist = perimT * stepLen;
+    if (perimDist < out.hitDist) {
+      out.hitWorld = true;
+      out.hitDist = perimDist;
+      out.hitPoint.set(
+        Math.max(-limit, Math.min(limit, prevPos.x + dx * perimT)),
+        prevPos.y + dy * perimT,
+        Math.max(-limit, Math.min(limit, prevPos.z + dz * perimT)),
+      );
+      out.hitNormal.set(perimNx, 0, perimNz);
+      if (checkDestructibles) {
+        out.worldHit = {
+          point: out.hitPoint.clone(),
+          normal: out.hitNormal.clone(),
+          distance: perimDist,
+          surfaceClass: 'indestructible',
+        };
+      }
+    }
+  }
+
+  if (checkTerrain && !(checkDestructibles && out.worldHit !== null)) {
     const refY = opts?.referenceY ?? prevPos.y;
     const surface = world.sampleSurface(nextPos.x, nextPos.z, refY);
     if (

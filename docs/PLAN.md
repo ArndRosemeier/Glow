@@ -248,4 +248,24 @@ Healthy StarCraft-style asymmetric rock-paper-scissors triangle without any auto
   - `python3 scripts/verify-visual.py`: exit `0` — `52/52` screenshots captured (`1280×720` + `1024×768`), `0` console/page errors, `v0.037`, `4` canonical shaders, `0` runtime compiles, `0` budget violations.
   - `python3 scripts/playtest-session.py`: exit `0` — `7/7` scenarios verified, `8/8` screenshots captured, `0` console/page errors, `4` canonical shaders, `0` runtime compiles, `v0.037`.
 
+---
+
+## 12. Glow v0.038 — Unmistakable Luminous World Perimeter Energy Barrier, Corner Containment Spires & Unified Physics Alignment
+
+- [x] **Multi-Layered Tron World Perimeter Energy Barrier (`src/world/perimeterBarrier.ts`, `src/main.ts`, `src/app/debugHarness.ts`)**:
+  - Replaced the invisible map edge with a towering, unmistakable 4-sided containment energy wall spanning `-28m` below canyon valley floors up to `+192m` past Delta-Wing flight altitude along all `12.8 km` of the `±1600m` Grid border — strictly on canonical `tronRibbonEffect` + `tronVectorSurface` shaders (`4` shaders, `0` runtime compiles, `12,726` total tris across all 4 walls + hardware):
+    - **Layer A**: 5-tier translucent ruby-crimson containment curtain (`mode: 'ribbon'`) with travelling vertical harmonic shimmer waves and crisp tier rim highlights.
+    - **Layer B**: Razor-sharp horizontal containment laser rails (`7` elevation tiers), dense eye-level diamond/chevron warning lattice (`2..32m`), monumental mid/sky diamond cross-braces (`32..190m`), and vertical emitter phase columns aligned to every Perimeter Rim Beacon (`mode: 'bolt'`).
+    - **Layer C**: Dynamic localized proximity deflection field (`3` concentric hexagonal shield rings + flanking `<<`/`>>` warning chevrons + jewel repulsion core) that glides directly abreast of the player inside `140m` while smoothly dissolving far walls beyond `1040m` (zero per-frame heap allocations).
+    - **Layer D**: Single-draw-call `VectorMeshBuilder` architectural hardware featuring `4` monumental Corner Containment Bastion Spires at `(±1600, ±1600)` rising to `+194m`, grounded obsidian-crimson emitter sills, elevated beacon cross-conduit girders, and quadrant-tinted faction couplers.
+- [x] **Exact Single-Source-of-Truth Physics Alignment (`src/world/gridGeography.ts`, `src/world/entityMotion.ts`, `src/world/sectorManager.ts`, `AGENTS.md`, `tests/perimeterBarrier.test.ts`)**:
+  - Exported canonical `GRID_PERIMETER_BARRIER_EXTENT` (`= GRID_HALF_EXTENT = 1600`), unified player perimeter clamping (`FORM_COLLISION_RADIUS[activeFormId] + 0.35m`), aligned all Perimeter Rim Beacons onto `±1600m`, enforced `±(GRID_PERIMETER_BARRIER_EXTENT - radius)` clamping in `moveEntity` and exact `±1600m` barrier plane impacts in `stepProjectile`, documented the seam in `AGENTS.md`, and added `tests/perimeterBarrier.test.ts` (6 tests covering `auditGeometry`, 4-wall alignment, vertical coverage, entity/projectile bounds, proximity ramp, and canonical shader compliance).
+- [x] **Visual Inspection & Release Verification (`v0.038`)**:
+  - Added Shot 53 (`53_perimeter_energy_barrier.png`) in `scripts/verify-visual.py`, visually inspected the initial capture, tuned additive bloom intensity/opacity and slimmed laser lattice + proximity hexagon line widths to eliminate sky glare washout, and re-verified the crisp final Shot 53 + spotless `01_boot_overlay.png`.
+  - `npm run check`: exit `0` (`tsc --noEmit`, Vitest `55/55` files / `407/407` tests including `tests/perimeterBarrier.test.ts`, `test:tools` `50/50` tests, `dup:candidates`, `repeated:code`, `vite build`).
+  - `npm run balance:sim`: exit `0` (all 4 balance gates passing across 3,640 simulated battles).
+  - `python3 scripts/verify-visual.py`: exit `0` — `53/53` screenshots captured (`1280×720` + `1024×768`), `0` console/page errors, `v0.038`, `4` canonical shaders, `0` runtime compiles, `0` budget violations.
+  - `python3 scripts/playtest-session.py`: exit `0` — `7/7` scenarios verified, `8/8` screenshots captured, `0` console/page errors, `4` canonical shaders, `0` runtime compiles, `v0.038`.
+
+
 

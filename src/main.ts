@@ -65,6 +65,7 @@ import {
   FIELD_REPAIR_QUANTA_COST,
   FORM_ACCENT_CSS,
   FORM_ACCENT_HEX,
+  FORM_COLLISION_RADIUS,
   FORM_OVERCLOCKS,
   FORM_UNLOCK_HINTS,
   FactionVehicleVisual,
@@ -177,6 +178,7 @@ import {
 } from './ui/index.ts';
 import {
   FORM_REWARD_META,
+  PerimeterBarrierSystem,
   RELIC_SHRINE_ABSORB_RADIUS,
   SectorManager,
   SovereignCoreSystem,
@@ -256,6 +258,14 @@ function bootstrap(): void {
   for (const haloMat of sectorManager.getShrineHaloMaterials()) {
     pipeline.trackMaterial(haloMat);
   }
+
+  // Luminous World Perimeter Energy Barrier (±1600m, canonical tronRibbonEffect + tronVectorSurface) mounted BEFORE prewarm()
+  const perimeterBarrier = new PerimeterBarrierSystem({
+    surfaceMaterial: pipeline.vectorSurfaceMaterial,
+    seed: activeWorldSeed,
+    onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
+  });
+  scene.add(perimeterBarrier.group);
 
   // 3. Modular autonomous player form registry: pre-create all 16 StarCraft faction vehicles (4 factions x 4 slots) BEFORE prewarm()
   prewarmFactionVehicleCache();
@@ -384,6 +394,7 @@ function bootstrap(): void {
     if (normalized === activeWorldSeed) return false;
     activeWorldSeed = normalized;
     sectorManager.setSeed(activeWorldSeed);
+    perimeterBarrier.setSeed(activeWorldSeed);
     sovereignCoreSystemRef?.setSeed(activeWorldSeed);
     const nextHw = evaluateNSHighway(SPAWN_Z, 0, activeWorldSeed);
     spawnPos.set(nextHw.offset, nextHw.height, SPAWN_Z);
@@ -5112,6 +5123,7 @@ function bootstrap(): void {
   syncBiomeAndBackdrop(bootState, bootTitleFrame.focusAnchor);
 
   pipeline.prewarm();
+  perimeterBarrier.update(bootTitleFrame.focusAnchor, 0);
   audio.preload();
   audio.setGameplaySfxMuted(true);
   minimap.setVisible(false);
@@ -5273,6 +5285,7 @@ function bootstrap(): void {
       skyDomeMesh,
       sectorManager,
       sovereignCoreSystem,
+      getPerimeterBarrierState: () => perimeterBarrier.getState(),
       controller,
       cameraRig,
       titleCameraDirector,
@@ -5496,7 +5509,12 @@ function bootstrap(): void {
       }
       state = controller.update(dt, mergedInput, combatWorldQuery);
       perimeterRimToastCooldown = Math.max(0, perimeterRimToastCooldown - dt);
-      const rimClamp = clampToPlayableGrid(controller.position.x, controller.position.z, 24);
+      const playerBarrierMargin = FORM_COLLISION_RADIUS[controller.activeFormId] + 0.35;
+      const rimClamp = clampToPlayableGrid(
+        controller.position.x,
+        controller.position.z,
+        playerBarrierMargin,
+      );
       if (rimClamp.clamped) {
         controller.position.x = rimClamp.x;
         controller.position.z = rimClamp.z;
@@ -5511,7 +5529,7 @@ function bootstrap(): void {
         }
         if (perimeterRimToastCooldown <= 0) {
           perimeterRimToastCooldown = 2.6;
-          hud.notifyWorldEvent('GRID PERIMETER RIM — TURNING INWARD', '#ff5a6e');
+          hud.notifyWorldEvent('GRID PERIMETER BARRIER — DEFLECTING INWARD', '#ff3b6b');
         }
       }
 
@@ -6193,6 +6211,7 @@ function bootstrap(): void {
     const activeFocusPos = titleFocusPos ?? state.position;
     const frameAtmo = sectorManager.getBlendedAtmosphere(activeFocusPos.x, activeFocusPos.z);
     dataStreamSystem.update(dt, elapsedSec, activeFocusPos, frameAtmo.auroraColor);
+    perimeterBarrier.update(activeFocusPos, elapsedSec);
     if (playing) {
       quantaSystem.update(dt, elapsedSec, state.position, sectorManager);
     }
