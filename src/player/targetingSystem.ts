@@ -134,6 +134,7 @@ const AUTO_CONE_COS = Math.cos((16 * Math.PI) / 180); // generous 16-degree half
 export class TargetingSystem {
   private targetingMode: TargetingMode = 'homing';
   private autoLockMode: AutoLockMode = 'autoCone';
+  private lockRangeMultiplier = 1.0;
 
   private hardLockedId: string | null = null;
   private softLockedId: string | null = null;
@@ -154,6 +155,17 @@ export class TargetingSystem {
     } else if (autoLockMode === 'tabOnly') {
       this.softLockedId = null;
     }
+  }
+
+  /** Scales maximum target lock-on range cleanly (e.g. Architects standoff lockRangeMultiplier). */
+  setLockRangeMultiplier(mult: number): void {
+    if (Number.isFinite(mult)) {
+      this.lockRangeMultiplier = Math.max(0.5, Math.min(2.0, mult));
+    }
+  }
+
+  get effectiveMaxLockRange(): number {
+    return MAX_LOCK_RANGE * this.lockRangeMultiplier;
   }
 
   get mode(): TargetingMode {
@@ -190,6 +202,7 @@ export class TargetingSystem {
     if (this.targetingMode === 'manual') return null;
 
     camera.getWorldDirection(this.tmpCamDir);
+    const maxLockRange = this.effectiveMaxLockRange;
     const ranked = targets
       .map((t) => {
         const dist = playerPos.distanceTo(t.position);
@@ -197,7 +210,7 @@ export class TargetingSystem {
         const align = this.tmpCamDir.dot(this.tmpToTarget);
         return { target: t, dist, align };
       })
-      .filter((entry) => entry.dist <= MAX_LOCK_RANGE)
+      .filter((entry) => entry.dist <= maxLockRange)
       .sort((a, b) => {
         if (a.target.hostile !== b.target.hostile) return a.target.hostile ? -1 : 1;
         // Prefer targets roughly ahead and close
@@ -330,11 +343,12 @@ export class TargetingSystem {
     camera.getWorldDirection(this.tmpCamDir);
     const minCos = Math.cos((maxConeDeg * Math.PI) / 180);
     const primaryId = this.activeTargetId;
+    const maxLockRange = this.effectiveMaxLockRange;
 
     const scored: Array<{ entity: TargetableEntity; score: number }> = [];
     for (const t of targets) {
       const dist = playerPos.distanceTo(t.position);
-      if (dist > MAX_LOCK_RANGE) continue;
+      if (dist > maxLockRange) continue;
       this.tmpToTarget.subVectors(t.position, camera.position);
       const len = this.tmpToTarget.length();
       if (len < 1e-4) continue;
@@ -402,6 +416,7 @@ export class TargetingSystem {
     options?: { multiLockCount?: number },
   ): TargetingHudSnapshot {
     this.latestTargets = targets;
+    const maxLockRange = this.effectiveMaxLockRange;
 
     if (this.targetingMode === 'manual') {
       this.hardLockedId = null;
@@ -410,7 +425,7 @@ export class TargetingSystem {
       // Drop hard lock if target died or fled far out of range
       if (this.hardLockedId !== null) {
         const hard = targets.find((t) => t.id === this.hardLockedId);
-        if (!hard || playerPos.distanceTo(hard.position) > MAX_LOCK_RANGE * 1.15) {
+        if (!hard || playerPos.distanceTo(hard.position) > maxLockRange * 1.15) {
           this.hardLockedId = null;
         }
       }
@@ -423,7 +438,7 @@ export class TargetingSystem {
 
         for (const t of targets) {
           const dist = playerPos.distanceTo(t.position);
-          if (dist > MAX_LOCK_RANGE) continue;
+          if (dist > maxLockRange) continue;
           this.tmpToTarget.subVectors(t.position, camera.position).normalize();
           const cosAng = this.tmpCamDir.dot(this.tmpToTarget);
           if (cosAng < AUTO_CONE_COS) continue;
@@ -468,7 +483,7 @@ export class TargetingSystem {
     for (const t of targets) {
       if (!t.hostile) continue;
       const dist = playerPos.distanceTo(t.position);
-      if (dist > MAX_LOCK_RANGE * 1.2) continue;
+      if (dist > maxLockRange * 1.2) continue;
       const proj = this.projectToViewport(camera, t.position);
       if (proj.onScreen) continue;
 

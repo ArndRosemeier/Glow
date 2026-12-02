@@ -25,6 +25,7 @@ import {
   type FactionSignalSystem,
   type FactionStandingEntry,
   type FactionSystem,
+  type FactionVehicleSpec,
   type SyncCandidate,
   type SyncInteractionState,
 } from '../factions/index.ts';
@@ -143,6 +144,9 @@ export interface GlowDebugStats {
   bootReady: boolean;
   mode: GameMode;
   activeFormId: PlayerFormId;
+  allegianceFaction: FactionId;
+  activeVehicleId: string | null;
+  activeVehicleName: string;
   playing: boolean;
   fps: number;
   frameTimeMs: number;
@@ -161,6 +165,8 @@ export interface GlowDebugStats {
   energy: number;
   integrity: number;
   maxIntegrity: number;
+  shield: number;
+  maxShield: number;
   surfaceType: SurfaceSample['surfaceType'];
   biomeId: string;
   biomeFactionId: FactionId;
@@ -550,6 +556,7 @@ export interface GlowDebugHook {
   getDifficulty(): DifficultyId;
   setAllegiance(factionId: FactionId): FactionId;
   getAllegiance(): FactionId;
+  getActiveFactionVehicle(): FactionVehicleSpec | null;
   getRespawnProtectionSec(): number;
   triggerSafeRespawn(): {
     ok: boolean;
@@ -3011,6 +3018,7 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
       return next;
     },
     getAllegiance: () => factionSystem.getAllegiance(),
+    getActiveFactionVehicle: () => controller.getActiveFactionVehicle(),
     getRespawnProtectionSec: () => ctx.getRespawnProtectionSec(),
     triggerSafeRespawn: () => ctx.triggerSafeRespawn(),
     hasHostilesNear: (radius = 120) =>
@@ -3034,12 +3042,18 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
       const overdriveState = upgradeStore.getOverdriveState(state.mode);
       const sovereignProgress = sovereignCoreSystem.getCampaignProgress();
       const activeSovereignRaid = ctx.getLatestSovereignRaidHud();
+      const activeVehicle = controller.getActiveFactionVehicle();
       return {
         version: APP_VERSION,
         worldSeed: ctx.getActiveWorldSeed(),
         bootReady: ctx.getBootReady(),
         mode: state.mode,
         activeFormId: controller.activeFormId,
+        allegianceFaction: factionSystem.getAllegiance(),
+        activeVehicleId: activeVehicle ? activeVehicle.vehicleId : null,
+        activeVehicleName: activeVehicle
+          ? activeVehicle.displayName
+          : ctx.getActiveFormDef().displayName,
         playing: ctx.isPlaying(),
         fps: ctx.getSmoothFps(),
         frameTimeMs: ctx.getSmoothFrameMs(),
@@ -3062,6 +3076,8 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
         energy: energyPool.energy,
         integrity: controller.integrity,
         maxIntegrity: controller.maxIntegrity,
+        shield: controller.shield,
+        maxShield: controller.maxShield,
         surfaceType: state.surfaceType,
         biomeId: m.biomeInfo.id,
         biomeFactionId: biomeToOwnerFaction(m.biomeInfo.id),

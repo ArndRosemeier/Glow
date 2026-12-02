@@ -1,4 +1,9 @@
 import * as THREE from 'three';
+import {
+  getFactionVehicle,
+  type FactionId,
+  type FactionVehicleSpec,
+} from '../factions/index.ts';
 import type { SaveTelemetryData } from '../persistence/saveStore.ts';
 import { EnergyPool } from './energyPool.ts';
 import {
@@ -66,6 +71,7 @@ export interface CycleControllerCallbacks {
 export interface CycleControllerOptions {
   energyPool?: EnergyPool;
   mode?: GameMode;
+  allegianceFaction?: FactionId | null;
   spawnPosition?: THREE.Vector3;
   spawnYaw?: number;
   invertFlightPitch?: boolean;
@@ -271,6 +277,7 @@ export class CycleController {
   };
 
   private _mode: GameMode;
+  private _allegianceFaction: FactionId | null = null;
   private _invertFlightPitch = false;
   private _activeFormId: PlayerFormId = 'cycle';
   private _morphCooldown = 0;
@@ -291,6 +298,9 @@ export class CycleController {
   private _respawnFlash = 0;
   private _integrity = MAX_INTEGRITY;
   private _maxIntegrity = MAX_INTEGRITY;
+  private _shield = 0;
+  private _maxShield = 0;
+  private _shieldRegenDelay = 0;
   private _combatRegenDelay = 0;
   private _damageFlash = 0;
   private _isGameOver = false;
@@ -334,6 +344,7 @@ export class CycleController {
   constructor(options: CycleControllerOptions = {}) {
     this.energyPool = options.energyPool ?? new EnergyPool();
     this._mode = options.mode ?? 'sandbox';
+    this._allegianceFaction = options.allegianceFaction ?? null;
     this._invertFlightPitch = Boolean(options.invertFlightPitch);
     this.callbacks = options.callbacks ?? {};
     if (options.spawnPosition) {
@@ -347,8 +358,46 @@ export class CycleController {
     return this._mode;
   }
 
+  get allegianceFaction(): FactionId | null {
+    return this._allegianceFaction;
+  }
+
   get activeFormId(): PlayerFormId {
     return this._activeFormId;
+  }
+
+  /** Returns the active faction vehicle spec when an allegiance faction is set, or `null` in legacy mode. */
+  getActiveFactionVehicle(): FactionVehicleSpec | null {
+    return this._allegianceFaction
+      ? getFactionVehicle(this._allegianceFaction, this._activeFormId)
+      : null;
+  }
+
+  /** Sets or clears the active allegiance faction, syncing Harmonic Shield capacity cleanly. */
+  setAllegianceFaction(factionId: FactionId | null): void {
+    if (this._allegianceFaction === factionId) return;
+    this._allegianceFaction = factionId;
+    this.syncFactionShieldCap(true);
+  }
+
+  private syncFactionShieldCap(fillFull: boolean): void {
+    const spec = this.getActiveFactionVehicle();
+    const nextMax = spec ? spec.maxShield : 0;
+    if (nextMax <= 0) {
+      this._maxShield = 0;
+      this._shield = 0;
+      this._shieldRegenDelay = 0;
+      return;
+    }
+    const prevMax = this._maxShield;
+    this._maxShield = nextMax;
+    if (fillFull || prevMax <= 0) {
+      this._shield = nextMax;
+      this._shieldRegenDelay = 0;
+    } else {
+      const ratio = clampScalar(this._shield / prevMax, 0, 1);
+      this._shield = clampScalar(nextMax * ratio, 0, nextMax);
+    }
   }
 
   get morphCooldownRemaining(): number {
@@ -412,6 +461,11 @@ export class CycleController {
   }
 
   get maxCruiseSpeed(): number {
+    const spec = this.getActiveFactionVehicle();
+    if (spec) {
+      const cycleMult = this._activeFormId === 'cycle' ? this._cycleTopSpeedMultiplier : 1.0;
+      return spec.cruiseSpeed * cycleMult * this._topSpeedMultiplier;
+    }
     switch (this._activeFormId) {
       case 'hover_prism':
         return HOVER_CRUISE_SPEED * this._topSpeedMultiplier;
@@ -426,6 +480,11 @@ export class CycleController {
 
   get maxBoostSpeed(): number {
     const mult = this._boostSpeedMultiplier;
+    const spec = this.getActiveFactionVehicle();
+    if (spec) {
+      const cycleMult = this._activeFormId === 'cycle' ? this._cycleTopSpeedMultiplier : 1.0;
+      return spec.boostSpeed * mult * cycleMult;
+    }
     switch (this._activeFormId) {
       case 'hover_prism':
         return HOVER_BOOST_SPEED * mult;
@@ -444,6 +503,14 @@ export class CycleController {
 
   get maxIntegrity(): number {
     return this._maxIntegrity;
+  }
+
+  get shield(): number {
+    return this._shield;
+  }
+
+  get maxShield(): number {
+    return this._maxShield;
   }
 
   get abyssCatchActive(): boolean {
@@ -584,6 +651,7 @@ export class CycleController {
     }
 
     this._activeFormId = targetFormId;
+    this.syncFactionShieldCap(false);
     this._morphCooldown = free ? 0 : MORPH_COOLDOWN_SEC;
     this._morphFlash = 1.0;
     this._boosting = false;
@@ -592,16 +660,22 @@ export class CycleController {
     this._abyssSlingshotActive = false;
     this._peakAirDownSpeed = 0;
 
+    const targetSpec = this.getActiveFactionVehicle();
     const surface = world.sampleSurface(this.position.x, this.position.z, this.position.y, 1.5);
     const hasFloor = surface.surfaceType !== 'abyss';
     const floorY = hasFloor ? surface.height : DEREZZ_Y + 4;
-    const newHeadClearance = FORM_HEAD_CLEARANCE[targetFormId];
+    const newHeadClearance = targetSpec
+      ? targetSpec.headClearance
+      : FORM_HEAD_CLEARANCE[targetFormId];
+    const targetRadius = targetSpec
+      ? targetSpec.collisionRadius
+      : FORM_COLLISION_RADIUS[targetFormId];
     const ceiling =
       world.sampleCeiling?.(
         this.position.x,
         this.position.y,
         this.position.z,
-        FORM_COLLISION_RADIUS[targetFormId] * 0.65,
+        targetRadius * 0.65,
         newHeadClearance + 4.5,
       ) ?? null;
 
@@ -690,8 +764,8 @@ export class CycleController {
 
   /**
    * Applies hostile Enforcer combat or fall damage.
-   * Siege Monolith armored hull applies exact 50% damage reduction,
-   * and Aegis Lattice scales incoming Enforcer/fall damage cleanly.
+   * Applies active faction vehicle armor (`damageMultiplier`) and absorbs incoming damage
+   * into regenerating Harmonic Shields first before hull integrity.
    * Triggers Base Reassembly (Normal), instant recompile (Sandbox), or Rogue permadeath at 0.
    */
   applyDamage(amount: number, source: 'combat' | 'fall' = 'combat'): boolean {
@@ -703,13 +777,29 @@ export class CycleController {
     ) {
       return false;
     }
-    const formMult = this._activeFormId === 'siege_monolith' ? 0.5 : 1.0;
+    const spec = this.getActiveFactionVehicle();
+    const formMult = spec
+      ? spec.damageMultiplier
+      : this._activeFormId === 'siege_monolith'
+        ? 0.5
+        : 1.0;
     const subroutineMult =
       source === 'fall'
         ? this._fallDamageMultiplier * this._difficultyFallDamageMultiplier
         : this._enforcerDamageMultiplier;
     const effective = amount * formMult * subroutineMult;
-    this._integrity = Math.max(0, this._integrity - effective);
+    let remainingDamage = effective;
+    if (this._maxShield > 0 && spec) {
+      this._shieldRegenDelay = spec.shieldRegenDelaySec;
+      if (this._shield > 0) {
+        const absorbed = Math.min(this._shield, remainingDamage);
+        this._shield = Math.max(0, this._shield - absorbed);
+        remainingDamage -= absorbed;
+      }
+    }
+    if (remainingDamage > 0) {
+      this._integrity = Math.max(0, this._integrity - remainingDamage);
+    }
     this._combatRegenDelay = INTEGRITY_REGEN_DELAY_SEC;
     this._damageFlash = 1.0;
     this.callbacks.onDamage?.(effective, this._integrity);
@@ -786,7 +876,7 @@ export class CycleController {
       if (surface && surface.surfaceType !== 'abyss') {
         this.position.y = Math.max(this.position.y, surface.height + DELTA_FLOOR_CUSHION + 2.0);
       }
-      this.setForwardSpeed(DELTA_CRUISE_SPEED);
+      this.setForwardSpeed(this.maxCruiseSpeed);
     }
     this.lastSafePosition.copy(pos);
     this._lastSafeYaw = yaw;
@@ -826,6 +916,7 @@ export class CycleController {
     this._lastSafeYaw = targetYaw;
     this._respawnFlash = 1.0;
     this._integrity = this._maxIntegrity;
+    this.syncFactionShieldCap(true);
     this._combatRegenDelay = 0;
     this._damageFlash = 0;
     this.energyPool.reset();
@@ -845,6 +936,7 @@ export class CycleController {
     this._safeRecordTimer = 0;
     this._respawnFlash = 0;
     this._integrity = this._maxIntegrity;
+    this.syncFactionShieldCap(true);
     this._combatRegenDelay = 0;
     this._damageFlash = 0;
     this._isGameOver = false;
@@ -894,6 +986,7 @@ export class CycleController {
       this._reassemblyRemainingSec = Math.max(0, this._reassemblyRemainingSec - safeDt);
       if (this._reassemblyRemainingSec <= 0) {
         this._integrity = this._maxIntegrity;
+        this.syncFactionShieldCap(true);
         this._combatRegenDelay = 0;
         this._damageFlash = 0;
         this._respawnFlash = 1.0;
@@ -919,6 +1012,17 @@ export class CycleController {
       this._combatRegenDelay = Math.max(0, this._combatRegenDelay - safeDt);
     } else if (this._integrity < this._maxIntegrity) {
       this._integrity = Math.min(this._maxIntegrity, this._integrity + INTEGRITY_REGEN_RATE * safeDt);
+    }
+    const activeSpec = this.getActiveFactionVehicle();
+    if (this._maxShield > 0 && activeSpec) {
+      if (this._shieldRegenDelay > 0) {
+        this._shieldRegenDelay = Math.max(0, this._shieldRegenDelay - safeDt);
+      } else if (this._shield < this._maxShield) {
+        this._shield = Math.min(
+          this._maxShield,
+          this._shield + activeSpec.shieldRegenPerSec * safeDt,
+        );
+      }
     }
 
     this.prevPosition.copy(this.position);
@@ -970,7 +1074,7 @@ export class CycleController {
     const bedrock = world.sampleSurface(this.position.x, this.position.z, this.position.y, 0);
     if (!this._abyssCatchActive && bedrock.surfaceType !== 'abyss' && this.position.y < bedrock.height - 0.05) {
       this._peakAirDownSpeed = 0;
-      const headClear = FORM_HEAD_CLEARANCE[this._activeFormId];
+      const headClear = activeSpec ? activeSpec.headClearance : FORM_HEAD_CLEARANCE[this._activeFormId];
       const rescueCeil = world.sampleCeiling?.(
         this.position.x,
         bedrock.height,
@@ -1220,8 +1324,15 @@ export class CycleController {
     );
     if (rawDamage <= 0) return;
 
+    const fallSpec = this.getActiveFactionVehicle();
+    const fallFormMult = fallSpec
+      ? fallSpec.damageMultiplier
+      : this._activeFormId === 'siege_monolith'
+        ? 0.5
+        : 1.0;
     const effectiveDamage =
-      (this._activeFormId === 'siege_monolith' ? rawDamage * 0.5 : rawDamage) *
+      rawDamage *
+      fallFormMult *
       this._fallDamageMultiplier *
       this._difficultyFallDamageMultiplier;
     this.callbacks.onFallImpact?.(effectiveDamage, impactSpeed);
@@ -1235,6 +1346,7 @@ export class CycleController {
     world: WorldQuery,
     t: GroundFormTuning,
   ): void {
+    const spec = this.getActiveFactionVehicle();
     const wasGrounded = this._grounded;
     const throttle = (input.forward ? 1 : 0) - (input.backward ? 1 : 0);
     const steer = (input.left ? 1 : 0) - (input.right ? 1 : 0);
@@ -1258,11 +1370,16 @@ export class CycleController {
     // 2. Non-inverted steering: A always turns left (CCW), D always turns right (CW), plus optional RMB mouse steering
     const cycleSpeedMult =
       this._activeFormId === 'cycle' ? this._cycleTopSpeedMultiplier : 1.0;
-    const effectiveCruiseMax = t.cruiseMax * cycleSpeedMult * this._topSpeedMultiplier;
-    const effectiveBoostMax = t.boostMax * this._boostSpeedMultiplier * cycleSpeedMult;
+    const baseCruise = spec ? spec.cruiseSpeed : t.cruiseMax;
+    const baseBoost = spec ? spec.boostSpeed : t.boostMax;
+    const effectiveCruiseMax = baseCruise * cycleSpeedMult * this._topSpeedMultiplier;
+    const effectiveBoostMax = baseBoost * this._boostSpeedMultiplier * cycleSpeedMult;
     const speedRatio = clampScalar(Math.abs(this._forwardSpeed) / effectiveBoostMax, 0, 1);
+    const turnMult = spec ? spec.turnRateMultiplier : 1.0;
     const turnRate =
-      (t.baseTurnRate - speedRatio * t.speedTurnDamp) * (this._grounded ? 1.0 : 0.58);
+      (t.baseTurnRate - speedRatio * t.speedTurnDamp) *
+      turnMult *
+      (this._grounded ? 1.0 : 0.58);
     const mouseYaw =
       typeof input.steerYawDelta === 'number' && Number.isFinite(input.steerYawDelta)
         ? clampScalar(input.steerYawDelta, -0.45, 0.45)
@@ -1334,7 +1451,7 @@ export class CycleController {
     }
     const canJump = t.canJump && (this._grounded || this._coyoteTimer > 0) && !this._jumpConsumed;
     if (input.jump && canJump && this.energyPool.trySpend(JUMP_ENERGY_COST, JUMP_LOCKOUT_SEC)) {
-      this.velocity.y = JUMP_IMPULSE;
+      this.velocity.y = spec && spec.jumpImpulse > 0 ? spec.jumpImpulse : JUMP_IMPULSE;
       this._grounded = false;
       this._coyoteTimer = 0;
       this._jumpConsumed = true;
@@ -1370,6 +1487,8 @@ export class CycleController {
     const invSub = 1 / subSteps;
     const subDt = safeDt * invSub;
     const downSnap = this._boosting || this._overspeedTimer > 0 ? 0.55 : 1.35;
+    const collisionRadius = spec ? spec.collisionRadius : t.collisionRadius;
+    const headClearance = spec ? spec.headClearance : t.headClearance;
 
     for (let s = 0; s < subSteps; s++) {
       const subPrevX = this.position.x;
@@ -1385,16 +1504,16 @@ export class CycleController {
             this.position.x,
             this.position.y,
             this.position.z,
-            t.collisionRadius,
+            collisionRadius,
             1.15,
-            t.headClearance,
+            headClearance,
             t.minClimbNormalY + 0.02,
           )
         : world.resolveHorizontalCollision?.(
             this.position.x,
             this.position.y,
             this.position.z,
-            t.collisionRadius,
+            collisionRadius,
           );
       if (wallHit) {
         this.position.x += wallHit.pushX;
@@ -1493,7 +1612,7 @@ export class CycleController {
     // 5c. Ceiling head-bump clearance with low-ceiling pinch-point guard
     this.applyCeilingClampWithPinchGuard(
       world,
-      t.headClearance,
+      headClearance,
       t.ceilingProbeRadius,
       1.2,
       this.prevPosition.x,
@@ -1753,6 +1872,7 @@ export class CycleController {
 
   /** Form 2 (Hover Prism): omnidirectional 6-DOF hover gliding cleanly over abyss chasms. */
   private updateHoverPrism(safeDt: number, input: PlayerInputState, world: WorldQuery): void {
+    const spec = this.getActiveFactionVehicle();
     const throttle = (input.forward ? 1 : 0) - (input.backward ? 1 : 0);
     const steer = (input.left ? 1 : 0) - (input.right ? 1 : 0);
     const verticalInput = (input.jump ? 1 : 0) - (input.descend ? 1 : 0);
@@ -1772,9 +1892,11 @@ export class CycleController {
       this.callbacks.onBoostStart?.();
     }
 
-    const hoverBoostCap = HOVER_BOOST_SPEED * this._boostSpeedMultiplier;
+    const hoverBaseCruise = spec ? spec.cruiseSpeed : HOVER_CRUISE_SPEED;
+    const hoverBaseBoost = spec ? spec.boostSpeed : HOVER_BOOST_SPEED;
+    const hoverBoostCap = hoverBaseBoost * this._boostSpeedMultiplier;
     const speedRatio = clampScalar(Math.abs(this._forwardSpeed) / hoverBoostCap, 0, 1);
-    const turnRate = 2.65 - speedRatio * 0.55;
+    const turnRate = (2.65 - speedRatio * 0.55) * (spec ? spec.turnRateMultiplier : 1.0);
     const mouseYaw =
       typeof input.steerYawDelta === 'number' && Number.isFinite(input.steerYawDelta)
         ? clampScalar(input.steerYawDelta, -0.45, 0.45)
@@ -1787,7 +1909,7 @@ export class CycleController {
     this.forward.set(-Math.sin(this._yaw), 0, -Math.cos(this._yaw));
 
     const maxFwd = this.resolveOverspeedCap(
-      this._boosting ? hoverBoostCap : HOVER_CRUISE_SPEED * this._topSpeedMultiplier,
+      this._boosting ? hoverBoostCap : hoverBaseCruise * this._topSpeedMultiplier,
     );
     const targetSpeed =
       throttle > 0 ? maxFwd : throttle < 0 ? -HOVER_REVERSE_SPEED : 0;
@@ -1833,8 +1955,8 @@ export class CycleController {
     const stepDist = this.velocity.length() * safeDt;
     const subSteps = stepDist > 0.65 ? Math.min(12, Math.ceil(stepDist / 0.65)) : 1;
     const invSub = 1 / subSteps;
-    const radius = FORM_COLLISION_RADIUS.hover_prism;
-    const headClearance = FORM_HEAD_CLEARANCE.hover_prism;
+    const radius = spec ? spec.collisionRadius : FORM_COLLISION_RADIUS.hover_prism;
+    const headClearance = spec ? spec.headClearance : FORM_HEAD_CLEARANCE.hover_prism;
 
     for (let s = 0; s < subSteps; s++) {
       const subPrevX = this.position.x;
@@ -1939,6 +2061,7 @@ export class CycleController {
    * and safe floor/ceiling/wall deflection.
    */
   private updateDeltaWing(safeDt: number, input: PlayerInputState, world: WorldQuery): void {
+    const spec = this.getActiveFactionVehicle();
     const throttle = (input.forward ? 1 : 0) - (input.backward ? 1 : 0);
     const climb = input.jump;
     const dive = Boolean(input.descend);
@@ -1961,17 +2084,20 @@ export class CycleController {
       this.callbacks.onBoostStart?.();
     }
 
-    // Continuous forward airspeed: S airbrake (32 m/s), neutral glide (46 m/s), W cruise (56 m/s), Shift afterburner (92 m/s)
+    // Continuous forward airspeed: S airbrake (32 m/s), neutral glide, W cruise, Shift afterburner
     const airbraking = throttle < 0 && !this._boosting;
-    const deltaBoostCap = DELTA_BOOST_SPEED * this._boostSpeedMultiplier;
+    const deltaBaseCruise = spec ? spec.cruiseSpeed : DELTA_CRUISE_SPEED;
+    const deltaBaseBoost = spec ? spec.boostSpeed : DELTA_BOOST_SPEED;
+    const deltaGlide = spec ? Math.max(DELTA_AIRBRAKE_SPEED + 4, deltaBaseCruise * 0.82) : DELTA_GLIDE_SPEED;
+    const deltaBoostCap = deltaBaseBoost * this._boostSpeedMultiplier;
     const deltaMaxCap = this.resolveOverspeedCap(deltaBoostCap);
     const baseTargetSpeed = this._boosting
       ? deltaBoostCap
       : throttle > 0
-        ? DELTA_CRUISE_SPEED * this._topSpeedMultiplier
+        ? deltaBaseCruise * this._topSpeedMultiplier
         : airbraking
           ? DELTA_AIRBRAKE_SPEED
-          : DELTA_GLIDE_SPEED;
+          : deltaGlide;
     const targetSpeed = airbraking ? baseTargetSpeed : this.resolveOverspeedCap(baseTargetSpeed);
     const speedLambda =
       this._overspeedTimer > 0 && !airbraking
@@ -2073,11 +2199,11 @@ export class CycleController {
 
     // Banked aerodynamic turn (±0.72 rad roll) with tighter turn authority during S airbrake
     const airbrakeTurnBonus = clampScalar(
-      (DELTA_CRUISE_SPEED - this._forwardSpeed) / (DELTA_CRUISE_SPEED - DELTA_AIRBRAKE_SPEED),
+      (deltaBaseCruise - this._forwardSpeed) / Math.max(4, deltaBaseCruise - DELTA_AIRBRAKE_SPEED),
       0,
       1,
     );
-    const yawTurnRate = 1.9 + airbrakeTurnBonus * 0.55;
+    const yawTurnRate = (1.9 + airbrakeTurnBonus * 0.55) * (spec ? spec.turnRateMultiplier : 1.0);
     const mouseSteerNorm = clampScalar(mouseYaw / Math.max(0.01, yawTurnRate * safeDt), -1, 1);
     const effectiveSteer = clampScalar(steer + mouseSteerNorm, -1, 1);
     const targetBank = effectiveSteer * DELTA_MAX_BANK;
@@ -2102,8 +2228,8 @@ export class CycleController {
     const totalStep = this.velocity.length() * safeDt;
     const subSteps = totalStep > 0.65 ? Math.min(16, Math.ceil(totalStep / 0.65)) : 1;
     const invSub = 1 / subSteps;
-    const radius = FORM_COLLISION_RADIUS.delta_wing;
-    const headClearance = FORM_HEAD_CLEARANCE.delta_wing;
+    const radius = spec ? spec.collisionRadius : FORM_COLLISION_RADIUS.delta_wing;
+    const headClearance = spec ? spec.headClearance : FORM_HEAD_CLEARANCE.delta_wing;
     const minWallSpeed = airbraking ? DELTA_AIRBRAKE_SPEED : DELTA_LAUNCH_AIRSPEED;
 
     let latestSurface = world.sampleSurface(this.position.x, this.position.z, this.position.y, 1.5);
@@ -2242,6 +2368,8 @@ export class CycleController {
       this._lastSafeYaw = baseYaw;
       this._respawnFlash = 1.0;
       this._integrity = 0;
+      this._shield = 0;
+      this._shieldRegenDelay = 0;
       this._combatRegenDelay = 0;
       this._damageFlash = 0;
       this._reassemblyTotalSec = NORMAL_REASSEMBLY_DURATION_SEC;
@@ -2265,6 +2393,7 @@ export class CycleController {
       this._lastSafeYaw = targetYaw;
       this._respawnFlash = 1.0;
       this._integrity = this._maxIntegrity;
+      this.syncFactionShieldCap(true);
       this._combatRegenDelay = 0;
       this._damageFlash = 0;
       this.energyPool.reset();
@@ -2362,6 +2491,8 @@ export class CycleController {
       altitude: this._altitude,
       integrity: this._integrity,
       maxIntegrity: this._maxIntegrity,
+      shield: this._shield,
+      maxShield: this._maxShield,
       damageFlash: this._damageFlash,
       abyssSlingshotActive: this._abyssSlingshotActive,
       overspeedBoostRemaining: this._overspeedTimer,

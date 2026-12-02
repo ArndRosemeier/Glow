@@ -5,6 +5,7 @@ import {
   getCoalitionAlly,
   type FactionId,
 } from '../factions/index.ts';
+import { getFactionPitchCard } from '../factions/factionVehicles.ts';
 import {
   DIFFICULTY_ORDER,
   DIFFICULTY_PRESETS,
@@ -213,14 +214,15 @@ export class SettingsModal extends BaseModal {
             ${difficultyBtnsHtml}
           </div>
         </div>
-        <div class="gvec-row" style="flex-direction:column;align-items:stretch;gap:5px;">
+        <div class="gvec-row" style="flex-direction:column;align-items:stretch;gap:6px;">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
             <div class="gvec-row-label">Faction Allegiance</div>
-            <div class="gvec-row-desc" data-ref="allegianceDesc" style="margin:0;text-align:right;">Friendly fire blocked on allied units, structures &amp; gates</div>
+            <div style="font-family:var(--font-mono);font-size:8.8px;letter-spacing:0.1em;color:var(--gvec-text-dim);text-transform:uppercase;">2V2 COALITION · UNIQUE 4-VEHICLE FLEET</div>
           </div>
           <div class="gvec-seg-group" data-seg="allegianceFaction" style="width:100%;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;">
             ${allegianceBtnsHtml}
           </div>
+          <div class="gvec-row-desc" data-ref="allegianceDesc" style="margin:0;padding:7px 10px;border:1px solid rgba(148,200,232,0.22);border-left:3px solid #2ee6ff;background:rgba(4,12,24,0.72);clip-path:var(--gvec-chamfer-sm);text-align:left;line-height:1.35;"></div>
         </div>
 
         <div class="gvec-section-title">Targeting &amp; Fire Control</div>
@@ -585,12 +587,33 @@ export class SettingsModal extends BaseModal {
     const facDef = FACTION_DEFINITIONS[s.allegianceFaction];
     const facIdent = FACTION_IDENTITIES[s.allegianceFaction];
     const allyIdent = FACTION_IDENTITIES[getCoalitionAlly(s.allegianceFaction)];
+    const pitch = getFactionPitchCard(s.allegianceFaction);
     const allegianceLocked = this.isAllegianceLocked();
     if (this.allegianceDescEl) {
-      this.allegianceDescEl.textContent = allegianceLocked
+      const statusText = allegianceLocked
         ? `${facIdent.coalitionName} · LOCKED FOR RUN · START NEW RUN OR SANDBOX TO SWITCH`
         : `${facIdent.coalitionName} · ALLY: ${allyIdent.glyph} ${allyIdent.shortCode} · FRIENDLY FIRE BLOCKED`;
-      this.allegianceDescEl.style.color = allegianceLocked ? '#f5d061' : facDef.cssColor;
+      const accent = allegianceLocked ? '#f5d061' : facDef.cssColor;
+      const fleetHtml = pitch.vehicles
+        .map(
+          (v) =>
+            `<div style="padding:3px 6px;background:rgba(6,16,30,0.82);border:1px solid rgba(148,200,232,0.16);border-left:2px solid ${facDef.cssColor};min-width:0;">` +
+            `<div style="font-family:var(--font-mono);font-size:8.6px;font-weight:700;color:#f0fcff;letter-spacing:0.06em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">` +
+            `<span style="color:${facDef.cssColor};">[${v.slot}]</span> ${v.displayName.toUpperCase()}</div>` +
+            `<div style="font-family:var(--font-mono);font-size:7.6px;color:rgba(182,216,238,0.78);letter-spacing:0.05em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${v.roleTag}</div>` +
+            `</div>`,
+        )
+        .join('');
+      this.allegianceDescEl.style.borderLeftColor = accent;
+      this.allegianceDescEl.style.color = '#d8f1ff';
+      this.allegianceDescEl.innerHTML =
+        `<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 8px;margin-bottom:3px;">` +
+        `<span style="font-family:var(--font-mono);font-size:9.2px;font-weight:700;letter-spacing:0.1em;color:${facDef.cssColor};">${pitch.glyph} ${facDef.displayName.toUpperCase()} · ${pitch.doctrineTitle}</span>` +
+        `<span style="font-family:var(--font-mono);font-size:8.2px;font-weight:700;letter-spacing:0.08em;color:${accent};">${statusText}</span>` +
+        `</div>` +
+        `<div style="font-family:var(--font-sans);font-size:10px;color:rgba(220,242,255,0.9);margin-bottom:5px;">` +
+        `<strong style="color:#ffffff;">${pitch.pitchSummary}</strong> ${pitch.combatStyleBlurb}</div>` +
+        `<div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;">${fleetHtml}</div>`;
     }
 
     if (this.targetingDescEl) {

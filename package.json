@@ -1,6 +1,6 @@
 {
   "name": "glow",
-  "version": "0.032",
+  "version": "0.033",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:tools": "node --test \"tools/**/*.test.mjs\"",
+    "balance:sim": "node --experimental-strip-types scripts/run-balance-sim.ts --check",
     "dup:candidates": "node tools/duplicate-candidates/find-duplicate-candidates.mjs",
     "repeated:code": "node tools/repeated-code/find-repeated-code.mjs",
     "check": "npm run typecheck && npm test && npm run test:tools && npm run dup:candidates && npm run repeated:code && npm run build"

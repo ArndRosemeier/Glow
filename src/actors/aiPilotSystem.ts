@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { FactionId } from '../factions/index.ts';
+import { getFactionVehicle, type FactionId } from '../factions/index.ts';
 import {
   AI_PILOT_ID_BASE,
   MAX_AI_PILOTS,
@@ -246,6 +246,9 @@ export interface AiPilotState {
   firingBeam: boolean;
   abyssSlingshotActive: boolean;
   integrityPct: number;
+  shield: number;
+  maxShield: number;
+  shieldRegenDelaySec: number;
   hasCrown: boolean;
   inTunnel: boolean;
   activeTunnelId: string | null;
@@ -579,6 +582,10 @@ export class AiPilotSystem {
     if (attackerId !== null && attackerId === pilot.wingmanOwnerId) return;
     pilot.underFireTimer = Math.max(pilot.underFireTimer, durationSec);
     pilot.lastAttackerId = attackerId;
+    const fv = getFactionVehicle(pilot.factionId, pilot.activeFormId);
+    if (fv.maxShield > 0) {
+      pilot.shieldRegenDelaySec = Math.max(pilot.shieldRegenDelaySec, fv.shieldRegenDelaySec);
+    }
   }
 
   /** Converts an AI pilot's live state into a 44-byte-compatible `PosePacket`. */
@@ -710,6 +717,7 @@ export class AiPilotSystem {
     wingmanOwnerId: number | null;
     wingmanRemainingSec: number;
   }): AiPilotState {
+    const fv = getFactionVehicle(init.factionId, init.activeFormId);
     return {
       pilotId: init.pilotId,
       rosterIndex: init.rosterIndex,
@@ -732,6 +740,9 @@ export class AiPilotSystem {
       firingBeam: false,
       abyssSlingshotActive: false,
       integrityPct: 100,
+      shield: fv.maxShield,
+      maxShield: fv.maxShield,
+      shieldRegenDelaySec: 0,
       hasCrown: init.hasCrown,
       inTunnel: false,
       activeTunnelId: null,
@@ -826,6 +837,27 @@ export class AiPilotSystem {
         pilot.wingmanRemainingSec = Math.max(0, pilot.wingmanRemainingSec - safeDt);
         if (pilot.wingmanRemainingSec <= 0) {
           pilot.wingmanOwnerId = null;
+        }
+      }
+
+      // Regenerate faction Harmonic Shield smoothly when out of combat
+      const activeVehicle = getFactionVehicle(pilot.factionId, pilot.activeFormId);
+      if (pilot.maxShield !== activeVehicle.maxShield) {
+        const prevMax = pilot.maxShield;
+        pilot.maxShield = activeVehicle.maxShield;
+        pilot.shield =
+          prevMax > 0 && activeVehicle.maxShield > 0
+            ? clampScalar((pilot.shield / prevMax) * activeVehicle.maxShield, 0, activeVehicle.maxShield)
+            : activeVehicle.maxShield;
+      }
+      if (activeVehicle.maxShield > 0) {
+        if (pilot.shieldRegenDelaySec > 0) {
+          pilot.shieldRegenDelaySec = Math.max(0, pilot.shieldRegenDelaySec - safeDt);
+        } else if (pilot.shield < activeVehicle.maxShield) {
+          pilot.shield = Math.min(
+            activeVehicle.maxShield,
+            pilot.shield + activeVehicle.shieldRegenPerSec * safeDt,
+          );
         }
       }
 
@@ -1206,7 +1238,13 @@ export class AiPilotSystem {
     lockedTunnel: MountainTunnelSpec | null,
     events: AiPilotFrameEvents,
   ): void {
-    const spec = FORM_SPEEDS[pilot.activeFormId];
+    const baseSpec = FORM_SPEEDS[pilot.activeFormId];
+    const fv = getFactionVehicle(pilot.factionId, pilot.activeFormId);
+    const spec = {
+      cruise: clampScalar(fv.cruiseSpeed * 0.92, 18, 66),
+      boost: clampScalar(fv.boostSpeed * 0.72, 26, 86),
+      turnRate: baseSpec.turnRate * fv.turnRateMultiplier,
+    };
     let dx = goal.x - pilot.x;
     let dz = goal.z - pilot.z;
 
@@ -1690,7 +1728,10 @@ export class AiPilotSystem {
       const dir: [number, number, number] = [dirX, dirY, dirZ];
       const origin: [number, number, number] = [pilot.x, originY, pilot.z];
 
-      const { netWeapon, hitWeapon, damage, cooldown } = weaponProfileForForm(pilot.activeFormId);
+      const { netWeapon, hitWeapon, damage, cooldown } = weaponProfileForForm(
+        pilot.activeFormId,
+        pilot.factionId,
+      );
       pilot.aimYaw = Math.atan2(-dx, -dz);
       pilot.firingBeam = hitWeapon === 'beam';
       pilot.fireCooldownSec = cooldown;
@@ -1800,6 +1841,7 @@ export class AiPilotSystem {
       const dir: [number, number, number] = [dx / dist, dy / dist, dz / dist];
       const { netWeapon, hitWeapon, structureDamage, cooldown } = weaponProfileForForm(
         pilot.activeFormId,
+        pilot.factionId,
       );
       pilot.aimYaw = Math.atan2(-dx, -dz);
       pilot.firingBeam = hitWeapon === 'beam';
@@ -1858,45 +1900,50 @@ function deterministicShotUnit(
   return h / 4294967296;
 }
 
-function weaponProfileForForm(formId: PlayerFormId): {
+function weaponProfileForForm(
+  formId: PlayerFormId,
+  factionId: FactionId,
+): {
   netWeapon: GlowWeaponKind;
   hitWeapon: PilotHitWeaponKind;
   damage: number;
   structureDamage: number;
   cooldown: number;
 } {
+  const fv = getFactionVehicle(factionId, formId);
+  const alphaDamage = fv.weaponDamage * fv.burstCount;
   if (formId === 'siege_monolith') {
     return {
       netWeapon: 'seismic',
       hitWeapon: 'seismic',
-      damage: 60,
-      structureDamage: 28,
-      cooldown: 1.6,
+      damage: Math.round(clampScalar(alphaDamage * 1.9, 44, 78)),
+      structureDamage: Math.round(clampScalar(18 + alphaDamage * 0.24, 14, 28)),
+      cooldown: clampScalar(fv.fireIntervalSec * 1.35, 0.95, 1.95),
     };
   }
   if (formId === 'hover_prism') {
     return {
       netWeapon: 'beam_start',
       hitWeapon: 'beam',
-      damage: 25,
-      structureDamage: 18,
-      cooldown: 0.75,
+      damage: Math.round(clampScalar(alphaDamage * 2.1, 18, 34)),
+      structureDamage: Math.round(clampScalar(14 + alphaDamage * 0.35, 14, 24)),
+      cooldown: clampScalar(fv.fireIntervalSec * 2.1, 0.52, 0.95),
     };
   }
   if (formId === 'delta_wing') {
     return {
       netWeapon: 'salvo',
       hitWeapon: 'salvo',
-      damage: 30,
-      structureDamage: 22,
-      cooldown: 1.1,
+      damage: Math.round(clampScalar(alphaDamage * 1.05, 22, 46)),
+      structureDamage: Math.round(clampScalar(15 + alphaDamage * 0.25, 14, 28)),
+      cooldown: clampScalar(fv.fireIntervalSec * 1.35, 0.72, 1.45),
     };
   }
   return {
     netWeapon: 'bolt',
     hitWeapon: 'bolt',
-    damage: 22,
-    structureDamage: 14,
-    cooldown: 0.85,
+    damage: Math.round(clampScalar(alphaDamage * 1.6, 16, 36)),
+    structureDamage: Math.round(clampScalar(14 + alphaDamage * 0.16, 14, 24)),
+    cooldown: clampScalar(fv.fireIntervalSec * 1.9, 0.45, 1.25),
   };
 }

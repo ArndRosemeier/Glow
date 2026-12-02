@@ -1912,8 +1912,8 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.032", (
-            f"Expected version === '0.032', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.033", (
+            f"Expected version === '0.033', got {final_stats.get('version')}"
         )
         assert (
             s1_stats.get("activeMusicTrack") == "ares_pulse"
@@ -2230,7 +2230,8 @@ def main() -> int:
             s42_demo.get("active") is True
             and s42_demo.get("tier") == "grand"
             and isinstance(s42_demo.get("title"), str)
-            and "DELTA WING UNLOCKED" in s42_demo.get("title", "")
+            and "ZEPHYR KITE UNLOCKED" in s42_demo.get("title", "")
+            and s42_demo.get("formId") == "delta_wing"
             and isinstance(s42_demo.get("actionChip"), str)
             and "PRESS [3] TO MORPH NOW" in s42_demo.get("actionChip", "")
             and s42_demo.get("fxActive") is True
@@ -2393,7 +2394,7 @@ def main() -> int:
         assert len(shot_reports) == 50, f"Expected 50 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 50/50 screenshots captured, 0 errors, v0.032, 4 shaders, "
+            "\nVISUAL VERIFICATION PASSED: 50/50 screenshots captured, 0 errors, v0.033, 4 shaders, "
             "0 runtime compiles, strict Title Screen melody-only gameplaySfxBusGain === 0 verified."
         )
         return 0

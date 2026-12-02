@@ -436,6 +436,18 @@ export class LightRibbonTrail {
     this.mesh.frustumCulled = false;
   }
 
+  /** Updates ribbon primary and core glow color uniforms in-place (zero shader compiles). */
+  setColors(colorHex: number, coreColorHex: number): void {
+    const uColor = this.material.uniforms['uColor'];
+    if (uColor && uColor.value instanceof THREE.Color) {
+      uColor.value.setHex(colorHex);
+    }
+    const uCoreColor = this.material.uniforms['uCoreColor'];
+    if (uCoreColor && uCoreColor.value instanceof THREE.Color) {
+      uCoreColor.value.setHex(coreColorHex);
+    }
+  }
+
   /** Clears all recorded trail samples (called on respawn or hard teleport). */
   reset(): void {
     this.count = 0;

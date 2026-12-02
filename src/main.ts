@@ -34,6 +34,7 @@ import {
   biomeToOwnerFaction,
   executeSyncInteraction,
   findNearestSyncCandidate,
+  getFactionVehicle,
   getProtectedFactionsForAllegiance,
   isCoalitionAlly,
   sanitizeFactionId,
@@ -66,10 +67,12 @@ import {
   FORM_ACCENT_HEX,
   FORM_OVERCLOCKS,
   FORM_UNLOCK_HINTS,
+  FactionVehicleVisual,
   FormRegistry,
   FormUnlockStore,
   MorphFlashEffect,
   OVERDRIVE_QUANTA_COST,
+  SEISMIC_BLAST_RADIUS,
   SeismicCannonSystem,
   SiegeMonolithForm,
   TargetingSystem,
@@ -78,11 +81,10 @@ import {
   VECTOR_CYCLE_FORM_ID,
   computeMirrorPulseFalloffDamage,
   computeSeismicFalloffDamage,
-  createDeltaWingFormDefinition,
-  createHoverPrismFormDefinition,
-  createSiegeMonolithFormDefinition,
-  createVectorCycleFormDefinition,
+  createFactionFormDefinition,
+  createFactionVehicleVisual,
   getDifficultyPreset,
+  prewarmFactionVehicleCache,
   sanitizeDifficultyId,
   scaleDifficultyInt,
   type BeamDamageMeta,
@@ -250,23 +252,29 @@ function bootstrap(): void {
     pipeline.trackMaterial(haloMat);
   }
 
-  // 3. Modular autonomous player form registry: register & pre-mount all 4 forms BEFORE prewarm()
+  // 3. Modular autonomous player form registry: pre-create all 16 StarCraft faction vehicles (4 factions x 4 slots) BEFORE prewarm()
+  prewarmFactionVehicleCache();
   const formRegistry = new FormRegistry();
-  formRegistry.register(createVectorCycleFormDefinition());
-  formRegistry.register(createHoverPrismFormDefinition());
-  formRegistry.register(createDeltaWingFormDefinition());
-  formRegistry.register(createSiegeMonolithFormDefinition());
-
-  const formVisuals = new Map<PlayerFormId, PlayerFormVisual>();
-  for (const formId of ALL_PLAYER_FORM_IDS) {
-    const visual = formRegistry.get(formId).createVisual({
-      surfaceMaterial: pipeline.vectorSurfaceMaterial,
-      onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
-    });
-    visual.mount(scene);
-    visual.setVisible(formId === VECTOR_CYCLE_FORM_ID);
-    formVisuals.set(formId, visual);
+  const factionFormVisuals = new Map<FactionId, Map<PlayerFormId, FactionVehicleVisual>>();
+  for (const fid of ALL_FACTION_IDS) {
+    const slotMap = new Map<PlayerFormId, FactionVehicleVisual>();
+    for (const formId of ALL_PLAYER_FORM_IDS) {
+      const visual = createFactionVehicleVisual(fid, formId, {
+        surfaceMaterial: pipeline.vectorSurfaceMaterial,
+        onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
+      });
+      visual.mount(scene);
+      visual.setVisible(false);
+      slotMap.set(formId, visual);
+    }
+    factionFormVisuals.set(fid, slotMap);
   }
+  let activeVehicleFaction: FactionId = 'weavers';
+  let formVisuals: Map<PlayerFormId, PlayerFormVisual> = factionFormVisuals.get(activeVehicleFaction)!;
+  for (const formId of ALL_PLAYER_FORM_IDS) {
+    formRegistry.register(createFactionFormDefinition(activeVehicleFaction, formId));
+  }
+  formVisuals.get(VECTOR_CYCLE_FORM_ID)?.setVisible(true);
 
   const morphEffect = new MorphFlashEffect({
     onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
@@ -1150,6 +1158,7 @@ function bootstrap(): void {
   hud.setBootStatus(false, 'WARMING SECTORS & CANONICAL SHADERS...');
 
   let controllerRef: CycleController | null = null;
+  let syncActiveFactionWeaponProfileRef: (() => void) | null = null;
   let lastTouchActiveSynced: boolean | null = null;
   const syncTouchUiState = (): void => {
     const active = touchControls.isActive();
@@ -1157,6 +1166,39 @@ function bootstrap(): void {
     lastTouchActiveSynced = active;
     hud.setTouchActive(active);
     onboardingGuide.setTouchActive(active);
+  };
+
+  const applyPlayerFactionVehicles = (factionId: FactionId): void => {
+    const nextSlotMap = factionFormVisuals.get(factionId);
+    if (!nextSlotMap) return;
+
+    const activeSlotId: PlayerFormId = controllerRef?.activeFormId ?? VECTOR_CYCLE_FORM_ID;
+    const prevSlotMap = formVisuals;
+    activeVehicleFaction = factionId;
+
+    for (const formId of ALL_PLAYER_FORM_IDS) {
+      formRegistry.replace(createFactionFormDefinition(factionId, formId));
+    }
+
+    if (prevSlotMap !== nextSlotMap) {
+      for (const vis of prevSlotMap.values()) {
+        vis.setVisible(false);
+        vis.resetTrail();
+      }
+      formVisuals = nextSlotMap;
+    }
+
+    for (const [id, vis] of formVisuals.entries()) {
+      vis.resetTrail();
+      vis.setVisible(id === activeSlotId);
+    }
+
+    if (controllerRef) {
+      controllerRef.setAllegianceFaction(factionId);
+      const activeVis = formVisuals.get(activeSlotId);
+      activeVis?.update(0, controllerRef.getState(), elapsedSec);
+    }
+    syncActiveFactionWeaponProfileRef?.();
   };
 
   const applySettings = (s: Readonly<GlowSettings>): void => {
@@ -1181,6 +1223,7 @@ function bootstrap(): void {
     destructionRef?.setProtectedFactions(protectedPair);
     actorSystemRef?.setProtectedFactions(protectedPair);
     syncActiveHomeSpawn(s.allegianceFaction);
+    applyPlayerFactionVehicles(s.allegianceFaction);
     if (pledgedFactionId !== s.allegianceFaction) {
       pledgedFactionId = s.allegianceFaction;
       humanFactionById.set(getLocalPilotId(), pledgedFactionId);
@@ -1307,6 +1350,7 @@ function bootstrap(): void {
   const controller = new CycleController({
     energyPool,
     mode: 'normal',
+    allegianceFaction: settingsStore.get().allegianceFaction,
     spawnPosition: spawnPos,
     spawnYaw,
     invertFlightPitch: settingsStore.get().invertFlightPitch,
@@ -1319,6 +1363,7 @@ function bootstrap(): void {
       },
       onFormMorph: (_prevForm, nextForm, pos) => {
         syncVisibleFormVisual(nextForm);
+        syncActiveFactionWeaponProfileRef?.();
         const vis = formVisuals.get(nextForm);
         vis?.resetTrail();
         vis?.update(0, controller.getState(), elapsedSec);
@@ -1833,6 +1878,7 @@ function bootstrap(): void {
     quantaSystem,
     surfaceMaterial: pipeline.vectorSurfaceMaterial,
     dataStreamSystem,
+    useFactionCombatProfiles: true,
     onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
     onNexusViolation: () => {
       if (playing) {
@@ -2889,6 +2935,24 @@ function bootstrap(): void {
       const weapon: PilotHitWeaponKind =
         controller.activeFormId === 'delta_wing' ? 'salvo' : 'bolt';
       applyWeaponHitDamage(hit, direction, damage, bounces, true, weapon);
+      const splashRadius = boltSystem.currentSplashRadius;
+      if (splashRadius > 0.5) {
+        applyRadialAreaDamage({
+          origin: hit.point,
+          radius: splashRadius,
+          weapon,
+          bankShot: bounces > 0,
+          includeDestructibles: true,
+          shieldPiercing: false,
+          computeDamage: (d) =>
+            computeSeismicFalloffDamage(
+              d,
+              splashRadius,
+              Math.max(4, Math.round(damage * 0.4)),
+              Math.max(2, Math.round(damage * 0.18)),
+            ),
+        });
+      }
     },
     onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
   });
@@ -2920,7 +2984,7 @@ function bootstrap(): void {
       controller.recordBoltFired(1);
       hud.notifyBoltFired();
       const siegeVis = formVisuals.get('siege_monolith');
-      if (siegeVis instanceof SiegeMonolithForm) {
+      if (siegeVis instanceof SiegeMonolithForm || siegeVis instanceof FactionVehicleVisual) {
         siegeVis.triggerRecoil();
       }
       cameraRig.addTrauma(0.26);
@@ -2957,12 +3021,60 @@ function bootstrap(): void {
   });
   scene.add(seismicCannonSystem.group);
 
+  const parseAccentHexNumber = (hex: string): number =>
+    Number.parseInt(hex.replace('#', ''), 16);
+
+  const syncActiveFactionWeaponProfile = (): void => {
+    const factionId = activeVehicleFaction;
+    const activeFormId = controller.activeFormId;
+    const activeSpec = getFactionVehicle(factionId, activeFormId);
+    const cycleSpec = getFactionVehicle(factionId, 'cycle');
+    const hoverSpec = getFactionVehicle(factionId, 'hover_prism');
+    const deltaSpec = getFactionVehicle(factionId, 'delta_wing');
+    const siegeSpec = getFactionVehicle(factionId, 'siege_monolith');
+    const boltSpec = activeFormId === 'delta_wing' ? deltaSpec : cycleSpec;
+
+    targetingSystem.setLockRangeMultiplier(activeSpec.lockRangeMultiplier);
+    boltSystem.setFactionWeaponProfile({
+      boltDamage: Math.round(boltSpec.weaponDamage * 3.3),
+      cooldownSec:
+        activeFormId === 'delta_wing'
+          ? Math.max(0.28, boltSpec.fireIntervalSec * 0.65)
+          : Math.max(0.14, boltSpec.fireIntervalSec * 0.72),
+      boltSpeed: boltSpec.projectileSpeed,
+      maxRange: boltSpec.weaponRange * 1.45,
+      splashRadius: boltSpec.splashRadius,
+      accentHex: parseAccentHexNumber(boltSpec.accentHex),
+    });
+    beamCutterSystem.setFactionWeaponProfile({
+      baseDps: Math.round((hoverSpec.weaponDamage / Math.max(0.1, hoverSpec.fireIntervalSec)) * 2.15),
+      maxRange: Math.round(hoverSpec.weaponRange * 1.25),
+      beamRampMax: hoverSpec.beamRampMax,
+      accentHex: parseAccentHexNumber(hoverSpec.accentHex),
+    });
+    const mods = upgradeStore.getModifiers(controller.mode);
+    const overclockRadiusBonus = Math.max(0, mods.siegeSeismicRadius - SEISMIC_BLAST_RADIUS);
+    const siegeMaxDmg = Math.round(siegeSpec.weaponDamage * 2.4);
+    seismicCannonSystem.setFactionWeaponProfile({
+      maxDamage: siegeMaxDmg,
+      minDamage: Math.round(siegeMaxDmg * 0.46),
+      cooldownSec: siegeSpec.fireIntervalSec,
+      shellSpeed: siegeSpec.projectileSpeed,
+      blastRadius: Math.max(6.0, siegeSpec.splashRadius + overclockRadiusBonus),
+      accentHex: parseAccentHexNumber(siegeSpec.accentHex),
+    });
+  };
+  syncActiveFactionWeaponProfileRef = syncActiveFactionWeaponProfile;
+  syncActiveFactionWeaponProfile();
+
   const syncUpgradeModifiers = (opts?: { silent?: boolean }): void => {
     const mode = controller.mode;
     const mods = upgradeStore.getModifiers(mode);
     const perks = factionSystem.getAlliedPerks();
     const modSig = [
       mode,
+      activeVehicleFaction,
+      controller.activeFormId,
       mods.powered ? 1 : 0,
       mods.overdriveActive ? 1 : 0,
       mods.weaponDamageMultiplier,
@@ -3004,13 +3116,16 @@ function bootstrap(): void {
         energyDiscount: perks.beamEnergyDiscount,
         damageMultiplier: weaponDamageMultiplier,
       });
+      const siegeSpec = getFactionVehicle(activeVehicleFaction, 'siege_monolith');
+      const overclockRadiusBonus = Math.max(0, mods.siegeSeismicRadius - SEISMIC_BLAST_RADIUS);
       seismicCannonSystem.setUpgradeConfig({
-        blastRadius: mods.siegeSeismicRadius,
+        blastRadius: Math.max(6.0, siegeSpec.splashRadius + overclockRadiusBonus),
         aftershockEnabled: mods.siegeSeismicAftershock,
         aftershockDelaySec: mods.siegeAftershockDelaySec,
         cooldownMultiplier: 1 - perks.seismicReloadDiscount,
         damageMultiplier: weaponDamageMultiplier,
       });
+      syncActiveFactionWeaponProfile();
       actorSystem.setHeatCooldownMultiplier(perks.heatCooldownMultiplier);
     }
 
@@ -3959,7 +4074,9 @@ function bootstrap(): void {
     activeForm.getMuzzleWorldPosition(tmpMuzzle);
     cameraRig.getAimRay(tmpAimOrigin, tmpAimDir);
     const mods = upgradeStore.getModifiers(controller.mode);
-    const twinBolt = mods.cycleTwinBolt && controller.activeFormId === 'cycle';
+    const cycleSpec = getFactionVehicle(activeVehicleFaction, 'cycle');
+    const twinBolt =
+      (mods.cycleTwinBolt || cycleSpec.burstCount >= 2) && controller.activeFormId === 'cycle';
 
     const lockedEntity = targetingSystem.getLockedEntity();
     let fired: boolean;
@@ -3996,6 +4113,7 @@ function bootstrap(): void {
     }
     cameraRig.getAimRay(tmpAimOrigin, tmpAimDir);
     const mods = upgradeStore.getModifiers(controller.mode);
+    const deltaSpec = getFactionVehicle(activeVehicleFaction, 'delta_wing');
     const maxLocks = mods.deltaMaxLocks;
     const coneDeg = 24 * mods.deltaLockConeMultiplier;
 
@@ -4013,6 +4131,7 @@ function bootstrap(): void {
       boltSystem.tryFireSalvo(tmpSalvoMuzzles, tmpAimOrigin, tmpAimDir, combatWorldQuery, {
         targets: salvoTargets,
         maxBolts: maxLocks,
+        cooldownSec: Math.max(0.28, deltaSpec.fireIntervalSec * 0.65),
       }) > 0;
     if (fired) {
       clearCombatGrace();
@@ -4777,6 +4896,7 @@ function bootstrap(): void {
     }
 
     controller.setMode(mode);
+    applyPlayerFactionVehicles(declaredFaction);
     syncUpgradeModifiers({ silent: true });
     controller.resetRun(targetPos, targetYaw);
     if (snapshot && snapshot.player.activeFormId !== 'cycle') {
@@ -4793,6 +4913,7 @@ function bootstrap(): void {
       vis.group.scale.setScalar(1);
       vis.resetTrail();
     }
+    applyPlayerFactionVehicles(declaredFaction);
     syncVisibleFormVisual(controller.activeFormId);
     boltSystem.reset();
     beamCutterSystem.reset();

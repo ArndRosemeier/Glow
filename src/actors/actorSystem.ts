@@ -10,11 +10,14 @@ import {
   FACTION_DEFINITIONS,
   FactionSystem,
   biomeToOwnerFaction,
+  getFactionNpcProfile,
   getProtectedFactionsForAllegiance,
   isCoalitionEnemy,
   pickCompetingFaction,
   type FactionId,
+  type FactionNpcCombatSpec,
   type FactionStructureBlueprintId,
+  type NpcCombatRole,
 } from '../factions/index.ts';
 import type { DataStreamKind, DataStreamSystem } from '../fx/index.ts';
 import {
@@ -25,8 +28,13 @@ import {
   createSurfaceStyle,
   mixHash32,
   type RgbTuple,
+  type SurfaceStyle,
 } from '../geometry/index.ts';
 import { createRibbonEffectMaterial } from '../render/index.ts';
+import {
+  getFactionArchitecturePalette,
+  type FactionArchitecturePalette,
+} from '../world/architecture/factionArchitectures.ts';
 import {
   ABYSS_Y,
   GRAFT_KIND_LABELS,
@@ -42,6 +50,11 @@ import {
   type SpatialParcel,
 } from '../world/index.ts';
 import {
+  addAstrolabeRings,
+  addFoundryStack,
+  addHollowFrameBox,
+  addOrigamiBlade,
+  addSlopedArmorHull,
   buildBuilderDroneGeometry,
   buildEnforcerGeometry,
   buildHarvesterGeometry,
@@ -230,6 +243,8 @@ export interface SyncableActorSnapshot {
   readonly overchargeMultiplier: number;
   readonly hp?: number;
   readonly maxHp?: number;
+  readonly shield?: number;
+  readonly maxShield?: number;
   readonly stunRemaining?: number;
   readonly reaperTelegraphRemaining?: number;
   readonly reaperAimFrozen?: boolean;
@@ -288,6 +303,11 @@ export interface ActorSystemOptions {
   maxEnforcers?: number;
   builderDurationSec?: number;
   abstractReuseIntervalSec?: number;
+  /**
+   * When true, applies StarCraft-asymmetric `FACTION_NPC_PROFILES` across all 24 faction NPCs
+   * (faction HP, regenerating Harmonic Shields, speed, range, projectile stats, Aegis reduction, Reaper telegraph).
+   */
+  useFactionCombatProfiles?: boolean;
 }
 
 type BuilderTaskKind = 'parcel' | 'stage_expansion' | 'cross_faction_graft' | null;
@@ -303,6 +323,12 @@ interface ActorEntity {
   facingDir: THREE.Vector3;
   hp: number;
   maxHp: number;
+  shield: number;
+  maxShield: number;
+  shieldRegenPerSec: number;
+  shieldRegenDelaySec: number;
+  shieldHitDelay: number;
+  npcProfile: FactionNpcCombatSpec | null;
   hitRadius: number;
   state: 'patrol' | 'approach' | 'working' | 'pursue' | 'return';
   phase: number;
@@ -479,198 +505,379 @@ export function selectHostileRoleForHeat(
   return 'enforcer';
 }
 
+function addDirectionalShieldArc(
+  builder: VectorMeshBuilder,
+  arcRadius: number,
+  panelAngles: readonly number[],
+  panelWidth: number,
+  panelHeight: number,
+  shieldStyle: SurfaceStyle,
+  trimStyle: SurfaceStyle,
+  tiltX = 0,
+): void {
+  const halfH = panelHeight * 0.5;
+  for (const ang of panelAngles) {
+    const sx = Math.sin(ang) * arcRadius;
+    const sz = Math.cos(ang) * arcRadius;
+    builder.addBox({
+      center: [sx, 0.05, sz],
+      size: [panelWidth, panelHeight, 0.14],
+      rotation: [tiltX, ang, 0],
+      style: shieldStyle,
+    });
+    builder.addBox({
+      center: [sx, halfH + 0.12, sz],
+      size: [panelWidth + 0.08, 0.18, 0.24],
+      rotation: [tiltX, ang, 0],
+      style: trimStyle,
+    });
+    builder.addBox({
+      center: [sx, -halfH - 0.04, sz],
+      size: [panelWidth + 0.08, 0.18, 0.24],
+      rotation: [tiltX, ang, 0],
+      style: trimStyle,
+    });
+  }
+}
+
+type CombatArchetypePartBuilder = (
+  builder: VectorMeshBuilder,
+  pal: FactionArchitecturePalette,
+  accentStyle: SurfaceStyle,
+) => void;
+
+const INTERCEPTOR_BUILDERS: Readonly<Record<FactionId, CombatArchetypePartBuilder>> = {
+  weavers(builder, pal, accentStyle) {
+    // Origami needle-swallow: ultra-sleek crystal spine, swept razor twin-chevron wings, wingtip shards
+    addOrigamiBlade(builder, [0, 0, -2.0], [0, 0, 3.25], [0.68, 0, 0], [0, 0.3, 0], pal.primary, 0.35, 1.0);
+    addOrigamiBlade(builder, [0, 0.18, -1.55], [0, 0.16, 1.65], [0, 0.92, 0], [0.12, 0, 0], pal.glow, 0.32, 0.12);
+    for (const side of [-1, 1] as const) {
+      addOrigamiBlade(
+        builder,
+        [side * 0.42, 0, -0.35],
+        [side * 3.85, 0.14, 1.25],
+        [side * 0.12, 0.06, -1.25],
+        [0, 0.14, 0],
+        pal.secondary,
+        0.34,
+      );
+      builder.addPolyhedron({
+        center: [side * 3.65, 0.36, 1.48],
+        radius: 0.38,
+        kind: 'diamond',
+        scale: [0.55, 0.55, 1.55],
+        style: accentStyle,
+      });
+    }
+  },
+  architects(builder, pal, accentStyle) {
+    // Cantilevered tri-rail orthogonal dart: narrow hollow truss spine + 3 cantilevered rail-fins
+    addHollowFrameBox(builder, [0, 0, -0.2], [1.05, 0.64, 3.6], 0.16, pal.primary);
+    builder.addBox({ center: [0, 0, 2.25], size: [0.58, 0.48, 0.95], style: pal.glow });
+    builder.addBox({ center: [0, 0.78, -0.85], size: [0.16, 1.08, 2.25], style: pal.secondary });
+    for (const side of [-1, 1] as const) {
+      builder.addBox({ center: [side * 1.48, -0.02, -0.35], size: [1.85, 0.16, 1.15], style: pal.secondary });
+      builder.addBox({ center: [side * 2.48, 0.08, 0.25], size: [0.22, 0.34, 3.25], style: pal.primary });
+      builder.addBox({ center: [side * 2.48, 0.08, 1.95], size: [0.18, 0.2, 0.65], style: accentStyle });
+    }
+  },
+  reclaimers(builder, pal, accentStyle) {
+    // Afterburner foundry thruster-dart: compact sloped iron wedge + twin oversized turbine pods
+    addSlopedArmorHull(builder, [0, -0.36, 0.15], 0.76, [1.35, 2.55], [0.75, 1.8], pal.primary, pal.secondary);
+    builder.addBox({ center: [0, 0.04, 2.35], size: [0.56, 0.34, 0.85], style: accentStyle });
+    for (const side of [-1, 1] as const) {
+      builder.addBox({
+        center: [side * 1.65, 0.04, -0.25],
+        size: [0.92, 0.76, 2.75],
+        rotation: [0, -side * 0.12, 0],
+        style: pal.secondary,
+      });
+      builder.addBox({ center: [side * 1.65, 0.04, 1.28], size: [0.64, 0.5, 0.44], style: pal.accent });
+      addFoundryStack(builder, [side * 1.65, 0.38, -1.25], 1.1, 0.26, pal.primary, pal.glow, 1);
+    }
+  },
+  archivists(builder, pal, accentStyle) {
+    // Solar halo seraph-skimmer
+    builder.addTaperedPrism({
+      baseCenter: [0, -0.26, 0.1],
+      height: 0.56,
+      bottomRadius: [0.72, 2.45],
+      topRadius: [0.42, 1.85],
+      sides: 6,
+      style: pal.primary,
+      capStyle: pal.glow,
+    });
+    builder.addPolyhedron({
+      center: [0, 0.02, 2.55],
+      radius: 0.55,
+      kind: 'diamond',
+      scale: [0.58, 0.36, 1.75],
+      style: accentStyle,
+    });
+    for (const side of [-1, 1] as const) {
+      builder.addBox({
+        center: [side * 1.92, -0.02, -0.45],
+        size: [2.55, 0.16, 0.92],
+        rotation: [0, -side * 0.56, -side * 0.14],
+        style: pal.primary,
+      });
+      builder.addBox({
+        center: [side * 1.9, 0.04, 0.04],
+        size: [2.35, 0.12, 0.18],
+        rotation: [0, -side * 0.56, -side * 0.14],
+        style: pal.glow,
+      });
+    }
+    builder.addRingTruss({
+      center: [0, 0.14, -0.75],
+      radius: 1.62,
+      tubeWidth: 0.18,
+      tubeDepth: 0.16,
+      segments: 12,
+      rotation: [0.32, 0, 0],
+      style: pal.glow,
+      accentStyle: pal.primary,
+    });
+  },
+};
+
+const AEGIS_BASTION_BUILDERS: Readonly<Record<FactionId, CombatArchetypePartBuilder>> = {
+  weavers(builder, pal, shieldGlow) {
+    // Origami faceted prism-bulwark with sharp V-chevron faceted crystal shield wall across +Z
+    builder.addTaperedPrism({
+      baseCenter: [0, -0.85, -0.3],
+      height: 1.85,
+      bottomRadius: [2.85, 2.4],
+      topRadius: [1.4, 1.35],
+      sides: 6,
+      style: pal.primary,
+      capStyle: pal.glow,
+    });
+    builder.addPolyhedron({
+      center: [0, 1.55, -0.35],
+      radius: 1.1,
+      kind: 'diamond',
+      scale: [1.05, 1.18, 1.25],
+      style: pal.accent,
+    });
+    for (const side of [-1, 1] as const) {
+      addOrigamiBlade(
+        builder,
+        [side * 1.65, 0.1, -0.4],
+        [side * 4.45, 0.45, 1.35],
+        [side * 0.25, 0.65, -1.65],
+        [0, 0.42, 0.25],
+        pal.secondary,
+        0.38,
+      );
+      addOrigamiBlade(
+        builder,
+        [0, 0.1, 4.65],
+        [side * 3.85, 0.1, 2.55],
+        [0, 1.55, 0],
+        [0, 0, 0.22],
+        shieldGlow,
+        0.5,
+        1.0,
+      );
+    }
+  },
+  architects(builder, pal, shieldGlow) {
+    // Brutalist hollow monolith-aegis with rigid modular orthogonal grid-shield wall across +Z
+    addHollowFrameBox(builder, [0, 0.1, -0.25], [4.6, 2.35, 3.8], 0.36, pal.primary);
+    builder.addBox({ center: [0, 0.1, -0.25], size: [2.1, 1.35, 1.9], style: pal.glow });
+    for (const side of [-1, 1] as const) {
+      addHollowFrameBox(builder, [side * 3.25, 0.15, 0.35], [1.45, 1.75, 2.85], 0.24, pal.secondary);
+    }
+    for (const px of [-2.9, -1.45, 0, 1.45, 2.9]) {
+      const pz = 4.35 - Math.abs(px) * 0.22;
+      builder.addBox({ center: [px, 0.08, pz], size: [1.34, 2.75, 0.18], style: shieldGlow });
+      builder.addBox({ center: [px, 1.56, pz], size: [1.4, 0.22, 0.32], style: pal.secondary });
+      builder.addBox({ center: [px, -1.4, pz], size: [1.4, 0.22, 0.32], style: pal.secondary });
+    }
+  },
+  reclaimers(builder, pal, shieldGlow) {
+    // Slag-siege ramming bastion: wide iron bunker hull, twin smokestacks, sloped blast-dozer shield
+    addSlopedArmorHull(builder, [0, -1.0, -0.35], 2.1, [3.55, 3.1], [2.45, 2.2], pal.primary, pal.secondary);
+    for (const side of [-1, 1] as const) {
+      builder.addBox({ center: [side * 3.35, 0.0, 0.35], size: [1.25, 1.25, 3.1], style: pal.secondary });
+      addFoundryStack(builder, [side * 1.65, 1.0, -1.15], 1.85, 0.44, pal.secondary, pal.glow, 2);
+    }
+    addDirectionalShieldArc(builder, 4.3, [-0.68, -0.34, 0, 0.34, 0.68], 1.56, 2.55, shieldGlow, pal.secondary, -0.18);
+  },
+  archivists(builder, pal, shieldGlow) {
+    // Sanctuary dome & solar-ward cruiser
+    builder.addTaperedPrism({
+      baseCenter: [0, -0.95, -0.25],
+      height: 1.3,
+      bottomRadius: 3.1,
+      topRadius: 2.65,
+      sides: 8,
+      style: pal.primary,
+      capStyle: pal.glow,
+    });
+    builder.addPolyhedron({ center: [0, 1.0, -0.25], radius: 1.95, kind: 'geodesic1', style: pal.primary });
+    builder.addRingTruss({
+      center: [0, 0.45, -0.25],
+      radius: 3.45,
+      tubeWidth: 0.26,
+      tubeDepth: 0.22,
+      segments: 14,
+      rotation: [Math.PI * 0.5, 0, 0],
+      style: pal.glow,
+      accentStyle: pal.primary,
+    });
+    for (const side of [-1, 1] as const) {
+      builder.addTaperedPrism({
+        baseCenter: [side * 3.0, -0.55, 0.2],
+        height: 1.55,
+        bottomRadius: 0.72,
+        topRadius: 0.52,
+        sides: 8,
+        style: pal.secondary,
+        capStyle: pal.glow,
+      });
+    }
+    addDirectionalShieldArc(builder, 4.4, [-0.78, -0.39, 0, 0.39, 0.78], 1.52, 2.65, shieldGlow, pal.primary, 0);
+  },
+};
+
+const NULL_REAPER_BUILDERS: Readonly<Record<FactionId, CombatArchetypePartBuilder>> = {
+  weavers(builder, pal, lanceGlow) {
+    // Origami prism-lance stalker: tall vertical folded-crystal sail + elongated crystal sniper lance (+Z)
+    addOrigamiBlade(builder, [0, -2.55, -0.45], [0, 3.25, -0.35], [0, 0, 1.45], [0.58, 0, 0], pal.primary, 0.45, 0.85);
+    addOrigamiBlade(builder, [0, 0.55, -0.2], [0, 0.55, 4.75], [0, 0.36, 0], [0.22, 0, 0], lanceGlow, 0.22, 1.0);
+    for (const side of [-1, 1] as const) {
+      addOrigamiBlade(
+        builder,
+        [side * 0.65, 0.65, -0.6],
+        [side * 1.45, 0.65, 3.85],
+        [side * 0.42, 0.95, 0],
+        [0, 0.14, 0],
+        pal.secondary,
+        0.35,
+      );
+      addOrigamiBlade(
+        builder,
+        [side * 0.55, -0.65, -0.3],
+        [side * 2.1, -2.15, 0.95],
+        [side * 0.25, 0.55, -0.55],
+        [0, 0.16, 0],
+        pal.primary,
+        0.4,
+      );
+    }
+  },
+  architects(builder, pal, lanceGlow) {
+    // Orthogonal rail-cannon monolith: vertical hollow lattice tower + twin cantilevered railgun barrels (+Z)
+    addHollowFrameBox(builder, [0, 0.35, -0.45], [1.65, 4.4, 1.85], 0.24, pal.primary);
+    builder.addBox({ center: [0, 0.65, -0.45], size: [0.76, 2.2, 0.95], style: lanceGlow });
+    for (const dy of [-0.42, 0.42] as const) {
+      builder.addBox({ center: [0, 0.85 + dy, 2.15], size: [0.36, 0.24, 5.2], style: pal.secondary });
+    }
+    builder.addBox({ center: [0, 0.85, 2.35], size: [0.18, 0.26, 4.9], style: lanceGlow });
+    for (const side of [-1, 1] as const) {
+      addHollowFrameBox(builder, [side * 1.55, 0.55, -0.15], [0.85, 2.6, 1.55], 0.16, pal.secondary);
+    }
+  },
+  reclaimers(builder, pal, lanceGlow) {
+    // Siege slag-cannon artillery stalker: sloped iron gun-carriage, rear counterweight stacks, heavy lance barrel (+Z)
+    addSlopedArmorHull(builder, [0, -1.25, -0.6], 2.85, [2.15, 2.05], [1.35, 1.45], pal.primary, pal.secondary);
+    builder.addBox({ center: [0, 0.45, 1.85], size: [0.82, 0.78, 4.8], style: pal.secondary });
+    builder.addBox({ center: [0, 0.45, 2.25], size: [0.32, 0.32, 4.6], style: lanceGlow });
+    for (const bz of [1.2, 2.4, 3.6] as const) {
+      builder.addBox({ center: [0, 0.45, bz], size: [1.08, 1.02, 0.26], style: pal.primary });
+    }
+    for (const side of [-1, 1] as const) {
+      addFoundryStack(builder, [side * 1.25, 1.25, -1.25], 2.0, 0.36, pal.secondary, pal.glow, 2);
+      builder.addBox({
+        center: [side * 1.55, -0.35, 0.35],
+        size: [0.68, 1.45, 2.15],
+        rotation: [0, 0, side * 0.16],
+        style: pal.secondary,
+      });
+    }
+  },
+  archivists(builder, pal, lanceGlow) {
+    // Astrolabe solar-lance arbiter (+Z)
+    builder.addTaperedPrism({
+      baseCenter: [0, -2.15, -0.45],
+      height: 4.5,
+      bottomRadius: 0.55,
+      topRadius: 0.95,
+      sides: 8,
+      style: pal.primary,
+      capStyle: pal.glow,
+    });
+    builder.addTaperedPrism({
+      baseCenter: [0, 2.35, -0.45],
+      height: 1.35,
+      bottomRadius: 0.95,
+      topRadius: 0.0,
+      sides: 4,
+      phaseAngle: Math.PI * 0.25,
+      style: pal.glow,
+    });
+    addAstrolabeRings(builder, [0, 0.65, 0.55], 2.25, 1.65, pal.primary, pal.glow, 14, 0.22);
+    builder.addBox({ center: [0, 0.65, 2.25], size: [0.34, 0.34, 4.75], style: pal.primary });
+    builder.addPolyhedron({
+      center: [0, 0.65, 4.65],
+      radius: 0.48,
+      kind: 'diamond',
+      scale: [0.75, 0.75, 1.65],
+      style: lanceGlow,
+    });
+  },
+};
+
 /**
  * Builds crisp procedural Tron vector meshes (oriented along `+Z` forward for `mesh.lookAt()`)
- * for the 3 advanced hostile archetypes using canonical `tronVectorSurface` attributes only.
+ * for the 3 advanced hostile archetypes across all 4 factions (12 StarCraft-distinct silhouettes)
+ * using canonical `tronVectorSurface` attributes only.
  */
 export function buildCombatArchetypeGeometry(
   role: Exclude<HostileActorRole, 'enforcer'>,
   faction: FactionId,
 ): THREE.BufferGeometry {
-  const def = FACTION_DEFINITIONS[faction];
+  const pal = getFactionArchitecturePalette(faction);
   const builder = new VectorMeshBuilder();
-  const hull = createSurfaceStyle({
-    baseColor: PALETTE_BASE.obsidian,
-    glowColor: def.glowColor,
-    circuitDensity: 0.56,
-    emissiveStrength: 1.2,
-    roughness: 0.12,
-    edgeWidth: 1.25,
-  });
 
   if (role === 'interceptor') {
-    const crimsonGold: RgbTuple = [1.0, 0.42, 0.14];
-    const goldEdge = createSurfaceStyle({
+    const dartAccent = createSurfaceStyle({
       baseColor: PALETTE_BASE.deepVoid,
-      glowColor: PALETTE_GLOW.gold,
-      circuitDensity: 0.3,
+      glowColor: pal.glow.glowColor,
+      circuitDensity: 0.42,
       emissiveStrength: 2.65,
-      roughness: 0.1,
+      roughness: 0.09,
       edgeWidth: 1.7,
     });
-    const dartCore = createSurfaceStyle({
-      baseColor: PALETTE_BASE.charcoal,
-      glowColor: crimsonGold,
-      circuitDensity: 0.45,
-      emissiveStrength: 2.4,
-      roughness: 0.1,
-      edgeWidth: 1.55,
-    });
-
-    builder.addBox({ center: [0, 0, -0.15], size: [0.84, 0.42, 3.6], style: hull });
-    builder.addPolyhedron({
-      center: [0, 0, 2.3],
-      radius: 0.72,
-      kind: 'diamond',
-      scale: [0.64, 0.36, 1.85],
-      style: dartCore,
-    });
-    for (const side of [-1, 1] as const) {
-      builder.addBox({
-        center: [side * 2.1, -0.05, -0.55],
-        size: [2.85, 0.16, 1.32],
-        rotation: [0, -side * 0.58, -side * 0.12],
-        style: hull,
-      });
-      builder.addBox({
-        center: [side * 2.05, -0.02, 0.08],
-        size: [2.65, 0.12, 0.22],
-        rotation: [0, -side * 0.58, -side * 0.12],
-        style: goldEdge,
-      });
-      builder.addBox({
-        center: [side * 0.85, 0.62, -1.35],
-        size: [0.14, 1.12, 0.96],
-        rotation: [0, 0, -side * 0.28],
-        style: dartCore,
-      });
-    }
+    INTERCEPTOR_BUILDERS[faction](builder, pal, dartAccent);
     return builder.toBufferGeometry();
   }
 
   if (role === 'aegis_bastion') {
     const shieldGlow = createSurfaceStyle({
       baseColor: PALETTE_BASE.deepVoid,
-      glowColor: PALETTE_GLOW.cyan,
+      glowColor: pal.glow.glowColor,
       circuitDensity: 0.68,
       emissiveStrength: 2.75,
       roughness: 0.08,
       edgeWidth: 1.8,
     });
-    const plasmaTrim = createSurfaceStyle({
-      baseColor: PALETTE_BASE.charcoal,
-      glowColor: PALETTE_GLOW.amber,
-      circuitDensity: 0.42,
-      emissiveStrength: 2.45,
-      roughness: 0.11,
-      edgeWidth: 1.55,
-    });
-
-    // Heavy hexagonal armored hover-cruiser chassis
-    builder.addTaperedPrism({
-      baseCenter: [0, -0.9, -0.1],
-      height: 1.85,
-      bottomRadius: 2.95,
-      topRadius: 2.45,
-      sides: 6,
-      style: hull,
-      capStyle: plasmaTrim,
-    });
-    builder.addTaperedPrism({
-      baseCenter: [0, 0.95, -0.3],
-      height: 0.95,
-      bottomRadius: 1.7,
-      topRadius: 1.2,
-      sides: 6,
-      style: hull,
-      capStyle: shieldGlow,
-    });
-    for (const side of [-1, 1] as const) {
-      builder.addBox({ center: [side * 3.1, 0.1, 0.25], size: [1.05, 0.86, 2.75], style: hull });
-      builder.addBox({ center: [side * 3.1, 0.1, 1.75], size: [0.46, 0.44, 0.72], style: plasmaTrim });
-    }
-    // Visible glowing frontal directional energy shield arc spanning +/-55 deg around +Z
-    const arcRadius = 4.35;
-    const panelAngles = [-0.76, -0.38, 0, 0.38, 0.76];
-    for (const ang of panelAngles) {
-      const sx = Math.sin(ang) * arcRadius;
-      const sz = Math.cos(ang) * arcRadius;
-      builder.addBox({
-        center: [sx, 0.05, sz],
-        size: [1.54, 2.6, 0.14],
-        rotation: [0, ang, 0],
-        style: shieldGlow,
-      });
-      builder.addBox({
-        center: [sx, 1.42, sz],
-        size: [1.62, 0.18, 0.24],
-        rotation: [0, ang, 0],
-        style: plasmaTrim,
-      });
-      builder.addBox({
-        center: [sx, -1.32, sz],
-        size: [1.62, 0.18, 0.24],
-        rotation: [0, ang, 0],
-        style: plasmaTrim,
-      });
-    }
+    AEGIS_BASTION_BUILDERS[faction](builder, pal, shieldGlow);
     return builder.toBufferGeometry();
   }
 
-  // null_reaper: menacing tall twin-blade obsidian-magenta vector stalker
-  const reaperMagenta: RgbTuple = [1.0, 0.12, 0.68];
-  const bladeGlow = createSurfaceStyle({
+  const reaperMagenta: RgbTuple = [1.0, 0.14, 0.68];
+  const lanceGlow = createSurfaceStyle({
     baseColor: PALETTE_BASE.deepVoid,
     glowColor: reaperMagenta,
-    circuitDensity: 0.4,
+    circuitDensity: 0.44,
     emissiveStrength: 2.85,
     roughness: 0.08,
     edgeWidth: 1.85,
   });
-
-  builder.addBox({ center: [0, 0.4, -0.2], size: [1.12, 4.2, 1.42], style: hull });
-  builder.addTaperedPrism({
-    baseCenter: [0, -2.2, -0.2],
-    height: 1.1,
-    bottomRadius: 0.42,
-    topRadius: 1.1,
-    sides: 6,
-    style: hull,
-    capStyle: bladeGlow,
-  });
-  builder.addPolyhedron({
-    center: [0, 1.35, 0.72],
-    radius: 0.68,
-    kind: 'diamond',
-    scale: [0.85, 1.18, 0.75],
-    style: bladeGlow,
-  });
-  for (const side of [-1, 1] as const) {
-    builder.addBox({
-      center: [side * 1.92, 1.32, 0.85],
-      size: [0.34, 3.3, 1.12],
-      rotation: [0.35, -side * 0.24, side * 0.18],
-      style: hull,
-    });
-    builder.addBox({
-      center: [side * 1.72, 1.25, 1.34],
-      size: [0.14, 3.05, 0.24],
-      rotation: [0.35, -side * 0.24, side * 0.18],
-      style: bladeGlow,
-    });
-    builder.addBox({
-      center: [side * 1.62, -1.12, 1.12],
-      size: [0.24, 2.05, 0.72],
-      rotation: [-0.42, -side * 0.18, -side * 0.22],
-      style: hull,
-    });
-    builder.addBox({
-      center: [side * 0.55, 2.95, -0.1],
-      size: [0.2, 1.25, 0.36],
-      rotation: [0.25, 0, -side * 0.18],
-      style: bladeGlow,
-    });
-  }
+  NULL_REAPER_BUILDERS[faction](builder, pal, lanceGlow);
   return builder.toBufferGeometry();
 }
 
@@ -717,6 +924,7 @@ export class ActorSystem {
   private readonly explicitMaxEnforcers: number | null;
   private readonly builderDurationSec: number;
   private readonly abstractReuseIntervalSec: number;
+  private readonly useFactionCombatProfiles: boolean;
 
   // Pre-built shared geometries & canonical ribbon materials (zero runtime compiles)
   private readonly harvesterGeoms = new Map<FactionId, THREE.BufferGeometry>();
@@ -792,6 +1000,7 @@ export class ActorSystem {
       2.0,
       options.abstractReuseIntervalSec ?? DEFAULT_ABSTRACT_REUSE_INTERVAL_SEC,
     );
+    this.useFactionCombatProfiles = Boolean(options.useFactionCombatProfiles);
 
     this.group.name = 'GlowLivingActors';
     options.scene.add(this.group);
@@ -1193,7 +1402,10 @@ export class ActorSystem {
       actor.demoLockTimer = options.demoLockSec;
     }
     if (role === 'null_reaper' && options?.immediateTelegraph && options.faceTargetPos) {
-      actor.reaperTelegraphTimer = REAPER_TELEGRAPH_SEC;
+      actor.reaperTelegraphTimer =
+        this.useFactionCombatProfiles && actor.npcProfile && actor.npcProfile.telegraphSec > 0
+          ? actor.npcProfile.telegraphSec
+          : REAPER_TELEGRAPH_SEC;
       actor.reaperAimPos.set(
         options.faceTargetPos.x,
         options.faceTargetPos.y + 1.0,
@@ -1268,7 +1480,9 @@ export class ActorSystem {
       this.group.add(sightBeamMesh);
     }
 
-    const baseMaxHp =
+    const npcProfile =
+      role === 'peacekeeper' ? null : getFactionNpcProfile(factionId, role as NpcCombatRole);
+    const legacyBaseMaxHp =
       role === 'peacekeeper'
         ? 999
         : role === 'harvester'
@@ -1282,9 +1496,17 @@ export class ActorSystem {
                 : role === 'null_reaper'
                   ? 115
                   : 55;
+    const baseMaxHp =
+      this.useFactionCombatProfiles && npcProfile ? npcProfile.maxHp : legacyBaseMaxHp;
     const maxHp = isHostileActorRole(role)
       ? scaleDifficultyInt(baseMaxHp, this.difficultyPreset.enemyHpMultiplier, 10)
       : baseMaxHp;
+    const maxShield =
+      this.useFactionCombatProfiles && npcProfile ? npcProfile.maxShield : 0;
+    const shieldRegenPerSec =
+      this.useFactionCombatProfiles && npcProfile ? npcProfile.shieldRegenPerSec : 0;
+    const shieldRegenDelaySec =
+      this.useFactionCombatProfiles && npcProfile ? npcProfile.shieldRegenDelaySec : 0;
     const hitRadius =
       role === 'aegis_bastion'
         ? 5.4
@@ -1307,6 +1529,12 @@ export class ActorSystem {
       facingDir: new THREE.Vector3(0, 0, 1),
       hp: maxHp,
       maxHp,
+      shield: maxShield,
+      maxShield,
+      shieldRegenPerSec,
+      shieldRegenDelaySec,
+      shieldHitDelay: 0,
+      npcProfile,
       hitRadius,
       state: 'patrol',
       phase: this.rng.range(0, Math.PI * 2),
@@ -2593,7 +2821,13 @@ export class ActorSystem {
     } else if (actor.role === 'null_reaper') {
       this.updateNullReaperBehavior(actor, dt, elapsedSec, playerPos, playerDistFromSelf, allowCombatFire);
     } else {
-      // Classic Enforcer upgraded with capped predictive lead-aim (<= 0.55s)
+      // Classic Enforcer upgraded with capped predictive lead-aim (<= 0.55s) and faction combat profile
+      const prof = this.useFactionCombatProfiles ? actor.npcProfile : null;
+      const moveSpeed = prof ? prof.speed : 28;
+      const weaponRange = prof ? prof.range : 92;
+      const boltSpeed = prof ? prof.projectileSpeed : HOSTILE_BOLT_SPEED;
+      const boltDamage = prof ? Math.round(prof.damage) : HOSTILE_BOLT_DAMAGE;
+
       const orbitAng = elapsedSec * 0.48 * actor.orbitSide + actor.phase;
       const swoopRadius = 32 + Math.sin(elapsedSec * 0.9 + actor.phase) * 5;
       actor.targetPos.set(
@@ -2601,20 +2835,23 @@ export class ActorSystem {
         Math.max(playerPos.y + 9.2 + Math.sin(elapsedSec * 1.1 + actor.phase) * 2.2, 10.5),
         playerPos.z + Math.sin(orbitAng) * swoopRadius,
       );
-      this.steerToward(actor, actor.targetPos, 28, dt, elapsedSec);
+      this.steerToward(actor, actor.targetPos, moveSpeed, dt, elapsedSec);
       this.tmpVecD.set(playerPos.x, playerPos.y + 1.2, playerPos.z);
       this.setActorFacing(actor, this.tmpVecD, dt, 0);
 
       if (allowCombatFire) {
         actor.fireCooldown -= dt;
-        if (actor.fireCooldown <= 0 && playerDistFromSelf < 92) {
-          actor.fireCooldown = this.scaleHostileFireCooldown(this.rng.range(1.65, 2.45));
+        if (actor.fireCooldown <= 0 && playerDistFromSelf < weaponRange) {
+          const baseCooldown = prof
+            ? prof.fireCooldownSec * this.rng.range(0.88, 1.16)
+            : this.rng.range(1.65, 2.45);
+          actor.fireCooldown = this.scaleHostileFireCooldown(baseCooldown);
           this.tmpVecA.set(playerPos.x, playerPos.y + 1.1, playerPos.z);
           computePredictiveLeadTarget(
             actor.position,
             this.tmpVecA,
             playerVelocity,
-            HOSTILE_BOLT_SPEED,
+            boltSpeed,
             this.scaleHostilePredictiveLead(0.55),
             this.tmpVecD,
           );
@@ -2622,8 +2859,8 @@ export class ActorSystem {
             actor,
             origin: actor.position,
             targetPos: this.tmpVecD,
-            speed: HOSTILE_BOLT_SPEED,
-            damage: this.scaleHostileDamage(HOSTILE_BOLT_DAMAGE),
+            speed: boltSpeed,
+            damage: this.scaleHostileDamage(boltDamage),
             beamLength: 4.2,
             beamWidth: 0.36,
             hitRadius: 2.65,
@@ -2643,6 +2880,12 @@ export class ActorSystem {
     playerDist: number,
     allowCombatFire: boolean,
   ): void {
+    const prof = this.useFactionCombatProfiles ? actor.npcProfile : null;
+    const moveSpeed = prof ? prof.speed : INTERCEPTOR_SPEED;
+    const weaponRange = prof ? prof.range : 105;
+    const needleSpeed = prof ? prof.projectileSpeed : INTERCEPTOR_NEEDLE_SPEED;
+    const baseNeedleDamage = prof ? Math.round(prof.damage) : INTERCEPTOR_NEEDLE_DAMAGE;
+
     const flankAng = elapsedSec * 1.15 * actor.orbitSide + actor.phase;
     const passRadius = 26 + Math.sin(elapsedSec * 1.8 + actor.phase) * 9;
     const goalX = playerPos.x + Math.cos(flankAng) * passRadius;
@@ -2651,27 +2894,30 @@ export class ActorSystem {
     const targetY = Math.max(terrainY + 6, playerPos.y) + Math.sin(elapsedSec * 2.1 + actor.phase) * 2.2;
     actor.targetPos.set(goalX, targetY, goalZ);
 
-    this.steerToward(actor, actor.targetPos, INTERCEPTOR_SPEED, dt, elapsedSec);
+    this.steerToward(actor, actor.targetPos, moveSpeed, dt, elapsedSec);
     this.tmpVecD.set(playerPos.x, playerPos.y + 1.0, playerPos.z);
     this.setActorFacing(actor, this.tmpVecD, dt, 0);
 
     if (!allowCombatFire) return;
     actor.fireCooldown -= dt;
-    if (actor.fireCooldown <= 0 && playerDist < 105) {
-      actor.fireCooldown = this.scaleHostileFireCooldown(this.rng.range(1.15, 1.65));
+    if (actor.fireCooldown <= 0 && playerDist < weaponRange) {
+      const baseCooldown = prof
+        ? prof.fireCooldownSec * this.rng.range(0.9, 1.18)
+        : this.rng.range(1.15, 1.65);
+      actor.fireCooldown = this.scaleHostileFireCooldown(baseCooldown);
       this.tmpVecA.set(playerPos.x, playerPos.y + 1.0, playerPos.z);
       const aimTarget = computePredictiveLeadTarget(
         actor.position,
         this.tmpVecA,
         playerVelocity,
-        INTERCEPTOR_NEEDLE_SPEED,
+        needleSpeed,
         this.scaleHostilePredictiveLead(0.35),
         new THREE.Vector3(),
       );
       const sideX = -actor.facingDir.z;
       const sideZ = actor.facingDir.x;
       const sideLen = Math.hypot(sideX, sideZ) || 1;
-      const needleDamage = this.scaleHostileDamage(INTERCEPTOR_NEEDLE_DAMAGE);
+      const needleDamage = this.scaleHostileDamage(baseNeedleDamage);
       for (const wing of [-1.35, 1.35] as const) {
         const origin = new THREE.Vector3(
           actor.position.x + (sideX / sideLen) * wing,
@@ -2682,7 +2928,7 @@ export class ActorSystem {
           actor,
           origin,
           targetPos: aimTarget,
-          speed: INTERCEPTOR_NEEDLE_SPEED,
+          speed: needleSpeed,
           damage: needleDamage,
           beamLength: 3.2,
           beamWidth: 0.24,
@@ -2702,6 +2948,12 @@ export class ActorSystem {
     playerDist: number,
     allowCombatFire: boolean,
   ): void {
+    const prof = this.useFactionCombatProfiles ? actor.npcProfile : null;
+    const moveSpeed = prof ? prof.speed : 17;
+    const weaponRange = prof ? prof.range : 105;
+    const orbSpeed = prof ? prof.projectileSpeed : BASTION_ORB_SPEED;
+    const baseOrbDamage = prof ? Math.round(prof.damage) : BASTION_ORB_DAMAGE;
+
     const orbitAng = elapsedSec * 0.22 * actor.orbitSide + actor.phase;
     const standOff = 42 + Math.sin(elapsedSec * 0.5 + actor.phase) * 5;
     const goalX = playerPos.x + Math.cos(orbitAng) * standOff;
@@ -2709,21 +2961,24 @@ export class ActorSystem {
     const terrainY = this.sampleTerrainY(goalX, goalZ, playerPos.y);
     actor.targetPos.set(goalX, Math.max(terrainY + 6.5, playerPos.y + 4.5), goalZ);
 
-    this.steerToward(actor, actor.targetPos, 17, dt, elapsedSec);
+    this.steerToward(actor, actor.targetPos, moveSpeed, dt, elapsedSec);
     // Turn-rate-limited facing slew so flanking maneuvers can bypass the +/-55 deg frontal shield
     this.tmpVecD.set(playerPos.x, playerPos.y + 1.2, playerPos.z);
     this.setActorFacing(actor, this.tmpVecD, dt, 1.85);
 
     if (!allowCombatFire) return;
     actor.fireCooldown -= dt;
-    if (actor.fireCooldown <= 0 && playerDist < 105) {
-      actor.fireCooldown = this.scaleHostileFireCooldown(this.rng.range(2.2, 3.0));
+    if (actor.fireCooldown <= 0 && playerDist < weaponRange) {
+      const baseCooldown = prof
+        ? prof.fireCooldownSec * this.rng.range(0.9, 1.18)
+        : this.rng.range(2.2, 3.0);
+      actor.fireCooldown = this.scaleHostileFireCooldown(baseCooldown);
       this.tmpVecA.set(playerPos.x, playerPos.y + 1.0, playerPos.z);
       computePredictiveLeadTarget(
         actor.position,
         this.tmpVecA,
         playerVelocity,
-        BASTION_ORB_SPEED,
+        orbSpeed,
         this.scaleHostilePredictiveLead(0.25),
         this.tmpVecD,
       );
@@ -2731,8 +2986,8 @@ export class ActorSystem {
         actor,
         origin: actor.position,
         targetPos: this.tmpVecD,
-        speed: BASTION_ORB_SPEED,
-        damage: this.scaleHostileDamage(BASTION_ORB_DAMAGE),
+        speed: orbSpeed,
+        damage: this.scaleHostileDamage(baseOrbDamage),
         beamLength: 2.8,
         beamWidth: 0.78,
         hitRadius: 3.3,
@@ -2749,6 +3004,13 @@ export class ActorSystem {
     playerDist: number,
     allowCombatFire: boolean,
   ): void {
+    const prof = this.useFactionCombatProfiles ? actor.npcProfile : null;
+    const moveSpeed = prof ? prof.speed : 44;
+    const weaponRange = prof ? prof.range : 105;
+    const lanceSpeed = prof ? prof.projectileSpeed : REAPER_LANCE_SPEED;
+    const baseLanceDamage = prof ? Math.round(prof.damage) : REAPER_LANCE_DAMAGE;
+    const telegraphSec = prof && prof.telegraphSec > 0 ? prof.telegraphSec : REAPER_TELEGRAPH_SEC;
+
     const dashAng = elapsedSec * 0.55 * actor.orbitSide + actor.phase;
     const desiredRange = 52 + Math.sin(elapsedSec * 1.1 + actor.phase) * 14; // 38..66m medium range
     const goalX = playerPos.x + Math.cos(dashAng) * desiredRange;
@@ -2757,7 +3019,7 @@ export class ActorSystem {
     actor.targetPos.set(goalX, Math.max(terrainY + 8, playerPos.y + 6), goalZ);
 
     if (actor.reaperTelegraphTimer > 0) {
-      // Steady hover during 1.15s laser sightline lock-on; freeze aim during final 0.35s for dodgeability
+      // Steady hover during laser sightline lock-on; freeze aim during final 0.35s for dodgeability
       this.steerToward(actor, actor.targetPos, 11, dt, elapsedSec);
       actor.reaperTelegraphTimer -= dt;
       if (actor.reaperTelegraphTimer > REAPER_LOCK_FREEZE_SEC) {
@@ -2774,15 +3036,18 @@ export class ActorSystem {
             actor,
             origin: coreStart.clone(),
             targetPos: actor.reaperAimPos,
-            speed: REAPER_LANCE_SPEED,
-            damage: this.scaleHostileDamage(REAPER_LANCE_DAMAGE),
+            speed: lanceSpeed,
+            damage: this.scaleHostileDamage(baseLanceDamage),
             beamLength: 9.0,
             beamWidth: 0.48,
             hitRadius: 2.75,
             maxAge: 1.8,
           });
         }
-        actor.fireCooldown = this.scaleHostileFireCooldown(this.rng.range(2.4, 3.1));
+        const baseCooldown = prof
+          ? prof.fireCooldownSec * this.rng.range(0.9, 1.16)
+          : this.rng.range(2.4, 3.1);
+        actor.fireCooldown = this.scaleHostileFireCooldown(baseCooldown);
       } else if (actor.sightBeamMesh) {
         const frozen = actor.reaperTelegraphTimer <= REAPER_LOCK_FREEZE_SEC;
         const pulse = frozen ? 0.44 + Math.sin(elapsedSec * 42) * 0.1 : 0.24 + Math.sin(elapsedSec * 18) * 0.05;
@@ -2792,14 +3057,14 @@ export class ActorSystem {
     }
 
     if (actor.sightBeamMesh) actor.sightBeamMesh.visible = false;
-    this.steerToward(actor, actor.targetPos, 44, dt, elapsedSec);
+    this.steerToward(actor, actor.targetPos, moveSpeed, dt, elapsedSec);
     this.tmpVecD.set(playerPos.x, playerPos.y + 1.2, playerPos.z);
     this.setActorFacing(actor, this.tmpVecD, dt, 0);
 
     if (!allowCombatFire) return;
     actor.fireCooldown -= dt;
-    if (actor.fireCooldown <= 0 && playerDist <= 105) {
-      actor.reaperTelegraphTimer = REAPER_TELEGRAPH_SEC;
+    if (actor.fireCooldown <= 0 && playerDist <= weaponRange) {
+      actor.reaperTelegraphTimer = telegraphSec;
       actor.reaperAimPos.set(playerPos.x, playerPos.y + 1.0, playerPos.z);
       if (actor.sightBeamMesh) {
         const coreStart = this.tmpVecA.set(actor.position.x, actor.position.y + 1.35, actor.position.z);
@@ -2949,6 +3214,8 @@ export class ActorSystem {
       overchargeMultiplier: actor.overchargeMultiplier,
       hp: actor.hp,
       maxHp: actor.maxHp,
+      shield: actor.shield,
+      maxShield: actor.maxShield,
       stunRemaining: actor.stunTimer,
       reaperTelegraphRemaining: actor.reaperTelegraphTimer,
       reaperAimFrozen:
@@ -3363,10 +3630,34 @@ export class ActorSystem {
       this.isWithinAegisShieldCone(actor, opts?.hitFromPos, hitDir ?? opts?.hitDir)
     ) {
       shieldDeflected = true;
-      appliedDamage = Math.max(4, Math.round(damage * 0.25));
+      const frontalReduction =
+        this.useFactionCombatProfiles &&
+        actor.npcProfile &&
+        actor.npcProfile.frontalShieldReduction > 0
+          ? actor.npcProfile.frontalShieldReduction
+          : 0.75;
+      appliedDamage = Math.max(4, Math.round(damage * (1 - frontalReduction)));
+    } else if (
+      this.useFactionCombatProfiles &&
+      actor.npcProfile &&
+      !opts?.shieldPiercing &&
+      actor.npcProfile.damageMultiplier < 1
+    ) {
+      appliedDamage = Math.max(1, Math.round(appliedDamage * actor.npcProfile.damageMultiplier));
     }
 
-    actor.hp = Math.max(0, actor.hp - appliedDamage);
+    let hullDamage = appliedDamage;
+    if (actor.maxShield > 0) {
+      actor.shieldHitDelay = actor.shieldRegenDelaySec;
+      if (!opts?.shieldPiercing && actor.shield > 0) {
+        const absorbed = Math.min(actor.shield, hullDamage);
+        actor.shield = Math.max(0, actor.shield - absorbed);
+        hullDamage -= absorbed;
+      }
+    }
+    if (hullDamage > 0) {
+      actor.hp = Math.max(0, actor.hp - hullDamage);
+    }
     const def = FACTION_DEFINITIONS[actor.factionId];
 
     if (actor.hp > 0) {
@@ -3557,6 +3848,13 @@ export class ActorSystem {
       const actor = this.actors[i]!;
       if (actor.demoLockTimer > 0) {
         actor.demoLockTimer = Math.max(0, actor.demoLockTimer - safeDt);
+      }
+      if (actor.maxShield > 0) {
+        if (actor.shieldHitDelay > 0) {
+          actor.shieldHitDelay = Math.max(0, actor.shieldHitDelay - safeDt);
+        } else if (actor.shield < actor.maxShield) {
+          actor.shield = Math.min(actor.maxShield, actor.shield + actor.shieldRegenPerSec * safeDt);
+        }
       }
       if (actor.role === 'harvester') {
         this.updateHarvester(actor, safeDt, elapsedSec, playerPos);

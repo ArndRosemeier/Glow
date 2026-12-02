@@ -5,6 +5,7 @@ import {
   type FactionStructureBlueprintId,
 } from '../factions/index.ts';
 import {
+  EDGE_ALL_TRI,
   PALETTE_BASE,
   PALETTE_GLOW,
   VectorMeshBuilder,
@@ -13,6 +14,10 @@ import {
   type SurfaceStyle,
   type Vec3,
 } from '../geometry/index.ts';
+import {
+  getFactionArchitecturePalette,
+  type FactionArchitecturePalette,
+} from '../world/architecture/factionArchitectures.ts';
 import type { StructuralKind } from '../world/sectorTypes.ts';
 
 export interface FactionBlueprintSpec {
@@ -43,8 +48,8 @@ const BLUEPRINT_SPECS: Readonly<Record<FactionStructureBlueprintId, FactionBluep
     maxHp: 75,
     halfExtents: [5.4, 9.6, 5.4],
     height: 19.2,
-    baseColor: PALETTE_BASE.obsidian,
-    glowColor: PALETTE_GLOW.cyan,
+    baseColor: FACTION_DEFINITIONS.architects.baseColor,
+    glowColor: FACTION_DEFINITIONS.architects.glowColor,
   },
   violet_fractal_cluster: {
     id: 'violet_fractal_cluster',
@@ -54,8 +59,8 @@ const BLUEPRINT_SPECS: Readonly<Record<FactionStructureBlueprintId, FactionBluep
     maxHp: 75,
     halfExtents: [5.0, 9.0, 5.0],
     height: 18.0,
-    baseColor: PALETTE_BASE.slate,
-    glowColor: PALETTE_GLOW.magenta,
+    baseColor: FACTION_DEFINITIONS.weavers.baseColor,
+    glowColor: FACTION_DEFINITIONS.weavers.glowColor,
   },
   gold_ring_obelisk: {
     id: 'gold_ring_obelisk',
@@ -65,8 +70,8 @@ const BLUEPRINT_SPECS: Readonly<Record<FactionStructureBlueprintId, FactionBluep
     maxHp: 80,
     halfExtents: [5.2, 9.5, 5.2],
     height: 19.0,
-    baseColor: PALETTE_BASE.alabaster,
-    glowColor: PALETTE_GLOW.gold,
+    baseColor: FACTION_DEFINITIONS.archivists.baseColor,
+    glowColor: FACTION_DEFINITIONS.archivists.glowColor,
   },
   amber_collector_pylon: {
     id: 'amber_collector_pylon',
@@ -76,8 +81,8 @@ const BLUEPRINT_SPECS: Readonly<Record<FactionStructureBlueprintId, FactionBluep
     maxHp: 75,
     halfExtents: [5.2, 9.4, 5.2],
     height: 18.8,
-    baseColor: PALETTE_BASE.charcoal,
-    glowColor: PALETTE_GLOW.amber,
+    baseColor: FACTION_DEFINITIONS.reclaimers.baseColor,
+    glowColor: FACTION_DEFINITIONS.reclaimers.glowColor,
   },
 };
 
@@ -116,219 +121,605 @@ function makeGlowStyle(
   });
 }
 
+function addOutwardTri(
+  builder: VectorMeshBuilder,
+  a: Vec3,
+  b: Vec3,
+  c: Vec3,
+  centroid: Vec3,
+  style: SurfaceStyle,
+): void {
+  const e1x = b[0] - a[0];
+  const e1y = b[1] - a[1];
+  const e1z = b[2] - a[2];
+  const e2x = c[0] - a[0];
+  const e2y = c[1] - a[1];
+  const e2z = c[2] - a[2];
+  const nx = e1y * e2z - e1z * e2y;
+  const ny = e1z * e2x - e1x * e2z;
+  const nz = e1x * e2y - e1y * e2x;
+  const cx = (a[0] + b[0] + c[0]) / 3 - centroid[0];
+  const cy = (a[1] + b[1] + c[1]) / 3 - centroid[1];
+  const cz = (a[2] + b[2] + c[2]) / 3 - centroid[2];
+  if (nx * cx + ny * cy + nz * cz < 0) {
+    builder.addTri(a, c, b, style, EDGE_ALL_TRI);
+  } else {
+    builder.addTri(a, b, c, style, EDGE_ALL_TRI);
+  }
+}
+
 /**
- * Menacing hovering Harvester: faceted octahedron/prism core flanked by twin
- * angled dark-charcoal cutting pylons and glowing emitter rings.
+ * Emits a closed 8-triangle folded origami crystal blade from `base` to sharp `tip`,
+ * spanned by `wingVec` (chord ridge) and `thickVec` (cross-fold thickness), with
+ * guaranteed outward normals and zero boxy slabs (Weavers grammar).
+ */
+export function addOrigamiBlade(
+  builder: VectorMeshBuilder,
+  base: Vec3,
+  tip: Vec3,
+  wingVec: Vec3,
+  thickVec: Vec3,
+  style: SurfaceStyle,
+  midRatio = 0.34,
+  backWingScale = 0.3,
+): void {
+  const mx = base[0] + (tip[0] - base[0]) * midRatio;
+  const my = base[1] + (tip[1] - base[1]) * midRatio;
+  const mz = base[2] + (tip[2] - base[2]) * midRatio;
+  const mid: Vec3 = [mx, my, mz];
+  const pOuter: Vec3 = [mx + wingVec[0], my + wingVec[1], mz + wingVec[2]];
+  const pInner: Vec3 = [
+    mx - wingVec[0] * backWingScale,
+    my - wingVec[1] * backWingScale,
+    mz - wingVec[2] * backWingScale,
+  ];
+  const pTop: Vec3 = [mx + thickVec[0], my + thickVec[1], mz + thickVec[2]];
+  const pBot: Vec3 = [mx - thickVec[0], my - thickVec[1], mz - thickVec[2]];
+
+  const ring: readonly Vec3[] = [pTop, pOuter, pBot, pInner];
+  for (let i = 0; i < 4; i++) {
+    const a = ring[i]!;
+    const b = ring[(i + 1) % 4]!;
+    addOutwardTri(builder, a, b, tip, mid, style);
+    addOutwardTri(builder, b, a, base, mid, style);
+  }
+}
+
+/**
+ * Emits a crisp 12-member orthogonal hollow frame cube/prism with zero overlapping
+ * corner faces (Architects brutalist hollow-lattice grammar).
+ */
+export function addHollowFrameBox(
+  builder: VectorMeshBuilder,
+  center: Vec3,
+  size: Vec3,
+  thickness: number,
+  style: SurfaceStyle,
+): void {
+  const [cx, cy, cz] = center;
+  const [sx, sy, sz] = size;
+  const t = Math.min(thickness, sx * 0.32, sy * 0.32, sz * 0.32);
+  const ox = sx * 0.5 - t * 0.5;
+  const oy = sy * 0.5 - t * 0.5;
+  const oz = sz * 0.5 - t * 0.5;
+  const innerX = Math.max(0.06, sx - t * 2);
+  const innerZ = Math.max(0.06, sz - t * 2);
+
+  for (const dx of [-1, 1] as const) {
+    for (const dz of [-1, 1] as const) {
+      builder.addBox({
+        center: [cx + dx * ox, cy, cz + dz * oz],
+        size: [t, sy, t],
+        style,
+      });
+    }
+  }
+  for (const dy of [-1, 1] as const) {
+    for (const dz of [-1, 1] as const) {
+      builder.addBox({
+        center: [cx, cy + dy * oy, cz + dz * oz],
+        size: [innerX, t, t],
+        style,
+      });
+    }
+    for (const dx of [-1, 1] as const) {
+      builder.addBox({
+        center: [cx + dx * ox, cy + dy * oy, cz],
+        size: [t, t, innerZ],
+        style,
+      });
+    }
+  }
+}
+
+/**
+ * Emits a ribbed industrial foundry smokestack/exhaust vent with a recessed glowing
+ * ember crown (Reclaimers armored-foundry grammar).
+ */
+export function addFoundryStack(
+  builder: VectorMeshBuilder,
+  baseCenter: Vec3,
+  height: number,
+  radius: number,
+  hullStyle: SurfaceStyle,
+  emberStyle: SurfaceStyle,
+  ribs = 2,
+): void {
+  const [bx, by, bz] = baseCenter;
+  builder.addTaperedPrism({
+    baseCenter,
+    height,
+    bottomRadius: radius * 1.15,
+    topRadius: radius * 0.86,
+    sides: 6,
+    style: hullStyle,
+    capStyle: emberStyle,
+  });
+  for (let i = 1; i <= ribs; i++) {
+    const frac = i / (ribs + 1);
+    const ry = by + height * frac;
+    const r = radius * (1.22 - frac * 0.16);
+    builder.addTaperedPrism({
+      baseCenter: [bx, ry - height * 0.05, bz],
+      height: Math.max(0.14, height * 0.1),
+      bottomRadius: r,
+      topRadius: r * 0.94,
+      sides: 6,
+      style: hullStyle,
+    });
+  }
+  builder.addTaperedPrism({
+    baseCenter: [bx, by + height, bz],
+    height: Math.max(0.16, height * 0.12),
+    bottomRadius: radius * 0.72,
+    topRadius: radius * 0.54,
+    sides: 6,
+    style: emberStyle,
+  });
+}
+
+/**
+ * Emits dual intersecting tilted golden astrolabe rings (Archivists sanctuary grammar).
+ */
+export function addAstrolabeRings(
+  builder: VectorMeshBuilder,
+  center: Vec3,
+  outerRadius: number,
+  innerRadius: number,
+  primaryStyle: SurfaceStyle,
+  goldStyle: SurfaceStyle,
+  segments = 12,
+  tubeWidth = 0.24,
+): void {
+  builder.addRingTruss({
+    center,
+    radius: outerRadius,
+    tubeWidth,
+    tubeDepth: tubeWidth * 0.84,
+    segments,
+    rotation: [Math.PI * 0.5 + 0.5, 0.28, 0],
+    style: goldStyle,
+    accentStyle: goldStyle,
+  });
+  builder.addRingTruss({
+    center,
+    radius: innerRadius,
+    tubeWidth: tubeWidth * 0.82,
+    tubeDepth: tubeWidth * 0.74,
+    segments,
+    rotation: [Math.PI * 0.5 - 0.54, -0.34, 0.24],
+    style: primaryStyle,
+    accentStyle: goldStyle,
+  });
+}
+
+/**
+ * Emits a 4-sided sloped trapezoidal blast-armor hull aligned cleanly to world axes
+ * (Reclaimers armored-foundry grammar).
+ */
+export function addSlopedArmorHull(
+  builder: VectorMeshBuilder,
+  baseCenter: Vec3,
+  height: number,
+  bottomRadius: number | readonly [number, number],
+  topRadius: number | readonly [number, number],
+  hullStyle: SurfaceStyle,
+  capStyle: SurfaceStyle,
+  topOffset?: Vec3,
+): void {
+  builder.addTaperedPrism({
+    baseCenter,
+    height,
+    bottomRadius,
+    topRadius,
+    sides: 4,
+    phaseAngle: Math.PI * 0.25,
+    topOffset,
+    style: hullStyle,
+    capStyle,
+  });
+}
+
+export type FactionMeshPartBuilder = (
+  builder: VectorMeshBuilder,
+  pal: FactionArchitecturePalette,
+) => void;
+
+/** Builds a faction-styled `THREE.BufferGeometry` via a declarative per-faction builder table. */
+export function buildFactionMesh(
+  faction: FactionId,
+  builders: Readonly<Record<FactionId, FactionMeshPartBuilder>>,
+): THREE.BufferGeometry {
+  const pal = getFactionArchitecturePalette(faction);
+  const builder = new VectorMeshBuilder();
+  builders[faction](builder, pal);
+  return builder.toBufferGeometry();
+}
+
+const HARVESTER_BUILDERS: Readonly<Record<FactionId, FactionMeshPartBuilder>> = {
+  weavers(builder, pal) {
+    // Origami collector manta: swept triangular crystal hull, twin forward pincer fins, ventral prism cone
+    builder.addTaperedPrism({
+      baseCenter: [0, -0.35, 0],
+      height: 1.55,
+      bottomRadius: [2.3, 2.55],
+      topRadius: [0.55, 0.7],
+      sides: 3,
+      phaseAngle: Math.PI * 0.5,
+      style: pal.primary,
+      capStyle: pal.glow,
+    });
+    builder.addTaperedPrism({
+      baseCenter: [0, -1.35, 0.1],
+      height: 1.0,
+      bottomRadius: [0.5, 0.6],
+      topRadius: [2.2, 2.4],
+      sides: 3,
+      phaseAngle: Math.PI * 0.5,
+      style: pal.secondary,
+    });
+    for (const side of [-1, 1] as const) {
+      addOrigamiBlade(
+        builder,
+        [side * 1.1, 0.15, -0.4],
+        [side * 3.85, 0.55, -1.75],
+        [side * 0.3, 0.18, 1.45],
+        [0, 0.28, 0],
+        pal.secondary,
+        0.32,
+      );
+      addOrigamiBlade(
+        builder,
+        [side * 1.05, -0.25, 0.6],
+        [side * 1.55, -1.7, 2.45],
+        [side * 0.42, 0.25, -0.2],
+        [0, 0.22, 0.18],
+        pal.glow,
+        0.38,
+      );
+    }
+    builder.addPolyhedron({
+      center: [0, 1.85, -0.25],
+      radius: 0.72,
+      kind: 'diamond',
+      scale: [0.72, 1.35, 1.15],
+      style: pal.accent,
+    });
+    builder.addTaperedPrism({
+      baseCenter: [0, -2.35, 0.15],
+      height: 1.05,
+      bottomRadius: 0.0,
+      topRadius: 0.92,
+      sides: 3,
+      phaseAngle: Math.PI * 0.5,
+      style: pal.glow,
+    });
+  },
+  architects(builder, pal) {
+    // Brutalist hollow cube-frame extractor with suspended violet core & cantilevered mining rails
+    addHollowFrameBox(builder, [0, 0.45, 0], [3.3, 2.6, 3.3], 0.34, pal.primary);
+    builder.addBox({
+      center: [0, 0.45, 0],
+      size: [1.45, 1.45, 1.45],
+      rotation: [0, Math.PI * 0.25, 0],
+      style: pal.glow,
+    });
+    builder.addBox({ center: [0, 2.05, 0], size: [1.9, 0.34, 1.9], style: pal.secondary });
+    for (const side of [-1, 1] as const) {
+      builder.addBox({ center: [side * 2.15, 0.35, 0.2], size: [1.1, 0.32, 0.5], style: pal.secondary });
+      addHollowFrameBox(builder, [side * 2.85, -0.15, 0.45], [1.05, 2.4, 1.45], 0.2, pal.secondary);
+      builder.addBox({ center: [side * 2.85, -0.55, 0.45], size: [0.34, 1.75, 0.38], style: pal.glow });
+    }
+    addHollowFrameBox(builder, [0, -1.65, 0.1], [2.1, 0.62, 2.1], 0.22, pal.glow);
+  },
+  reclaimers(builder, pal) {
+    // Heavy sloped armored slag-hauler barge with twin ribbed smokestacks & ventral jaws
+    addSlopedArmorHull(builder, [0, -0.75, 0], 1.75, [2.75, 3.05], [1.95, 2.25], pal.primary, pal.secondary);
+    addSlopedArmorHull(builder, [0, -0.55, 2.1], 1.25, [1.55, 1.05], [1.0, 0.65], pal.secondary, pal.accent);
+    for (const side of [-1, 1] as const) {
+      addFoundryStack(builder, [side * 1.45, 0.85, -1.15], 2.05, 0.42, pal.secondary, pal.glow, 2);
+      builder.addBox({
+        center: [side * 2.2, -0.85, 0.55],
+        size: [0.72, 2.15, 1.35],
+        rotation: [0.18, 0, side * 0.26],
+        style: pal.primary,
+      });
+      builder.addBox({
+        center: [side * 1.75, -1.65, 0.78],
+        size: [0.3, 1.1, 0.45],
+        rotation: [0.18, 0, -side * 0.22],
+        style: pal.glow,
+      });
+    }
+    builder.addTaperedPrism({
+      baseCenter: [0, -2.15, 0.1],
+      height: 1.4,
+      bottomRadius: 0.95,
+      topRadius: 1.65,
+      sides: 6,
+      style: pal.accent,
+      capStyle: pal.glow,
+    });
+  },
+  archivists(builder, pal) {
+    // Alabaster ringed relic-collector: domed sanctuary vessel, dual golden astrolabe rings, fluted funnel
+    builder.addPolyhedron({
+      center: [0, 0.85, 0],
+      radius: 1.68,
+      kind: 'geodesic1',
+      scale: [1.0, 1.12, 1.0],
+      style: pal.primary,
+    });
+    builder.addTaperedPrism({
+      baseCenter: [0, -2.2, 0],
+      height: 2.35,
+      bottomRadius: 0.52,
+      topRadius: 1.75,
+      sides: 8,
+      style: pal.secondary,
+      capStyle: pal.glow,
+    });
+    builder.addTaperedPrism({
+      baseCenter: [0, 2.45, 0],
+      height: 1.35,
+      bottomRadius: 0.55,
+      topRadius: 0.0,
+      sides: 4,
+      phaseAngle: Math.PI * 0.25,
+      style: pal.glow,
+    });
+    addAstrolabeRings(builder, [0, 0.3, 0], 2.85, 2.25, pal.primary, pal.glow, 12, 0.24);
+  },
+};
+
+/**
+ * Builds 1 of 4 StarCraft-distinct faction Harvester meshes:
+ * - Weavers: Origami collector manta
+ * - Architects: Hollow cube-frame extractor
+ * - Reclaimers: Armored slag-hauler barge with twin stacks
+ * - Archivists: Alabaster ringed relic-collector
  */
 export function buildHarvesterGeometry(faction: FactionId): THREE.BufferGeometry {
-  const def = FACTION_DEFINITIONS[faction];
-  const builder = new VectorMeshBuilder();
-
-  const hullStyle = makeHullStyle(PALETTE_BASE.charcoal, def.glowColor, 1.25, 0.15);
-  const armorStyle = makeHullStyle(PALETTE_BASE.obsidian, def.glowColor, 0.95, 0.13);
-  const emitterStyle = makeGlowStyle(def.glowColor, PALETTE_BASE.deepVoid, 2.55);
-
-  // Central faceted octahedron core + armored hexagonal belt
-  builder.addPolyhedron({
-    center: [0, 0.4, 0],
-    radius: 1.85,
-    kind: 'octahedron',
-    scale: [1.05, 1.32, 1.05],
-    style: hullStyle,
-  });
-
-  builder.addTaperedPrism({
-    baseCenter: [0, -0.35, 0],
-    height: 0.95,
-    bottomRadius: 2.25,
-    topRadius: 2.05,
-    sides: 6,
-    style: armorStyle,
-    capStyle: emitterStyle,
-  });
-
-  // Dorsal sensor crown spire
-  builder.addTaperedPrism({
-    baseCenter: [0, 2.1, 0],
-    height: 1.45,
-    bottomRadius: 0.72,
-    topRadius: 0.0,
-    sides: 4,
-    style: emitterStyle,
-  });
-
-  // Twin angled dark-charcoal cutting pylons flanking +/-X
-  for (const side of [-1, 1] as const) {
-    builder.addBox({
-      center: [side * 2.55, 0.15, 0.25],
-      size: [0.68, 3.8, 1.15],
-      rotation: [0.22, 0, side * 0.24],
-      style: armorStyle,
-    });
-    // Inner glowing plasma rail along each cutting pylon
-    builder.addBox({
-      center: [side * 2.12, -0.4, 0.55],
-      size: [0.22, 2.6, 0.34],
-      rotation: [0.22, 0, side * 0.24],
-      style: emitterStyle,
-    });
-    // Horizontal yoke linking core to cutting pylon
-    builder.addBox({
-      center: [side * 1.65, 0.45, 0.0],
-      size: [1.5, 0.44, 0.58],
-      style: hullStyle,
-    });
-  }
-
-  // Twin glowing emitter collimator rings beneath the core
-  builder.addRingTruss({
-    center: [0, -1.55, 0.1],
-    radius: 1.45,
-    tubeWidth: 0.24,
-    tubeDepth: 0.22,
-    segments: 10,
-    rotation: [Math.PI * 0.5, 0, 0],
-    style: emitterStyle,
-    accentStyle: emitterStyle,
-  });
-  builder.addRingTruss({
-    center: [0, -2.25, 0.22],
-    radius: 0.92,
-    tubeWidth: 0.18,
-    tubeDepth: 0.18,
-    segments: 8,
-    rotation: [Math.PI * 0.5, 0, 0],
-    style: emitterStyle,
-    accentStyle: emitterStyle,
-  });
-
-  return builder.toBufferGeometry();
+  return buildFactionMesh(faction, HARVESTER_BUILDERS);
 }
 
+const BUILDER_DRONE_BUILDERS: Readonly<Record<FactionId, FactionMeshPartBuilder>> = {
+  weavers(builder, pal) {
+    // Twin-fin crystal weaver drone: elongated diamond crystal core, 3 swept origami blades, crystal needles
+    builder.addPolyhedron({
+      center: [0, 0.45, 0],
+      radius: 1.18,
+      kind: 'diamond',
+      scale: [0.88, 1.38, 0.88],
+      style: pal.primary,
+    });
+    for (let i = 0; i < 3; i++) {
+      const a = (i / 3) * Math.PI * 2 + Math.PI / 6;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      addOrigamiBlade(
+        builder,
+        [ca * 0.65, 0.35, sa * 0.65],
+        [ca * 2.95, 1.15, sa * 2.95],
+        [-sa * 0.62, 0.28, ca * 0.62],
+        [0, 0.22, 0],
+        pal.secondary,
+        0.34,
+      );
+    }
+    for (const side of [-1, 1] as const) {
+      addOrigamiBlade(
+        builder,
+        [side * 0.95, -0.15, 0],
+        [side * 0.65, -2.05, 0],
+        [side * 0.34, 0.1, 0.28],
+        [0, 0.12, 0.24],
+        pal.glow,
+        0.36,
+      );
+    }
+  },
+  architects(builder, pal) {
+    // Orthogonal truss-frame fabricator: open hollow cube cage + floating inner core + 4 downward legs
+    addHollowFrameBox(builder, [0, 0.55, 0], [2.45, 1.95, 2.45], 0.26, pal.primary);
+    builder.addBox({ center: [0, 0.55, 0], size: [0.95, 0.95, 0.95], style: pal.glow });
+    for (const dx of [-1, 1] as const) {
+      for (const dz of [-1, 1] as const) {
+        builder.addBox({ center: [dx * 1.1, -0.85, dz * 1.1], size: [0.24, 1.45, 0.24], style: pal.secondary });
+        builder.addBox({ center: [dx * 1.1, -1.7, dz * 1.1], size: [0.34, 0.28, 0.34], style: pal.glow });
+      }
+    }
+  },
+  reclaimers(builder, pal) {
+    // Armored weld-claw forge drone: sloped hex forge body, twin micro-stacks, articulated weld claws
+    builder.addTaperedPrism({
+      baseCenter: [0, -0.35, 0],
+      height: 1.4,
+      bottomRadius: 1.75,
+      topRadius: 1.35,
+      sides: 6,
+      style: pal.primary,
+      capStyle: pal.secondary,
+    });
+    for (const side of [-1, 1] as const) {
+      addFoundryStack(builder, [side * 0.92, 0.9, -0.25], 1.15, 0.28, pal.secondary, pal.glow, 1);
+      builder.addBox({
+        center: [side * 1.35, -0.85, 0.25],
+        size: [0.44, 1.45, 0.62],
+        rotation: [0.16, 0, -side * 0.28],
+        style: pal.primary,
+      });
+      builder.addBox({
+        center: [side * 0.96, -1.78, 0.42],
+        size: [0.24, 0.72, 0.28],
+        rotation: [0.16, 0, side * 0.22],
+        style: pal.glow,
+      });
+    }
+    builder.addBox({ center: [0, -0.55, 0.7], size: [0.75, 0.45, 0.52], style: pal.accent });
+  },
+  archivists(builder, pal) {
+    // Miniature ringed sanctuary-orb drone: geodesic alabaster orb, twin golden rings, resonator needle
+    builder.addPolyhedron({ center: [0, 0.4, 0], radius: 1.05, kind: 'geodesic1', style: pal.primary });
+    addAstrolabeRings(builder, [0, 0.4, 0], 2.38, 1.88, pal.secondary, pal.glow, 12, 0.2);
+    builder.addTaperedPrism({
+      baseCenter: [0, -2.15, 0],
+      height: 1.45,
+      bottomRadius: 0.0,
+      topRadius: 0.42,
+      sides: 6,
+      style: pal.glow,
+    });
+    builder.addTaperedPrism({
+      baseCenter: [0, 1.4, 0],
+      height: 0.75,
+      bottomRadius: 0.36,
+      topRadius: 0.0,
+      sides: 4,
+      phaseAngle: Math.PI * 0.25,
+      style: pal.glow,
+    });
+  },
+};
+
 /**
- * Sleek hovering Builder Drone: faceted diamond core surrounded by twin tilted
- * glowing orbital rings and twin downward holographic projector prongs.
+ * Builds 1 of 4 StarCraft-distinct faction Builder Drone meshes:
+ * - Weavers: Twin-fin crystal weaver drone
+ * - Architects: Orthogonal truss-frame fabricator
+ * - Reclaimers: Armored weld-claw forge drone
+ * - Archivists: Miniature ringed sanctuary-orb drone
  */
 export function buildBuilderDroneGeometry(faction: FactionId): THREE.BufferGeometry {
-  const def = FACTION_DEFINITIONS[faction];
-  const builder = new VectorMeshBuilder();
-
-  const hullStyle = makeHullStyle(def.baseColor, def.glowColor, 1.15, 0.12);
-  const glowStyle = makeGlowStyle(def.glowColor, PALETTE_BASE.deepVoid, 2.5);
-
-  // Sleek central diamond core
-  builder.addPolyhedron({
-    center: [0, 0.35, 0],
-    radius: 1.25,
-    kind: 'diamond',
-    scale: [1.05, 0.95, 1.05],
-    style: hullStyle,
-  });
-
-  // Twin tilted intersecting orbital ring trusses
-  builder.addRingTruss({
-    center: [0, 0.35, 0],
-    radius: 2.55,
-    tubeWidth: 0.24,
-    tubeDepth: 0.2,
-    segments: 12,
-    rotation: [Math.PI * 0.5 + 0.48, 0.25, 0],
-    style: hullStyle,
-    accentStyle: glowStyle,
-  });
-  builder.addRingTruss({
-    center: [0, 0.35, 0],
-    radius: 2.15,
-    tubeWidth: 0.2,
-    tubeDepth: 0.18,
-    segments: 12,
-    rotation: [Math.PI * 0.5 - 0.52, -0.35, 0.2],
-    style: glowStyle,
-    accentStyle: glowStyle,
-  });
-
-  // Twin downward holographic projector prongs
-  for (const side of [-1, 1] as const) {
-    builder.addBox({
-      center: [side * 1.25, -0.55, 0],
-      size: [0.34, 1.55, 0.42],
-      rotation: [0, 0, -side * 0.22],
-      style: hullStyle,
-    });
-    builder.addTaperedPrism({
-      baseCenter: [side * 1.08, -2.05, 0],
-      height: 0.85,
-      bottomRadius: 0.0,
-      topRadius: 0.3,
-      sides: 4,
-      style: glowStyle,
-    });
-  }
-
-  return builder.toBufferGeometry();
+  return buildFactionMesh(faction, BUILDER_DRONE_BUILDERS);
 }
 
+const HOSTILE_ENFORCER_CORE = makeGlowStyle([1.0, 0.16, 0.24], PALETTE_BASE.deepVoid, 2.65);
+
+const ENFORCER_BUILDERS: Readonly<Record<FactionId, FactionMeshPartBuilder>> = {
+  weavers(builder, pal) {
+    // Razor-wing origami dart-enforcer oriented along +Z forward (zero boxes)
+    addOrigamiBlade(builder, [0, 0, -2.1], [0, 0, 2.85], [0.95, 0, 0], [0, 0.42, 0], pal.primary, 0.38, 1.0);
+    addOrigamiBlade(builder, [0, 0.22, -1.6], [0, 0.2, 1.75], [0, 0.75, 0], [0.16, 0, 0], HOSTILE_ENFORCER_CORE, 0.35, 0.15);
+    for (const side of [-1, 1] as const) {
+      addOrigamiBlade(
+        builder,
+        [side * 0.55, 0, 0.45],
+        [side * 3.45, -0.18, -1.55],
+        [side * 0.15, 0.05, 1.25],
+        [0, 0.16, 0],
+        pal.secondary,
+        0.34,
+      );
+      addOrigamiBlade(
+        builder,
+        [side * 0.7, 0.06, 0.85],
+        [side * 2.55, -0.05, -0.25],
+        [side * 0.12, 0.06, 0.45],
+        [0, 0.1, 0],
+        pal.glow,
+        0.4,
+      );
+    }
+  },
+  architects(builder, pal) {
+    // Twin-rail brutalist lattice striker oriented along +Z forward
+    addHollowFrameBox(builder, [0, 0, -0.3], [1.9, 1.05, 2.25], 0.22, pal.primary);
+    builder.addBox({ center: [0, 0, -0.1], size: [0.78, 0.56, 1.35], style: HOSTILE_ENFORCER_CORE });
+    for (const side of [-1, 1] as const) {
+      builder.addBox({ center: [side * 1.42, 0, 0.45], size: [0.54, 0.58, 4.35], style: pal.secondary });
+      builder.addBox({ center: [side * 1.42, 0.34, 0.7], size: [0.18, 0.16, 3.6], style: pal.glow });
+      builder.addBox({ center: [side * 1.95, 0.38, -1.05], size: [0.72, 0.92, 0.24], style: pal.primary });
+    }
+    builder.addBox({ center: [0, 0, 1.85], size: [2.25, 0.24, 0.42], style: pal.glow });
+  },
+  reclaimers(builder, pal) {
+    // Heavy sloped-armor wedge gunboat with twin exhaust stacks (+Z forward)
+    addSlopedArmorHull(builder, [0, -0.58, -0.1], 1.24, [2.25, 2.55], [1.35, 1.75], pal.primary, pal.secondary);
+    builder.addBox({ center: [0, 0.05, 1.75], size: [0.92, 0.46, 1.15], style: HOSTILE_ENFORCER_CORE });
+    for (const side of [-1, 1] as const) {
+      builder.addBox({
+        center: [side * 1.55, -0.05, 0.65],
+        size: [0.84, 0.62, 2.55],
+        rotation: [0, -side * 0.14, 0],
+        style: pal.secondary,
+      });
+      addFoundryStack(builder, [side * 1.18, 0.42, -1.25], 1.25, 0.32, pal.secondary, pal.glow, 1);
+    }
+  },
+  archivists(builder, pal) {
+    // Alabaster chevron-and-halo guardian (+Z forward)
+    builder.addTaperedPrism({
+      baseCenter: [0, -0.32, -0.1],
+      height: 0.72,
+      bottomRadius: [0.95, 2.35],
+      topRadius: [0.62, 1.85],
+      sides: 6,
+      style: pal.primary,
+      capStyle: pal.glow,
+    });
+    builder.addPolyhedron({
+      center: [0, 0.05, 2.15],
+      radius: 0.68,
+      kind: 'diamond',
+      scale: [0.7, 0.48, 1.45],
+      style: HOSTILE_ENFORCER_CORE,
+    });
+    for (const side of [-1, 1] as const) {
+      builder.addBox({
+        center: [side * 1.72, -0.04, -0.35],
+        size: [2.25, 0.22, 0.88],
+        rotation: [0, -side * 0.48, -side * 0.12],
+        style: pal.primary,
+      });
+      builder.addBox({
+        center: [side * 1.65, 0.02, 0.12],
+        size: [2.05, 0.14, 0.2],
+        rotation: [0, -side * 0.48, -side * 0.12],
+        style: pal.glow,
+      });
+    }
+    builder.addRingTruss({
+      center: [0, 0.18, -1.15],
+      radius: 1.92,
+      tubeWidth: 0.22,
+      tubeDepth: 0.18,
+      segments: 12,
+      rotation: [0.24, 0, 0],
+      style: pal.glow,
+      accentStyle: pal.primary,
+    });
+  },
+};
+
 /**
- * Razor-sharp predator Enforcer interceptor: swept chevron wings, forward needle
- * prism, dorsal blade, and blazing hostile core accent.
+ * Builds 1 of 4 StarCraft-distinct faction Enforcer fighter meshes (oriented `+Z` forward):
+ * - Weavers: Razor-wing origami dart-enforcer
+ * - Architects: Twin-rail brutalist lattice striker
+ * - Reclaimers: Heavy sloped-armor wedge gunboat with exhaust stacks
+ * - Archivists: Alabaster chevron-and-halo guardian
  */
 export function buildEnforcerGeometry(faction: FactionId): THREE.BufferGeometry {
-  const def = FACTION_DEFINITIONS[faction];
-  const builder = new VectorMeshBuilder();
-
-  const crimsonCore: RgbTuple = [1.0, 0.14, 0.22];
-  const hullStyle = makeHullStyle(PALETTE_BASE.obsidian, def.glowColor, 1.15, 0.11);
-  const coreStyle = makeGlowStyle(crimsonCore, PALETTE_BASE.deepVoid, 2.65);
-  const accentStyle = makeGlowStyle(def.glowColor, PALETTE_BASE.deepVoid, 2.2);
-
-  // Sleek arrowhead central fuselage aligned along -Z forward
-  builder.addBox({
-    center: [0, 0, 0.2],
-    size: [1.05, 0.62, 3.2],
-    style: hullStyle,
-  });
-  // Forward predator beak
-  builder.addPolyhedron({
-    center: [0, 0, -2.15],
-    radius: 0.82,
-    kind: 'octahedron',
-    scale: [0.72, 0.45, 1.85],
-    style: coreStyle,
-  });
-  // Blazing core spine ridge
-  builder.addBox({
-    center: [0, 0.44, 0.05],
-    size: [0.24, 0.52, 2.75],
-    style: coreStyle,
-  });
-
-  // Swept razor chevron wings (+/-X)
-  for (const side of [-1, 1] as const) {
-    builder.addBox({
-      center: [side * 1.75, -0.04, 0.55],
-      size: [2.45, 0.22, 1.05],
-      rotation: [0, side * 0.52, side * 0.14],
-      style: hullStyle,
-    });
-    // Wing leading-edge blade glow
-    builder.addBox({
-      center: [side * 1.85, -0.04, 0.05],
-      size: [2.2, 0.14, 0.22],
-      rotation: [0, side * 0.52, side * 0.14],
-      style: accentStyle,
-    });
-    // Twin rear thruster vents
-    builder.addTaperedPrism({
-      baseCenter: [side * 0.65, 0, 1.85],
-      height: 0.72,
-      bottomRadius: 0.26,
-      topRadius: 0.14,
-      sides: 6,
-      style: coreStyle,
-    });
-  }
-
-  return builder.toBufferGeometry();
+  return buildFactionMesh(faction, ENFORCER_BUILDERS);
 }
 
 /**
@@ -541,11 +932,13 @@ function addRetainingSkirt(
   });
 }
 
-/** Builds the Architects' faceted geodesic relay dome on 4 sleek angled truss legs. */
+/** Builds the Architects' faceted geodesic relay dome on 4 sleek angled truss legs (violet palette). */
 function buildCyanRelayDome(): THREE.BufferGeometry {
   const builder = new VectorMeshBuilder();
-  const hull = makeHullStyle(PALETTE_BASE.obsidian, PALETTE_GLOW.cyan, 1.05, 0.12);
-  const accent = makeGlowStyle(PALETTE_GLOW.cyan, PALETTE_BASE.deepVoid, 2.25);
+  const pal = getFactionArchitecturePalette('architects');
+  const hull = pal.primary;
+  const trim = pal.secondary;
+  const accent = pal.glow;
 
   addRetainingSkirt(builder, 3.5, 5.2, 8, hull);
 
@@ -573,7 +966,7 @@ function buildCyanRelayDome(): THREE.BufferGeometry {
       segments: 3,
       crossSection: 'triangle',
       strutThickness: 0.16,
-      style: hull,
+      style: trim,
     });
   }
 
@@ -604,7 +997,7 @@ function buildCyanRelayDome(): THREE.BufferGeometry {
     tubeDepth: 0.3,
     segments: 16,
     rotation: [Math.PI * 0.5 + 0.18, 0, 0],
-    style: hull,
+    style: trim,
     accentStyle: accent,
   });
   builder.addTaperedPrism({
@@ -619,11 +1012,13 @@ function buildCyanRelayDome(): THREE.BufferGeometry {
   return builder.toBufferGeometry();
 }
 
-/** Builds the Weavers' nested recursive tilted Menger & octahedron fractal cluster. */
+/** Builds the Weavers' nested recursive tilted Menger & crystal fractal cluster (cyan palette). */
 function buildVioletFractalCluster(): THREE.BufferGeometry {
   const builder = new VectorMeshBuilder();
-  const hull = makeHullStyle(PALETTE_BASE.slate, PALETTE_GLOW.violet, 1.05, 0.13);
-  const inner = makeGlowStyle(PALETTE_GLOW.magenta, PALETTE_BASE.deepVoid, 2.35);
+  const pal = getFactionArchitecturePalette('weavers');
+  const hull = pal.primary;
+  const trim = pal.secondary;
+  const inner = pal.glow;
 
   addRetainingSkirt(builder, 3.5, 4.8, 6, hull);
 
@@ -664,18 +1059,20 @@ function buildVioletFractalCluster(): THREE.BufferGeometry {
       radius: 1.45,
       kind: 'octahedron',
       rotation: [0.35, a, -0.25],
-      style: hull,
+      style: trim,
     });
   }
 
   return builder.toBufferGeometry();
 }
 
-/** Builds the Archivists' alabaster obelisk crowned with glowing interlocking golden rings. */
+/** Builds the Archivists' alabaster obelisk crowned with glowing interlocking solar-gold rings. */
 function buildGoldRingObelisk(): THREE.BufferGeometry {
   const builder = new VectorMeshBuilder();
-  const alabaster = makeHullStyle(PALETTE_BASE.alabaster, PALETTE_GLOW.gold, 1.0, 0.16);
-  const gold = makeGlowStyle(PALETTE_GLOW.gold, PALETTE_BASE.obsidian, 2.25);
+  const pal = getFactionArchitecturePalette('archivists');
+  const alabaster = pal.primary;
+  const marble = pal.secondary;
+  const gold = pal.glow;
 
   addRetainingSkirt(builder, 3.5, 4.9, 4, alabaster, Math.PI * 0.25);
 
@@ -696,7 +1093,7 @@ function buildGoldRingObelisk(): THREE.BufferGeometry {
     topRadius: 2.9,
     sides: 4,
     phaseAngle: Math.PI * 0.25,
-    style: alabaster,
+    style: marble,
     capStyle: gold,
   });
 
@@ -720,36 +1117,19 @@ function buildGoldRingObelisk(): THREE.BufferGeometry {
     style: gold,
   });
 
-  // Twin interlocking glowing golden rings crowning the obelisk
-  builder.addRingTruss({
-    center: [0, 13.6, 0],
-    radius: 4.5,
-    tubeWidth: 0.36,
-    tubeDepth: 0.32,
-    segments: 16,
-    rotation: [Math.PI * 0.5 + 0.55, 0.3, 0],
-    style: gold,
-    accentStyle: gold,
-  });
-  builder.addRingTruss({
-    center: [0, 13.6, 0],
-    radius: 3.65,
-    tubeWidth: 0.3,
-    tubeDepth: 0.28,
-    segments: 16,
-    rotation: [Math.PI * 0.5 - 0.55, -0.4, 0.25],
-    style: alabaster,
-    accentStyle: gold,
-  });
+  // Twin interlocking glowing solar-gold astrolabe rings crowning the obelisk
+  addAstrolabeRings(builder, [0, 13.6, 0], 4.5, 3.65, alabaster, gold, 16, 0.34);
 
   return builder.toBufferGeometry();
 }
 
-/** Builds the Reclaimers' angular dark-charcoal energy extractor spire with glowing amber conduit fins. */
+/** Builds the Reclaimers' angular dark-iron energy extractor spire with glowing ember conduit fins. */
 function buildAmberCollectorPylon(): THREE.BufferGeometry {
   const builder = new VectorMeshBuilder();
-  const hull = makeHullStyle(PALETTE_BASE.charcoal, PALETTE_GLOW.amber, 1.1, 0.15);
-  const hot = makeGlowStyle(PALETTE_GLOW.amber, PALETTE_BASE.deepVoid, 2.4);
+  const pal = getFactionArchitecturePalette('reclaimers');
+  const hull = pal.primary;
+  const iron = pal.secondary;
+  const hot = pal.glow;
 
   addRetainingSkirt(builder, 3.5, 5.0, 6, hull);
 
@@ -772,11 +1152,11 @@ function buildAmberCollectorPylon(): THREE.BufferGeometry {
     topRadius: 1.05,
     sides: 6,
     twist: 0.28,
-    style: hull,
+    style: iron,
     capStyle: hot,
   });
 
-  // 4 splayed glowing amber conduit fin buttresses
+  // 4 splayed glowing ember conduit fin buttresses
   for (let i = 0; i < 4; i++) {
     const a = (i / 4) * Math.PI * 2;
     const cosA = Math.cos(a);
@@ -817,106 +1197,220 @@ function buildAmberCollectorPylon(): THREE.BufferGeometry {
   return builder.toBufferGeometry();
 }
 
+const RELAY_GATE_BUILDERS: Readonly<Record<FactionId, FactionMeshPartBuilder>> = {
+  weavers(builder, pal) {
+    // Faceted crystal retaining skirt & hexagonal twisted plinth (zero boxes!)
+    addRetainingSkirt(builder, 6.5, 5.5, 6, pal.primary);
+    builder.addTaperedPrism({
+      baseCenter: [0, 0, 0],
+      height: 2.2,
+      bottomRadius: 5.5,
+      topRadius: 4.3,
+      sides: 6,
+      twist: 0.2,
+      style: pal.primary,
+      capStyle: pal.glow,
+    });
+    for (const side of [-1, 1] as const) {
+      builder.addTaperedPrism({
+        baseCenter: [side * 4.35, 1.8, 0],
+        height: 16.6,
+        bottomRadius: [1.55, 1.85],
+        topRadius: [0.42, 0.65],
+        sides: 3,
+        phaseAngle: side > 0 ? 0 : Math.PI,
+        topOffset: [-side * 3.85, 0, 0],
+        style: pal.secondary,
+        capStyle: pal.glow,
+      });
+      addOrigamiBlade(
+        builder,
+        [side * 3.8, 4.4, 0],
+        [side * 6.3, 13.6, 0],
+        [side * 0.35, -1.8, 1.55],
+        [0, 0.35, 0.55],
+        pal.primary,
+        0.36,
+      );
+      addOrigamiBlade(
+        builder,
+        [side * 3.4, 3.0, 0],
+        [side * 0.55, 17.6, 0],
+        [-side * 0.55, 0.2, 0.45],
+        [0, 0, 0.25],
+        pal.glow,
+        0.45,
+      );
+    }
+    builder.addPolyhedron({
+      center: [0, 18.9, 0],
+      radius: 1.55,
+      kind: 'diamond',
+      scale: [1.35, 1.12, 0.85],
+      style: pal.accent,
+    });
+    builder.addPolyhedron({
+      center: [0, 10.6, 0],
+      radius: 2.05,
+      kind: 'diamond',
+      scale: [0.9, 1.55, 0.9],
+      style: pal.glow,
+    });
+    for (let i = 0; i < 3; i++) {
+      const a = (i / 3) * Math.PI * 2 + 0.35;
+      builder.addPolyhedron({
+        center: [Math.cos(a) * 2.55, 10.6 + (i - 1) * 1.15, Math.sin(a) * 2.55],
+        radius: 0.68,
+        kind: 'octahedron',
+        scale: [0.68, 1.35, 0.68],
+        style: pal.accent,
+      });
+    }
+  },
+  architects(builder, pal) {
+    // Brutalist square retaining skirt & stepped orthogonal foundation
+    addRetainingSkirt(builder, 6.5, 5.7, 4, pal.primary, Math.PI * 0.25);
+    builder.addBox({ center: [0, 0.95, 0], size: [9.4, 1.9, 7.2], style: pal.primary });
+    builder.addBox({ center: [0, 2.25, 0], size: [7.8, 0.7, 5.6], style: pal.secondary });
+    for (const side of [-1, 1] as const) {
+      addHollowFrameBox(builder, [side * 4.05, 9.8, 0], [2.35, 14.4, 2.85], 0.42, pal.primary);
+      addHollowFrameBox(builder, [side * 5.2, 11.4, 0], [2.2, 3.2, 3.4], 0.34, pal.secondary);
+      addHollowFrameBox(builder, [side * 4.35, 17.8, 0], [2.8, 2.6, 3.2], 0.36, pal.secondary);
+      builder.addBox({ center: [side * 2.75, 10.0, 0], size: [0.28, 12.6, 0.55], style: pal.glow });
+    }
+    addHollowFrameBox(builder, [0, 17.8, 0], [6.2, 2.2, 2.8], 0.38, pal.primary);
+    builder.addBox({ center: [0, 19.35, 0], size: [4.8, 0.7, 1.8], style: pal.glow });
+    addHollowFrameBox(builder, [0, 10.6, 0], [4.5, 4.5, 2.6], 0.26, pal.secondary);
+    builder.addBox({
+      center: [0, 10.6, 0],
+      size: [2.25, 2.25, 2.25],
+      rotation: [0, Math.PI * 0.25, 0],
+      style: pal.glow,
+    });
+  },
+  reclaimers(builder, pal) {
+    // Sloped armored iron foundry blast-gate: wide retaining skirt & sloped blast plinth
+    addRetainingSkirt(builder, 6.5, 6.1, 4, pal.primary, Math.PI * 0.25);
+    addSlopedArmorHull(builder, [0, 0, 0], 2.5, [6.0, 5.1], [5.1, 4.2], pal.primary, pal.secondary);
+    for (const side of [-1, 1] as const) {
+      addSlopedArmorHull(
+        builder,
+        [side * 3.75, 2.3, 0],
+        12.2,
+        [1.85, 2.35],
+        [1.35, 1.75],
+        pal.primary,
+        pal.accent,
+        [-side * 0.55, 0, 0],
+      );
+      builder.addBox({
+        center: [side * 4.3, 8.6, 0],
+        size: [0.9, 6.2, 3.1],
+        rotation: [0, 0, side * 0.16],
+        style: pal.secondary,
+      });
+      addFoundryStack(builder, [side * 5.25, 2.1, -0.35], 15.6, 0.92, pal.secondary, pal.glow, 3);
+    }
+    addSlopedArmorHull(builder, [0, 13.9, 0], 3.4, [5.4, 2.5], [4.2, 1.8], pal.primary, pal.accent);
+    builder.addBox({ center: [0, 15.4, 1.85], size: [6.4, 0.72, 0.45], style: pal.glow });
+    builder.addBox({ center: [0, 15.4, -1.85], size: [6.4, 0.72, 0.45], style: pal.glow });
+    builder.addRingTruss({
+      center: [0, 9.2, 0],
+      radius: 2.55,
+      tubeWidth: 0.46,
+      tubeDepth: 0.44,
+      segments: 8,
+      rotation: [0, 0, 0],
+      style: pal.secondary,
+      accentStyle: pal.glow,
+    });
+    builder.addPolyhedron({
+      center: [0, 9.2, 0],
+      radius: 1.55,
+      kind: 'octahedron',
+      scale: [1.15, 1.25, 0.95],
+      style: pal.glow,
+    });
+  },
+  archivists(builder, pal) {
+    // Stepped alabaster sanctuary plinth + deep octagonal retaining skirt
+    addRetainingSkirt(builder, 6.5, 5.5, 8, pal.primary);
+    builder.addTaperedPrism({
+      baseCenter: [0, 0, 0],
+      height: 1.3,
+      bottomRadius: 5.5,
+      topRadius: 4.9,
+      sides: 8,
+      style: pal.primary,
+      capStyle: pal.secondary,
+    });
+    builder.addTaperedPrism({
+      baseCenter: [0, 1.3, 0],
+      height: 1.3,
+      bottomRadius: 4.3,
+      topRadius: 3.7,
+      sides: 8,
+      style: pal.secondary,
+      capStyle: pal.glow,
+    });
+    for (const side of [-1, 1] as const) {
+      builder.addTaperedPrism({
+        baseCenter: [side * 3.55, 2.6, 0],
+        height: 13.6,
+        bottomRadius: 1.28,
+        topRadius: 0.86,
+        sides: 8,
+        style: pal.primary,
+        capStyle: pal.glow,
+      });
+      builder.addTaperedPrism({
+        baseCenter: [side * 3.55, 9.2, 0],
+        height: 0.55,
+        bottomRadius: 1.22,
+        topRadius: 1.22,
+        sides: 8,
+        style: pal.glow,
+      });
+      builder.addTaperedPrism({
+        baseCenter: [side * 3.55, 16.2, 0],
+        height: 2.5,
+        bottomRadius: 0.92,
+        topRadius: 0.0,
+        sides: 4,
+        phaseAngle: Math.PI * 0.25,
+        style: pal.glow,
+      });
+    }
+    addAstrolabeRings(builder, [0, 14.8, 0], 4.85, 3.75, pal.primary, pal.glow, 16, 0.36);
+    builder.addRingTruss({
+      center: [0, 14.8, 0],
+      radius: 5.75,
+      tubeWidth: 0.28,
+      tubeDepth: 0.24,
+      segments: 16,
+      rotation: [0, 0, 0],
+      style: pal.secondary,
+      accentStyle: pal.glow,
+    });
+    builder.addPolyhedron({
+      center: [0, 14.8, 0],
+      radius: 1.55,
+      kind: 'geodesic1',
+      style: pal.glow,
+    });
+  },
+};
+
 /**
- * Physical Faction Relay Gate — the unmistakable local spawn origin for each sector:
- * retaining foundation skirt (y=-6.5..0), octagonal obsidian anchor plinth (y=0..2.4, r=5.8->4.8),
- * 3 splayed triangular truss buttress pylons (y=2..16), elevated glowing ring-truss portal cradle
- * (y=14.5, r=4.2), and a floating central octahedron dispatch core (y=17.5) in faction HDR glow.
+ * Physical Faction Relay Gate — 4 unmistakable StarCraft-grade faction portal architectures
+ * anchored by a deep `-6.5m` retaining foundation skirt so hillside placements never float:
+ * - Weavers: Swept folded origami twin-blade portal arch + suspended prism shard core
+ * - Architects: Massive hollow brutalist square portal frame + cantilevered megacube trusses + floating cube
+ * - Reclaimers: Sloped armored iron foundry blast-gate + twin ribbed ember smokestacks + furnace throat
+ * - Archivists: Stepped alabaster sanctuary plinth + twin fluted obelisk pillars + golden astrolabe rings & solar orb
  */
 export function buildRelayGateGeometry(faction: FactionId): THREE.BufferGeometry {
-  const def = FACTION_DEFINITIONS[faction];
-  const builder = new VectorMeshBuilder();
-
-  const plinthStyle = makeHullStyle(PALETTE_BASE.obsidian, def.glowColor, 1.15, 0.13);
-  const pylonStyle = makeHullStyle(PALETTE_BASE.charcoal, def.glowColor, 1.35, 0.12);
-  const glowStyle = makeGlowStyle(def.glowColor, PALETTE_BASE.deepVoid, 2.65);
-
-  // 0. Deep octagonal retaining foundation skirt (-6.5m..0) anchoring cleanly into mountain slopes
-  addRetainingSkirt(builder, 6.5, 5.8, 8, plinthStyle);
-
-  // 1. Octagonal obsidian anchor plinth (y = 0..2.4, radius 5.8 -> 4.8)
-  builder.addTaperedPrism({
-    baseCenter: [0, 0, 0],
-    height: 2.4,
-    bottomRadius: 5.8,
-    topRadius: 4.8,
-    sides: 8,
-    style: plinthStyle,
-    capStyle: glowStyle,
-  });
-
-  // Inner conduit pedestal collar
-  builder.addTaperedPrism({
-    baseCenter: [0, 2.4, 0],
-    height: 1.4,
-    bottomRadius: 2.7,
-    topRadius: 1.9,
-    sides: 6,
-    style: pylonStyle,
-    capStyle: glowStyle,
-  });
-
-  // 2. Three splayed triangular truss buttress pylons (y = 2..16)
-  for (let i = 0; i < 3; i++) {
-    const a = (i / 3) * Math.PI * 2 + Math.PI / 6;
-    const cosA = Math.cos(a);
-    const sinA = Math.sin(a);
-    builder.addTrussSpan({
-      start: [cosA * 4.55, 2.0, sinA * 4.55],
-      end: [cosA * 3.85, 16.0, sinA * 3.85],
-      width: 1.05,
-      height: 1.05,
-      segments: 4,
-      crossSection: 'triangle',
-      strutThickness: 0.18,
-      style: pylonStyle,
-    });
-    // Crown pylon spire tip
-    builder.addTaperedPrism({
-      baseCenter: [cosA * 3.85, 16.0, sinA * 3.85],
-      height: 2.6,
-      bottomRadius: 0.56,
-      topRadius: 0.0,
-      sides: 3,
-      phaseAngle: a,
-      style: glowStyle,
-    });
-  }
-
-  // 3. Elevated glowing ring-truss portal cradle (y = 14.5, radius = 4.2)
-  builder.addRingTruss({
-    center: [0, 14.5, 0],
-    radius: 4.2,
-    tubeWidth: 0.44,
-    tubeDepth: 0.36,
-    segments: 16,
-    rotation: [Math.PI * 0.5, 0, 0],
-    style: plinthStyle,
-    accentStyle: glowStyle,
-  });
-
-  // Secondary vertical focus halo framing the dispatch core
-  builder.addRingTruss({
-    center: [0, 17.5, 0],
-    radius: 3.15,
-    tubeWidth: 0.28,
-    tubeDepth: 0.24,
-    segments: 12,
-    rotation: [0, Math.PI / 6, 0],
-    style: glowStyle,
-    accentStyle: glowStyle,
-  });
-
-  // 4. Floating central octahedron dispatch core (y = 17.5)
-  builder.addPolyhedron({
-    center: [0, 17.5, 0],
-    radius: 1.65,
-    kind: 'octahedron',
-    scale: [1.0, 1.38, 1.0],
-    style: glowStyle,
-  });
-
-  return builder.toBufferGeometry();
+  return buildFactionMesh(faction, RELAY_GATE_BUILDERS);
 }
 
 /** Builds one of the 4 distinct faction built-structure blueprints (base at y = 0). */

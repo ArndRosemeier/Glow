@@ -95,8 +95,10 @@ export class BeamCutterSystem {
   private readonly energyPool: EnergyPool;
   private readonly energyRatePerSec: number;
   private readonly lockoutSec: number;
-  private readonly maxRange: number;
-  private readonly baseDps: number;
+  private maxRange: number;
+  private baseDps: number;
+  private beamRampMax = 1.0;
+  private sustainedHoldSec = 0;
   private readonly tickIntervalSec: number;
   private bankBonusMultiplier: number;
   private energyDiscount = 0;
@@ -240,6 +242,36 @@ export class BeamCutterSystem {
     }
   }
 
+  /** Applies faction vehicle beam stats (DPS, range, Architects sustained-lock ramp, and glow color). */
+  setFactionWeaponProfile(profile: {
+    readonly baseDps?: number;
+    readonly maxRange?: number;
+    readonly beamRampMax?: number;
+    readonly accentHex?: number;
+  }): void {
+    if (profile.baseDps !== undefined && Number.isFinite(profile.baseDps)) {
+      this.baseDps = clampScalar(profile.baseDps, 20, 220);
+    }
+    if (profile.maxRange !== undefined && Number.isFinite(profile.maxRange)) {
+      this.maxRange = clampScalar(profile.maxRange, 60, 280);
+    }
+    if (profile.beamRampMax !== undefined && Number.isFinite(profile.beamRampMax)) {
+      this.beamRampMax = clampScalar(profile.beamRampMax, 1.0, 2.5);
+    }
+    if (profile.accentHex !== undefined && Number.isFinite(profile.accentHex)) {
+      const mat0 = this.beamMaterials[0];
+      const uColor = mat0?.uniforms['uColor'];
+      if (uColor && uColor.value instanceof THREE.Color) {
+        uColor.value.setHex(profile.accentHex);
+      }
+    }
+  }
+
+  get currentBeamRampMultiplier(): number {
+    if (this.beamRampMax <= 1.0) return 1.0;
+    return 1 + (this.beamRampMax - 1) * clampScalar(this.sustainedHoldSec / 3.0, 0, 1);
+  }
+
   private hideAllSegments(): void {
     for (let i = 0; i < MAX_SEGMENTS; i++) {
       this.beamMeshes[i]!.visible = false;
@@ -276,6 +308,7 @@ export class BeamCutterSystem {
 
     if (!firing || safeDt <= 0) {
       this.damageTickAccum = 0;
+      this.sustainedHoldSec = 0;
       this.hideAllSegments();
       return {
         active: false,
@@ -300,6 +333,7 @@ export class BeamCutterSystem {
 
     if (!this.energyPool.drainContinuous(effectiveEnergyRate, safeDt, this.lockoutSec)) {
       this.damageTickAccum = 0;
+      this.sustainedHoldSec = 0;
       this.hideAllSegments();
       return {
         active: false,
@@ -411,11 +445,15 @@ export class BeamCutterSystem {
     const shieldPiercing = bounces > 0;
     const shieldDamageMultiplier = shieldPiercing ? BEAM_MIRROR_SHIELD_PIERCE_MULTIPLIER : 1.0;
 
-    // Continuous 72 DPS delivered in crisp 0.12s ticks (+25%..+100% bank-shot bonus when reflected)
+    // Continuous DPS delivered in crisp 0.12s ticks (+bank-shot bonus + Architects sustained-beam ramp)
     let damageApplied = 0;
     if (terminalHit) {
+      this.sustainedHoldSec = Math.min(3.5, this.sustainedHoldSec + safeDt);
       this.damageTickAccum += safeDt;
-      const mult = (bounces > 0 ? this.bankBonusMultiplier : 1.0) * activeDamageMult;
+      const mult =
+        (bounces > 0 ? this.bankBonusMultiplier : 1.0) *
+        activeDamageMult *
+        this.currentBeamRampMultiplier;
       const tickDamage = this.baseDps * this.tickIntervalSec * mult;
       const meta: BeamDamageMeta = { bounces, shieldPiercing, shieldDamageMultiplier };
       while (this.damageTickAccum >= this.tickIntervalSec) {
@@ -425,6 +463,7 @@ export class BeamCutterSystem {
       }
     } else {
       this.damageTickAccum = 0;
+      this.sustainedHoldSec = Math.max(0, this.sustainedHoldSec - safeDt * 1.5);
     }
 
     return {
@@ -440,6 +479,7 @@ export class BeamCutterSystem {
 
   reset(): void {
     this.damageTickAccum = 0;
+    this.sustainedHoldSec = 0;
     this.chimeCooldown = 0;
     this.mirrorPulseCooldown = 0;
     this.hideAllSegments();

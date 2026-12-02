@@ -1,11 +1,12 @@
 import * as THREE from 'three';
-import type { FactionId } from '../factions/index.ts';
-import { createDeltaWingFormDefinition } from '../player/deltaWingForm.ts';
-import type { PlayerFormDefinition, PlayerFormVisual } from '../player/formRegistry.ts';
+import { getFactionVehicle, type FactionId } from '../factions/index.ts';
+import {
+  createFactionVehicleVisual,
+  prewarmFactionVehicleCache,
+  type FactionVehicleVisual,
+} from '../player/factionVehicleVisuals.ts';
 import { FORM_ACCENT_CSS, FORM_ACCENT_HEX } from '../player/formShared.ts';
-import { createHoverPrismFormDefinition } from '../player/hoverPrismForm.ts';
 import { MorphFlashEffect } from '../player/morphEffect.ts';
-import { createSiegeMonolithFormDefinition } from '../player/siegeMonolithForm.ts';
 import {
   ALL_PLAYER_FORM_IDS,
   clampScalar,
@@ -13,7 +14,6 @@ import {
   type CycleMotionState,
   type PlayerFormId,
 } from '../player/types.ts';
-import { createVectorCycleFormDefinition } from '../player/vectorCycleForm.ts';
 import {
   isAiPilotId,
   MAX_AI_PILOTS,
@@ -36,6 +36,7 @@ const SNAP_TELEPORT_DIST_SQ = 60 * 60;
 const MAX_SAMPLE_BUFFER = 16;
 const SAMPLE_RETENTION_MS = 1500;
 const LABEL_HEIGHT_OFFSET = 2.8;
+const DEFAULT_REMOTE_FACTION: FactionId = 'weavers';
 
 export interface RemotePilotMetaPatch {
   readonly name?: string;
@@ -119,12 +120,13 @@ interface RemoteSlot {
   isHost: boolean;
   isAi: boolean;
   factionId: FactionId | null;
+  visualFactionId: FactionId;
   isWingman: boolean;
   hasCrown: boolean;
   directLocal: boolean;
   hasPose: boolean;
   activeFormId: PlayerFormId;
-  readonly visuals: Record<PlayerFormId, PlayerFormVisual>;
+  readonly visuals: Record<PlayerFormId, FactionVehicleVisual>;
   readonly morphFlash: MorphFlashEffect;
   readonly samples: TimedPoseSample[];
 
@@ -166,13 +168,12 @@ function hermiteScalar(p0: number, v0: number, p1: number, v1: number, dtSec: nu
 
 /**
  * Pre-allocated pool of remote human + AI pilot avatars (`MAX_TOTAL_REMOTE_SLOTS = 13`: 7 human + 6 AI).
- * Each slot pre-builds all 4 `PlayerFormVisual` instances plus a `MorphFlashEffect` using
- * canonical `pipeline.vectorSurfaceMaterial` & tracked `tronRibbonEffect` shaders so joining,
- * morphing, and leaving cause **zero** shader compiles and **zero** runtime geometry allocations.
+ * Each slot pre-builds all 4 faction-swappable `FactionVehicleVisual` instances plus a `MorphFlashEffect`
+ * using canonical `pipeline.vectorSurfaceMaterial` & tracked `tronRibbonEffect` shaders so joining,
+ * switching factions, morphing, and leaving cause **zero** shader compiles and **zero** runtime material allocations.
  */
 export class RemotePlayerManager {
   private readonly slots: RemoteSlot[] = [];
-  private readonly formDefs: Record<PlayerFormId, PlayerFormDefinition>;
   private readonly interpDelayMs: number;
   private readonly now: () => number;
   private readonly playerSlotMap = new Map<number, RemoteSlot>();
@@ -184,24 +185,25 @@ export class RemotePlayerManager {
     this.interpDelayMs = Math.max(0, options.interpDelayMs ?? REMOTE_INTERP_DELAY_MS);
     this.now = options.now ?? defaultNow;
 
-    this.formDefs = {
-      cycle: createVectorCycleFormDefinition(),
-      hover_prism: createHoverPrismFormDefinition(),
-      delta_wing: createDeltaWingFormDefinition(),
-      siege_monolith: createSiegeMonolithFormDefinition(),
-    };
+    // Pre-populate all 16 cached faction hull & animated-part geometries once before prewarm()
+    prewarmFactionVehicleCache();
 
     const visualOpts = {
       surfaceMaterial: options.surfaceMaterial,
       onMaterialCreated: options.onMaterialCreated,
+      preallocateMaxTrails: true,
     };
 
     for (let i = 0; i < maxSlots; i++) {
-      const visuals: Record<PlayerFormId, PlayerFormVisual> = {
-        cycle: this.formDefs.cycle.createVisual(visualOpts),
-        hover_prism: this.formDefs.hover_prism.createVisual(visualOpts),
-        delta_wing: this.formDefs.delta_wing.createVisual(visualOpts),
-        siege_monolith: this.formDefs.siege_monolith.createVisual(visualOpts),
+      const visuals: Record<PlayerFormId, FactionVehicleVisual> = {
+        cycle: createFactionVehicleVisual(DEFAULT_REMOTE_FACTION, 'cycle', visualOpts),
+        hover_prism: createFactionVehicleVisual(DEFAULT_REMOTE_FACTION, 'hover_prism', visualOpts),
+        delta_wing: createFactionVehicleVisual(DEFAULT_REMOTE_FACTION, 'delta_wing', visualOpts),
+        siege_monolith: createFactionVehicleVisual(
+          DEFAULT_REMOTE_FACTION,
+          'siege_monolith',
+          visualOpts,
+        ),
       };
 
       for (const formId of ALL_PLAYER_FORM_IDS) {
@@ -222,6 +224,7 @@ export class RemotePlayerManager {
         isHost: false,
         isAi: false,
         factionId: null,
+        visualFactionId: DEFAULT_REMOTE_FACTION,
         isWingman: false,
         hasCrown: false,
         directLocal: false,
@@ -280,6 +283,7 @@ export class RemotePlayerManager {
     freeSlot.isHost = isHost;
     freeSlot.isAi = meta?.isAi ?? isAiPilotId(playerId);
     freeSlot.factionId = meta?.factionId ?? null;
+    this.syncSlotFactionVisuals(freeSlot);
     freeSlot.isWingman = meta?.isWingman ?? false;
     freeSlot.hasCrown = meta?.hasCrown ?? false;
     freeSlot.directLocal = false;
@@ -307,6 +311,12 @@ export class RemotePlayerManager {
 
     this.playerSlotMap.set(playerId, freeSlot);
     return true;
+  }
+
+  /** Returns the active visual faction rendered for a given pilot slot (or `null` if unknown). */
+  getSlotVisualFaction(playerId: number): FactionId | null {
+    const slot = this.playerSlotMap.get(playerId);
+    return slot ? slot.visualFactionId : null;
   }
 
   setSlotMeta(playerId: number, meta: RemotePilotMetaPatch): boolean {
@@ -487,7 +497,7 @@ export class RemotePlayerManager {
         slot.airtime += safeDt;
       }
 
-      const activeDef = this.formDefs[slot.activeFormId];
+      const activeSpec = getFactionVehicle(slot.visualFactionId, slot.activeFormId);
       const syntheticState: CycleMotionState = {
         position: slot.position,
         velocity: slot.velocity,
@@ -495,7 +505,7 @@ export class RemotePlayerManager {
         surfaceNormal: slot.surfaceNormal,
         speed,
         forwardSpeed,
-        maxSpeed: activeDef.boostSpeed,
+        maxSpeed: activeSpec.boostSpeed,
         yaw: slot.yaw,
         aimYaw: slot.aimYaw,
         bankAngle: slot.bankAngle,
@@ -717,11 +727,23 @@ export class RemotePlayerManager {
     this.applyFlagsFromPose(slot, t >= 0.5 ? b.pose : a.pose);
   }
 
+  private syncSlotFactionVisuals(slot: RemoteSlot): void {
+    const nextFaction: FactionId = slot.factionId ?? DEFAULT_REMOTE_FACTION;
+    if (slot.visualFactionId === nextFaction) return;
+    slot.visualFactionId = nextFaction;
+    for (const formId of ALL_PLAYER_FORM_IDS) {
+      slot.visuals[formId].setFaction(nextFaction);
+    }
+  }
+
   private applyMetaPatch(slot: RemoteSlot, meta?: RemotePilotMetaPatch): void {
     if (!meta) return;
     if (meta.name !== undefined) slot.name = meta.name;
     if (meta.isAi !== undefined) slot.isAi = meta.isAi;
-    if (meta.factionId !== undefined) slot.factionId = meta.factionId;
+    if (meta.factionId !== undefined) {
+      slot.factionId = meta.factionId;
+      this.syncSlotFactionVisuals(slot);
+    }
     if (meta.isWingman !== undefined) slot.isWingman = meta.isWingman;
     if (meta.hasCrown !== undefined) slot.hasCrown = meta.hasCrown;
   }

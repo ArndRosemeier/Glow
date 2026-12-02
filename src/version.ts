@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.032';
+export const APP_VERSION = '0.033';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,16 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.033',
+    title: 'StarCraft-Asymmetric 16-Vehicle Faction Fleets, 24 Faction NPC Silhouettes, Harmonic Shields, Balance Simulator & Title Pitch Cards',
+    date: '2026-12-02',
+    highlights: [
+      '16 StarCraft-Distinct Player Vehicles & Zero-Compile Live Switching (`src/factions/factionVehicles.ts`, `src/player/factionVehicleVisuals.ts`): built 4 completely distinct faction fleets (Weavers origami crystal skiffs `Silkblade Runner` / `Prism Glider` / `Zephyr Kite` / `Spire Weaver`, Architects hollow brutalist megacubes `Vector Strider` / `Lattice Lens` / `Orthogon Hawk` / `Monolith Cube`, Reclaimers sloped-armor foundry rigs `Forge Ram` / `Crucible Skiff` / `Slag Gunship` / `Foundry Dreadnought`, and Archivists astrolabe sanctuary vessels `Astrolabe Chariot` / `Sanctuary Vessel` / `Solaris Seraph` / `Vault Sovereign`), all pre-warmed on the exact 4 canonical shaders with 0 runtime compiles so switching allegiance on the Start Screen or Settings swaps the live 3D vehicle instantaneously.',
+      'Asymmetric Handling, Weapons, Regenerating Harmonic Shields & 24 Faction NPC Combat Profiles: wired faction vehicle speeds, turn rates, armor mitigation, regenerating Harmonic Shields, Architects sustained-lock Beam Ramp (`1.84×`) & extended standoff lock-on range (`1.36×`), Reclaimers native Twin-Slug autocannon & explosive splash blasts, Weavers rapid-cycling darts, and Archivist deep regenerating ward shields across player combat (`CycleController`, `EnergyBoltSystem`, `BeamCutterSystem`, `SeismicCannonSystem`, `TargetingSystem`), prewarmed faction-accurate `RemotePlayerManager` & `AiPilotSystem` pilots, and all 24 faction NPC fleet units (`ActorSystem`).',
+      'Headless 3,640-Battle Balance Simulator & Faction Pitch UI (`npm run balance:sim`, `src/ui/hud.ts`, `src/ui/settingsModal.ts`, `src/ui/fieldGuideModal.ts`): verified faction win-rate balance across all 16 player vehicles and 24 NPC units via deterministic headless Monte Carlo duels (`scripts/run-balance-sim.ts`), and added Start Screen Faction Pitch & 4-Vehicle Roster Cards, Settings faction dossiers, and the Field Guide Fleet Matrix alongside faction-coded Blueprint Vaults and Relay Gates.',
+    ],
+  },
   {
     version: '0.032',
     title: 'Bounded 3.2 km Checkerboard Grid, Central Neutral Nexus & Peacekeepers, Fortified Borders & Permanent 2v2 Coalition War',

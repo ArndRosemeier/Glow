@@ -145,6 +145,8 @@ export interface CycleMotionState {
   readonly altitude?: number;
   readonly integrity?: number;
   readonly maxIntegrity?: number;
+  readonly shield?: number;
+  readonly maxShield?: number;
   readonly damageFlash?: number;
   readonly abyssSlingshotActive?: boolean;
   readonly overspeedBoostRemaining?: number;

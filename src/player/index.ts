@@ -8,6 +8,7 @@ export * from './vectorCycleForm.ts';
 export * from './hoverPrismForm.ts';
 export * from './deltaWingForm.ts';
 export * from './siegeMonolithForm.ts';
+export * from './factionVehicleVisuals.ts';
 export * from './cycleController.ts';
 export * from './cameraRig.ts';
 export * from './titleCameraDirector.ts';

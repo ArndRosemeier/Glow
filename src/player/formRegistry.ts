@@ -107,13 +107,12 @@ export function definePlayerForm(
 export class FormRegistry {
   private readonly forms = new Map<string, PlayerFormDefinition>();
 
-  register(def: PlayerFormDefinition | PlayerFormRegistrationInput): void {
+  private normalizeDefinition(
+    def: PlayerFormDefinition | PlayerFormRegistrationInput,
+  ): { id: string; normalized: PlayerFormDefinition } {
     const id = def.id.trim();
     if (!id) {
       throw new Error('PlayerFormDefinition id must be a non-empty string.');
-    }
-    if (this.forms.has(id)) {
-      throw new Error(`Player form "${id}" is already registered.`);
     }
     const normalized: PlayerFormDefinition = {
       slot: 1,
@@ -131,7 +130,21 @@ export class FormRegistry {
       ...def,
       id: id as PlayerFormId,
     };
-    this.forms.set(id, Object.freeze(normalized));
+    return { id, normalized: Object.freeze(normalized) };
+  }
+
+  register(def: PlayerFormDefinition | PlayerFormRegistrationInput): void {
+    const { id, normalized } = this.normalizeDefinition(def);
+    if (this.forms.has(id)) {
+      throw new Error(`Player form "${id}" is already registered.`);
+    }
+    this.forms.set(id, normalized);
+  }
+
+  /** Registers or replaces a player form slot cleanly (e.g. live faction vehicle fleet switch). */
+  replace(def: PlayerFormDefinition | PlayerFormRegistrationInput): void {
+    const { id, normalized } = this.normalizeDefinition(def);
+    this.forms.set(id, normalized);
   }
 
   get(id: string): PlayerFormDefinition {

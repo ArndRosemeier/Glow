@@ -138,9 +138,11 @@ export class EnergyBoltSystem {
   private readonly energyPool: EnergyPool;
   private readonly energyCost: number;
   private readonly lockoutSec: number;
-  private readonly cooldownSec: number;
-  private readonly boltSpeed: number;
-  private readonly boltDamage: number;
+  private cooldownSec: number;
+  private boltSpeed: number;
+  private boltDamage: number;
+  private boltMaxRange = 360;
+  private boltSplashRadius = 0;
   private damageMultiplier = 1.0;
   private maxBounces: number;
   private ricochetBonusMultiplier: number;
@@ -342,6 +344,10 @@ export class EnergyBoltSystem {
     return this.ricochetBonusMultiplier;
   }
 
+  get currentSplashRadius(): number {
+    return this.boltSplashRadius;
+  }
+
   /** Applies live Prism Resonance & Allied perk modifiers (`maxBounces`, `ricochetBonusMultiplier`, `damageMultiplier`). */
   setUpgradeModifiers({
     maxBounces,
@@ -356,6 +362,42 @@ export class EnergyBoltSystem {
     this.ricochetBonusMultiplier = Math.max(1.0, ricochetBonusMultiplier ?? this.ricochetBonusMultiplier);
     if (damageMultiplier !== undefined && Number.isFinite(damageMultiplier)) {
       this.damageMultiplier = Math.max(0.25, Math.min(4.0, damageMultiplier));
+    }
+  }
+
+  /** Applies active faction vehicle weapon stats and glow color (zero runtime shader compiles). */
+  setFactionWeaponProfile(profile: {
+    readonly boltDamage?: number;
+    readonly cooldownSec?: number;
+    readonly boltSpeed?: number;
+    readonly maxRange?: number;
+    readonly splashRadius?: number;
+    readonly accentHex?: number;
+  }): void {
+    if (profile.boltDamage !== undefined && Number.isFinite(profile.boltDamage)) {
+      this.boltDamage = Math.max(8, Math.min(120, profile.boltDamage));
+    }
+    if (profile.cooldownSec !== undefined && Number.isFinite(profile.cooldownSec)) {
+      this.cooldownSec = Math.max(0.1, Math.min(1.5, profile.cooldownSec));
+    }
+    if (profile.boltSpeed !== undefined && Number.isFinite(profile.boltSpeed)) {
+      this.boltSpeed = Math.max(60, Math.min(320, profile.boltSpeed));
+    }
+    if (profile.maxRange !== undefined && Number.isFinite(profile.maxRange)) {
+      this.boltMaxRange = Math.max(60, Math.min(500, profile.maxRange));
+    }
+    if (profile.splashRadius !== undefined && Number.isFinite(profile.splashRadius)) {
+      this.boltSplashRadius = Math.max(0, Math.min(20, profile.splashRadius));
+    }
+    if (profile.accentHex !== undefined && Number.isFinite(profile.accentHex)) {
+      const uBolt = this.boltMaterial.uniforms['uColor'];
+      if (uBolt && uBolt.value instanceof THREE.Color) {
+        uBolt.value.setHex(profile.accentHex);
+      }
+      const uMuzzle = this.muzzleMaterial.uniforms['uColor'];
+      if (uMuzzle && uMuzzle.value instanceof THREE.Color) {
+        uMuzzle.value.setHex(profile.accentHex);
+      }
     }
   }
 
@@ -375,7 +417,7 @@ export class EnergyBoltSystem {
     slot.active = true;
     slot.cosmetic = cosmetic;
     slot.age = 0;
-    slot.maxAge = 2.4;
+    slot.maxAge = Math.max(1.2, Math.min(3.2, this.boltMaxRange / Math.max(40, this.boltSpeed)));
     slot.bounces = 0;
     slot.position.copy(origin);
     slot.prevPosition.copy(origin);

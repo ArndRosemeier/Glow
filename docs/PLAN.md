@@ -1,0 +1,171 @@
+# Glow v0.033 — StarCraft-Style 4-Faction Asymmetry Plan
+
+> Durable design, roster, architecture, UI, and headless balance verification record for **Glow v0.033**.
+> Canonical source of truth: [`src/factions/factionVehicles.ts`](../src/factions/factionVehicles.ts), [`src/factions/balanceSimulator.ts`](../src/factions/balanceSimulator.ts), [`scripts/run-balance-sim.ts`](../scripts/run-balance-sim.ts), [`tests/factionBalanceSim.test.ts`](../tests/factionBalanceSim.test.ts).
+
+---
+
+## 1. Core Design Pillars
+
+Glow v0.033 upgrades the four Grid factions from shared hulls with color swaps into **true StarCraft-style asymmetric doctrines** across player vehicles, NPC war fleets, architecture, and coalition warfare:
+
+| Faction | Coalition | Accent / Secondary | Doctrine | Core Advantage | Core Vulnerability |
+| --- | --- | --- | --- | --- | --- |
+| **Weavers** | Harmonic Pact | Cyan `#2ee6ff` / `#9cf6ff` | *VELOCITY & LIGHTCRAFT* | Fastest cruise/boost/turn, highest lateral evasion, extended light-wake traps, fastest weapon cadence | Lightest hulls, minimal splash in dense frontline brawls |
+| **Architects** | Iron Concord | Violet `#9b6bff` / `#d2baff` | *TACTICAL LOCK & PRECISION* | Longest engagement range, hyper-velocity rail projectiles, continuous lock-on DPS ramp (`beamRampMax`), precision shield-trickle disruption | Ramp resets when line-of-sight breaks; moderate hull with low shield pool |
+| **Reclaimers** | Iron Concord | Ember `#ff5a2a` / `#ffaa55` | *HEAVY ORDNANCE & SIEGE* | Highest hull HP, strongest armor mitigation (lowest `damageMultiplier`), widest AoE splash & highest single-salvo alpha | Slowest speed/turn rates, zero regenerating shields |
+| **Archivists** | Harmonic Pact | Solar Gold `#f5d061` / `#fff3d6` | *RESONANCE & SHIELDS* | Deep regenerating harmonic wards, fastest shield recharge delay, harmonic ward pulses sustaining allied shields | Fragile bare hull once shields crack; lower single-shot burst DPS |
+
+### Asymmetric Coalition Synergies (2v2 War)
+- **Harmonic Pact (`Weavers` + `Archivists`)**: Agile Weaver lightcraft flank, break enemy locks with light-wakes, and draw fire while Archivist ward vessels (`Sanctuary Vessel`, `Vault Sovereign`, `Sanctuary Halo-Bastion`) pulse regenerating harmonic shields across nearby allies.
+- **Iron Concord (`Architects` + `Reclaimers`)**: Long-range Architect precision fire suppresses Archivist harmonic shield trickle (`harmonicDisruptTimer`) and cuts down fast evaders while heavily armored Reclaimer juggernauts smash clustered frontlines with wide seismic splash.
+
+---
+
+## 2. Complete 4-Faction × 4-Slot Player Vehicle Roster (16 Unique Vehicles)
+
+All 16 vehicles live in `FACTION_VEHICLES` in [`src/factions/factionVehicles.ts`](../src/factions/factionVehicles.ts) with unique IDs, display names, weapon identities, silhouettes, and asymmetric stats.
+
+### Slot `[1]` — `cycle` (Light Fast-Attack Ground Craft)
+| Faction | Vehicle | Silhouette Key | Weapon | Cruise / Boost | Hull / Shield (Regen) | Armor Mult | Evasion | Damage × Burst / Interval | Range / Proj Speed / Splash |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Weavers** | **Silkblade Runner** | `silkblade_tri_skiff` | Silk Pulse Bolt | 56 / 98 | 78 / 15 (2.95/s) | 1.01× | 0.338 | 9.05 × 1 / 0.245s | 115m / 125 m/s / 0m |
+| **Architects** | **Vector Strider** | `vector_ring_strider` | Lattice Rail-Bolt | 46 / 82 | 92 / 17 (3.00/s) | 0.955× | 0.148 | 13.30 × 1 / 0.445s (1.39× ramp) | 143m / 187 m/s / 0m |
+| **Reclaimers** | **Forge Ram** | `forge_wedge_ram` | Twin-Slug Autocannon | 38 / 68 | 130 / 0 (0/s) | 0.806× | 0.070 | 14.48 × 2 / 0.692s | 110m / 97 m/s / 5.3m |
+| **Archivists** | **Astrolabe Chariot** | `astrolabe_hover_chariot` | Harmonic Bolt | 48 / 84 | 75 / 65 (10.90/s) | 0.942× | 0.195 | 11.45 × 1 / 0.380s | 125m / 127 m/s / 1.65m |
+
+### Slot `[2]` — `hover_prism` (Strafe Beam Skimmer)
+| Faction | Vehicle | Silhouette Key | Weapon | Cruise / Boost | Hull / Shield (Regen) | Armor Mult | Evasion | Damage × Burst / Interval | Range / Proj Speed / Splash |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Weavers** | **Prism Glider** | `prism_manta_glider` | Prism Beam Cutter | 44 / 74 | 79 / 18 (3.25/s) | 0.995× | 0.346 | 10.40 × 1 / 0.251s (1.15× ramp) | 111m / 245 m/s / 0m |
+| **Architects** | **Lattice Lens** | `lattice_gimbal_lens` | Lock-Ramp Optic | 33 / 56 | 92 / 19 (3.25/s) | 0.942× | 0.145 | 9.35 × 1 / 0.300s (1.84× ramp) | 139m / 286 m/s / 0m |
+| **Reclaimers** | **Crucible Skiff** | `crucible_forge_skiff` | Thermal Plasma Torch | 27 / 46 | 131 / 0 (0/s) | 0.789× | 0.060 | 15.72 × 1 / 0.400s (1.12× ramp) | 104m / 150 m/s / 5.8m |
+| **Archivists** | **Sanctuary Vessel** | `sanctuary_halo_vessel` | Resonance Beam | 35 / 60 | 73 / 67 (11.30/s) | 0.940× | 0.173 | 9.85 × 1 / 0.325s (1.16× ramp) | 121m / 250 m/s / 1.9m |
+
+### Slot `[3]` — `delta_wing` (Aerial Salvo Craft)
+| Faction | Vehicle | Silhouette Key | Weapon | Cruise / Boost | Hull / Shield (Regen) | Armor Mult | Evasion | Damage × Burst / Interval | Range / Proj Speed / Splash |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Weavers** | **Zephyr Kite** | `zephyr_origami_kite` | Zephyr Dart Salvo | 68 / 112 | 77 / 15 (3.05/s) | 1.01× | 0.369 | 8.62 × 3 / 0.558s | 130m / 143 m/s / 0m |
+| **Architects** | **Orthogon Hawk** | `orthogon_truss_hawk` | Vector Lock Salvo | 56 / 92 | 90 / 19 (3.10/s) | 0.942× | 0.180 | 10.00 × 3 / 0.830s (1.35× ramp) | 157m / 201 m/s / 1.2m |
+| **Reclaimers** | **Slag Gunship** | `slag_vtol_gunship` | Slag Blast Pods | 44 / 72 | 129 / 0 (0/s) | 0.774× | 0.090 | 15.35 × 3 / 1.042s | 123m / 104 m/s / 7.5m |
+| **Archivists** | **Solaris Seraph** | `solaris_crescent_seraph` | Harmonic Orb Salvo | 58 / 94 | 74 / 63 (10.50/s) | 0.940× | 0.223 | 9.18 × 3 / 0.750s | 139m / 145 m/s / 2.7m |
+
+### Slot `[4]` — `siege_monolith` (Heavy Artillery / Capital Craft)
+| Faction | Vehicle | Silhouette Key | Weapon | Cruise / Boost | Hull / Shield (Regen) | Armor Mult | Evasion | Damage × Burst / Interval | Range / Proj Speed / Splash |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Weavers** | **Spire Weaver** | `spire_crystal_cruiser` | Prism Lance-Mortar | 38 / 56 | 98 / 25 (4.12/s) | 0.594× | 0.248 | 25.55 × 1 / 0.744s (1.08× ramp) | 149m / 143 m/s / 6.5m |
+| **Architects** | **Monolith Cube** | `monolith_hollow_cube` | Linear Rail-Cannon | 27 / 39 | 115 / 21 (3.30/s) | 0.539× | 0.081 | 30.10 × 1 / 1.125s (1.345× ramp) | 165m / 220 m/s / 4.5m |
+| **Reclaimers** | **Foundry Dreadnought** | `foundry_siege_dreadnought` | Seismic Dread-Mortar | 21 / 31 | 139 / 0 (0/s) | 0.439× | 0.040 | 41.50 × 1 / 1.395s | 141m / 91 m/s / 15.5m |
+| **Archivists** | **Vault Sovereign** | `vault_obelisk_sovereign` | Harmonic Pulse-Mortar | 29 / 42 | 93 / 95 (13.50/s) | 0.542× | 0.110 | 28.90 × 1 / 1.052s | 147m / 123 m/s / 10.2m |
+
+---
+
+## 3. 4-Faction Asymmetric NPC Fleet Profiles (24 Unique Units)
+
+Every faction fields distinct NPC war fleets (`FACTION_NPC_PROFILES`) obeying the exact same StarCraft doctrine:
+
+| Role | Weavers (Speed / Evasion) | Architects (Range / Velocity / Ramp) | Reclaimers (Hull / Armor / Splash) | Archivists (Deep Shields / Regen) |
+| --- | --- | --- | --- | --- |
+| `enforcer` | **Silk-Dart Enforcer** (66 HP / 15 SH, 48 m/s, 2× burst) | **Lattice Rail-Enforcer** (76 HP / 15 SH, 137m range, 1.33× ramp) | **Forge-Iron Enforcer** (116 HP / 0 SH, 0.785× armor, 5.2m splash) | **Astrolabe Ward-Enforcer** (62 HP / 55 SH, 8.85/s regen) |
+| `interceptor` | **Origami Needle-Wing** (50 HP / 13 SH, 70 m/s, 0.382 evade) | **Vector Lock-Dart** (55 HP / 13 SH, 143m range, 170 m/s proj) | **Ember Rocket-Hornet** (89 HP / 0 SH, 5.1m blast pods) | **Solaris Ring-Dart** (46 HP / 43 SH, 7.45/s regen) |
+| `aegis_bastion` | **Prism-Veil Bastion** (116 HP / 38 SH, 36 m/s mobile shield) | **Monolith Cube-Bastion** (128 HP / 24 SH, 131m standoff) | **Slag-Wall Bulwark** (186 HP / 0 SH, 61% front block, 7.2m splash) | **Sanctuary Halo-Bastion** (99 HP / 97 SH, 13.0/s regen + ally ward pulse) |
+| `null_reaper` | **Gossamer Lance-Reaper** (84 HP / 20 SH, 0.89s fast telegraph) | **Orthogon Rail-Reaper** (91 HP / 19 SH, 175m sniper, 215 m/s rail) | **Foundry Siege-Reaper** (138 HP / 0 SH, 38.2 alpha, 9.0m splash) | **Vault Obelisk-Reaper** (75 HP / 69 SH, 10.15/s regen, 5.6m pulse) |
+| `harvester` | **Loom-Thread Harvester** | **Lattice Siphon-Cube** | **Smelter Claw-Harvester** | **Archive Harmonic-Siphon** |
+| `builder` | **Silk-Frame Weaver** | **Grid-Truss Fabricator** | **Anvil Gantry-Rig** | **Relic Spire-Artificer** |
+
+---
+
+## 4. Architecture & Building Grammar Plan
+
+Each faction's buildings and vehicle silhouettes share a unified procedural grammar so players read faction allegiance instantly at distance:
+- **Weavers — Origami Reach**: Razor-folded faceted crystal spires, tensioned ribbon bridges, floating prism pylons, and swept origami wings in luminous cyan/ice glass.
+- **Architects — The Lattice**: Brutalist hollow obsidian megacubes, cantilevered gyro-trusses, laser-calibrated sightline frames, and nested gimbal optics in deep matte charcoal + violet neon.
+- **Reclaimers — Overclock Forge**: Heavy sloped-iron bastions, riveted slag wedges, glowing ember vents, and twin vertical smokestacks in gunmetal + molten ember orange.
+- **Archivists — Alabaster Archive**: Fluted alabaster obelisks, stepped marble sanctuaries, domed observatories, and counter-rotating golden astrolabe rings in ivory + solar gold.
+
+---
+
+## 5. Start Screen Pitch UI, Settings & Field Guide Plan
+
+`FACTION_PITCH_CARDS` in [`src/factions/factionVehicles.ts`](../src/factions/factionVehicles.ts) provides a single declarative model consumed by the Start Screen, Settings switcher, and Field Guide:
+- **4-Column Faction Pitch Cards**: Faction glyph, coalition badge (`Harmonic Pact` vs `Iron Concord`), doctrine headline, architecture & combat blurbs, strengths/weaknesses bullets, and all 4 signature vehicles with `statBars` (`speed`, `firepower`, `defense`, `utility` on a 1–5 scale).
+- **Live Vehicle & Architecture Backdrop**: Selecting a faction card on the Start Screen previews that faction's flagship silhouette, accent palette, and home-sector skyline before dropping into the Grid.
+- **Form Unlock Sites & HUD**: Each slot (`[1]`–`[4]`) displays the active faction's custom vehicle name (`shortLabel` / `displayName`) and weapon label rather than generic class labels.
+
+---
+
+## 6. Headless Balance Simulator & Observed Match Results
+
+### Simulator Architecture (`src/factions/balanceSimulator.ts`, `scripts/run-balance-sim.ts`)
+- Pure TypeScript, zero DOM/Three.js dependencies, 100% deterministic **Mulberry32** seeded PRNG.
+- Simulates continuous 2D spatial combat (`dt = 0.1s` with sub-step cooldown accumulator carry-over to avoid tick-quantization artifacts):
+  - Doctrine-aware steering (Weaver flanking/boost orbits, Architect standoff kiting, Reclaimer frontline brawling, Archivist low-shield weave cycles)
+  - Projectile travel time + speed/turn-based evasion + velocity tracking
+  - Continuous lock-on ramp (`beamRampMax`), Weaver light-wake lock shedding & flank graze, Architect precision shield-trickle disruption, Reclaimer AoE splash + near-miss clipping, and Archivist harmonic ward regeneration + coalition ward pulse
+  - Combined-arms interleaved coalition formations for 2v2 Coalition War
+- CLI verification: `node --experimental-strip-types scripts/run-balance-sim.ts --check` (~4s for **3,640 simulated battles**: 2,880 1v1 duels + 600 4v4 mixed fleet skirmishes + 160 2v2 coalition war battles).
+
+### Observed Final Balance Results (`seed=20260330`, exit code `0` — ALL BALANCE GATES PASSED)
+
+#### 1. Overall Faction Win Rates (50% 1v1 + 50% 4v4 Fleet) — Gate: `[45%, 55%]` (Stretch: `[47%, 53%]`)
+| Faction | Overall | 1v1 Duel | 4v4 Fleet | Status |
+| --- | ---: | ---: | ---: | --- |
+| **Weavers** | **50.5%** | 48.5% | 52.5% | PASS |
+| **Architects** | **51.3%** | 51.5% | 51.2% | PASS |
+| **Reclaimers** | **48.3%** | 50.9% | 45.7% | PASS |
+| **Archivists** | **49.9%** | 49.1% | 50.7% | PASS |
+
+#### 2. Per-Slot 1v1 Mirror Balance (All 4 Vehicle Classes) — Gate: `[42%, 58%]`
+| Slot | Weavers | Architects | Reclaimers | Archivists | Avg TTK | Status |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `cycle` | 48.8% | 49.4% | 51.0% | 50.8% | 5.9s | PASS |
+| `hover_prism` | 56.7% | 53.3% | 46.0% | 44.0% | 4.3s | PASS |
+| `delta_wing` | 47.3% | 46.5% | 56.7% | 49.6% | 5.0s | PASS |
+| `siege_monolith` | 47.1% | 49.6% | 51.5% | 51.9% | 10.2s | PASS |
+
+#### 3. Combined Pairwise Win-Rate Matrix (Row vs Col) — Gate: `[35%, 65%]`
+| Row \ Col | Weavers | Architects | Reclaimers | Archivists |
+| --- | ---: | ---: | ---: | ---: |
+| **Weavers** | 50.0% | 46.7% | 51.3% | 53.6% |
+| **Architects** | 53.3% | 50.0% | 60.1% | 40.5% |
+| **Reclaimers** | 48.7% | 39.9% | 50.0% | 56.3% |
+| **Archivists** | 46.4% | 59.5% | 43.7% | 50.0% |
+
+Healthy StarCraft-style asymmetric rock-paper-scissors triangle without any auto-loss matchup:
+- **Architects > Reclaimers** (`60.1%` vs `39.9%`): range advantage & lock ramp punish slow armored advances.
+- **Reclaimers > Archivists** (`56.3%` vs `43.7%`): heavy alpha ordnance cracks harmonic shields before recharge windows recover.
+- **Archivists > Architects** (`59.5%` vs `40.5%`): deep regenerating wards outlast rail ramp across mid-range engagements.
+- **Weavers** remain agile skill-check skirmishers against all three (`46.7%–53.6%`).
+
+#### 4. 2v2 Coalition War (`Harmonic Pact` vs `Iron Concord`) — Gate: `[46%, 54%]`
+| Coalition | Members | Win Rate | Wins / 160 | Draws | Avg Duration | Status |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| **Harmonic Pact** | Weavers + Archivists | **51.9%** | 83 | 0 | 24.9s | PASS |
+| **Iron Concord** | Architects + Reclaimers | **48.1%** | 77 | 0 | 24.9s | PASS |
+
+*(Cross-seed spot-check on `seed=1337`: Harmonic Pact `53.1%` vs Iron Concord `46.9%`, all 4 overall win rates `47.8%–54.5%`, all 16 per-slot cells `43.3%–56.9%`.)*
+
+### Iterative Tuning Rationale Log
+1. **Iter 0 → Iter 5 (Baseline Mechanics)**: Initial run skewed heavily (`Weavers 4.4%`, `Architects 82.7%`, `Reclaimers 65.4%`, `Archivists 47.5%`). Continuous incoming fire prevented Archivist shield regeneration from ever firing, while Weaver speed lacked enough evasion/wake payoff against tanky hulls. Added unbroken harmonic trickle recharge, Weaver wake-ribbon lock disruption, and glass-cannon cadence tuning.
+2. **Iter 6 → Iter 12 (Range & Formation Scaling)**: Resolved simultaneous `Architects > Reclaimers` (76%) and `Archivists > Architects` (79%) extremes by introducing Architect precision shield-trickle disruption (`harmonicDisruptTimer`) and scaling formation lateral width linearly with squad size so 16v16 Coalition squads do not clump inside Reclaimer AoE splash.
+3. **Iter 13 → Iter 21 (Fixed-Timestep Quantization & Coalition Flanks)**: Discovered two real simulation bugs during tight tuning:
+   - `buildCoalitionForce` placed factions in segregated wings, accidentally lining up both Harmonic Pact flanks directly across from their exact counters on 100% of matches — fixed by interleaving allied units into combined-arms formations.
+   - Resetting `unit.fireCooldown = bp.fireIntervalSec` at `dt = 0.1s` created artificial 25–33% DPS cliffs at `0.30s` / `0.40s` / `0.70s` — fixed with sub-step cooldown accumulator carry-over (`unit.fireCooldown += bp.fireIntervalSec`) plus zero-mean `±10%` deterministic hit-incidence variance.
+4. **Iter 22 → Final (Clean Convergence)**: With continuous cooldown physics and authentic Harmonic Pact ally ward pulses (`Sanctuary Vessel`, `Vault Sovereign`, `Sanctuary Halo-Bastion`), all 16 vehicles converged with crisp, readable stats while strictly preserving every StarCraft asymmetry invariant across all 4 slots.
+
+---
+
+## 7. Release Verification & Milestone Checklist (`v0.033`)
+
+- [x] **16 Asymmetric Player Vehicles (`src/factions/factionVehicles.ts`, `src/player/factionVehicleVisuals.ts`)**: Unique procedural silhouettes, weapon identities, movement profiles, hull/shield/armor/evasion stats, and HUD/unlock labels across all 4 factions × 4 slots.
+- [x] **24 Asymmetric NPC Fleet Profiles (`src/actors/actorGeometry.ts`, `src/actors/actorSystem.ts`, `src/actors/aiPilotSystem.ts`)**: Faction-specific combat stats, silhouettes, and coalition AI behavior across all 6 roles.
+- [x] **Start Screen Faction Pitch & 4-Vehicle Roster UI (`src/ui/hud.ts`, `src/ui/settingsModal.ts`, `src/ui/fieldGuideModal.ts`)**: Unified `FACTION_PITCH_CARDS` model wired across Start Screen, Settings allegiance switcher, and Grid Codex Chapter 03 Fleet Matrix.
+- [x] **Headless Deterministic Balance Simulator (`src/factions/balanceSimulator.ts`, `scripts/run-balance-sim.ts`)**: 3,640 simulated battles (`seed=20260330`) passing all overall (`48.3%–51.3%`), per-slot (`44.0%–56.7%`), pairwise (`39.9%–60.1%`), and 2v2 coalition (`51.9%` vs `48.1%`) gates.
+- [x] **Full Gate Suite (`npm run check` & `npm run balance:sim`)**:
+  - `npm run typecheck`: exit `0`
+  - `npm test` (Vitest): `49/49` test files, `379/379` tests passing
+  - `npm run test:tools`, `npm run dup:candidates`, `npm run repeated:code`, `npm run build`: exit `0`
+  - `npm run balance:sim`: exit `0` (all 4 balance gates green)
+- [x] **Playwright Visual Verification (`python3 scripts/verify-visual.py`)**: exit `0` — `50/50` screenshots captured (`1280×720` + `1024×768` responsive checks), `0` console/page errors, `v0.033`, `4` canonical shaders, `0` runtime compiles, `0` budget violations, `cardScrollOverflow === 0`, `diplomacyUnclipped === true`, `pillsUnclipped === true`.
+- [x] **Playwright Live Playtest (`python3 scripts/playtest-session.py`)**: exit `0` — `7/7` scenarios verified (`rightVistaClearRatio = 0.55`, 14s idle zero-unintended-rewards check, all 4 morph forms + flight/afterburner/shockwave, full Sovereign Core raid & liberation, Save/Load + Rogue Ironman single-slot, live Faction War, 5-tier difficulty & 4-faction home-territory peaceful spawn), `8/8` screenshots captured, `0` console/page errors, `4` canonical shaders, `0` runtime compiles.
+

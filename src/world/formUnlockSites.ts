@@ -1,4 +1,11 @@
 import * as THREE from 'three';
+import {
+  addAstrolabeRings,
+  addFoundryStack,
+  addHollowFrameBox,
+  addOrigamiBlade,
+  addSlopedArmorHull,
+} from '../actors/actorGeometry.ts';
 import { FACTION_DEFINITIONS, biomeToOwnerFaction, type FactionId } from '../factions/index.ts';
 import {
   PALETTE_BASE,
@@ -9,6 +16,10 @@ import {
   mixHash32,
   type RgbTuple,
 } from '../geometry/index.ts';
+import {
+  getFactionArchitecturePalette,
+  type FactionArchitecturePalette,
+} from './architecture/factionArchitectures.ts';
 import {
   boxFromCenter,
   buildCenteredLandmarkGeometry,
@@ -275,33 +286,173 @@ export function buildRelicShrineHaloGeometry(radius = 3.1, bandHeight = 0.55, se
   return geom;
 }
 
+function buildWeaverVaultShell(b: VectorMeshBuilder, pal: FactionArchitecturePalette): void {
+  // Faceted hexagonal twisted crystal retaining pedestal (-2.2m..+1.0m)
+  b.addTaperedPrism({
+    baseCenter: [0, -2.2, 0],
+    height: 3.2,
+    bottomRadius: 3.7,
+    topRadius: 3.05,
+    sides: 6,
+    twist: 0.18,
+    style: pal.primary,
+    capStyle: pal.glow,
+  });
+  // 3 sweeping folded triangular origami crystal arch-ribs + flared chevron wings (zero boxes)
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI * 2 + Math.PI / 6;
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+    b.addTaperedPrism({
+      baseCenter: [ca * 2.55, 0.9, sa * 2.55],
+      height: 5.5,
+      bottomRadius: 0.72,
+      topRadius: 0.28,
+      sides: 3,
+      phaseAngle: a,
+      topOffset: [-ca * 1.65, 0, -sa * 1.65],
+      style: pal.secondary,
+      capStyle: pal.glow,
+    });
+    addOrigamiBlade(
+      b,
+      [ca * 2.35, 1.8, sa * 2.35],
+      [ca * 3.55, 4.9, sa * 3.55],
+      [-sa * 0.55, -0.55, ca * 0.55],
+      [0, 0.28, 0],
+      pal.primary,
+      0.38,
+    );
+  }
+  // Floating folded crystal apex shard (y = 6.5..8.1)
+  b.addPolyhedron({
+    center: [0, 7.15, 0],
+    radius: 1.02,
+    kind: 'diamond',
+    scale: [1.05, 1.15, 1.05],
+    style: pal.accent,
+  });
+}
+
+function buildArchitectVaultShell(b: VectorMeshBuilder, pal: FactionArchitecturePalette): void {
+  // Square orthogonal retaining pedestal (-2.2m..+1.0m)
+  b.addTaperedPrism({
+    baseCenter: [0, -2.2, 0],
+    height: 3.2,
+    bottomRadius: 3.8,
+    topRadius: 3.25,
+    sides: 4,
+    phaseAngle: Math.PI * 0.25,
+    style: pal.primary,
+    capStyle: pal.glow,
+  });
+  // Open orthogonal hollow cube cage framing the suspended reward crystal
+  addHollowFrameBox(b, [0, 3.65, 0], [4.75, 5.2, 4.75], 0.44, pal.primary);
+  // 4 cantilevered upper corner hollow megacube trusses
+  for (const sx of [-1, 1] as const) {
+    for (const sz of [-1, 1] as const) {
+      addHollowFrameBox(b, [sx * 2.35, 5.85, sz * 2.35], [1.35, 1.35, 1.35], 0.22, pal.secondary);
+    }
+  }
+  // Flat cantilevered brutalist crown slab frame
+  addHollowFrameBox(b, [0, 6.75, 0], [3.6, 0.72, 3.6], 0.24, pal.glow);
+}
+
+function buildReclaimerVaultShell(b: VectorMeshBuilder, pal: FactionArchitecturePalette): void {
+  // Wide sloped trapezoidal iron plinth (-2.2m..+1.1m)
+  addSlopedArmorHull(b, [0, -2.2, 0], 3.3, [4.0, 3.8], [3.35, 3.2], pal.primary, pal.secondary);
+  // 4 heavy inward-canted armored blast buttress walls framing open embrasures
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2 + Math.PI * 0.25;
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+    b.addTaperedPrism({
+      baseCenter: [ca * 2.65, 1.0, sa * 2.65],
+      height: 4.7,
+      bottomRadius: 0.78,
+      topRadius: 0.56,
+      sides: 4,
+      phaseAngle: a,
+      topOffset: [-ca * 0.48, 0, -sa * 0.48],
+      style: pal.primary,
+      capStyle: pal.accent,
+    });
+  }
+  // Twin flanking ribbed ember exhaust stacks
+  for (const side of [-1, 1] as const) {
+    addFoundryStack(b, [side * 2.85, 1.0, 0], 5.1, 0.48, pal.secondary, pal.glow, 2);
+  }
+  // Heavy sloped beveled blast-hood roof (y = 5.6..7.1)
+  addSlopedArmorHull(b, [0, 5.6, 0], 1.5, [3.35, 3.15], [2.05, 1.9], pal.secondary, pal.glow);
+}
+
+function buildArchivistVaultShell(b: VectorMeshBuilder, pal: FactionArchitecturePalette): void {
+  // Stepped octagonal alabaster retaining plinth (-2.2m..+1.25m)
+  b.addTaperedPrism({
+    baseCenter: [0, -2.2, 0],
+    height: 2.9,
+    bottomRadius: 3.75,
+    topRadius: 3.2,
+    sides: 8,
+    style: pal.primary,
+    capStyle: pal.secondary,
+  });
+  b.addTaperedPrism({
+    baseCenter: [0, 0.7, 0],
+    height: 0.55,
+    bottomRadius: 2.9,
+    topRadius: 2.65,
+    sides: 8,
+    style: pal.secondary,
+    capStyle: pal.glow,
+  });
+  // 6 slender fluted alabaster sanctuary columns leaving wide open arches around the reward crystal
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    b.addTaperedPrism({
+      baseCenter: [Math.cos(a) * 2.38, 1.2, Math.sin(a) * 2.38],
+      height: 4.35,
+      bottomRadius: 0.3,
+      topRadius: 0.24,
+      sides: 8,
+      style: pal.primary,
+      capStyle: pal.glow,
+    });
+  }
+  // Upper golden astrolabe ring halo + domed alabaster lantern finial
+  addAstrolabeRings(b, [0, 5.85, 0], 2.85, 2.25, pal.primary, pal.glow, 12, 0.24);
+  b.addPolyhedron({
+    center: [0, 6.65, 0],
+    radius: 1.12,
+    kind: 'geodesic1',
+    style: pal.primary,
+  });
+}
+
+const VAULT_SHELL_BUILDERS: Readonly<
+  Record<FactionId, (b: VectorMeshBuilder, pal: FactionArchitecturePalette) => void>
+> = {
+  weavers: buildWeaverVaultShell,
+  architects: buildArchitectVaultShell,
+  reclaimers: buildReclaimerVaultShell,
+  archivists: buildArchivistVaultShell,
+};
+
 /**
- * Armored faceted Blueprint Vault cage (5.4m wide, 7.4m tall) with faction-colored armored struts,
- * deep retaining plinth (-2.2m), and a luminous suspended inner Blueprint Crystal core.
+ * Faction-distinct Blueprint Vault (~5.4m footprint, -2.2m retaining pedestal, luminous
+ * suspended inner Blueprint Crystal core at y = 3.7):
+ * - Weavers: Folded origami crystal cage
+ * - Architects: Hollow cantilevered megacube vault
+ * - Reclaimers: Sloped armored bunker vault with ribbed ember exhaust vents
+ * - Archivists: Stepped alabaster dome-and-astrolabe shrine vault
  */
 export function buildBlueprintVaultGeometry(
   factionId: FactionId,
   formId: UnlockableFormRewardId,
 ): THREE.BufferGeometry {
-  const fac = FACTION_DEFINITIONS[factionId];
+  const pal = getFactionArchitecturePalette(factionId);
   const reward = FORM_REWARD_META[formId];
 
-  const armorStyle = createSurfaceStyle({
-    baseColor: fac.baseColor,
-    glowColor: fac.glowColor,
-    circuitDensity: 0.68,
-    emissiveStrength: 1.25,
-    roughness: 0.22,
-    edgeWidth: 1.2,
-  });
-  const frameStyle = createSurfaceStyle({
-    baseColor: PALETTE_BASE.deepVoid,
-    glowColor: fac.glowColor,
-    circuitDensity: 0.8,
-    emissiveStrength: 1.65,
-    roughness: 0.16,
-    edgeWidth: 1.35,
-  });
   const coreStyle = createSurfaceStyle({
     baseColor: [0.08, 0.11, 0.2],
     glowColor: reward.glowColor,
@@ -312,61 +463,7 @@ export function buildBlueprintVaultGeometry(
   });
 
   const b = new VectorMeshBuilder();
-  // Deep grounded armored pedestal base (-2.2m to +1.0m)
-  b.addTaperedPrism({
-    baseCenter: [0, -2.2, 0],
-    height: 3.2,
-    bottomRadius: 3.9,
-    topRadius: 3.25,
-    sides: 4,
-    phaseAngle: Math.PI * 0.25,
-    capTop: true,
-    capBottom: true,
-    style: armorStyle,
-    capStyle: frameStyle,
-  });
-
-  // Four heavy chamfered armored corner cage pillars rising from y=1.0 to y=6.2
-  const cornerDist = 2.25;
-  for (let i = 0; i < 4; i++) {
-    const sx = i % 2 === 0 ? -1 : 1;
-    const sz = i < 2 ? -1 : 1;
-    b.addBox({
-      center: [sx * cornerDist, 3.6, sz * cornerDist],
-      size: [0.92, 5.3, 0.92],
-      rotation: [0, Math.PI * 0.25, 0],
-      style: armorStyle,
-    });
-    // Diagonal bracing fin locking the cage corners
-    b.addBox({
-      center: [sx * (cornerDist + 0.35), 2.5, sz * (cornerDist + 0.35)],
-      size: [0.46, 3.1, 0.95],
-      rotation: [0, Math.atan2(sx, sz), 0],
-      style: frameStyle,
-    });
-  }
-
-  // Horizontal upper & lower cage lock rails framing the visible glowing core
-  for (const railY of [1.55, 5.75]) {
-    b.addBox({ center: [0, railY, cornerDist], size: [4.6, 0.48, 0.56], style: frameStyle });
-    b.addBox({ center: [0, railY, -cornerDist], size: [4.6, 0.48, 0.56], style: frameStyle });
-    b.addBox({ center: [cornerDist, railY, 0], size: [0.56, 0.48, 4.6], style: frameStyle });
-    b.addBox({ center: [-cornerDist, railY, 0], size: [0.56, 0.48, 4.6], style: frameStyle });
-  }
-
-  // Faceted armored vault roof crown cap (y=6.1 to y=7.6)
-  b.addTaperedPrism({
-    baseCenter: [0, 6.05, 0],
-    height: 1.55,
-    bottomRadius: 3.2,
-    topRadius: 1.75,
-    sides: 4,
-    phaseAngle: Math.PI * 0.25,
-    capTop: true,
-    capBottom: true,
-    style: armorStyle,
-    capStyle: frameStyle,
-  });
+  VAULT_SHELL_BUILDERS[factionId](b, pal);
 
   // Luminous suspended inner Blueprint Crystal core (reward form glow color)
   b.addPolyhedron({

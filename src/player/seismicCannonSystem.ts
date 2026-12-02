@@ -114,16 +114,17 @@ export class SeismicCannonSystem {
   private readonly energyPool: EnergyPool;
   private readonly energyCost: number;
   private readonly lockoutSec: number;
-  private readonly cooldownSec: number;
+  private cooldownSec: number;
   private cooldownMultiplier = 1.0;
   private damageMultiplier = 1.0;
-  private readonly shellSpeed: number;
+  private shellSpeed: number;
   private readonly gravity: number;
   private blastRadius: number;
   private aftershockEnabled = false;
   private aftershockDelaySec = 0.65;
-  private readonly maxDamage: number;
-  private readonly minDamage: number;
+  private maxDamage: number;
+  private minDamage: number;
+  private shockwaveColorHex = 0xff7b1a;
   private readonly onFire?: (origin: THREE.Vector3, direction: THREE.Vector3) => void;
   private readonly onDetonate?: (event: SeismicDetonationEvent) => void;
 
@@ -253,6 +254,39 @@ export class SeismicCannonSystem {
   setDamageMultiplier(mult: number): void {
     if (Number.isFinite(mult)) {
       this.damageMultiplier = clampScalar(mult, 0.25, 3.0);
+    }
+  }
+
+  /** Applies active faction siege cannon stats and glow accent (zero runtime shader compiles). */
+  setFactionWeaponProfile(profile: {
+    readonly maxDamage?: number;
+    readonly minDamage?: number;
+    readonly cooldownSec?: number;
+    readonly shellSpeed?: number;
+    readonly blastRadius?: number;
+    readonly accentHex?: number;
+  }): void {
+    if (profile.maxDamage !== undefined && Number.isFinite(profile.maxDamage)) {
+      this.maxDamage = clampScalar(profile.maxDamage, 25, 220);
+    }
+    if (profile.minDamage !== undefined && Number.isFinite(profile.minDamage)) {
+      this.minDamage = clampScalar(profile.minDamage, 10, this.maxDamage);
+    }
+    if (profile.cooldownSec !== undefined && Number.isFinite(profile.cooldownSec)) {
+      this.cooldownSec = clampScalar(profile.cooldownSec, 0.45, 2.5);
+    }
+    if (profile.shellSpeed !== undefined && Number.isFinite(profile.shellSpeed)) {
+      this.shellSpeed = clampScalar(profile.shellSpeed, 50, 260);
+    }
+    if (profile.blastRadius !== undefined && Number.isFinite(profile.blastRadius)) {
+      this.blastRadius = Math.max(4.5, Math.min(32, profile.blastRadius));
+    }
+    if (profile.accentHex !== undefined && Number.isFinite(profile.accentHex)) {
+      this.shockwaveColorHex = profile.accentHex;
+      const uColor = this.shellMaterial.uniforms['uColor'];
+      if (uColor && uColor.value instanceof THREE.Color) {
+        uColor.value.setHex(profile.accentHex);
+      }
     }
   }
 
@@ -467,7 +501,7 @@ export class SeismicCannonSystem {
     shell.active = false;
     shell.mesh.visible = false;
 
-    const n = this.spawnShockwaveRing(point, normal, this.blastRadius, 0xff7b1a);
+    const n = this.spawnShockwaveRing(point, normal, this.blastRadius, this.shockwaveColorHex);
 
     if (!shell.cosmetic) {
       const scaledMax = Math.round(this.maxDamage * shell.damageMultiplier);

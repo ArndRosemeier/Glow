@@ -9,6 +9,7 @@ import {
   type FactionStandingEntry,
   type SyncCandidate,
 } from '../factions/index.ts';
+import { getFactionPitchCard } from '../factions/factionVehicles.ts';
 import {
   DIFFICULTY_ORDER,
   DIFFICULTY_PRESETS,
@@ -1393,12 +1394,12 @@ body.glow-touch-active .glow-hud-form-meta,
 .glow-hud-card.mode-select {
   position: relative;
   z-index: 2;
-  width: min(448px, calc(100vw - 56px));
+  width: min(548px, calc(100vw - 56px));
   max-height: calc(100vh - 68px);
   overflow-y: auto;
-  padding: 13px 18px 12px;
+  padding: 10px 16px 10px;
   text-align: left;
-  background: linear-gradient(155deg, rgba(6, 16, 32, 0.78), rgba(3, 7, 16, 0.72) 62%);
+  background: linear-gradient(155deg, rgba(6, 16, 32, 0.8), rgba(3, 7, 16, 0.74) 62%);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   border: 1px solid rgba(44, 246, 255, 0.44);
@@ -1490,10 +1491,10 @@ body.glow-touch-active .glow-hud-form-meta,
   text-shadow: 0 0 20px rgba(44, 246, 255, 0.82);
 }
 .glow-hud-card.mode-select .glow-hud-logo {
-  font-size: 29px;
+  font-size: 25px;
   letter-spacing: 0.3em;
   padding-left: 0;
-  line-height: 1.02;
+  line-height: 1.0;
 }
 .glow-hud-subtitle {
   margin-top: 5px;
@@ -1504,26 +1505,26 @@ body.glow-touch-active .glow-hud-form-meta,
   text-transform: uppercase;
 }
 .glow-hud-card.mode-select .glow-hud-subtitle {
-  margin-top: 4px;
-  margin-bottom: 9px;
-  padding-bottom: 7px;
+  margin-top: 3px;
+  margin-bottom: 6px;
+  padding-bottom: 5px;
   border-bottom: 1px solid rgba(44, 246, 255, 0.18);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 9.5px;
-  letter-spacing: 0.16em;
+  font-size: 9.2px;
+  letter-spacing: 0.15em;
   color: rgba(186, 232, 248, 0.84);
 }
 .glow-title-setup {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  margin-bottom: 9px;
+  margin-bottom: 7px;
   padding: 7px 9px;
   border: 1px solid rgba(44, 246, 255, 0.24);
-  background: rgba(3, 9, 20, 0.68);
+  background: rgba(3, 9, 20, 0.72);
   clip-path: var(--gvec-chamfer-sm);
 }
 .glow-title-setup-row {
@@ -1576,12 +1577,147 @@ body.glow-touch-active .glow-hud-form-meta,
   border-color: var(--pill-accent, #2ee6ff);
   color: #ffffff;
 }
+.glow-title-pitch-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 9px;
+  border: 1px solid color-mix(in srgb, var(--fac-accent, #2ee6ff) 36%, rgba(148, 200, 232, 0.22));
+  border-left: 3px solid var(--fac-accent, #2ee6ff);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--fac-accent, #2ee6ff) 11%, rgba(4, 10, 22, 0.88)),
+    rgba(3, 8, 18, 0.86) 62%
+  );
+  clip-path: var(--gvec-chamfer-sm);
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+.glow-title-pitch-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+}
+.glow-title-pitch-id {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.glow-title-pitch-name {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--fac-accent, #2ee6ff);
+  text-transform: uppercase;
+  text-shadow: 0 0 10px color-mix(in srgb, var(--fac-accent, #2ee6ff) 45%, transparent);
+}
+.glow-title-pitch-doctrine {
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--fac-accent, #2ee6ff) 52%, transparent);
+  background: color-mix(in srgb, var(--fac-accent, #2ee6ff) 14%, rgba(4, 12, 24, 0.8));
+  clip-path: var(--gvec-chamfer-sm);
+  font-family: var(--font-mono);
+  font-size: 7.8px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  color: #eefcff;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.glow-title-pitch-biome {
+  font-family: var(--font-mono);
+  font-size: 8px;
+  letter-spacing: 0.08em;
+  color: rgba(186, 224, 244, 0.8);
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.glow-title-pitch-summary {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 9.8px;
+  line-height: 1.3;
+  color: rgba(226, 244, 255, 0.92);
+}
+.glow-title-pitch-summary strong {
+  color: #ffffff;
+  font-weight: 600;
+}
+.glow-title-fleet {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+.glow-title-fleet-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 3px 6px;
+  background: rgba(5, 13, 26, 0.78);
+  border: 1px solid color-mix(in srgb, var(--fac-accent, #2ee6ff) 24%, rgba(148, 200, 232, 0.16));
+  border-left: 2px solid var(--fac-accent, #2ee6ff);
+  clip-path: var(--gvec-chamfer-sm);
+  min-width: 0;
+}
+.glow-title-fleet-top {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.glow-title-fleet-slot {
+  font-family: var(--font-mono);
+  font-size: 8.2px;
+  font-weight: 700;
+  color: var(--fac-accent, #2ee6ff);
+  flex-shrink: 0;
+}
+.glow-title-fleet-name {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #f4feff;
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.glow-title-fleet-role {
+  font-family: var(--font-mono);
+  font-size: 7.6px;
+  letter-spacing: 0.05em;
+  color: rgba(178, 218, 240, 0.8);
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.glow-title-pitch-tradeoff {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  font-family: var(--font-sans);
+  font-size: 8.6px;
+  line-height: 1.24;
+  padding-top: 2px;
+  border-top: 1px solid rgba(148, 200, 232, 0.14);
+}
+.glow-title-pro {
+  color: rgba(164, 255, 214, 0.9);
+}
+.glow-title-con {
+  color: rgba(255, 198, 170, 0.88);
+}
 .glow-title-diplomacy {
   font-family: var(--font-mono);
   font-size: 8.5px;
   font-weight: 700;
-  letter-spacing: 0.055em;
-  color: rgba(214, 236, 248, 0.88);
+  letter-spacing: 0.06em;
+  color: rgba(214, 236, 248, 0.92);
   padding-top: 4px;
   margin-top: 1px;
   border-top: 1px solid rgba(148, 200, 232, 0.14);
@@ -1603,7 +1739,7 @@ body.glow-touch-active .glow-hud-form-meta,
   margin-top: 12px;
 }
 .glow-hud-actions.mode-rail-stack {
-  grid-template-columns: 1fr;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
   margin-top: 0;
 }
@@ -1625,7 +1761,7 @@ body.glow-touch-active .glow-hud-form-meta,
   flex-direction: column;
   align-items: flex-start;
   text-align: left;
-  padding: 8px 12px;
+  padding: 7px 9px;
   border-left-width: 3px;
 }
 .glow-hud-btn-head {
@@ -1633,12 +1769,13 @@ body.glow-touch-active .glow-hud-form-meta,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 .glow-hud-btn-title {
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 700;
-  letter-spacing: 0.16em;
+  letter-spacing: 0.14em;
 }
 .glow-hud-btn:hover:not(:disabled) {
   background: rgba(44, 246, 255, 0.2);
@@ -1671,18 +1808,18 @@ body.glow-touch-active .glow-hud-form-meta,
   display: block;
   margin-top: 3px;
   font-family: var(--font-sans);
-  font-size: 10px;
+  font-size: 9.2px;
   font-weight: 400;
-  line-height: 1.25;
-  letter-spacing: 0.02em;
+  line-height: 1.24;
+  letter-spacing: 0.015em;
   text-transform: none;
   color: rgba(212, 236, 248, 0.84);
 }
 .glow-hud-feature-cards {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 8px;
-  margin-top: 8px;
+  gap: 7px;
+  margin-top: 7px;
 }
 .glow-hud-feature-card {
   appearance: none;
@@ -1691,8 +1828,8 @@ body.glow-touch-active .glow-hud-form-meta,
   flex-direction: column;
   align-items: flex-start;
   text-align: left;
-  gap: 3px;
-  padding: 7px 10px;
+  gap: 2px;
+  padding: 6px 9px;
   border: 1px solid rgba(44, 246, 255, 0.5);
   border-left: 3px solid var(--feat-accent, #ffbe2e);
   background: linear-gradient(125deg, rgba(44, 246, 255, 0.1), rgba(6, 14, 28, 0.82) 56%);
@@ -1730,7 +1867,7 @@ body.glow-touch-active .glow-hud-form-meta,
   box-shadow: 0 0 20px rgba(36, 255, 158, 0.32);
 }
 .glow-hud-feature-title {
-  font-size: 10px;
+  font-size: 9.8px;
   font-weight: 700;
   letter-spacing: 0.11em;
   text-transform: uppercase;
@@ -1746,20 +1883,20 @@ body.glow-touch-active .glow-hud-form-meta,
 }
 .glow-hud-feature-sub {
   font-family: var(--font-sans);
-  font-size: 9.5px;
-  line-height: 1.25;
+  font-size: 9.2px;
+  line-height: 1.22;
   color: rgba(212, 236, 248, 0.8);
 }
 .glow-hud-title-util {
-  margin-top: 8px;
+  margin-top: 7px;
   display: grid;
   grid-template-columns: 1.15fr 1fr 1fr;
-  gap: 8px;
+  gap: 7px;
 }
 .glow-hud-title-util .gvec-btn {
   flex-direction: row;
-  padding: 6px 8px;
-  font-size: 9.5px;
+  padding: 5px 8px;
+  font-size: 9.2px;
   letter-spacing: 0.1em;
   white-space: nowrap;
 }
@@ -2128,8 +2265,8 @@ body.glow-touch-active .glow-hud-form-meta,
 .glow-hud-resume-badge {
   display: none;
   margin: 0;
-  padding: 2px 7px;
-  max-width: 68%;
+  padding: 2px 6px;
+  max-width: 100%;
   width: fit-content;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2450,6 +2587,46 @@ function ensureStylesInjected(): void {
   }
 }
 
+const FACTION_ARCH_TAG: Readonly<Record<FactionId, string>> = Object.freeze({
+  weavers: 'Origami Reach · Folded Crystal',
+  architects: 'The Lattice · Brutalist Cubes',
+  reclaimers: 'Overclock Forge · Sloped Iron',
+  archivists: 'Alabaster Archive · Gold Obelisks',
+});
+
+function buildTitleFactionPitchInnerHtml(factionId: FactionId): string {
+  const pitch = getFactionPitchCard(factionId);
+  const def = FACTION_DEFINITIONS[factionId];
+  const fleetHtml = pitch.vehicles
+    .map(
+      (v) => `
+        <div class="glow-title-fleet-item" data-vehicle-slot="${v.slot}" title="${v.displayName} — ${v.tagline}">
+          <span class="glow-title-fleet-top">
+            <span class="glow-title-fleet-slot">[${v.slot}]</span>
+            <span class="glow-title-fleet-name">${v.displayName}</span>
+          </span>
+          <span class="glow-title-fleet-role">${v.roleTag} &middot; ${v.weaponLabel}</span>
+        </div>`,
+    )
+    .join('');
+
+  return `
+    <div class="glow-title-pitch-head">
+      <span class="glow-title-pitch-id">
+        <span class="glow-title-pitch-name">${pitch.glyph} ${def.displayName.toUpperCase()}</span>
+        <span class="glow-title-pitch-doctrine">${pitch.doctrineTitle}</span>
+      </span>
+      <span class="glow-title-pitch-biome">${FACTION_ARCH_TAG[factionId]}</span>
+    </div>
+    <p class="glow-title-pitch-summary" data-ref="titleFactionSummary"><strong>${pitch.pitchSummary}</strong> ${pitch.combatStyleBlurb}</p>
+    <div class="glow-title-fleet" data-ref="titleFactionFleet">${fleetHtml}</div>
+    <div class="glow-title-pitch-tradeoff" data-ref="titleFactionTradeoff">
+      <span class="glow-title-pro"><strong>+</strong> ${pitch.strengths[0] ?? ''}</span>
+      <span class="glow-title-con"><strong>&minus;</strong> ${pitch.weaknesses[0] ?? ''}</span>
+    </div>
+  `;
+}
+
 /**
  * Minimal diegetic holographic SVG HUD, 3D Target-Lock & Lead Pip Overlay,
  * Off-Screen Threat Chevrons, Biome Banner, F3 Engineering Telemetry,
@@ -2549,7 +2726,10 @@ export class GlowHud {
   private titleFeedCaptionEl: HTMLSpanElement | null = null;
   private titleDifficultyGroupEl: HTMLDivElement | null = null;
   private titleAllegianceGroupEl: HTMLDivElement | null = null;
+  private titleFactionPitchEl: HTMLDivElement | null = null;
   private titleDiplomacyPreviewEl: HTMLDivElement | null = null;
+  private selectedAllegiance: FactionId = 'weavers';
+  private previewedAllegiance: FactionId | null = null;
   private speedStreaksEl: HTMLDivElement | null = null;
   private normalBtnEl: HTMLButtonElement | null = null;
   private sandboxBtnEl: HTMLButtonElement | null = null;
@@ -2847,6 +3027,9 @@ export class GlowHud {
                   .join('')}
               </div>
             </div>
+            <div class="glow-title-pitch-card" data-ref="titleFactionPitch" style="--fac-accent:${FACTION_IDENTITIES.weavers.primaryHex}">
+              ${buildTitleFactionPitchInnerHtml('weavers')}
+            </div>
             <div class="glow-title-diplomacy" data-ref="titleDiplomacyPreview">HARMONIC PACT · ALLY: ◎ ARV · ENEMIES: ▣ ARC, ▲ REC</div>
           </div>
           <div class="glow-hud-actions mode-rail-stack">
@@ -3012,6 +3195,7 @@ export class GlowHud {
     this.titleFeedCaptionEl = q<HTMLSpanElement>('titleFeedCaption');
     this.titleDifficultyGroupEl = q<HTMLDivElement>('titleDifficultyGroup');
     this.titleAllegianceGroupEl = q<HTMLDivElement>('titleAllegianceGroup');
+    this.titleFactionPitchEl = q<HTMLDivElement>('titleFactionPitch');
     this.titleDiplomacyPreviewEl = q<HTMLDivElement>('titleDiplomacyPreview');
     this.normalBtnEl = q<HTMLButtonElement>('normalBtn');
     this.normalResumeBadgeEl = q<HTMLSpanElement>('normalResumeBadge');
@@ -3044,8 +3228,25 @@ export class GlowHud {
       const facId = btn?.dataset['allegiance'] as FactionId | undefined;
       if (!facId) return;
       e.stopPropagation();
+      this.selectedAllegiance = facId;
+      this.renderTitleFactionPitch(facId);
       this.callbacks.onTitleInteract?.();
       this.callbacks.onSelectAllegiance?.(facId);
+    });
+
+    const previewAllegianceFromEvent = (e: Event): void => {
+      const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-allegiance]');
+      const facId = btn?.dataset['allegiance'] as FactionId | undefined;
+      if (!facId) return;
+      this.renderTitleFactionPitch(facId);
+    };
+    this.titleAllegianceGroupEl?.addEventListener('pointerover', previewAllegianceFromEvent);
+    this.titleAllegianceGroupEl?.addEventListener('focusin', previewAllegianceFromEvent);
+    this.titleAllegianceGroupEl?.addEventListener('pointerleave', () => {
+      this.renderTitleFactionPitch(this.selectedAllegiance);
+    });
+    this.titleAllegianceGroupEl?.addEventListener('focusout', () => {
+      this.renderTitleFactionPitch(this.selectedAllegiance);
     });
 
     q<HTMLButtonElement>('titleNextVistaBtn')?.addEventListener('click', (e) => {
@@ -3398,8 +3599,9 @@ export class GlowHud {
     return this.hintsVisible;
   }
 
-  /** Syncs the Title Screen Run Setup Strip pills & 1-line 2v2 diplomacy preview with SettingsStore. */
+  /** Syncs the Title Screen Run Setup Strip pills, Faction Pitch Card & 2v2 diplomacy preview with SettingsStore. */
   setTitleRunSetup(difficulty: DifficultyId, allegianceFaction: FactionId): void {
+    this.selectedAllegiance = allegianceFaction;
     const groups: readonly [HTMLElement | null, string, string][] = [
       [this.titleDifficultyGroupEl, 'difficulty', difficulty],
       [this.titleAllegianceGroupEl, 'allegiance', allegianceFaction],
@@ -3412,13 +3614,22 @@ export class GlowHud {
         }
       }
     }
+    this.renderTitleFactionPitch(allegianceFaction);
+  }
+
+  private renderTitleFactionPitch(allegianceFaction: FactionId): void {
+    const home = FACTION_IDENTITIES[allegianceFaction];
+    if (this.titleFactionPitchEl && this.previewedAllegiance !== allegianceFaction) {
+      this.previewedAllegiance = allegianceFaction;
+      this.titleFactionPitchEl.style.setProperty('--fac-accent', home.primaryHex);
+      this.titleFactionPitchEl.innerHTML = buildTitleFactionPitchInnerHtml(allegianceFaction);
+    }
     if (this.titleDiplomacyPreviewEl) {
       const preview = formatDiplomacyPreview(allegianceFaction);
       const ally = FACTION_IDENTITIES[getCoalitionAlly(allegianceFaction)];
       const [enemyAId, enemyBId] = getCoalitionEnemies(allegianceFaction);
       const enemyA = FACTION_IDENTITIES[enemyAId];
       const enemyB = FACTION_IDENTITIES[enemyBId];
-      const home = FACTION_IDENTITIES[allegianceFaction];
       this.titleDiplomacyPreviewEl.textContent = `${preview.coalitionLabel} · ALLY: ${ally.glyph} ${ally.shortCode} · ENEMIES: ${enemyA.glyph} ${enemyA.shortCode}, ${enemyB.glyph} ${enemyB.shortCode}`;
       this.titleDiplomacyPreviewEl.title = `${preview.homeLine} | ${preview.allyLine} | ${preview.enemyLine}`;
       this.titleDiplomacyPreviewEl.style.color = home.primaryHex;

@@ -1,8 +1,21 @@
 import {
+  FACTION_DEFINITIONS,
+  FACTION_IDENTITIES,
+  type FactionId,
+} from '../factions/index.ts';
+import { FACTION_PITCH_CARDS, type FactionPitchCard } from '../factions/factionVehicles.ts';
+import {
   GLOW_DESIGN_SYSTEM_CSS,
   GLOW_DESIGN_SYSTEM_STYLE_ID,
 } from './designTokens.ts';
 import { BaseModal } from './baseModal.ts';
+
+const CODEX_FACTION_ORDER: readonly FactionId[] = Object.freeze([
+  'weavers',
+  'architects',
+  'reclaimers',
+  'archivists',
+]);
 
 export interface FieldGuideModalCallbacks {
   onClose?: () => void;
@@ -890,6 +903,219 @@ const FIELD_GUIDE_CSS = /* css */ `
   clip-path: var(--gvec-chamfer-sm);
 }
 
+/* Chapter 3 & 5: Asymmetric Faction Fleet Matrix & Faction Pitch Dossiers */
+.gvec-fg-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(44, 246, 255, 0.16);
+}
+
+.gvec-fg-fleet-matrix {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gvec-fg-fleet-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 9px;
+  background: rgba(6, 14, 28, 0.8);
+  border: 1px solid rgba(148, 200, 232, 0.18);
+  border-left: 3px solid var(--fac-accent, var(--gvec-cyan));
+  clip-path: var(--gvec-chamfer-sm);
+}
+
+.gvec-fg-fleet-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--fac-accent, var(--gvec-cyan));
+  text-transform: uppercase;
+}
+
+.gvec-fg-fleet-row-sub {
+  font-size: 8px;
+  font-weight: 600;
+  color: rgba(190, 224, 244, 0.78);
+  letter-spacing: 0.08em;
+}
+
+.gvec-fg-fleet-cells {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.gvec-fg-fleet-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 6px;
+  background: rgba(4, 10, 22, 0.86);
+  border: 1px solid rgba(148, 200, 232, 0.16);
+  clip-path: var(--gvec-chamfer-sm);
+  min-width: 0;
+}
+
+.gvec-fg-fleet-cell-name {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 8.6px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: #f4feff;
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gvec-fg-fleet-cell-name span {
+  color: var(--fac-accent, var(--gvec-cyan));
+}
+
+.gvec-fg-fleet-cell-role {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 7.6px;
+  color: rgba(186, 222, 244, 0.8);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gvec-fg-fleet-cell-stats {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 7.4px;
+  color: rgba(154, 198, 224, 0.72);
+  letter-spacing: 0.04em;
+}
+
+.gvec-fg-faction-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.gvec-fg-faction-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  background: rgba(6, 14, 28, 0.84);
+  border: 1px solid rgba(148, 200, 232, 0.2);
+  border-left: 3px solid var(--fac-accent, var(--gvec-cyan));
+  clip-path: var(--gvec-chamfer-sm);
+}
+
+.gvec-fg-faction-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+
+.gvec-fg-faction-title {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  color: var(--fac-accent, var(--gvec-cyan));
+  text-transform: uppercase;
+}
+
+.gvec-fg-faction-badge {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 7.8px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 1px 5px;
+  background: rgba(4, 12, 24, 0.88);
+  border: 1px solid var(--fac-accent, var(--gvec-cyan));
+  color: #eefcff;
+  clip-path: var(--gvec-chamfer-sm);
+  text-transform: uppercase;
+}
+
+.gvec-fg-faction-coalition {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 7.8px;
+  letter-spacing: 0.08em;
+  color: rgba(186, 224, 244, 0.82);
+  text-transform: uppercase;
+}
+
+.gvec-fg-faction-body {
+  font-family: var(--font-sans, system-ui, sans-serif);
+  font-size: 10px;
+  line-height: 1.32;
+  color: rgba(220, 242, 255, 0.9);
+}
+
+.gvec-fg-faction-body strong {
+  color: #ffffff;
+}
+
+.gvec-fg-faction-arch {
+  font-family: var(--font-sans, system-ui, sans-serif);
+  font-size: 9.4px;
+  line-height: 1.28;
+  color: rgba(176, 214, 238, 0.82);
+}
+
+.gvec-fg-faction-traits {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-family: var(--font-sans, system-ui, sans-serif);
+  font-size: 9.2px;
+  line-height: 1.26;
+}
+
+.gvec-fg-faction-pro {
+  color: rgba(164, 255, 214, 0.92);
+}
+
+.gvec-fg-faction-con {
+  color: rgba(255, 198, 170, 0.9);
+}
+
+.gvec-fg-faction-fleet {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(148, 200, 232, 0.14);
+}
+
+.gvec-fg-faction-veh {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 8px;
+  color: #e6f9ff;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gvec-fg-faction-veh span {
+  color: var(--fac-accent, var(--gvec-cyan));
+  font-weight: 700;
+}
+
 /* Pinned Footer */
 .gvec-fg-footer {
   display: flex;
@@ -1594,7 +1820,37 @@ export class FieldGuideModal extends BaseModal {
     `;
   }
 
+  private mapCodexFactions(
+    render: (card: FactionPitchCard, displayNameUpper: string) => string,
+  ): string {
+    return CODEX_FACTION_ORDER.map((fid) =>
+      render(FACTION_PITCH_CARDS[fid], FACTION_DEFINITIONS[fid].displayName.toUpperCase()),
+    ).join('');
+  }
+
   private buildFormsDeck(): string {
+    const fleetRowsHtml = this.mapCodexFactions((card, displayNameUpper) => {
+      const cellsHtml = card.vehicles
+        .map(
+          (v) => `
+            <div class="gvec-fg-fleet-cell" data-faction-vehicle="${v.vehicleId}" title="${v.displayName} — ${v.tagline}">
+              <div class="gvec-fg-fleet-cell-name"><span>[${v.slot}]</span> ${v.displayName}</div>
+              <div class="gvec-fg-fleet-cell-role">${v.roleTag} &middot; ${v.weaponLabel}</div>
+              <div class="gvec-fg-fleet-cell-stats">SPD ${v.statBars.speed}/5 &middot; PWR ${v.statBars.firepower}/5 &middot; DEF ${v.statBars.defense}/5</div>
+            </div>`,
+        )
+        .join('');
+      return /* html */ `
+        <div class="gvec-fg-fleet-row" data-fleet-faction="${card.factionId}" style="--fac-accent:${card.primaryHex};">
+          <div class="gvec-fg-fleet-row-head">
+            <span>${card.glyph} ${displayNameUpper} &middot; ${card.doctrineTitle}</span>
+            <span class="gvec-fg-fleet-row-sub">${card.coalitionName}</span>
+          </div>
+          <div class="gvec-fg-fleet-cells">${cellsHtml}</div>
+        </div>
+      `;
+    });
+
     return /* html */ `
       <div class="gvec-fg-chapter-deck hidden" data-chapter-deck="forms" data-active="false">
         <div class="gvec-fg-deck-head">
@@ -1633,6 +1889,14 @@ export class FieldGuideModal extends BaseModal {
               <div class="gvec-fg-form-desc">Low-hover armored slewing tank unleashing a 24m Seismic Shockwave cannon.</div>
             </div>
           </button>
+        </div>
+
+        <div class="gvec-fg-section-head">
+          <div class="gvec-fg-deck-title">FACTION FLEET MATRIX · 16 UNIQUE ASYMMETRIC CHASSIS</div>
+          <div class="gvec-fg-deck-sub">YOUR ALLEGIANCE TRANSFORMS SLOTS [1]–[4] INTO A DEDICATED FACTION ROSTER</div>
+        </div>
+        <div class="gvec-fg-fleet-matrix" data-ref="codexFactionFleetMatrix">
+          ${fleetRowsHtml}
         </div>
       </div>
     `;
@@ -1674,6 +1938,34 @@ export class FieldGuideModal extends BaseModal {
   }
 
   private buildWorldDeck(): string {
+    const factionCardsHtml = this.mapCodexFactions((card, displayNameUpper) => {
+      const ally = FACTION_IDENTITIES[card.allyFactionId];
+      const fleetHtml = card.vehicles
+        .map(
+          (v) =>
+            `<div class="gvec-fg-faction-veh" title="${v.displayName} — ${v.roleTag}"><span>[${v.slot}]</span> ${v.displayName}</div>`,
+        )
+        .join('');
+      const traitsHtml = [
+        ...card.strengths.map((s) => `<div class="gvec-fg-faction-pro">+ ${s}</div>`),
+        ...card.weaknesses.map((w) => `<div class="gvec-fg-faction-con">&minus; ${w}</div>`),
+      ].join('');
+
+      return /* html */ `
+        <div class="gvec-fg-faction-card" data-codex-faction="${card.factionId}" style="--fac-accent:${card.primaryHex};">
+          <div class="gvec-fg-faction-head">
+            <span class="gvec-fg-faction-title">${card.glyph} ${displayNameUpper}</span>
+            <span class="gvec-fg-faction-badge">${card.doctrineTitle}</span>
+          </div>
+          <div class="gvec-fg-faction-coalition">${card.coalitionName} &middot; ALLY: ${ally.glyph} ${ally.name} (${ally.quadrant})</div>
+          <div class="gvec-fg-faction-body"><strong>${card.pitchSummary}</strong> ${card.combatStyleBlurb}</div>
+          <div class="gvec-fg-faction-arch"><strong>Architecture:</strong> ${card.architectureBlurb}</div>
+          <div class="gvec-fg-faction-traits">${traitsHtml}</div>
+          <div class="gvec-fg-faction-fleet">${fleetHtml}</div>
+        </div>
+      `;
+    });
+
     return /* html */ `
       <div class="gvec-fg-chapter-deck hidden" data-chapter-deck="world" data-active="false">
         <div class="gvec-fg-deck-head">
@@ -1697,6 +1989,14 @@ export class FieldGuideModal extends BaseModal {
             <span class="gvec-fg-sync-badge rift">RIFT</span>
             <div class="gvec-fg-sync-text"><strong>Rifts</strong> = Rising updraft plumes warn ahead; deforming <strong>Abyss Trampoline</strong> catches &amp; Plasma-Jets you skyward!</div>
           </div>
+        </div>
+
+        <div class="gvec-fg-section-head">
+          <div class="gvec-fg-deck-title">FOUR GRID FACTIONS · 2V2 COALITION DOCTRINES</div>
+          <div class="gvec-fg-deck-sub">HARMONIC PACT (WVR + ARV) VS IRON CONCORD (ARC + REC)</div>
+        </div>
+        <div class="gvec-fg-faction-grid" data-ref="codexFactionPitchCards">
+          ${factionCardsHtml}
         </div>
       </div>
     `;
