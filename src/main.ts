@@ -94,6 +94,7 @@ import {
   type PlayerFormId,
   type PlayerFormVisual,
   type PlayerInputState,
+  type SurfaceSample,
   type TargetableEntity,
   type TargetingHudSnapshot,
   type WorldHit,
@@ -172,6 +173,7 @@ import {
   SovereignCoreSystem,
   evalBaseTerrainHeight,
   evaluateNSHighway,
+  resolveFactionHomeSpawn,
   worldToSectorCoord,
   type SovereignRaidHudSnapshot,
 } from './world/index.ts';
@@ -318,6 +320,8 @@ function bootstrap(): void {
   const spawnHw = evaluateNSHighway(SPAWN_Z, 0, activeWorldSeed);
   const spawnPos = new THREE.Vector3(spawnHw.offset, spawnHw.height, SPAWN_Z);
   let spawnYaw = Math.atan2(spawnHw.dOffset, 1);
+  const activeHomeSpawnPos = spawnPos.clone();
+  let activeHomeSpawnYaw = spawnYaw;
 
   // 5. Audio, HUD, EnergyPool, CycleController, CameraRig, TitleCameraDirector, DestructionSystem, and Multi-Form Weapons
   const audio = new AudioEngine();
@@ -334,7 +338,22 @@ function bootstrap(): void {
   let lastSovereignShieldToastAt = -999;
   let activeDifficultyPreset: DifficultyPreset = getDifficultyPreset('standard');
   let respawnProtectionRemainingSec = 0;
+  let arrivalGraceRemainingSec = 0;
   let lastFriendlyFireNoticeAt = -999;
+
+  const isCombatGraceActive = (): boolean =>
+    respawnProtectionRemainingSec > 0 || arrivalGraceRemainingSec > 0;
+
+  const clearCombatGrace = (): void => {
+    respawnProtectionRemainingSec = 0;
+    arrivalGraceRemainingSec = 0;
+  };
+
+  const syncActiveHomeSpawn = (factionId: FactionId): void => {
+    const resolved = resolveFactionHomeSpawn(factionId, activeWorldSeed, spawnPos);
+    activeHomeSpawnPos.set(resolved.x, resolved.y, resolved.z);
+    activeHomeSpawnYaw = resolved.yaw;
+  };
 
   const scaleQuantaReward = (base: number): number =>
     scaleDifficultyInt(base, activeDifficultyPreset.quantaRewardMultiplier, 1);
@@ -351,6 +370,7 @@ function bootstrap(): void {
     const nextHw = evaluateNSHighway(SPAWN_Z, 0, activeWorldSeed);
     spawnPos.set(nextHw.offset, nextHw.height, SPAWN_Z);
     spawnYaw = Math.atan2(nextHw.dOffset, 1);
+    syncActiveHomeSpawn(settingsStore.get().allegianceFaction);
     titleCameraDirector.setSeed(activeWorldSeed, spawnPos);
     return true;
   };
@@ -1154,6 +1174,7 @@ function bootstrap(): void {
     factionSystemRef?.setAllegiance(s.allegianceFaction);
     destructionRef?.setProtectedFaction(s.allegianceFaction);
     actorSystemRef?.setPlayerAllegiance(s.allegianceFaction);
+    syncActiveHomeSpawn(s.allegianceFaction);
     if (pledgedFactionId !== s.allegianceFaction) {
       pledgedFactionId = s.allegianceFaction;
       humanFactionById.set(getLocalPilotId(), pledgedFactionId);
@@ -1233,10 +1254,19 @@ function bootstrap(): void {
       };
     }
 
+    syncActiveHomeSpawn(preferredFaction);
+    sectorManager.warmupAround(activeHomeSpawnPos.x, activeHomeSpawnPos.z, 2);
+    const homeSafe = resolveSafeSurfacePose(
+      sectorManager,
+      activeHomeSpawnPos.x,
+      activeHomeSpawnPos.z,
+      activeWorldSeed,
+      activeHomeSpawnPos.y,
+    );
     return {
-      position: spawnPos.clone(),
-      yaw: spawnYaw,
-      baseName: 'SPAWN HUB',
+      position: homeSafe.pos,
+      yaw: activeHomeSpawnYaw,
+      baseName: `${FACTION_DEFINITIONS[preferredFaction].shortCode} HOME HUB`,
     };
   };
 
@@ -1244,12 +1274,13 @@ function bootstrap(): void {
     respawnPos: THREE.Vector3,
     opts?: { notify?: boolean; baseName?: string },
   ): void => {
-    actorSystemRef?.clearHostilesAround(respawnPos, 150);
+    actorSystemRef?.clearHostilesAround(respawnPos, 180);
     actorSystemRef?.coolHeat(100);
     respawnProtectionRemainingSec = 5.0;
+    arrivalGraceRemainingSec = 0;
     if (opts?.notify) {
       hud.notifyWorldEvent(
-        `SANCTUARY SAFE \u00b7 ${(opts.baseName ?? 'SPAWN HUB').toUpperCase()} \u00b7 5S GRACE`,
+        `SANCTUARY SAFE \u00b7 ${(opts.baseName ?? 'HOME HUB').toUpperCase()} \u00b7 5S GRACE`,
         '#38f2d0',
       );
     }
@@ -1362,7 +1393,7 @@ function bootstrap(): void {
           audio.playSfx('ui_chime', { volume: 0.7 });
         } else {
           playing = false;
-          respawnProtectionRemainingSec = 0;
+          clearCombatGrace();
           settingsModal.setInActiveRun(false);
           resetInputs();
           debugForcedSpeed = null;
@@ -1930,7 +1961,7 @@ function bootstrap(): void {
       );
     },
     onPlayerHit: (damage, _factionId, point, incomingDir) => {
-      if (respawnProtectionRemainingSec > 0) return;
+      if (isCombatGraceActive()) return;
       const st = controller.getState();
       const dx = incomingDir ? -incomingDir.x : point.x - st.position.x;
       const dz = incomingDir ? -incomingDir.z : point.z - st.position.z;
@@ -1965,7 +1996,7 @@ function bootstrap(): void {
     sampleTerrainHeight: (x, z) => evalBaseTerrainHeight(x, z, activeWorldSeed),
     trackMaterial: (mat) => pipeline.trackMaterial(mat),
     onCoreSweepHit: (_coreId, damage, corePos) => {
-      if (respawnProtectionRemainingSec > 0) return;
+      if (isCombatGraceActive()) return;
       const st = controller.getState();
       const relAngle = computeRelativeDamageAngle(
         st.yaw,
@@ -2210,7 +2241,7 @@ function bootstrap(): void {
     damage: number,
     direction: THREE.Vector3,
   ): void => {
-    if (respawnProtectionRemainingSec > 0) return;
+    if (isCombatGraceActive()) return;
     const st = controller.getState();
     const attackerSnap = remotePlayerManager.getRemotePlayerState(attackerPilotId);
     const dx = attackerSnap ? attackerSnap.position.x - st.position.x : -direction.x;
@@ -3933,7 +3964,7 @@ function bootstrap(): void {
     } else {
       fired = boltSystem.tryFire(tmpMuzzle, tmpAimOrigin, tmpAimDir, combatWorldQuery, { twinBolt });
     }
-    if (fired) respawnProtectionRemainingSec = 0;
+    if (fired) clearCombatGrace();
     return fired;
   };
 
@@ -3966,7 +3997,7 @@ function bootstrap(): void {
         targets: salvoTargets,
         maxBolts: maxLocks,
       }) > 0;
-    if (fired) respawnProtectionRemainingSec = 0;
+    if (fired) clearCombatGrace();
     return fired;
   };
 
@@ -3974,7 +4005,7 @@ function bootstrap(): void {
     getActiveFormVisual().getMuzzleWorldPosition(tmpMuzzle);
     cameraRig.getAimRay(tmpAimOrigin, tmpAimDir);
     const fired = seismicCannonSystem.tryFire(tmpMuzzle, tmpAimOrigin, tmpAimDir, combatWorldQuery);
-    if (fired) respawnProtectionRemainingSec = 0;
+    if (fired) clearCombatGrace();
     return fired;
   };
 
@@ -3982,7 +4013,7 @@ function bootstrap(): void {
     switch (controller.activeFormId) {
       case 'hover_prism':
         // Continuous Beam Cutter is driven per-frame while fire is held
-        respawnProtectionRemainingSec = 0;
+        clearCombatGrace();
         return true;
       case 'delta_wing':
         return tryFireShatterSalvo();
@@ -4487,7 +4518,7 @@ function bootstrap(): void {
     closeOtherModals();
     resetInputs();
     debugForcedSpeed = null;
-    respawnProtectionRemainingSec = 0;
+    clearCombatGrace();
     lastCombatEventAt = -999;
     lastStructureDamageHeatAt = -999;
     lightRibbonTrap.reset();
@@ -4522,7 +4553,7 @@ function bootstrap(): void {
     audio.unlock();
     audio.updateBeamCutterAudio(false, false, 0, 0);
     debugForcedSpeed = null;
-    respawnProtectionRemainingSec = 0;
+    clearCombatGrace();
     elapsedPlaySec = snapshot ? snapshot.telemetry.elapsedSeconds : 0;
     cameraZoomChanged = false;
     latestSyncCandidate = null;
@@ -4551,6 +4582,8 @@ function bootstrap(): void {
       });
     }
 
+    const declaredFaction = settingsStore.get().allegianceFaction;
+
     const targetSeed = snapshot
       ? snapshot.world.worldSeed > 0
         ? snapshot.world.worldSeed
@@ -4567,6 +4600,7 @@ function bootstrap(): void {
 
     destruction.reset();
     const seedChanged = setActiveWorldSeed(targetSeed);
+    syncActiveHomeSpawn(declaredFaction);
 
     if (!options?.preserveNetSession && !netSession.isInRoom()) {
       demoRoomPillState = null;
@@ -4608,14 +4642,14 @@ function bootstrap(): void {
       sovereignCoreSystem.reset();
     }
 
-    const targetPos = snapshot
+    const rawTargetPos = snapshot
       ? new THREE.Vector3(
           snapshot.player.position[0],
           snapshot.player.position[1],
           snapshot.player.position[2],
         )
-      : spawnPos;
-    const targetYaw = snapshot ? snapshot.player.yaw : spawnYaw;
+      : activeHomeSpawnPos.clone();
+    const targetYaw = snapshot ? snapshot.player.yaw : activeHomeSpawnYaw;
 
     const snapshotHasMutations =
       snapshot !== null &&
@@ -4627,13 +4661,47 @@ function bootstrap(): void {
     if (!seedChanged && (hadWorldMutations || snapshotHasMutations)) {
       sectorManager.unloadAll();
     }
-    sectorManager.warmupAround(targetPos.x, targetPos.z, 2);
+    sectorManager.warmupAround(rawTargetPos.x, rawTargetPos.z, 2);
     sectorManager.syncRelicShrineClaimStates((siteId) =>
       formUnlockStore.isSiteClaimed(siteId, mode),
     );
     syncWorldMapFromSectors(mode);
 
-    const spawnSurface = sectorManager.sampleSurface(targetPos.x, targetPos.z, targetPos.y);
+    let targetPos = rawTargetPos;
+    let spawnSurface: SurfaceSample = sectorManager.sampleSurface(targetPos.x, targetPos.z, targetPos.y);
+    if (!snapshot && !(declaredFaction === 'weavers' && activeWorldSeed === DEFAULT_WORLD_SEED)) {
+      const safe = resolveSafeSurfacePose(
+        sectorManager,
+        rawTargetPos.x,
+        rawTargetPos.z,
+        activeWorldSeed,
+        rawTargetPos.y,
+      );
+      const push = sectorManager.resolveHorizontalCollision(
+        safe.pos.x,
+        safe.pos.y + 1.2,
+        safe.pos.z,
+        2.2,
+      );
+      if (push) {
+        const nudgedX = safe.pos.x + push.pushX;
+        const nudgedZ = safe.pos.z + push.pushZ;
+        const nudged = resolveSafeSurfacePose(
+          sectorManager,
+          nudgedX,
+          nudgedZ,
+          activeWorldSeed,
+          safe.pos.y,
+        );
+        targetPos = nudged.pos;
+        spawnSurface = nudged.surface;
+      } else {
+        targetPos = safe.pos;
+        spawnSurface = safe.surface;
+      }
+      activeHomeSpawnPos.copy(targetPos);
+    }
+
     controller.setMode(mode);
     syncUpgradeModifiers({ silent: true });
     controller.resetRun(targetPos, targetYaw);
@@ -4672,7 +4740,12 @@ function bootstrap(): void {
     if (snapshot) {
       factionSystem.restoreStandings(snapshot.factionStandings);
     }
-    factionSystem.setAllegiance(settingsStore.get().allegianceFaction);
+    factionSystem.setAllegiance(declaredFaction);
+    destruction.setProtectedFaction(declaredFaction);
+    actorSystem.setPlayerAllegiance(declaredFaction);
+    actorSystem.clearHostilesAround(targetPos, 180);
+    actorSystem.coolHeat(100);
+    arrivalGraceRemainingSec = 5.0;
     factionSignalSystem.reset(worldMapStore);
     syncInteractionState.reset();
     worldMapStore.setPingHighlight(null);
@@ -4687,6 +4760,7 @@ function bootstrap(): void {
     cameraRig.reset();
 
     if (!options?.preserveNetSession && !netSession.isInRoom()) {
+      aiPilotSystem.setPilotCount(0, { x: targetPos.x, z: targetPos.z }, activeWorldSeed);
       aiPilotSystem.setPilotCount(
         desiredAiPilotCount,
         { x: targetPos.x, z: targetPos.z - 28 },
@@ -5376,8 +5450,13 @@ function bootstrap(): void {
       titleFocusPos = titleFrame.focusAnchor;
     }
 
-    if (activePlay && !controller.isReassembling && respawnProtectionRemainingSec > 0) {
-      respawnProtectionRemainingSec = Math.max(0, respawnProtectionRemainingSec - dt);
+    if (activePlay && !controller.isReassembling) {
+      if (respawnProtectionRemainingSec > 0) {
+        respawnProtectionRemainingSec = Math.max(0, respawnProtectionRemainingSec - dt);
+      }
+      if (arrivalGraceRemainingSec > 0) {
+        arrivalGraceRemainingSec = Math.max(0, arrivalGraceRemainingSec - dt);
+      }
     }
 
     // Form 2 (Hover Prism) continuous mirror-reflecting Beam Cutter
@@ -5386,8 +5465,8 @@ function bootstrap(): void {
       !controller.isReassembling &&
       controller.activeFormId === 'hover_prism' &&
       (mouseFireHeld || mergedInput.fire);
-    if (firingBeam && respawnProtectionRemainingSec > 0) {
-      respawnProtectionRemainingSec = 0;
+    if (firingBeam && isCombatGraceActive()) {
+      clearCombatGrace();
     }
     if (firingBeam !== prevFiringBeam) {
       prevFiringBeam = firingBeam;
@@ -5773,7 +5852,7 @@ function bootstrap(): void {
     seismicCannonSystem.update(dt, combatWorldQuery, elapsedSec);
     destruction.update(dt, sectorManager);
     const allowCombatFire =
-      activePlay && !controller.isReassembling && respawnProtectionRemainingSec <= 0;
+      activePlay && !controller.isReassembling && !isCombatGraceActive();
     actorSystem.update(dt, elapsedSec, state.position, allowCombatFire, {
       playerVelocity: state.velocity,
     });

@@ -1605,7 +1605,14 @@ export class ActorSystem {
     const heatTier = computeGridHeatTier(this.gridHeat).tier;
     const hostileSet = new Set(this.factionSystem.getHostileFactions());
     const hostileCap = this.resolveEffectiveHostileCap(heatTier);
-    if (hostileCap > 0 && (hostileSet.size > 0 || heatTier >= 2)) {
+    const playerBiomeFaction = biomeToOwnerFaction(
+      this.sectorManager.getBiomeInfoAt(playerPos.x, playerPos.z).id,
+    );
+    const inPeacefulHomeTerritory =
+      this.playerAllegiance !== null &&
+      playerBiomeFaction === this.playerAllegiance &&
+      heatTier === 0;
+    if (hostileCap > 0 && !inPeacefulHomeTerritory && (hostileSet.size > 0 || heatTier >= 2)) {
       const counts = this.countHostilesAndPending();
       let hostileSlots = hostileCap - counts.total;
       if (hostileSlots > 0) {

@@ -17,6 +17,7 @@ import type {
   DestructionSystem,
 } from '../destruction/index.ts';
 import {
+  biomeToOwnerFaction,
   findNearestSyncCandidate,
   type AiWingmanCandidate,
   type AlliedFactionPerks,
@@ -159,8 +160,10 @@ export interface GlowDebugStats {
   speed: number;
   energy: number;
   integrity: number;
+  maxIntegrity: number;
   surfaceType: SurfaceSample['surfaceType'];
   biomeId: string;
+  biomeFactionId: FactionId;
   biomeName: string;
   activeBolts: number;
   zoom: number;
@@ -3054,8 +3057,10 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
         speed: state.speed,
         energy: energyPool.energy,
         integrity: controller.integrity,
+        maxIntegrity: controller.maxIntegrity,
         surfaceType: state.surfaceType,
         biomeId: m.biomeInfo.id,
+        biomeFactionId: biomeToOwnerFaction(m.biomeInfo.id),
         biomeName: m.biomeInfo.displayName,
         activeBolts: boltSystem.activeBoltCount,
         zoom: cameraRig.zoom,

@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.030';
+export const APP_VERSION = '0.031';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,16 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.031',
+    title: 'Faction Home-Territory Spawning & Guaranteed Peaceful Game Start',
+    date: '2026-12-02',
+    highlights: [
+      'Declared Faction Home-Territory Spawning (`resolveFactionHomeSpawn`): starting a fresh run now spawns you directly inside your declared faction’s home biome — The Weavers at the classic scenic Origami Reach highway, The Architects in The Lattice, The Reclaimers in Overclock Forge, and The Archivists in Alabaster Archive — on a solid, non-chasm, non-tunnel highway deck safely clear of every Sovereign Core (`>= 185m`), while also anchoring Safe Respawn’s Home Hub fallback to your declared faction.',
+      'Guaranteed Peaceful Start & Home-Territory Protection: fresh runs and loaded saves now explicitly sync allegiance across `FactionSystem`, `DestructionSystem`, and `ActorSystem`, purge any hostiles and in-flight bolts within `180m`, reset Grid Heat to `0`, restage fresh AI pilots cleanly (with an explicit `free_roam` non-PvP human-safety guard), block rival border Relay Gates from dispatching hostile waves into your peaceful home territory at `HEAT 0`, and grant a quiet `5.0s` arrival grace window that suppresses hostile fire without cluttering the HUD.',
+      '4-Faction Regression & Live Playwright Verification: added `tests/factionSpawns.test.ts` validating deterministic home-biome spawns across 5 seeds and zero damage/hostiles across all 4 factions, plus a live 4-faction Playwright start check in `scripts/playtest-session.py` asserting exact faction-biome placement, `0` nearby hostiles, `0` hostile bolts, and full integrity after live stepping (exact 4 canonical shaders, 0 runtime compiles).',
+    ],
+  },
   {
     version: '0.030',
     title: '5-Tier Difficulty, Declarable Faction Allegiance Friendly-Fire Guard & Safe Respawn Sanctuary',

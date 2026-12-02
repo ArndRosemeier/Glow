@@ -1354,6 +1354,113 @@ def main() -> int:
                 f"Expected voluntary fire to cancel sanctuary immediately: {fire_cancel_check}"
             )
 
+            # 7d. v0.031 4-Faction Home-Territory Spawn & Zero Immediate Attack Check
+            print("[Scenario 7d] v0.031 4-Faction Home-Territory Spawn & Peaceful Start Verification...")
+            expected_biomes = {
+                "weavers": "origamiReach",
+                "architects": "lattice",
+                "reclaimers": "overclockForge",
+                "archivists": "alabasterArchive",
+            }
+            faction_spawn_checks: dict[str, Any] = {}
+            for fac_id, exp_biome in expected_biomes.items():
+                initial_spawn = page.evaluate(
+                    """(factionId) => {
+                        const d = window.__GLOW_DEBUG__;
+                        d.setAllegiance(factionId);
+                        d.startMode('normal', { fresh: true });
+                        const st = d.getStats();
+                        const aStats = d.getActorStats();
+                        return {
+                            allegiance: d.getAllegiance(),
+                            biomeId: st.biomeId,
+                            biomeFactionId: st.biomeFactionId,
+                            surfaceType: st.surfaceType,
+                            playerPos: st.playerPos,
+                            integrity: st.integrity,
+                            maxIntegrity: st.maxIntegrity,
+                            hasHostilesNear150: d.hasHostilesNear(150),
+                            totalHostiles: aStats.totalHostiles,
+                            activeHostileBolts: aStats.activeHostileBolts,
+                            gridHeat: aStats.gridHeat,
+                            respawnProtectionSec: d.getRespawnProtectionSec(),
+                        };
+                    }""",
+                    fac_id,
+                )
+                assert initial_spawn["allegiance"] == fac_id, f"[{fac_id}] Allegiance mismatch: {initial_spawn}"
+                assert initial_spawn["biomeFactionId"] == fac_id, (
+                    f"[{fac_id}] Expected spawn inside faction biome ({fac_id}), got {initial_spawn}"
+                )
+                assert initial_spawn["biomeId"] == exp_biome, (
+                    f"[{fac_id}] Expected biomeId={exp_biome}, got {initial_spawn}"
+                )
+                assert initial_spawn["surfaceType"] != "abyss", (
+                    f"[{fac_id}] Spawned over abyss: {initial_spawn}"
+                )
+                assert initial_spawn["hasHostilesNear150"] is False, (
+                    f"[{fac_id}] Hostiles present within 150m at spawn: {initial_spawn}"
+                )
+                assert initial_spawn["integrity"] == initial_spawn["maxIntegrity"], (
+                    f"[{fac_id}] Missing integrity on spawn: {initial_spawn}"
+                )
+                assert initial_spawn["respawnProtectionSec"] == 0, (
+                    f"[{fac_id}] Fresh start should keep HUD clear of respawn banner: {initial_spawn}"
+                )
+
+                # Step 1.2s (24 live frames) per faction -> 0 hostiles, 0 bolts, 0 damage!
+                live_samples = run_live_sim(page, 1.2, 0.4)
+                assert_no_nan_or_fallthrough(live_samples, f"Scenario7d_{fac_id}")
+                post_spawn = page.evaluate(
+                    """() => {
+                        const d = window.__GLOW_DEBUG__;
+                        const st = d.getStats();
+                        const aStats = d.getActorStats();
+                        return {
+                            integrity: st.integrity,
+                            maxIntegrity: st.maxIntegrity,
+                            hasHostilesNear150: d.hasHostilesNear(150),
+                            totalHostiles: aStats.totalHostiles,
+                            activeHostileBolts: aStats.activeHostileBolts,
+                            gridHeat: aStats.gridHeat,
+                            biomeFactionId: st.biomeFactionId,
+                        };
+                    }"""
+                )
+                assert post_spawn["integrity"] == post_spawn["maxIntegrity"], (
+                    f"[{fac_id}] Player took immediate damage after game start! {post_spawn}"
+                )
+                assert post_spawn["hasHostilesNear150"] is False, (
+                    f"[{fac_id}] Hostiles appeared within 150m on peaceful start! {post_spawn}"
+                )
+                assert post_spawn["totalHostiles"] == 0, (
+                    f"[{fac_id}] Expected 0 hostile actors on peaceful start: {post_spawn}"
+                )
+                assert post_spawn["activeHostileBolts"] == 0, (
+                    f"[{fac_id}] Expected 0 hostile bolts on peaceful start: {post_spawn}"
+                )
+                assert post_spawn["gridHeat"] == 0, (
+                    f"[{fac_id}] Expected Grid Heat 0 on peaceful start: {post_spawn}"
+                )
+                print(
+                    f"  [S7d] {fac_id} -> biome={initial_spawn['biomeId']} "
+                    f"(owner={initial_spawn['biomeFactionId']}, surface={initial_spawn['surfaceType']}), "
+                    f"integrity={post_spawn['integrity']}/{post_spawn['maxIntegrity']}, "
+                    f"hostiles={post_spawn['totalHostiles']}, bolts={post_spawn['activeHostileBolts']}"
+                )
+                faction_spawn_checks[fac_id] = {
+                    "biomeId": initial_spawn["biomeId"],
+                    "biomeFactionId": initial_spawn["biomeFactionId"],
+                    "surfaceType": initial_spawn["surfaceType"],
+                    "integrityAfterLiveFrames": post_spawn["integrity"],
+                    "maxIntegrity": post_spawn["maxIntegrity"],
+                    "totalHostilesAfterLiveFrames": post_spawn["totalHostiles"],
+                    "activeHostileBoltsAfterLiveFrames": post_spawn["activeHostileBolts"],
+                }
+
+            # Restore default Weavers allegiance cleanly before final cleanup
+            page.evaluate("() => window.__GLOW_DEBUG__.setAllegiance('weavers')")
+
             # Final engine budget & cleanup
             final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             page.evaluate("() => window.__GLOW_DEBUG__.clearAllSaves()")
@@ -1381,6 +1488,7 @@ def main() -> int:
                     "protectionSec": respawn_check["protectionAfterRespawn"],
                     "cancelledOnFire": fire_cancel_check["afterFireSec"] == 0,
                 },
+                "factionHomeSpawnChecks": faction_spawn_checks,
             }
             report["screenshots"].append({"name": "pt08_live_match_playtest", "png": inspect_png(pt08_path)})
             report["consoleErrors"] = console_errors

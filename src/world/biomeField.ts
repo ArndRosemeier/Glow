@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { biomeToOwnerFaction, type FactionId } from '../factions/factionSystem.ts';
 import { fbm2D, hash2D } from '../geometry/index.ts';
 import type { BiomeAtmosphereParams } from '../render/index.ts';
 import { getBiomeGenerator } from './biomes/registry.ts';
@@ -24,6 +25,12 @@ const CURATED_ANCHORS: readonly CuratedBiomeAnchor[] = [
   { id: 'alabasterArchive', x: 295, z: 75, sigma: 140 },
   { id: 'overclockForge', x: -295, z: 75, sigma: 140 },
 ];
+
+/** Returns the curated near-origin macro anchor `(x, z)` for a given biome. */
+export function getCuratedBiomeAnchor(biomeId: BiomeId): { readonly x: number; readonly z: number } {
+  const found = CURATED_ANCHORS.find((a) => a.id === biomeId);
+  return found ? { x: found.x, z: found.z } : { x: 0, z: 35 };
+}
 
 const MACRO_CELL_SIZE = 440;
 const MACRO_SIGMA_SQ_2 = 2 * 175 * 175;
@@ -130,22 +137,41 @@ export function sampleBiomeWeights(
   return normalizeWeights(mixed);
 }
 
+export interface BiomeSampleResult {
+  readonly biomeId: BiomeId;
+  readonly factionId: FactionId;
+  readonly weights: BiomeWeights;
+}
+
+/** Samples dominant biome, owning faction ID, and normalized biome weights at world `(x, z)`. */
+export function sampleBiomeAt(
+  x: number,
+  z: number,
+  seed: number = DEFAULT_WORLD_SEED,
+): BiomeSampleResult {
+  const weights = sampleBiomeWeights(x, z, seed);
+  let biomeId: BiomeId = 'origamiReach';
+  let bestW = -1;
+  for (const id of ALL_BIOME_IDS) {
+    if (weights[id] > bestW) {
+      bestW = weights[id];
+      biomeId = id;
+    }
+  }
+  return {
+    biomeId,
+    factionId: biomeToOwnerFaction(biomeId),
+    weights,
+  };
+}
+
 /** Returns the single dominant BiomeId at world coordinates (x, z). */
 export function getDominantBiome(
   x: number,
   z: number,
   seed: number = DEFAULT_WORLD_SEED,
 ): BiomeId {
-  const weights = sampleBiomeWeights(x, z, seed);
-  let bestId: BiomeId = 'origamiReach';
-  let bestW = -1;
-  for (const id of ALL_BIOME_IDS) {
-    if (weights[id] > bestW) {
-      bestW = weights[id];
-      bestId = id;
-    }
-  }
-  return bestId;
+  return sampleBiomeAt(x, z, seed).biomeId;
 }
 
 const scratchColor = new THREE.Color();

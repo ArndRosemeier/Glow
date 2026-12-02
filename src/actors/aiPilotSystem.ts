@@ -1575,6 +1575,10 @@ export class AiPilotSystem {
     const originY = pilot.y + 1.4;
 
     // Select hostile pilot target with real LOS check (NEVER wingmanOwnerId and NEVER self!)
+    const nonWingmanPvpAllowed =
+      mode === 'prism_crown' ||
+      mode === 'faction_war' ||
+      (mode === 'free_roam' && Boolean(ctx.matchState?.pvpSparring));
     let targetPilot: AiWorldPilotTarget | null = null;
     if (wingmanOwner && pilot.wingmanRemainingSec > 0) {
       let bestDist = AI_WINGMAN_ENGAGE_RADIUS;
@@ -1590,7 +1594,11 @@ export class AiPilotSystem {
           targetPilot = other;
         }
       }
-    } else if (goal.targetPilotId !== undefined && goal.targetPilotId !== pilot.wingmanOwnerId) {
+    } else if (
+      nonWingmanPvpAllowed &&
+      goal.targetPilotId !== undefined &&
+      goal.targetPilotId !== pilot.wingmanOwnerId
+    ) {
       const candidate = allPilots.find((p) => p.pilotId === goal.targetPilotId);
       if (candidate) {
         const dist = Math.hypot(candidate.x - pilot.x, candidate.y - pilot.y, candidate.z - pilot.z);
@@ -1602,6 +1610,7 @@ export class AiPilotSystem {
         }
       }
     } else if (
+      nonWingmanPvpAllowed &&
       pilot.hasCrown &&
       pilot.underFireTimer > 0 &&
       pilot.lastAttackerId !== null &&
