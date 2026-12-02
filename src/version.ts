@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.034';
+export const APP_VERSION = '0.035';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,16 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.035',
+    title: 'All-Solid World Projectile Collision, Tunnel & Roof Occlusion, and Wall-Safe NPC Steering',
+    date: '2026-12-02',
+    highlights: [
+      'Full-Solid Triangle Raycasting (`src/world/meshWallCollider.ts`): upgraded `MeshWallCollider` to index upward-facing roofs, decks, bridges, highway slabs, mountain crests, and terrain (`ny >= 0.70`) alongside walls (`-0.45 < ny < 0.70`) and ceilings/undersides (`ny <= -0.45`), and upgraded `raycast()` + zero-allocation `raycastDistance()` to traverse all three buckets two-sidedly so every ray and projectile hits every solid surface in the world from any angle.',
+      'Unified Multi-Sector `hasLineOfSight` & Player/AI Weapon Seals (`src/world/sectorManager.ts`, `src/actors/aiPilotSystem.ts`, `src/main.ts`, `src/player/energyBoltSystem.ts`): added allocation-free `SectorManager.hasLineOfSight()` spanning all overlapping active sectors across walls, tunnel ceilings, flat roofs, destructibles, and a fine ~6m analytical terrain-ridge march (removing the old `dist <= 3.0` / `dist - 3.5` blind spots), wired `AiPilotSystem` siege/combat LOS with self-target `ignoreSourceId`, fixed short-step terrain marches in `SectorManager.raycast()`, and passed multi-level `referenceY` in `EnergyBoltSystem`.',
+      'Hostile NPC & Peacekeeper LOS Gating, Bolt Impact Termination & Non-Clipping Steering (`src/actors/actorSystem.ts`, `tests/projectileAndLosOcclusion.test.ts`): gated all Enforcer, Interceptor, Aegis Bastion, Null-Reaper (including live telegraph cancellation when targets duck into cover), inter-faction skirmish, and Peacekeeper shots on unified LOS; added per-step solid-world + terrain collision and thin-wall reach-through guards to `updateHostileBolts` & `updatePeacekeeperBolts`; and sealed hostile mob movement in `steerToward` with horizontal wall push-out, ceiling/terrain clamps, and a final two-sided tangent-sliding segment barrier.',
+    ],
+  },
   {
     version: '0.034',
     title: 'In-Game Interactive 3D Vehicle Hangar, Synchronized 4-Faction Comparison & Direct Allegiance Switching',

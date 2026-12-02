@@ -146,7 +146,11 @@ export interface AiUpdateContext {
   /** Optional surface sampler overriding base terrain height (e.g. SectorManager.sampleSurface). */
   readonly sampleGroundY?: (x: number, z: number) => number;
   /** Optional world line-of-sight query; returns false if buildings, terrain, or walls obstruct the shot. */
-  readonly hasLineOfSight?: (from: THREE.Vector3, to: THREE.Vector3) => boolean;
+  readonly hasLineOfSight?: (
+    from: THREE.Vector3,
+    to: THREE.Vector3,
+    ignoreSourceId?: string,
+  ) => boolean;
   /** Optional horizontal obstacle push-out query preventing AI pilots from phasing through buildings/towers. */
   readonly resolveObstaclePush?: (
     x: number,
@@ -1592,11 +1596,12 @@ export class AiPilotSystem {
     tx: number,
     ty: number,
     tz: number,
+    ignoreSourceId?: string,
   ): boolean {
     if (!ctx.hasLineOfSight) return true;
     this.losFrom.set(fx, fy, fz);
     this.losTo.set(tx, ty, tz);
-    return ctx.hasLineOfSight(this.losFrom, this.losTo);
+    return ctx.hasLineOfSight(this.losFrom, this.losTo, ignoreSourceId);
   }
 
   private stepCombat(
@@ -1771,7 +1776,16 @@ export class AiPilotSystem {
       const dist = Math.hypot(goal.x - pilot.x, goal.y - pilot.y, goal.z - pilot.z);
       if (
         dist <= AI_STRUCTURE_ENGAGE_RANGE &&
-        this.hasClearLos(ctx, pilot.x, originY, pilot.z, goal.x, goal.y + 2.0, goal.z)
+        this.hasClearLos(
+          ctx,
+          pilot.x,
+          originY,
+          pilot.z,
+          goal.x,
+          goal.y + 2.0,
+          goal.z,
+          goal.targetStructureId,
+        )
       ) {
         structTarget = {
           id: goal.targetStructureId,
@@ -1802,6 +1816,7 @@ export class AiPilotSystem {
             gate.position[0],
             gate.position[1] + 2.0,
             gate.position[2],
+            gate.gateId,
           )
         ) {
           bestDist = dist;
@@ -1819,7 +1834,7 @@ export class AiPilotSystem {
         const dist = Math.hypot(st.x - pilot.x, st.y - pilot.y, st.z - pilot.z);
         if (
           dist <= bestDist &&
-          this.hasClearLos(ctx, pilot.x, originY, pilot.z, st.x, st.y + 2.0, st.z)
+          this.hasClearLos(ctx, pilot.x, originY, pilot.z, st.x, st.y + 2.0, st.z, st.id)
         ) {
           bestDist = dist;
           structTarget = {

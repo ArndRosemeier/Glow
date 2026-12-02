@@ -142,9 +142,9 @@ describe('v0.026A — Multi-Archetype Enemies, Predictive Lead-Aim, Grid Heat 0.
     // Live Enforcer fires bolts angled ahead of a fast-moving player when playerVelocity is supplied
     const h = createCombatHarness();
     h.factionSystem.adjustStanding('reclaimers', -40);
-    h.actorSystem.spawnHostileArchetype('enforcer', new THREE.Vector3(0, 12, -45), 'reclaimers');
+    h.actorSystem.spawnHostileArchetype('enforcer', new THREE.Vector3(0, 14, -45), 'reclaimers');
 
-    const playerPos = new THREE.Vector3(0, 2, 0);
+    const playerPos = new THREE.Vector3(0, 8, 0);
     const playerVelocity = new THREE.Vector3(55, 0, 0); // strafing rapidly +X
     let t = 0;
     let firedBolt: ReturnType<ActorSystem['getActiveHostileBolts']>[number] | undefined;
@@ -469,13 +469,13 @@ describe('v0.026A — Multi-Archetype Enemies, Predictive Lead-Aim, Grid Heat 0.
 
     const arcEnforcer = h.actorSystem.spawnHostileArchetype(
       'enforcer',
-      new THREE.Vector3(-480, 14, -480),
+      new THREE.Vector3(-480, 66, -480),
       'architects',
     );
     const wvrHarvester = h.actorSystem.spawnActorAt(
       'harvester',
       'weavers',
-      new THREE.Vector3(-435, 14, -480),
+      new THREE.Vector3(-435, 66, -480),
       10,
     );
     const initialHarvesterHp = wvrHarvester.hp!;

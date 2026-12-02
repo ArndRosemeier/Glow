@@ -403,7 +403,6 @@ function bootstrap(): void {
   let lastBeamHitConfirmAt = -999;
   let pendingIncomingDamageAngle: number | null = null;
   let pendingStructureAttackerFaction: FactionId | null = null;
-  const tmpAiLosDir = new THREE.Vector3();
   let cachedAiStructures: AiStructureTarget[] = [];
   let cachedAiStructuresAt = -999;
 
@@ -5854,24 +5853,8 @@ function bootstrap(): void {
         tunnels: sectorManager.getTunnelsInActiveSectors(),
         megastructures: sectorManager.getMegastructuresInActiveSectors(),
         sampleGroundY: (x, z) => sectorManager.sampleSurface(x, z).height,
-        hasLineOfSight: (from, to) => {
-          const dx = to.x - from.x;
-          const dy = to.y - from.y;
-          const dz = to.z - from.z;
-          const dist = Math.hypot(dx, dy, dz);
-          if (dist <= 3.0) return true;
-          for (let i = 1; i <= 4; i++) {
-            const t = i / 5;
-            const mx = from.x + dx * t;
-            const my = from.y + dy * t;
-            const mz = from.z + dz * t;
-            if (my < evalBaseTerrainHeight(mx, mz, activeWorldSeed) - 0.4) {
-              return false;
-            }
-          }
-          tmpAiLosDir.set(dx / dist, dy / dist, dz / dist);
-          return sectorManager.raycastWalls(from, tmpAiLosDir, Math.max(0.5, dist - 3.5)) === null;
-        },
+        hasLineOfSight: (from, to, ignoreSourceId) =>
+          sectorManager.hasLineOfSight(from, to, 0.65, ignoreSourceId),
         resolveObstaclePush: (x, y, z, radius) => {
           const pdx = x - state.position.x;
           const pdz = z - state.position.z;

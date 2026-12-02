@@ -848,6 +848,8 @@ export class SectorManager {
   private readonly scratchRay = new THREE.Ray();
   private readonly scratchVec = new THREE.Vector3();
   private readonly scratchSphere = new THREE.Sphere();
+  private readonly scratchLosOrigin = new THREE.Vector3();
+  private readonly scratchLosDir = new THREE.Vector3();
 
   constructor(options: SectorManagerOptions) {
     this.scene = options.scene;
@@ -2140,23 +2142,66 @@ export class SectorManager {
   }
 
   /**
-   * Raycasts against live rendered solid wall geometry (`staticWallCollider` + live
-   * `destructibleParts`) in the 3x3 sector neighborhood around `origin`. Used for indoor
-   * camera-boom occlusion pull-in and direct wall sightline checks.
+   * Iterates all live MeshWallColliders (`staticWallCollider` + live `destructibleParts`
+   * + live `elasticBumpers`) in every active sector whose padded XZ footprint overlaps the
+   * segment `(ox, oz) -> (ex, ez)`. Prevents missed hits when rays straddle sector boundaries.
+   */
+  private forEachRaySegmentCollider(
+    ox: number,
+    oz: number,
+    ex: number,
+    ez: number,
+    visit: (collider: MeshWallCollider) => void,
+  ): void {
+    const pad = 24;
+    const minSx = worldToSectorCoord(Math.min(ox, ex) - pad);
+    const maxSx = worldToSectorCoord(Math.max(ox, ex) + pad);
+    const minSz = worldToSectorCoord(Math.min(oz, ez) - pad);
+    const maxSz = worldToSectorCoord(Math.max(oz, ez) + pad);
+
+    for (let sx = minSx; sx <= maxSx; sx++) {
+      for (let sz = minSz; sz <= maxSz; sz++) {
+        const record = this.activeSectors.get(sectorKey(sx, sz));
+        if (record) this.visitSectorColliders(record, visit);
+      }
+    }
+  }
+
+  /**
+   * Raycasts against ALL live rendered solid geometry (`staticWallCollider` + live
+   * `destructibleParts` + live `elasticBumpers`) — walls, ceilings/undersides, and upward
+   * roofs/decks/bridges/mountain crests/terrain — across every active sector overlapping the
+   * ray segment. Used for indoor camera-boom occlusion pull-in, projectile collision, and LOS.
    */
   raycastWalls(
     origin: THREE.Vector3,
     dir: THREE.Vector3,
     maxDist: number,
+    includeCeilings = true,
+    includeSurfaces = true,
+    ignoreSourceId?: string,
   ): { distance: number; point: THREE.Vector3; normal: THREE.Vector3 } | null {
-    if (maxDist <= 1e-4 || dir.lengthSq() < 1e-12) return null;
+    const dirLenSq = dir.lengthSq();
+    if (maxDist <= 1e-4 || dirLenSq < 1e-12) return null;
+
+    const invLen = 1 / Math.sqrt(dirLenSq);
+    this.scratchLosDir.set(dir.x * invLen, dir.y * invLen, dir.z * invLen);
+    const endX = origin.x + this.scratchLosDir.x * maxDist;
+    const endZ = origin.z + this.scratchLosDir.z * maxDist;
 
     let bestDist = maxDist;
     let bestPoint: THREE.Vector3 | null = null;
     let bestNormal: THREE.Vector3 | null = null;
 
-    this.forEachNeighborhoodCollider(origin.x, origin.z, (collider) => {
-      const hit = collider.raycast(origin, dir, bestDist);
+    this.forEachRaySegmentCollider(origin.x, origin.z, endX, endZ, (collider) => {
+      if (ignoreSourceId !== undefined && collider.sourceId === ignoreSourceId) return;
+      const hit = collider.raycast(
+        origin,
+        this.scratchLosDir,
+        bestDist,
+        includeCeilings,
+        includeSurfaces,
+      );
       if (hit && hit.distance > 1e-4 && hit.distance < bestDist) {
         bestDist = hit.distance;
         bestPoint = hit.point;
@@ -2170,6 +2215,121 @@ export class SectorManager {
       point: bestPoint,
       normal: bestNormal,
     };
+  }
+
+  /**
+   * Zero-allocation solid-geometry raycast returning only the closest hit distance in
+   * `(1e-4, maxDist]` across walls, ceilings, roofs/decks, destructibles, and bumpers in all
+   * overlapping active sectors, or `-1` when unobstructed.
+   */
+  raycastSolidDistance(
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxDist: number,
+    includeCeilings = true,
+    includeSurfaces = true,
+    ignoreSourceId?: string,
+  ): number {
+    const dirLenSq = dir.lengthSq();
+    if (maxDist <= 1e-4 || dirLenSq < 1e-12) return -1;
+
+    const invLen = 1 / Math.sqrt(dirLenSq);
+    this.scratchLosDir.set(dir.x * invLen, dir.y * invLen, dir.z * invLen);
+    const endX = origin.x + this.scratchLosDir.x * maxDist;
+    const endZ = origin.z + this.scratchLosDir.z * maxDist;
+
+    let bestDist = maxDist;
+    let hitFound = false;
+
+    this.forEachRaySegmentCollider(origin.x, origin.z, endX, endZ, (collider) => {
+      if (ignoreSourceId !== undefined && collider.sourceId === ignoreSourceId) return;
+      const d = collider.raycastDistance(
+        origin,
+        this.scratchLosDir,
+        bestDist,
+        includeCeilings,
+        includeSurfaces,
+      );
+      if (d > 1e-4 && d < bestDist) {
+        bestDist = d;
+        hitFound = true;
+      }
+    });
+
+    return hitFound ? bestDist : -1;
+  }
+
+  /**
+   * Unified, allocation-free line-of-sight query across ALL solid world geometry:
+   * - Walls, tunnel liners, portal headwalls, buildings, pillars, landmarks & Relay Gates
+   * - Tunnel vaulted ceilings, building undersides & overhangs (`ny <= -0.45`)
+   * - Flat building roofs, bridges, megastructure decks & mountain crests (`ny >= 0.70`)
+   * - Analytical terrain hills & narrow ridges via a fine ~6m heightfield march (4..24 samples)
+   *
+   * Never blindly passes close-range cover (`<= 3m`): only trivially clears `dist <= 0.15m`,
+   * and shrinks `targetMargin` automatically at close range so thin walls always block.
+   */
+  hasLineOfSight(
+    from: THREE.Vector3,
+    to: THREE.Vector3,
+    targetMargin = 0.65,
+    ignoreSourceId?: string,
+  ): boolean {
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const dz = to.z - from.z;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist <= 0.15) return true;
+
+    const invDist = 1 / dist;
+    const dirX = dx * invDist;
+    const dirY = dy * invDist;
+    const dirZ = dz * invDist;
+
+    const startOffset = Math.min(0.18, dist * 0.2);
+    const effectiveMargin = Math.min(Math.max(0, targetMargin), dist * 0.25);
+    const rayLen = dist - startOffset - effectiveMargin;
+    if (rayLen <= 1e-4) return true;
+
+    this.scratchLosOrigin.set(
+      from.x + dirX * startOffset,
+      from.y + dirY * startOffset,
+      from.z + dirZ * startOffset,
+    );
+    this.scratchLosDir.set(dirX, dirY, dirZ);
+
+    // 1. Triangle-accurate raycast against all walls, ceilings, roofs, buildings & destructibles
+    if (
+      this.raycastSolidDistance(
+        this.scratchLosOrigin,
+        this.scratchLosDir,
+        rayLen,
+        true,
+        true,
+        ignoreSourceId,
+      ) > 0
+    ) {
+      return false;
+    }
+
+    // 2. Fine analytical terrain-height march (~6m spacing, 4..24 samples) blocking narrow ridges
+    //    even across unloaded sector borders. Under tunnels evalBaseTerrainHeight is the road floor,
+    //    so valid bore sightlines remain cleanly above groundY + 0.15.
+    const steps = Math.max(4, Math.min(24, Math.ceil(rayLen / 6)));
+    for (let i = 1; i <= steps; i++) {
+      const t = startOffset + (rayLen * i) / (steps + 1);
+      const mx = from.x + dirX * t;
+      const my = from.y + dirY * t;
+      const mz = from.z + dirZ * t;
+      if (!isChasmAt(mx, mz, this.seed)) {
+        const groundY = evalBaseTerrainHeight(mx, mz, this.seed);
+        if (my < groundY + 0.15) {
+          return false;
+        }
+      }
+    }
+
+    return true;
   }
 
   /**
@@ -2590,10 +2750,12 @@ export class SectorManager {
 
     const stepSize = 2.0;
     const marchMax = Math.min(bestDist, maxDist);
+    const marchSteps = marchMax > 1e-4 ? Math.max(1, Math.ceil(marchMax / stepSize)) : 0;
     let prevT = 0;
     let prevDiff: number | null = null;
 
-    for (let t = 0; t <= marchMax; t += stepSize) {
+    for (let si = 0; si <= marchSteps; si++) {
+      const t = marchSteps > 0 ? Math.min(marchMax, (si / marchSteps) * marchMax) : 0;
       const px = origin.x + normDir.x * t;
       const py = origin.y + normDir.y * t;
       const pz = origin.z + normDir.z * t;

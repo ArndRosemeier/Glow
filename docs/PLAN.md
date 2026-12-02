@@ -188,4 +188,23 @@ Healthy StarCraft-style asymmetric rock-paper-scissors triangle without any auto
   - `python3 scripts/verify-visual.py`: exit `0` — `52/52` screenshots captured (`1280×720` + `1024×768`), `0` console/page errors, `v0.034`, `4` canonical shaders, `0` runtime compiles, `0` budget violations, verified `51_vehicle_hangar_showcase.png` (`webgl2: true`, `16` cached meshes, `516` tris, `142` distinct canvas pixel values, unclipped at `1280×720` & `1024×768`) & `52_vehicle_hangar_compare.png` (`4` scissor quadrants, `4` comparison rows).
   - `python3 scripts/playtest-session.py`: exit `0` — `7/7` scenarios verified, `8/8` screenshots captured, `0` console/page errors, `4` canonical shaders, `0` runtime compiles, `v0.034`.
 
+---
 
+## 9. Glow v0.035 — All-Solid World Projectile Collision, Tunnel & Roof Occlusion, and Wall-Safe NPC Steering
+
+- [x] **Full-Solid Triangle Raycasting (`src/world/meshWallCollider.ts`)**:
+  - Indexed upward-facing solid surfaces (`surfaceTris` / `surfaceBounds` / `surfaceGrid`, `ny >= 0.70`: flat building roofs, megastructure decks, bridges, highway slabs, mountain overburden crests, and faceted terrain) alongside walls (`-0.45 < ny < 0.70`) and ceilings/undersides (`ny <= -0.45`) without altering horizontal driving physics (`resolveHorizontalCollision`) or ceiling sampling (`sampleCeiling`).
+  - Upgraded `MeshWallCollider.raycast()` and added zero-allocation `raycastDistance()` with inline 3-axis slab tests and per-triangle AABB early rejects traversing walls, ceilings, and upward surfaces two-sidedly from any angle.
+- [x] **Unified Multi-Sector `hasLineOfSight` & Player/AI Weapon Seals (`src/world/sectorManager.ts`, `src/actors/aiPilotSystem.ts`, `src/main.ts`, `src/player/energyBoltSystem.ts`)**:
+  - Upgraded `SectorManager.raycastWalls()` to visit every active sector overlapping the ray segment (`forEachRaySegmentCollider`), added zero-allocation `raycastSolidDistance()`, and added unified `hasLineOfSight(from, to, targetMargin = 0.65, ignoreSourceId?)` combining triangle-accurate solid raycasting with a fine ~6m analytical terrain-ridge march (`4..24` samples), removing the old `dist <= 3.0` and `dist - 3.5` blind spots.
+  - Wired `AiPilotSystem` in `src/main.ts` directly to `sectorManager.hasLineOfSight` with `ignoreSourceId` for self-target structure/Relay Gate sieges; fixed `SectorManager.raycast()` short-step (`< 2m`) analytical terrain marches; passed `bolt.prevPosition.y` as `referenceY` in `EnergyBoltSystem` for multi-level tunnels/overpasses.
+- [x] **Hostile NPC & Peacekeeper LOS Gating, Bolt Termination & Wall-Safe Steering (`src/actors/actorSystem.ts`, `tests/projectileAndLosOcclusion.test.ts`)**:
+  - Gated all `enforcer`, `interceptor`, `aegis_bastion`, `null_reaper` (including live telegraph cancellation if the target ducks behind a wall/tunnel/ridge), inter-faction skirmish, and `peacekeeper` firing on unified all-solid LOS.
+  - Added per-step segment-vs-world collision (`raycastSolidDistance` + terrain check) plus wall-closer and thin-wall `hitRadius` reach-through guards to `updateHostileBolts` and `updatePeacekeeperBolts`.
+  - Sealed hostile mob steering (`steerToward`) with horizontal wall push-out, ceiling/terrain clamps, and a final two-sided tangent-sliding segment barrier so drones can never phase through front- or back-facing tunnel walls, portal headwalls, ceilings, or roofs (while preserving smooth Relay Gate dispatch & docking).
+  - Added `tests/projectileAndLosOcclusion.test.ts` verifying real Mountain Tunnel side walls/ceilings/open portals, flat roofs (`ny >= 0.70`), undersides (`ny <= -0.45`), close-range (`< 3m` & `< 1m`) walls, terrain ridges, hostile NPCs + Null-Reaper telegraph cancel + in-flight bolts + steering, Peacekeepers, AI Pilots, and player `EnergyBoltSystem` / `SeismicCannonSystem` / `BeamCutterSystem`.
+- [x] **Release Verification (`v0.035`)**:
+  - `npm run check`: exit `0` (`tsc --noEmit`, Vitest `51/51` files / `387/387` tests including `tests/projectileAndLosOcclusion.test.ts`, `test:tools` `50/50` tests, `dup:candidates`, `repeated:code`, `vite build`).
+  - `npm run balance:sim`: exit `0` (all 4 balance gates passing across `3,640` simulated battles).
+  - `python3 scripts/verify-visual.py`: exit `0` — `52/52` screenshots captured (`1280×720` + `1024×768`), `0` console/page errors, `v0.035`, `4` canonical shaders, `0` runtime compiles, `0` budget violations.
+  - `python3 scripts/playtest-session.py`: exit `0` — `7/7` scenarios verified, `8/8` screenshots captured, `0` console/page errors, `4` canonical shaders, `0` runtime compiles, `v0.035`.

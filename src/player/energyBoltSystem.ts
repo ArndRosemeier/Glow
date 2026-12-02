@@ -655,7 +655,11 @@ export class EnergyBoltSystem {
 
         if (!hit) {
           bolt.position.addScaledVector(bolt.direction, remainingDist);
-          const surface = world.sampleSurface(bolt.position.x, bolt.position.z);
+          const surface = world.sampleSurface(
+            bolt.position.x,
+            bolt.position.z,
+            bolt.prevPosition.y,
+          );
           if (surface.surfaceType !== 'abyss' && bolt.position.y <= surface.height) {
             hit = {
               point: new THREE.Vector3(bolt.position.x, surface.height, bolt.position.z),

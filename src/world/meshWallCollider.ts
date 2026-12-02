@@ -438,9 +438,12 @@ export class MeshWallCollider {
   readonly wallTriangleCount: number;
   readonly ceilingBounds: THREE.Box3;
   readonly ceilingTriangleCount: number;
+  readonly surfaceBounds: THREE.Box3;
+  readonly surfaceTriangleCount: number;
 
   private readonly tris: Float32Array;
   private readonly ceilingTris: Float32Array;
+  private readonly surfaceTris: Float32Array;
   private readonly originX: number;
   private readonly originY: number;
   private readonly originZ: number;
@@ -448,6 +451,7 @@ export class MeshWallCollider {
   // Optional 2D XZ uniform grid spatial indices for dense meshes
   private readonly wallGrid: XZTriangleGrid | null;
   private readonly ceilingGrid: XZTriangleGrid | null;
+  private readonly surfaceGrid: XZTriangleGrid | null;
 
   private constructor(
     mesh: THREE.Mesh,
@@ -459,6 +463,9 @@ export class MeshWallCollider {
     ceilingBounds: THREE.Box3,
     ceilingTris: Float32Array,
     ceilingTriangleCount: number,
+    surfaceBounds: THREE.Box3,
+    surfaceTris: Float32Array,
+    surfaceTriangleCount: number,
   ) {
     this.mesh = mesh;
     this.sourceId = sourceId;
@@ -469,12 +476,16 @@ export class MeshWallCollider {
     this.ceilingBounds = ceilingBounds;
     this.ceilingTris = ceilingTris;
     this.ceilingTriangleCount = ceilingTriangleCount;
+    this.surfaceBounds = surfaceBounds;
+    this.surfaceTris = surfaceTris;
+    this.surfaceTriangleCount = surfaceTriangleCount;
     this.originX = mesh.position.x;
     this.originY = mesh.position.y;
     this.originZ = mesh.position.z;
 
     this.wallGrid = buildXZTriangleGrid(tris, wallTriangleCount, wallBounds);
     this.ceilingGrid = buildXZTriangleGrid(ceilingTris, ceilingTriangleCount, ceilingBounds);
+    this.surfaceGrid = buildXZTriangleGrid(surfaceTris, surfaceTriangleCount, surfaceBounds);
   }
 
   /** Builds a MeshWallCollider directly from a live rendered THREE.Mesh in world space. */
@@ -482,6 +493,7 @@ export class MeshWallCollider {
     const worldBounds = new THREE.Box3();
     const wallBounds = new THREE.Box3();
     const ceilingBounds = new THREE.Box3();
+    const surfaceBounds = new THREE.Box3();
     const geometry = mesh.geometry;
     const posAttr = geometry.getAttribute('position');
 
@@ -496,6 +508,9 @@ export class MeshWallCollider {
         ceilingBounds,
         new Float32Array(0),
         0,
+        surfaceBounds,
+        new Float32Array(0),
+        0,
       );
     }
 
@@ -505,6 +520,7 @@ export class MeshWallCollider {
     const triCount = indexAttr ? Math.floor(indexAttr.count / 3) : Math.floor(posAttr.count / 3);
     const wallExtracted: number[] = [];
     const ceilingExtracted: number[] = [];
+    const surfaceExtracted: number[] = [];
 
     const pushTri = (
       target: number[],
@@ -565,10 +581,6 @@ export class MeshWallCollider {
       if (!Number.isFinite(area2) || area2 < 1e-6) continue;
       scratchN.divideScalar(area2);
 
-      const isCeiling = scratchN.y <= CEILING_NORMAL_Y_MAX;
-      const isWall = !isCeiling && scratchN.y < WALL_NORMAL_Y_MAX;
-      if (!isWall && !isCeiling) continue;
-
       const minX = Math.min(scratchV0.x, scratchV1.x, scratchV2.x);
       const maxX = Math.max(scratchV0.x, scratchV1.x, scratchV2.x);
       const minY = Math.min(scratchV0.y, scratchV1.y, scratchV2.y);
@@ -576,15 +588,18 @@ export class MeshWallCollider {
       const minZ = Math.min(scratchV0.z, scratchV1.z, scratchV2.z);
       const maxZ = Math.max(scratchV0.z, scratchV1.z, scratchV2.z);
 
-      if (isWall) {
+      if (scratchN.y <= CEILING_NORMAL_Y_MAX) {
+        pushTri(ceilingExtracted, ceilingBounds, minX, maxX, minY, maxY, minZ, maxZ);
+      } else if (scratchN.y < WALL_NORMAL_Y_MAX) {
         pushTri(wallExtracted, wallBounds, minX, maxX, minY, maxY, minZ, maxZ);
       } else {
-        pushTri(ceilingExtracted, ceilingBounds, minX, maxX, minY, maxY, minZ, maxZ);
+        pushTri(surfaceExtracted, surfaceBounds, minX, maxX, minY, maxY, minZ, maxZ);
       }
     }
 
     const wallTriCount = wallExtracted.length / TRI_STRIDE;
     const ceilingTriCount = ceilingExtracted.length / TRI_STRIDE;
+    const surfaceTriCount = surfaceExtracted.length / TRI_STRIDE;
     return new MeshWallCollider(
       mesh,
       sourceId,
@@ -595,13 +610,18 @@ export class MeshWallCollider {
       ceilingBounds,
       Float32Array.from(ceilingExtracted),
       ceilingTriCount,
+      surfaceBounds,
+      Float32Array.from(surfaceExtracted),
+      surfaceTriCount,
     );
   }
 
   /** True if and only if the backing visual mesh is currently mounted, visible, and has solid faces. */
   isLive(): boolean {
     return (
-      (this.wallTriangleCount > 0 || this.ceilingTriangleCount > 0) &&
+      (this.wallTriangleCount > 0 ||
+        this.ceilingTriangleCount > 0 ||
+        this.surfaceTriangleCount > 0) &&
       this.mesh.visible &&
       this.mesh.parent !== null
     );
@@ -947,68 +967,100 @@ export class MeshWallCollider {
     return Number.isFinite(minDistSq) ? Math.sqrt(minDistSq) : Infinity;
   }
 
-  /**
-   * Grid-accelerated Möller–Trumbore raycast against this mesh's live wall triangles.
-   * Returns exact world-space hit point and outward unit triangle facet normal (oriented
-   * opposing the incoming ray so mirror reflections and camera boom pull-ins work cleanly).
-   */
-  raycast(
-    origin: THREE.Vector3,
-    dir: THREE.Vector3,
-    maxDist: number,
-  ): MeshRaycastHit | null {
-    if (!this.isLive() || this.wallTriangleCount === 0 || maxDist <= 1e-4) return null;
+  private raycastBucket(
+    tArr: Float32Array,
+    triCount: number,
+    bounds: THREE.Box3,
+    grid: XZTriangleGrid | null,
+    bucketId: number,
+    ox: number,
+    oy: number,
+    oz: number,
+    dx: number,
+    dy: number,
+    dz: number,
+  ): void {
+    if (triCount === 0) return;
 
-    const dirLen = dir.length();
-    if (dirLen < 1e-6) return null;
-    const invLen = 1 / dirLen;
-    const dx = dir.x * invLen;
-    const dy = dir.y * invLen;
-    const dz = dir.z * invLen;
-
-    const shiftX = this.mesh.position.x - this.originX;
-    const shiftY = this.mesh.position.y - this.originY;
-    const shiftZ = this.mesh.position.z - this.originZ;
-    const ox = origin.x - shiftX;
-    const oy = origin.y - shiftY;
-    const oz = origin.z - shiftZ;
-
-    // Fast slab ray-AABB test against wallBounds
-    const wb = this.wallBounds;
     let tEnter = 0;
-    let tExit = maxDist;
+    let tExit = raycastScratch.bestT;
 
-    const axes: ReadonlyArray<[number, number, number, number]> = [
-      [ox, dx, wb.min.x, wb.max.x],
-      [oy, dy, wb.min.y, wb.max.y],
-      [oz, dz, wb.min.z, wb.max.z],
-    ];
-    for (let a = 0; a < 3; a++) {
-      const [o, d, bMin, bMax] = axes[a]!;
-      if (Math.abs(d) < 1e-8) {
-        if (o < bMin || o > bMax) return null;
-      } else {
-        const invD = 1 / d;
-        let t1 = (bMin - o) * invD;
-        let t2 = (bMax - o) * invD;
-        if (t1 > t2) {
-          const tmp = t1;
-          t1 = t2;
-          t2 = tmp;
-        }
-        if (t1 > tEnter) tEnter = t1;
-        if (t2 < tExit) tExit = t2;
-        if (tEnter > tExit) return null;
+    if (Math.abs(dx) < 1e-8) {
+      if (ox < bounds.min.x || ox > bounds.max.x) return;
+    } else {
+      const invD = 1 / dx;
+      let t1 = (bounds.min.x - ox) * invD;
+      let t2 = (bounds.max.x - ox) * invD;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
       }
+      if (t1 > tEnter) tEnter = t1;
+      if (t2 < tExit) tExit = t2;
+      if (tEnter > tExit) return;
     }
-    if (tExit < 1e-4) return null;
 
-    let bestT = maxDist;
-    let bestTri = -1;
-    const tArr = this.tris;
+    if (Math.abs(dy) < 1e-8) {
+      if (oy < bounds.min.y || oy > bounds.max.y) return;
+    } else {
+      const invD = 1 / dy;
+      let t1 = (bounds.min.y - oy) * invD;
+      let t2 = (bounds.max.y - oy) * invD;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+      }
+      if (t1 > tEnter) tEnter = t1;
+      if (t2 < tExit) tExit = t2;
+      if (tEnter > tExit) return;
+    }
+
+    if (Math.abs(dz) < 1e-8) {
+      if (oz < bounds.min.z || oz > bounds.max.z) return;
+    } else {
+      const invD = 1 / dz;
+      let t1 = (bounds.min.z - oz) * invD;
+      let t2 = (bounds.max.z - oz) * invD;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+      }
+      if (t1 > tEnter) tEnter = t1;
+      if (t2 < tExit) tExit = t2;
+      if (tEnter > tExit) return;
+    }
+
+    if (tExit < 1e-4) return;
+
+    const segStartX = ox + dx * tEnter;
+    const segStartY = oy + dy * tEnter;
+    const segStartZ = oz + dz * tEnter;
+    const segEndX = ox + dx * tExit;
+    const segEndY = oy + dy * tExit;
+    const segEndZ = oz + dz * tExit;
+    const segMinX = Math.min(segStartX, segEndX) - 1e-4;
+    const segMaxX = Math.max(segStartX, segEndX) + 1e-4;
+    const segMinY = Math.min(segStartY, segEndY) - 1e-4;
+    const segMaxY = Math.max(segStartY, segEndY) + 1e-4;
+    const segMinZ = Math.min(segStartZ, segEndZ) - 1e-4;
+    const segMaxZ = Math.max(segStartZ, segEndZ) + 1e-4;
 
     const testTriangle = (ti: number): void => {
       const off = ti * TRI_STRIDE;
+      if (
+        tArr[off + 15]! < segMinY ||
+        tArr[off + 14]! > segMaxY ||
+        tArr[off + 13]! < segMinX ||
+        tArr[off + 12]! > segMaxX ||
+        tArr[off + 17]! < segMinZ ||
+        tArr[off + 16]! > segMaxZ
+      ) {
+        return;
+      }
+
       const x0 = tArr[off]!;
       const y0 = tArr[off + 1]!;
       const z0 = tArr[off + 2]!;
@@ -1039,32 +1091,146 @@ export class MeshWallCollider {
       if (v < 0 || u + v > 1) return;
 
       const hitT = (e2x * qx + e2y * qy + e2z * qz) * invDet;
-      if (hitT > 1e-4 && hitT < bestT) {
-        bestT = hitT;
-        bestTri = ti;
+      if (hitT > 1e-4 && hitT < raycastScratch.bestT) {
+        raycastScratch.bestT = hitT;
+        raycastScratch.bestTri = ti;
+        raycastScratch.bestBucket = bucketId;
       }
     };
 
-    if (this.wallGrid) {
-      const segStartX = ox + dx * tEnter;
-      const segStartZ = oz + dz * tEnter;
-      const segEndX = ox + dx * tExit;
-      const segEndZ = oz + dz * tExit;
-      forEachGridTri(
-        this.wallGrid,
-        Math.min(segStartX, segEndX),
-        Math.max(segStartX, segEndX),
-        Math.min(segStartZ, segEndZ),
-        Math.max(segStartZ, segEndZ),
-        testTriangle,
-      );
+    if (grid) {
+      forEachGridTri(grid, segMinX, segMaxX, segMinZ, segMaxZ, testTriangle);
     } else {
-      for (let ti = 0; ti < this.wallTriangleCount; ti++) {
+      for (let ti = 0; ti < triCount; ti++) {
         testTriangle(ti);
       }
     }
+  }
 
-    if (bestTri < 0) return null;
+  private runRaycastInternal(
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxDist: number,
+    includeCeilings: boolean,
+    includeSurfaces: boolean,
+  ): boolean {
+    if (!this.isLive() || maxDist <= 1e-4) return false;
+
+    const dirLen = dir.length();
+    if (dirLen < 1e-6) return false;
+    const invLen = 1 / dirLen;
+    const dx = dir.x * invLen;
+    const dy = dir.y * invLen;
+    const dz = dir.z * invLen;
+
+    const shiftX = this.mesh.position.x - this.originX;
+    const shiftY = this.mesh.position.y - this.originY;
+    const shiftZ = this.mesh.position.z - this.originZ;
+    const ox = origin.x - shiftX;
+    const oy = origin.y - shiftY;
+    const oz = origin.z - shiftZ;
+
+    raycastScratch.bestT = maxDist;
+    raycastScratch.bestTri = -1;
+    raycastScratch.bestBucket = -1;
+    raycastScratch.dx = dx;
+    raycastScratch.dy = dy;
+    raycastScratch.dz = dz;
+
+    this.raycastBucket(
+      this.tris,
+      this.wallTriangleCount,
+      this.wallBounds,
+      this.wallGrid,
+      0,
+      ox,
+      oy,
+      oz,
+      dx,
+      dy,
+      dz,
+    );
+    if (includeCeilings) {
+      this.raycastBucket(
+        this.ceilingTris,
+        this.ceilingTriangleCount,
+        this.ceilingBounds,
+        this.ceilingGrid,
+        1,
+        ox,
+        oy,
+        oz,
+        dx,
+        dy,
+        dz,
+      );
+    }
+    if (includeSurfaces) {
+      this.raycastBucket(
+        this.surfaceTris,
+        this.surfaceTriangleCount,
+        this.surfaceBounds,
+        this.surfaceGrid,
+        2,
+        ox,
+        oy,
+        oz,
+        dx,
+        dy,
+        dz,
+      );
+    }
+
+    return raycastScratch.bestTri >= 0;
+  }
+
+  /**
+   * Zero-allocation grid-accelerated Möller–Trumbore raycast returning only the closest hit
+   * distance in `(1e-4, maxDist]` across walls, ceilings, and upward surfaces, or `-1` on miss.
+   */
+  raycastDistance(
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxDist: number,
+    includeCeilings = true,
+    includeSurfaces = true,
+  ): number {
+    return this.runRaycastInternal(origin, dir, maxDist, includeCeilings, includeSurfaces)
+      ? raycastScratch.bestT
+      : -1;
+  }
+
+  /**
+   * Grid-accelerated two-sided Möller–Trumbore raycast against this mesh's live solid triangles
+   * (walls, ceilings/undersides, and upward-facing roofs/decks/bridges/terrain).
+   * Returns exact world-space hit point and outward unit triangle facet normal (oriented
+   * opposing the incoming ray so mirror reflections and camera boom pull-ins work cleanly).
+   */
+  raycast(
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxDist: number,
+    includeCeilings = true,
+    includeSurfaces = true,
+  ): MeshRaycastHit | null {
+    if (!this.runRaycastInternal(origin, dir, maxDist, includeCeilings, includeSurfaces)) {
+      return null;
+    }
+
+    const bestT = raycastScratch.bestT;
+    const bestTri = raycastScratch.bestTri;
+    const bucket = raycastScratch.bestBucket;
+    const dx = raycastScratch.dx;
+    const dy = raycastScratch.dy;
+    const dz = raycastScratch.dz;
+
+    const tArr = bucket === 0 ? this.tris : bucket === 1 ? this.ceilingTris : this.surfaceTris;
+    const triIndexOffset =
+      bucket === 0
+        ? 0
+        : bucket === 1
+          ? this.wallTriangleCount
+          : this.wallTriangleCount + this.ceilingTriangleCount;
 
     const off = bestTri * TRI_STRIDE;
     let nx = tArr[off + 9]!;
@@ -1085,7 +1251,16 @@ export class MeshWallCollider {
       ),
       normal: new THREE.Vector3(nx, ny, nz).normalize(),
       distance: bestT,
-      triangleIndex: bestTri,
+      triangleIndex: triIndexOffset + bestTri,
     };
   }
 }
+
+const raycastScratch = {
+  bestT: 0,
+  bestTri: -1,
+  bestBucket: -1,
+  dx: 0,
+  dy: 0,
+  dz: 0,
+};

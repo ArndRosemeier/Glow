@@ -101,13 +101,13 @@ describe('Strict player-only reward attribution (v0.029)', () => {
 
     const arcEnforcer = h.actorSystem.spawnHostileArchetype(
       'enforcer',
-      new THREE.Vector3(-480, 14, -480),
+      new THREE.Vector3(-480, 66, -480),
       'architects',
     );
     const wvrHarvester = h.actorSystem.spawnActorAt(
       'harvester',
       'weavers',
-      new THREE.Vector3(-444, 14, -480),
+      new THREE.Vector3(-444, 66, -480),
       15,
     );
     // Lower harvester HP via non-player skirmish damage so the rival enforcer's skirmish bolt finishes it cleanly
