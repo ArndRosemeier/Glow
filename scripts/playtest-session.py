@@ -440,6 +440,84 @@ def main() -> int:
             page.click('[data-ref="normalBtn"]')
             run_live_sim(page, 0.25)
 
+            # Live Idle Player Zero-Unintended-Rewards Check (v0.029):
+            # Stand completely idle for 14.0 simulated seconds (280 frames) while AI pilots,
+            # Harvesters, Builders, and world simulation tick live — player must receive
+            # ZERO Quanta, ZERO standing changes, ZERO form unlocks, ZERO Grid Heat,
+            # ZERO celebration banners, and ZERO reward toasts!
+            print("[Scenario 1a] Idle-player zero-unintended-rewards check (14.0s live world tick)...", flush=True)
+            idle_check = page.evaluate(
+                """async () => {
+                    const d = window.__GLOW_DEBUG__;
+                    const startStats = d.getStats();
+                    const startStandings = Object.fromEntries(
+                        d.getFactionStandings().map((s) => [s.factionId, s.standing])
+                    );
+                    const startForms = [...startStats.unlockedForms];
+                    let maxGridHeat = startStats.gridHeat || 0;
+                    const celebrationsSeen = new Set();
+                    const toastsSeen = new Set();
+                    try {
+                        for (let i = 0; i < 280; i++) {
+                            window.__GLOW_SKIP_RENDER__ = true;
+                            await window.__GLOW_STEP_FRAME__();
+                            const st = d.getStats();
+                            if ((st.gridHeat || 0) > maxGridHeat) maxGridHeat = st.gridHeat;
+                            if (st.celebrationActive) {
+                                celebrationsSeen.add(st.celebrationTitle || 'celebration');
+                            }
+                            const toastEl = document.querySelector('[data-ref="toast"]');
+                            if (toastEl && toastEl.classList.contains('visible')) {
+                                const txt = (toastEl.textContent || '').trim();
+                                if (txt) toastsSeen.add(txt);
+                            }
+                        }
+                    } finally {
+                        window.__GLOW_SKIP_RENDER__ = false;
+                    }
+                    const endStats = d.getStats();
+                    const endStandings = Object.fromEntries(
+                        d.getFactionStandings().map((s) => [s.factionId, s.standing])
+                    );
+                    const standingDeltas = {};
+                    let standingChanged = false;
+                    for (const [fid, val] of Object.entries(endStandings)) {
+                        const delta = val - (startStandings[fid] ?? 0);
+                        standingDeltas[fid] = delta;
+                        if (delta !== 0) standingChanged = true;
+                    }
+                    const newForms = endStats.unlockedForms.filter((f) => !startForms.includes(f));
+                    return {
+                        idleSimSec: 14.0,
+                        quantaDelta: (endStats.quantaBalance || 0) - (startStats.quantaBalance || 0),
+                        standingChanged,
+                        standingDeltas,
+                        newForms,
+                        maxGridHeat,
+                        celebrationsSeen: Array.from(celebrationsSeen),
+                        toastsSeen: Array.from(toastsSeen),
+                        aiPilotCount: endStats.aiPilotCount,
+                        totalActors: endStats.totalActors,
+                    };
+                }"""
+            )
+            assert idle_check["quantaDelta"] == 0, f"Idle player received free Quanta: {idle_check}"
+            assert idle_check["standingChanged"] is False, (
+                f"Idle player received free faction standing changes: {idle_check}"
+            )
+            assert len(idle_check["newForms"]) == 0, (
+                f"Idle player received free form unlock(s): {idle_check}"
+            )
+            assert idle_check["maxGridHeat"] == 0, (
+                f"Idle player incurred Grid Heat from background activity: {idle_check}"
+            )
+            assert len(idle_check["celebrationsSeen"]) == 0, (
+                f"Idle player saw unintended celebration banner(s): {idle_check}"
+            )
+            assert len(idle_check["toastsSeen"]) == 0, (
+                f"Idle player saw unintended reward/world toast(s): {idle_check}"
+            )
+
             # Drive live with real KeyW + ShiftLeft + KeyA/KeyD + real RMB steering + mouse wheel zoom
             page.keyboard.down("KeyW")
             page.keyboard.down("ShiftLeft")
@@ -503,6 +581,7 @@ def main() -> int:
 
             report["scenarios"]["scenario1_live_driving"] = {
                 "titleLayout": s1_title_layout,
+                "idleZeroRewardsCheck": idle_check,
                 "peakSpeed": round(peak_speed_s1, 2),
                 "rmbYawDelta": round(yaw_after_rmb - yaw_before_rmb, 4),
                 "onboardingAfter": s1_onboarding_after,

@@ -311,8 +311,12 @@ export class FactionSystem {
     this.adjustStanding(rival, 10);
   }
 
-  /** A builder faction successfully erected new architecture on a cleared parcel. */
-  recordParcelTransformed(builderFaction: FactionId, rewardStanding = 4): void {
+  /**
+   * A builder faction successfully erected new architecture on a cleared parcel.
+   * Autonomous background builds default to `rewardStanding = 0`; only player-assisted
+   * (overcharged) builds pass a positive standing bonus.
+   */
+  recordParcelTransformed(builderFaction: FactionId, rewardStanding = 0): void {
     this.parcelsTransformed++;
     if (rewardStanding !== 0) {
       this.adjustStanding(builderFaction, rewardStanding);

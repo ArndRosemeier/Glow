@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.028';
+export const APP_VERSION = '0.029';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,16 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.029',
+    title: 'Strict Player-Only Reward Attribution — Zero Free AI/Background Rewards',
+    date: '2026-12-02',
+    highlights: [
+      'End-to-End `DamageSource` Attribution (`player | ai | skirmish | remote | environment`): plumbed explicit source tagging through `DestructionSystem.applyHit`, `ActorSystem.damageActor`, `stunActor`, Harvester cutting beams, AI pilot sieges, inter-faction border skirmishes, and remote co-op delta/hit replay so background world activity stays visually alive without ever crediting the local player.',
+      'Zero Free Standing, Quanta, Heat, Signals, Toasts, or Allied Form Unlocks: autonomous background Builders and Grand Plan expansions now build silently with `0` free standing and `0` proximity Quanta/banners unless the player explicitly overcharged that Builder with `[E]` (`assistedByPlayer`); Harvesters skip Relay Gates and Blueprint Vaults and never escalate player Grid Heat or drop free Quanta; inter-faction skirmish kills emit `byPlayer: false` with zero drops, zero Grid Heat, and zero kill toasts; and `FactionSignalSystem` expires cleanly rather than awarding free completions on non-player target loss.',
+      'Regression Unit Suite & Live Idle-Player Verification: added `tests/playerAttribution.test.ts` covering skirmish kills, AI/remote destruction, autonomous vs overcharged Builders, and signal attribution, plus a 14-second live idle-player check in `scripts/playtest-session.py` asserting `0` Quanta, `0` standing changes, `0` form unlocks, `0` Grid Heat, `0` celebration banners, and `0` reward toasts while the live world ticks.',
+    ],
+  },
   {
     version: '0.028',
     title: 'Autonomous Live Real-Input Playwright Playtest Suite & Final HUD/State Polish Pass',

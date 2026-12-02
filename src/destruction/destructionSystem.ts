@@ -15,11 +15,18 @@ import {
   type ShardPaletteGroup,
 } from './fractureGeometry.ts';
 
+export type DamageSource = 'player' | 'ai' | 'skirmish' | 'remote' | 'environment';
+
+export interface ApplyHitOptions {
+  readonly source?: DamageSource;
+}
+
 export interface StructureHitEvent {
   structureId: string;
   point: THREE.Vector3;
   remainingHp: number;
   maxHp: number;
+  source: DamageSource;
 }
 
 export interface StructureDestroyEvent {
@@ -27,6 +34,7 @@ export interface StructureDestroyEvent {
   kind: StructuralKind;
   point: THREE.Vector3;
   cascadedCount: number;
+  source: DamageSource;
   sx?: number;
   sz?: number;
   destroyedNodeIds?: string[];
@@ -40,6 +48,7 @@ export interface StructureCollapseEvent {
   point: THREE.Vector3;
   severity: number;
   phase: 'detach' | 'impact';
+  source: DamageSource;
 }
 
 export interface ShardBurstEvent {
@@ -93,6 +102,7 @@ interface PooledShard {
 interface FallingRigidAssembly {
   id: string;
   kind: StructuralKind;
+  source: DamageSource;
   mesh: THREE.Mesh;
   velocity: THREE.Vector3;
   angularAxis: THREE.Vector3;
@@ -248,11 +258,13 @@ export class DestructionSystem {
     hitPoint: THREE.Vector3,
     hitDir: THREE.Vector3,
     damage: number,
+    options?: ApplyHitOptions,
   ): DamageResult {
     if (!structureId || damage <= 0) {
       return { handled: false, destroyed: false, remainingHp: 0, cascadedCount: 0, clearedParcelIds: [] };
     }
 
+    const source: DamageSource = options?.source ?? 'player';
     const normDir = this.tmpDir.copy(hitDir);
     if (normDir.lengthSq() < 1e-6) {
       normDir.set(0, 0, -1);
@@ -262,7 +274,7 @@ export class DestructionSystem {
 
     const foundPart = this.sectorManager.findDestructibleById(structureId);
     if (foundPart) {
-      return this.applyDamageToPart(foundPart.part.spec.id, hitPoint, normDir, damage);
+      return this.applyDamageToPart(foundPart.part.spec.id, hitPoint, normDir, damage, source);
     }
 
     const foundLandmark = this.sectorManager.findLandmarkByNodeId(structureId);
@@ -272,6 +284,7 @@ export class DestructionSystem {
         hitPoint,
         normDir,
         damage,
+        source,
       );
     }
 
@@ -305,6 +318,7 @@ export class DestructionSystem {
     hitPoint: THREE.Vector3,
     hitDir: THREE.Vector3,
     damage: number,
+    source: DamageSource,
   ): DamageResult {
     const found = this.sectorManager.findDestructibleById(nodeId);
     if (!found) {
@@ -333,6 +347,7 @@ export class DestructionSystem {
         point: hitPoint.clone(),
         remainingHp,
         maxHp,
+        source,
       });
       return { handled: true, destroyed: false, remainingHp, cascadedCount: 0, clearedParcelIds: [] };
     }
@@ -374,7 +389,7 @@ export class DestructionSystem {
         spec.glowColor,
         { scaleMin: 0.65, scaleMax: 1.45, speedMin: 9, speedMax: 22, spreadRadius: spreadR },
       );
-      this.launchFallingAssembly(detached.part.mesh, spec, hitDir, 0, true);
+      this.launchFallingAssembly(detached.part.mesh, spec, hitDir, 0, true, source);
     } else {
       // Directly obliterated structural section bursts into 12-16 dramatic vector slabs
       detached.part.mesh.geometry.dispose();
@@ -432,6 +447,7 @@ export class DestructionSystem {
           hitDir,
           current.depth + 1,
           isSlabKind(detachedChild.part.spec.kind),
+          source,
         );
         cascadedCount++;
         queue.push({ parentId: childId, depth: current.depth + 1 });
@@ -443,6 +459,7 @@ export class DestructionSystem {
       kind: spec.kind,
       point: burstOrigin.clone(),
       cascadedCount,
+      source,
       sx: detached.sector.sx,
       sz: detached.sector.sz,
       destroyedNodeIds,
@@ -462,6 +479,7 @@ export class DestructionSystem {
         point: burstOrigin.clone(),
         severity: Math.min(1, 0.45 + cascadedCount * 0.25),
         phase: 'detach',
+        source,
       });
     }
 
@@ -479,6 +497,7 @@ export class DestructionSystem {
     hitPoint: THREE.Vector3,
     hitDir: THREE.Vector3,
     damage: number,
+    source: DamageSource,
   ): DamageResult {
     const found = this.sectorManager.findLandmarkByNodeId(nodeId);
     if (!found) {
@@ -502,7 +521,7 @@ export class DestructionSystem {
         spreadRadius: 1.2,
       });
       this.triggerHitRecoil(nodeId, found.item.mesh, hitDir);
-      this.onStructureHit?.({ structureId: nodeId, point: hitPoint.clone(), remainingHp, maxHp });
+      this.onStructureHit?.({ structureId: nodeId, point: hitPoint.clone(), remainingHp, maxHp, source });
       return { handled: true, destroyed: false, remainingHp, cascadedCount: 0, clearedParcelIds: [] };
     }
 
@@ -538,6 +557,7 @@ export class DestructionSystem {
       hitDir,
       1,
       false,
+      source,
     );
 
     this.onStructureDestroy?.({
@@ -545,6 +565,7 @@ export class DestructionSystem {
       kind: 'monolith',
       point: center.clone(),
       cascadedCount: 0,
+      source,
       sx: found.sector.sx,
       sz: found.sector.sz,
       destroyedNodeIds: [nodeId],
@@ -555,6 +576,7 @@ export class DestructionSystem {
       point: center.clone(),
       severity: 0.72,
       phase: 'detach',
+      source,
     });
 
     return { handled: true, destroyed: true, remainingHp: 0, cascadedCount: 0, clearedParcelIds: [] };
@@ -572,6 +594,7 @@ export class DestructionSystem {
     hitDir: THREE.Vector3,
     tierDepth: number,
     isPlate: boolean,
+    source: DamageSource,
   ): void {
     heatShearedSeamVertices(mesh.geometry, isPlate ? 0.55 : 0.3);
     this.group.add(mesh);
@@ -601,6 +624,7 @@ export class DestructionSystem {
     this.fallingBodies.push({
       id: spec.id,
       kind: spec.kind,
+      source,
       mesh,
       velocity: new THREE.Vector3(horiz.x * pushSpeed, liftY, horiz.z * pushSpeed),
       angularAxis: toppleAxis,
@@ -798,6 +822,7 @@ export class DestructionSystem {
       point: shatterPoint,
       severity: isSlab ? 0.55 : 0.92,
       phase: 'impact',
+      source: body.source,
     });
 
     this.group.remove(body.mesh);

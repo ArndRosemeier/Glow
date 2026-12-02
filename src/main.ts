@@ -367,7 +367,6 @@ function bootstrap(): void {
   let repulsorNovaCooldown = 0;
   let prevJumpHeld = false;
   let reassemblyScanTimer = 0;
-  let lastBuilderOverchargeAt = -999;
   let lastCombatEventAt = -999;
   let lastStructureDamageHeatAt = -999;
   let lastSyncedModifierSig = '';
@@ -1572,23 +1571,26 @@ function bootstrap(): void {
     sectorManager,
     surfaceMaterial: pipeline.vectorSurfaceMaterial,
     onStructureDestroy: (event) => {
+      const byPlayer = event.source === 'player';
       const idLower = event.structureId.toLowerCase();
-      if (
-        event.kind === 'relay_gate' ||
-        event.kind === 'blueprint_vault' ||
-        idLower.includes('centerpiece') ||
-        idLower.includes('resonance')
-      ) {
-        quantaSystem.spawnShards(event.point, 1, 1.8, sectorManager, 3);
-      } else if (
-        event.kind === 'roof' ||
-        idLower.includes('core') ||
-        idLower.includes('vault') ||
-        idLower.includes('crown')
-      ) {
-        quantaSystem.spawnShards(event.point, 1, 2.4, sectorManager, 2);
-      } else {
-        quantaSystem.spawnShards(event.point, 2, 3.0, sectorManager, 1);
+      if (byPlayer) {
+        if (
+          event.kind === 'relay_gate' ||
+          event.kind === 'blueprint_vault' ||
+          idLower.includes('centerpiece') ||
+          idLower.includes('resonance')
+        ) {
+          quantaSystem.spawnShards(event.point, 1, 1.8, sectorManager, 3);
+        } else if (
+          event.kind === 'roof' ||
+          idLower.includes('core') ||
+          idLower.includes('vault') ||
+          idLower.includes('crown')
+        ) {
+          quantaSystem.spawnShards(event.point, 1, 2.4, sectorManager, 2);
+        } else {
+          quantaSystem.spawnShards(event.point, 2, 3.0, sectorManager, 1);
+        }
       }
 
       const creditFaction = pendingStructureAttackerFaction ?? pledgedFactionId;
@@ -1597,47 +1599,53 @@ function bootstrap(): void {
         silencedRelayGateIds.add(event.structureId);
         actorSystemRef?.notifyGateDestroyed(event.structureId);
         handleSignalCompletion(
-          factionSignalSystem.notifyGateDestroyed(event.structureId, worldMapStore),
+          factionSignalSystem.notifyGateDestroyed(event.structureId, worldMapStore, byPlayer),
         );
         if (isMatchAuthority() && matchModeController.getMode() === 'faction_war') {
           matchModeController.recordGateSilenced(creditFaction);
         }
-        hud.notifyWorldEvent('RELAY GATE SILENCED · PRISM SINGULARITY DROPPED (+75 ◈ Q)', '#ff7ef2');
-        triggerMilestoneCelebration(
-          {
-            tier: 'major',
-            eyebrow: 'RELAY GATE SILENCED',
-            title: 'RELAY GATE SILENCED · LOCAL SPAWNS DISABLED',
-            actionChip: 'PRISM SINGULARITY DROPPED · +75 ◈ QUANTA',
-            accentColor: '#ff3ea5',
-            icon: 'gate',
-          },
-          0xff3ea5,
-          controller.getState().position,
-        );
-        saveController.triggerMilestoneAutosave();
-      } else if (event.kind === 'blueprint_vault') {
-        escalateGridHeat(22, event.point);
-        const vault = sectorManager
-          .getBlueprintVaultsInActiveSectors()
-          .find((v) => v.vaultId === event.structureId);
-        if (vault) {
-          saveController.markVaultCoreSpawned(vault.vaultId);
-          quantaSystem.spawnBlueprintCore(event.point, vault.formId, vault.vaultId, sectorManager);
-          const meta = FORM_REWARD_META[vault.formId];
-          hud.notifyWorldEvent(
-            `VAULT BREACHED · COLLECT [${meta.slot}] ${meta.shortLabel} BLUEPRINT CORE`,
-            meta.accentCss,
+        if (byPlayer) {
+          hud.notifyWorldEvent('RELAY GATE SILENCED · PRISM SINGULARITY DROPPED (+75 ◈ Q)', '#ff7ef2');
+          triggerMilestoneCelebration(
+            {
+              tier: 'major',
+              eyebrow: 'RELAY GATE SILENCED',
+              title: 'RELAY GATE SILENCED · LOCAL SPAWNS DISABLED',
+              actionChip: 'PRISM SINGULARITY DROPPED · +75 ◈ QUANTA',
+              accentColor: '#ff3ea5',
+              icon: 'gate',
+            },
+            0xff3ea5,
+            controller.getState().position,
           );
+          saveController.triggerMilestoneAutosave();
+        }
+      } else if (event.kind === 'blueprint_vault') {
+        if (byPlayer) {
+          escalateGridHeat(22, event.point);
+          const vault = sectorManager
+            .getBlueprintVaultsInActiveSectors()
+            .find((v) => v.vaultId === event.structureId);
+          if (vault) {
+            saveController.markVaultCoreSpawned(vault.vaultId);
+            quantaSystem.spawnBlueprintCore(event.point, vault.formId, vault.vaultId, sectorManager);
+            const meta = FORM_REWARD_META[vault.formId];
+            hud.notifyWorldEvent(
+              `VAULT BREACHED · COLLECT [${meta.slot}] ${meta.shortLabel} BLUEPRINT CORE`,
+              meta.accentCss,
+            );
+          }
         }
       } else {
-        escalateGridHeat(8, event.point);
+        if (byPlayer) {
+          escalateGridHeat(8, event.point);
+        }
         if (isMatchAuthority() && matchModeController.getMode() === 'faction_war') {
           matchModeController.recordStructureDestroyed(creditFaction);
         }
       }
       handleSignalCompletion(
-        factionSignalSystem.notifyStructureDestroyed(event.structureId, worldMapStore),
+        factionSignalSystem.notifyStructureDestroyed(event.structureId, worldMapStore, byPlayer),
       );
       if (!isApplyingRemoteDelta && netSessionRef?.isHost()) {
         const sx = event.sx ?? worldToSectorCoord(event.point.x);
@@ -1697,7 +1705,7 @@ function bootstrap(): void {
     dataStreamSystem,
     onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
     onStructureBuilt: (event) => {
-      if (playing) {
+      if (playing && event.assistedByPlayer) {
         const def = FACTION_DEFINITIONS[event.factionId];
         hud.notifyWorldEvent(
           `${def.displayName.toUpperCase()} BUILT ${event.label}`,
@@ -1721,43 +1729,49 @@ function bootstrap(): void {
       if (!playing) return;
       const def = FACTION_DEFINITIONS[event.factionId];
       const dist = controller.getState().position.distanceTo(event.position);
-      const proximity = Math.max(0.25, 1 - dist / 220);
-      audio.playDataChatter(proximity, event.kind === 'stage_expansion' ? 2 : 1);
-      const overchargeBonus =
-        event.kind === 'stage_expansion' &&
-        (elapsedSec - lastBuilderOverchargeAt <= 32 || dist <= 110);
-      if (overchargeBonus) {
-        upgradeStore.addQuanta(30, controller.mode);
-        syncUpgradeModifiersRef?.();
-        syncUpgradeModalRef?.();
-        triggerMilestoneCelebration(
-          {
-            tier: 'major',
-            eyebrow: 'GRAND PLAN EXPANSION COMPLETE',
-            title: `${def.displayName.toUpperCase()} · ${event.label.toUpperCase()}`,
-            actionChip: '+30 ◈ QUANTA · BUILDER OVERCHARGE COMPLETE',
-            accentColor: def.cssColor,
-            icon: 'grand_plan',
-          },
-          def.glowHex,
-          controller.getState().position,
+      if (dist <= 160) {
+        const proximity = Math.max(0.25, 1 - dist / 160);
+        audio.playDataChatter(proximity, event.kind === 'stage_expansion' ? 2 : 1);
+      }
+      const assisted = Boolean(event.assistedByPlayer);
+      if (assisted) {
+        const overchargeBonus = event.kind === 'stage_expansion';
+        if (overchargeBonus) {
+          upgradeStore.addQuanta(30, controller.mode);
+          syncUpgradeModifiersRef?.();
+          syncUpgradeModalRef?.();
+          triggerMilestoneCelebration(
+            {
+              tier: 'major',
+              eyebrow: 'GRAND PLAN EXPANSION COMPLETE',
+              title: `${def.displayName.toUpperCase()} · ${event.label.toUpperCase()}`,
+              actionChip: '+30 ◈ QUANTA · BUILDER OVERCHARGE COMPLETE',
+              accentColor: def.cssColor,
+              icon: 'grand_plan',
+            },
+            def.glowHex,
+            controller.getState().position,
+          );
+        }
+        hud.notifyWorldEvent(
+          `${def.displayName.toUpperCase()} · ${event.label}${overchargeBonus ? ' · +30 ◈ Q' : ''}`,
+          def.cssColor,
         );
       }
-      hud.notifyWorldEvent(
-        `${def.displayName.toUpperCase()} · ${event.label}${overchargeBonus ? ' · +30 ◈ Q' : ''}`,
-        def.cssColor,
-      );
       if (event.kind === 'stage_expansion' && event.megastructureId) {
         if (isMatchAuthority() && matchModeController.getMode() === 'faction_war') {
           matchModeController.recordGrandPlanStage(event.factionId);
         }
-        handleSignalCompletion(
-          factionSignalSystem.notifyGrandPlanStageAdvanced(
-            event.megastructureId,
-            controller.getState().position,
-            worldMapStore,
-          ),
-        );
+        if (assisted) {
+          handleSignalCompletion(
+            factionSignalSystem.notifyGrandPlanStageAdvanced(
+              event.megastructureId,
+              controller.getState().position,
+              worldMapStore,
+              true,
+            ),
+          );
+        }
         if (!isApplyingRemoteDelta && netSessionRef?.isHost() && event.stage !== undefined) {
           netSessionRef.enqueueHostDelta({
             grandPlans: [[event.megastructureId, event.stage, event.factionId]],
@@ -1791,10 +1805,11 @@ function bootstrap(): void {
     },
     onActorDestroyed: (event) => {
       if (!playing) return;
+      playSpatialSfx('shard_shatter', event.position, 0.85, 140, 0.2, 0.95);
+      if (!event.byPlayer) return;
       const def = FACTION_DEFINITIONS[event.factionId];
       const hostileRole = isHostileActorRole(event.role);
       escalateGridHeat(hostileRole ? 14 : 16, event.position);
-      playSpatialSfx('shard_shatter', event.position, 0.85, 140, 0.2, 0.95);
       if (
         isMatchAuthority() &&
         matchModeController.getMode() === 'faction_war' &&
@@ -2239,10 +2254,12 @@ function bootstrap(): void {
           triggerHitConfirm('kill', false);
         }
         syncRingFx.trigger(hitPoint, 'overcharge', FACTION_DEFINITIONS[scoringFaction].glowHex);
-        hud.notifyWorldEvent(
-          `RIVAL PILOT DEREZZED · +25 ${FACTION_DEFINITIONS[scoringFaction].shortCode}`,
-          FACTION_DEFINITIONS[scoringFaction].cssColor,
-        );
+        if (attackerPilotId === localId || targetPilotId === localId) {
+          hud.notifyWorldEvent(
+            `RIVAL PILOT DEREZZED · +25 ${FACTION_DEFINITIONS[scoringFaction].shortCode}`,
+            FACTION_DEFINITIONS[scoringFaction].cssColor,
+          );
+        }
       } else {
         factionWarPilotHp.set(targetPilotId, nextHp);
         if (attackerPilotId === localId) {
@@ -2390,6 +2407,7 @@ function bootstrap(): void {
       const actorRes = actorSystem.damageActor(actorId, effectiveDamage, hit.point, direction, {
         hitFromPos: controller.getState().position,
         shieldPiercing,
+        source: 'player',
       });
       if (actorRes.handled) {
         if (actorRes.shieldDeflected) {
@@ -2417,7 +2435,9 @@ function bootstrap(): void {
     if (found?.part.spec.kind === 'blueprint_vault') {
       triggerVaultHeistAlarm(found.part.spec.id, ownerFaction);
     }
-    const res = destruction.applyHit(hit.structureId, hit.point, direction, damage);
+    const res = destruction.applyHit(hit.structureId, hit.point, direction, damage, {
+      source: 'player',
+    });
     if (res.handled) {
       triggerHitConfirm(
         res.destroyed ? 'kill' : bounces > 0 ? 'crit' : 'normal',
@@ -2486,7 +2506,9 @@ function bootstrap(): void {
         if (item.kind === 'blueprint_vault') {
           triggerVaultHeistAlarm(item.id, ownerFaction);
         }
-        const res = destruction.applyHit(item.id, item.position, blastDir, dmg);
+        const res = destruction.applyHit(item.id, item.position, blastDir, dmg, {
+          source: 'player',
+        });
         if (!isApplyingRemoteDelta && netSessionRef?.isInRoom() && !netSessionRef.isHost()) {
           netSessionRef.sendStructureHit(
             item.id,
@@ -2522,6 +2544,7 @@ function bootstrap(): void {
       const actorRes = actorSystem.damageActor(a.actorId, dmg, a.position, blastDir, {
         hitFromPos: playerPos,
         shieldPiercing: Boolean(opts.shieldPiercing),
+        source: 'player',
       });
       if (actorRes.shieldDeflected) anyShieldDeflected = true;
       if (actorRes.destroyed) kills++;
@@ -2866,7 +2889,9 @@ function bootstrap(): void {
           const foundPart = sectorManager.findDestructibleById(nodeId);
           if (foundPart) {
             if (visibleCollapse) {
-              destruction.applyHit(nodeId, foundPart.part.mesh.position.clone(), tmpRemoteUp, 9999);
+              destruction.applyHit(nodeId, foundPart.part.mesh.position.clone(), tmpRemoteUp, 9999, {
+                source: 'remote',
+              });
             } else {
               sectorManager.detachDestructiblePart(nodeId);
             }
@@ -2875,7 +2900,9 @@ function bootstrap(): void {
           const foundLm = sectorManager.findLandmarkByNodeId(nodeId);
           if (foundLm) {
             if (visibleCollapse) {
-              destruction.applyHit(nodeId, foundLm.item.mesh.position.clone(), tmpRemoteUp, 9999);
+              destruction.applyHit(nodeId, foundLm.item.mesh.position.clone(), tmpRemoteUp, 9999, {
+                source: 'remote',
+              });
             } else {
               sectorManager.detachLandmarkByNodeId(nodeId);
             }
@@ -2885,7 +2912,13 @@ function bootstrap(): void {
           const foundPlate = sectorManager.findDestructibleById(plateId);
           if (foundPlate) {
             if (visibleCollapse) {
-              destruction.applyHit(plateId, foundPlate.part.mesh.position.clone(), tmpRemoteUp, 9999);
+              destruction.applyHit(
+                plateId,
+                foundPlate.part.mesh.position.clone(),
+                tmpRemoteUp,
+                9999,
+                { source: 'remote' },
+              );
             } else {
               sectorManager.detachDestructiblePart(plateId);
             }
@@ -3384,18 +3417,24 @@ function bootstrap(): void {
       for (const [, , nodeId] of delta.destroyedNodes ?? []) {
         const foundPart = sectorManager.findDestructibleById(nodeId);
         if (foundPart) {
-          destruction.applyHit(nodeId, foundPart.part.mesh.position.clone(), tmpRemoteUp, 9999);
+          destruction.applyHit(nodeId, foundPart.part.mesh.position.clone(), tmpRemoteUp, 9999, {
+            source: 'remote',
+          });
           continue;
         }
         const foundLm = sectorManager.findLandmarkByNodeId(nodeId);
         if (foundLm) {
-          destruction.applyHit(nodeId, foundLm.item.mesh.position.clone(), tmpRemoteUp, 9999);
+          destruction.applyHit(nodeId, foundLm.item.mesh.position.clone(), tmpRemoteUp, 9999, {
+            source: 'remote',
+          });
         }
       }
       for (const [, , plateId] of delta.destroyedPlates ?? []) {
         const foundPlate = sectorManager.findDestructibleById(plateId);
         if (foundPlate) {
-          destruction.applyHit(plateId, foundPlate.part.mesh.position.clone(), tmpRemoteUp, 9999);
+          destruction.applyHit(plateId, foundPlate.part.mesh.position.clone(), tmpRemoteUp, 9999, {
+            source: 'remote',
+          });
         }
       }
       for (const [sx, sz, rec] of delta.builtStructures ?? []) {
@@ -3460,7 +3499,9 @@ function bootstrap(): void {
         const clampedDmg = Math.max(1, Math.min(250, msg.damage));
         pendingStructureAttackerFaction = resolvePilotFactionId(from);
         try {
-          destruction.applyHit(msg.structureId, tmpRemoteOrigin, tmpRemoteDir, clampedDmg);
+          destruction.applyHit(msg.structureId, tmpRemoteOrigin, tmpRemoteDir, clampedDmg, {
+            source: 'remote',
+          });
         } finally {
           pendingStructureAttackerFaction = null;
         }
@@ -3939,7 +3980,6 @@ function bootstrap(): void {
       },
     });
     if (result.ok && result.kind === 'builder_overcharge') {
-      lastBuilderOverchargeAt = elapsedSec;
       if (isMatchAuthority() && matchModeController.getMode() === 'faction_war') {
         matchModeController.recordBuilderOvercharge(candidate.factionId);
       }
@@ -4995,7 +5035,7 @@ function bootstrap(): void {
                 wakeDamage,
                 a.position,
                 toTarget.normalize(),
-                { hitFromPos: state.position, shieldPiercing: false },
+                { hitFromPos: state.position, shieldPiercing: false, source: 'player' },
               );
               if (wakeRes.shieldDeflected) wakeDeflected = true;
               syncRingFx.triggerWakeSpark(a.position);
@@ -5054,6 +5094,7 @@ function bootstrap(): void {
               a.actorId,
               LIGHT_RIBBON_TRAP_STUN_SEC,
               LIGHT_RIBBON_TRAP_DAMAGE,
+              'player',
             );
             if (res.handled) {
               const hitKind = res.destroyed ? 'kill' : 'crit';
@@ -5360,6 +5401,7 @@ function bootstrap(): void {
                 tmpRemoteOrigin,
                 tmpRemoteDir,
                 fire.damage,
+                { source: 'ai' },
               );
             } finally {
               pendingStructureAttackerFaction = null;

@@ -345,6 +345,24 @@ export class FactionSignalSystem {
     };
   }
 
+  private finalizeExpired(
+    sig: ActiveFactionSignal,
+    pos?: THREE.Vector3,
+    worldMapStore?: WorldMapStore,
+  ): SignalCompletionEvent {
+    this._activeSignal = null;
+    worldMapStore?.setActiveSignalWaypoint(null);
+    return {
+      signal: sig,
+      outcome: 'expired',
+      standingGain: 0,
+      fullEnergySurge: false,
+      fullIntegritySurge: false,
+      spawnQuantaBurst: false,
+      position: pos ? pos.clone() : new THREE.Vector3(sig.targetX, sig.targetY, sig.targetZ),
+    };
+  }
+
   /** Completes an active `data_courier` signal when arriving at Destination Relay Gate B. */
   completeActiveCourierDelivery(
     playerPos: THREE.Vector3,
@@ -374,12 +392,14 @@ export class FactionSignalSystem {
     return null;
   }
 
-  /** Called when a Grand Plan megastructure stage advances while the player is nearby. */
+  /** Called when a player-assisted Grand Plan megastructure stage advances. */
   notifyGrandPlanStageAdvanced(
     megastructureId: string,
     playerPos: THREE.Vector3,
     worldMapStore?: WorldMapStore,
+    assistedByPlayer = true,
   ): SignalCompletionEvent | null {
+    if (!assistedByPlayer) return null;
     const sig = this._activeSignal;
     if (!sig || sig.kind !== 'accelerate_grand_plan') return null;
     const dist = Math.hypot(playerPos.x - sig.targetX, playerPos.z - sig.targetZ);
@@ -393,10 +413,14 @@ export class FactionSignalSystem {
   notifyStructureDestroyed(
     nodeId: string,
     worldMapStore?: WorldMapStore,
+    byPlayer = true,
   ): SignalCompletionEvent | null {
     const sig = this._activeSignal;
     if (!sig || sig.kind !== 'clear_parcel') return null;
     if (sig.targetId === nodeId) {
+      if (!byPlayer) {
+        return this.finalizeExpired(sig, undefined, worldMapStore);
+      }
       return this.finalizeCompleted(sig, undefined, worldMapStore);
     }
     return null;
@@ -406,25 +430,19 @@ export class FactionSignalSystem {
   notifyGateDestroyed(
     gateId: string,
     worldMapStore?: WorldMapStore,
+    byPlayer = true,
   ): SignalCompletionEvent | null {
     const sig = this._activeSignal;
     if (!sig) return null;
     if (sig.kind === 'silence_rival_gate' && sig.targetId === gateId) {
+      if (!byPlayer) {
+        return this.finalizeExpired(sig, undefined, worldMapStore);
+      }
       return this.finalizeCompleted(sig, undefined, worldMapStore);
     }
     // If a Data Courier's destination gate is destroyed mid-run, expire gracefully
     if (sig.kind === 'data_courier' && sig.targetId === gateId) {
-      this._activeSignal = null;
-      worldMapStore?.setActiveSignalWaypoint(null);
-      return {
-        signal: sig,
-        outcome: 'expired',
-        standingGain: 0,
-        fullEnergySurge: false,
-        fullIntegritySurge: false,
-        spawnQuantaBurst: false,
-        position: new THREE.Vector3(sig.targetX, sig.targetY, sig.targetZ),
-      };
+      return this.finalizeExpired(sig, undefined, worldMapStore);
     }
     return null;
   }
@@ -447,17 +465,7 @@ export class FactionSignalSystem {
       if (sig.remainingSec !== null) {
         sig.remainingSec = Math.max(0, sig.remainingSec - safeDt);
         if (sig.remainingSec <= 0) {
-          this._activeSignal = null;
-          ctx.worldMapStore?.setActiveSignalWaypoint(null);
-          return {
-            signal: sig,
-            outcome: 'expired',
-            standingGain: 0,
-            fullEnergySurge: false,
-            fullIntegritySurge: false,
-            spawnQuantaBurst: false,
-            position: ctx.playerPos.clone(),
-          };
+          return this.finalizeExpired(sig, ctx.playerPos, ctx.worldMapStore);
         }
       }
     } else if (sig.kind === 'accelerate_grand_plan') {
@@ -472,7 +480,7 @@ export class FactionSignalSystem {
         sig.targetZ = matchedBuilder.position.z;
       }
     } else if (sig.kind === 'clear_parcel') {
-      // Check if target structure was already destroyed by collapse cascade or Harvester
+      // If the marked spire disappeared without a player-attributed kill, expire cleanly (no free reward)
       const stillExists = ctx.sectorManager.findDestructibleById(sig.targetId);
       let partLoaded = false;
       for (const sec of ctx.sectorManager.getActiveSectors()) {
@@ -482,14 +490,14 @@ export class FactionSignalSystem {
         }
       }
       if (partLoaded && !stillExists) {
-        return this.finalizeCompleted(sig, undefined, ctx.worldMapStore);
+        return this.finalizeExpired(sig, undefined, ctx.worldMapStore);
       }
     } else if (sig.kind === 'silence_rival_gate') {
       const gate = ctx.sectorManager
         .getRelayGatesInActiveSectors()
         .find((g) => g.gateId === sig.targetId);
       if (gate && !gate.live) {
-        return this.finalizeCompleted(sig, undefined, ctx.worldMapStore);
+        return this.finalizeExpired(sig, undefined, ctx.worldMapStore);
       }
     }
 

@@ -1,6 +1,6 @@
 {
   "name": "glow",
-  "version": "0.028",
+  "version": "0.029",
   "private": true,
   "type": "module",
   "scripts": {

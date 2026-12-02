@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { DestructionSystem } from '../destruction/destructionSystem.ts';
+import type { DamageSource, DestructionSystem } from '../destruction/destructionSystem.ts';
 import type {
   BuiltStructureRecord,
   GraftKind,
@@ -82,6 +82,7 @@ export interface DamageActorOptions {
   readonly shieldPiercing?: boolean;
   readonly hitPoint?: THREE.Vector3;
   readonly hitDir?: THREE.Vector3;
+  readonly source?: DamageSource;
 }
 
 export interface ActorHit {
@@ -129,6 +130,7 @@ export interface StructureBuiltEvent {
   readonly label: string;
   readonly parcelId: string;
   readonly position: THREE.Vector3;
+  readonly assistedByPlayer: boolean;
   readonly sx?: number;
   readonly sz?: number;
   readonly record?: BuiltStructureRecord;
@@ -142,6 +144,7 @@ export interface GrandPlanProgressEvent {
   readonly graftKind?: GraftKind;
   readonly label: string;
   readonly position: THREE.Vector3;
+  readonly assistedByPlayer: boolean;
   readonly sx?: number;
   readonly sz?: number;
   readonly graftRecord?: GraftedAdditionRecord;
@@ -152,6 +155,8 @@ export interface ActorDestroyedEvent {
   readonly role: ActorRole;
   readonly factionId: FactionId;
   readonly position: THREE.Vector3;
+  readonly source: DamageSource;
+  readonly byPlayer: boolean;
 }
 
 export interface GateDispatchEvent {
@@ -306,6 +311,7 @@ interface ActorEntity {
   blueprintStreamTimer: number;
   overchargeRemaining: number;
   overchargeMultiplier: number;
+  playerAssistedTask: boolean;
   scaffoldMesh: THREE.Mesh | null;
   projBeamA: THREE.Mesh | null;
   projBeamB: THREE.Mesh | null;
@@ -1068,6 +1074,7 @@ export class ActorSystem {
       blueprintStreamTimer: 0.4,
       overchargeRemaining: 0,
       overchargeMultiplier: 1,
+      playerAssistedTask: false,
       scaffoldMesh,
       projBeamA,
       projBeamB,
@@ -1545,7 +1552,13 @@ export class ActorSystem {
     let bestScore = Infinity;
 
     for (const { sector, part } of candidates) {
-      if (part.spec.kind === 'plate') continue;
+      if (
+        part.spec.kind === 'plate' ||
+        part.spec.kind === 'relay_gate' ||
+        part.spec.kind === 'blueprint_vault'
+      ) {
+        continue;
+      }
       if (claimed.has(part.spec.id)) continue;
       const owner = part.spec.factionId ?? biomeToOwnerFaction(sector.biomeId);
       if (owner === actor.factionId) continue;
@@ -1646,6 +1659,7 @@ export class ActorSystem {
             actor.beamEnd,
             this.tmpVecC,
             HARVESTER_CUT_DAMAGE,
+            { source: 'ai' },
           );
           if (cutRes.destroyed) {
             this.emitHarvesterHandoffStream(actor);
@@ -1688,6 +1702,7 @@ export class ActorSystem {
       grandPlanHostNodeId: null,
       grandPlanGraftKind: null,
       buildProgress: 0,
+      playerAssistedTask: false,
     });
   }
 
@@ -1956,6 +1971,7 @@ export class ActorSystem {
   private completeBuilderConstruction(actor: ActorEntity): void {
     const taskKind = actor.builderTaskKind ?? 'parcel';
     const def = FACTION_DEFINITIONS[actor.factionId];
+    const assistedByPlayer = actor.playerAssistedTask || actor.overchargeRemaining > 0;
 
     if (taskKind === 'stage_expansion' && actor.grandPlanMegaId) {
       const res = this.sectorManager.advanceMegastructureStage(
@@ -1964,7 +1980,7 @@ export class ActorSystem {
       );
       if (res.advanced) {
         this.grandPlanStagesAdvanced++;
-        this.factionSystem.recordParcelTransformed(actor.factionId, 5);
+        this.factionSystem.recordParcelTransformed(actor.factionId, assistedByPlayer ? 5 : 0);
         this.emitBuilderBlueprintStreams(actor);
         this.onGrandPlanProgress?.({
           kind: 'stage_expansion',
@@ -1973,6 +1989,7 @@ export class ActorSystem {
           stage: res.newStage,
           label: `GRAND PLAN STAGE ${res.newStage}/4`,
           position: actor.parcelGroundPos.clone(),
+          assistedByPlayer,
           sx: actor.targetSectorSX,
           sz: actor.targetSectorSZ,
         });
@@ -1998,7 +2015,7 @@ export class ActorSystem {
         true,
       );
       if (mounted) {
-        this.factionSystem.recordParcelTransformed(actor.factionId, 4);
+        this.factionSystem.recordParcelTransformed(actor.factionId, assistedByPlayer ? 4 : 0);
         this.emitBuilderBlueprintStreams(actor);
         this.onGrandPlanProgress?.({
           kind: 'cross_faction_graft',
@@ -2007,6 +2024,7 @@ export class ActorSystem {
           graftKind,
           label: `GRAFTED ${GRAFT_KIND_LABELS[graftKind]}`,
           position: actor.parcelGroundPos.clone(),
+          assistedByPlayer,
           sx: actor.targetSectorSX,
           sz: actor.targetSectorSZ,
           graftRecord: record,
@@ -2028,7 +2046,7 @@ export class ActorSystem {
       };
 
       this.sectorManager.spawnBuiltStructure(actor.targetSectorSX, actor.targetSectorSZ, record, true);
-      this.factionSystem.recordParcelTransformed(actor.factionId);
+      this.factionSystem.recordParcelTransformed(actor.factionId, assistedByPlayer ? 4 : 0);
       this.onStructureBuilt?.({
         id: builtId,
         factionId: actor.factionId,
@@ -2036,6 +2054,7 @@ export class ActorSystem {
         label: bpSpec.label,
         parcelId: record.parcelId,
         position: actor.parcelGroundPos.clone(),
+        assistedByPlayer,
         sx: actor.targetSectorSX,
         sz: actor.targetSectorSZ,
         record,
@@ -2582,6 +2601,7 @@ export class ActorSystem {
     if (!actor) return false;
     actor.overchargeRemaining = Math.max(actor.overchargeRemaining, Math.max(0.5, durationSec));
     actor.overchargeMultiplier = Math.max(actor.overchargeMultiplier, Math.max(1.0, speedMultiplier));
+    actor.playerAssistedTask = true;
     actor.blueprintStreamTimer = Math.min(actor.blueprintStreamTimer, 0.05);
     return true;
   }
@@ -2673,9 +2693,15 @@ export class ActorSystem {
       const role = target.role;
       const factionId = target.factionId;
       const actorId = target.id;
-      this.quantaSystem.spawnShards(pos, 2, 2.4, this.sectorManager, 1);
       this.removeActorAt(targetIdx);
-      this.onActorDestroyed?.({ actorId, role, factionId, position: pos });
+      this.onActorDestroyed?.({
+        actorId,
+        role,
+        factionId,
+        position: pos,
+        source: 'skirmish',
+        byPlayer: false,
+      });
     }
   }
 
@@ -2970,6 +2996,8 @@ export class ActorSystem {
     const actor = this.actors[idx]!;
     const isVec = hitPointOrOptions instanceof THREE.Vector3;
     const opts: DamageActorOptions | undefined = isVec ? options : hitPointOrOptions;
+    const source: DamageSource = opts?.source ?? 'player';
+    const byPlayer = source === 'player';
     const resolvedHitPoint = isVec ? hitPointOrOptions : (opts?.hitPoint ?? actor.position);
     const resolvedHitDir = hitDir ?? opts?.hitDir ?? this.tmpVecC.set(0, 0, -1);
 
@@ -3011,17 +3039,19 @@ export class ActorSystem {
     const factionId = actor.factionId;
 
     this.destructionSystem.spawnActorShatterBurst(pos, resolvedHitDir, def.baseColor, def.glowColor);
-    if (role === 'aegis_bastion' || role === 'null_reaper') {
-      this.quantaSystem.spawnShards(pos, 3, 3.0, this.sectorManager, 2);
-    } else if (role === 'enforcer' || role === 'interceptor') {
-      this.quantaSystem.spawnShards(pos, 2, 2.8, this.sectorManager, 2);
-    } else {
-      this.quantaSystem.spawnShards(pos, 3, 2.8, this.sectorManager, 1);
+    if (byPlayer) {
+      if (role === 'aegis_bastion' || role === 'null_reaper') {
+        this.quantaSystem.spawnShards(pos, 3, 3.0, this.sectorManager, 2);
+      } else if (role === 'enforcer' || role === 'interceptor') {
+        this.quantaSystem.spawnShards(pos, 2, 2.8, this.sectorManager, 2);
+      } else {
+        this.quantaSystem.spawnShards(pos, 3, 2.8, this.sectorManager, 1);
+      }
+      this.factionSystem.recordActorDestroyed(factionId);
     }
-    this.factionSystem.recordActorDestroyed(factionId);
     this.removeActorAt(idx);
 
-    this.onActorDestroyed?.({ actorId, role, factionId, position: pos });
+    this.onActorDestroyed?.({ actorId, role, factionId, position: pos, source, byPlayer });
     return {
       handled: true,
       destroyed: true,
@@ -3037,7 +3067,12 @@ export class ActorSystem {
    * Stuns a live actor for `durationSec` (interrupting active Null-Reaper lock-ons and halting
    * pursuit/fire) and optionally deals shield-piercing trap damage (e.g. Light-Ribbon Trap).
    */
-  stunActor(actorId: string, durationSec: number, damage = 0): ActorStunResult {
+  stunActor(
+    actorId: string,
+    durationSec: number,
+    damage = 0,
+    source: DamageSource = 'player',
+  ): ActorStunResult {
     const actor = this.actors.find((a) => a.id === actorId);
     if (!actor) {
       return { handled: false, stunned: false, destroyed: false, remainingHp: 0, stunRemaining: 0 };
@@ -3057,6 +3092,7 @@ export class ActorSystem {
         shieldPiercing: true,
         hitPoint: actor.position.clone(),
         hitDir: new THREE.Vector3(0, 1, 0),
+        source,
       });
       return {
         handled: true,
@@ -3289,7 +3325,7 @@ export class ActorSystem {
     // Kick a crisp partial-hit molten chip burst on the obelisk so the beam cut looks red-hot
     if (targetSpireId) {
       const cutDir = targetCenter.clone().sub(harvesterPos).normalize();
-      this.destructionSystem.applyHit(targetSpireId, targetCenter, cutDir, 18);
+      this.destructionSystem.applyHit(targetSpireId, targetCenter, cutDir, 18, { source: 'ai' });
     }
 
     // 2. Stage a Weaver Builder Drone on right-forward projecting its glowing magenta wireframe scaffold!
