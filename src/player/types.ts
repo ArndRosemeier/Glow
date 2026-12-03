@@ -96,6 +96,12 @@ export interface WorldQuery {
     opts?: StepProjectileOptions,
     out?: StepProjectileResult,
   ): StepProjectileResult;
+  hasLineOfSight?(
+    from: THREE.Vector3,
+    to: THREE.Vector3,
+    targetMargin?: number,
+    ignoreSourceId?: string,
+  ): boolean;
   findNearestSolidRim?(x: number, z: number): SolidRimTarget | null;
 }
 

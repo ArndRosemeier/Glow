@@ -162,7 +162,7 @@ export class CameraRig {
    * clamped softly inside the reticle envelope so aiming works effortlessly in any browser.
    */
   setPointerNdc(ndcX: number, ndcY: number): void {
-    this.reticleNdc.set(clampScalar(ndcX, -0.42, 0.42), clampScalar(ndcY, -0.34, 0.34));
+    this.reticleNdc.set(clampScalar(ndcX, -0.42, 0.42), clampScalar(ndcY, -0.34, 0.46));
   }
 
   /** Re-centers reticle to dead-center (e.g. when entering pointer-lock). */
@@ -204,6 +204,7 @@ export class CameraRig {
     world: WorldQuery,
     form?: PlayerFormVisual,
     formDef?: PlayerFormDefinition,
+    options?: { readonly holdPitchRecenter?: boolean },
   ): void {
     const safeDt = clampScalar(dt, 0, 0.05);
     const formId = state.formId ?? formDef?.id ?? 'cycle';
@@ -231,12 +232,14 @@ export class CameraRig {
       this.smoothLookAhead += (targetLookAhead - this.smoothLookAhead) * formBlend;
     }
 
-    // Gentle auto-recenter of orbit offset while moving forward
+    // Gentle auto-recenter of orbit offset while moving forward; pause upward pitch recenter while tracking flyers/firing/locked
     this.orbitIdleTimer += safeDt;
     if (this.orbitIdleTimer > 1.2 && state.speed > 4) {
       const recenter = expDampFactor(2.4, safeDt);
       this.lookYawOffset += (0 - this.lookYawOffset) * recenter;
-      this.lookPitchOffset += (0 - this.lookPitchOffset) * recenter;
+      if (!options?.holdPitchRecenter && this.lookPitchOffset <= 0.05) {
+        this.lookPitchOffset += (0 - this.lookPitchOffset) * recenter;
+      }
     }
 
     // 2. Compute 1st-person anchor
@@ -272,7 +275,7 @@ export class CameraRig {
       );
     }
 
-    // 3. Compute 3rd-person elastic trailing pose with steady camera height & true pitch-angle mouselook
+    // 3. Compute 3rd-person elastic trailing pose with steady camera height & near-horizon anti-air pitch
     const boostExtra = state.boosting ? 1.25 : clampScalar(state.speed / 60, 0, 1) * 0.55;
     const orbitYaw = state.yaw + this.lookYawOffset;
     const trailDist = this.smoothTrailDist + boostExtra;
@@ -298,8 +301,6 @@ export class CameraRig {
       deltaPitchBoomY +
       (isDelta ? 0 : clampScalar(-slopeLookY * 0.22, -0.45, 0.85));
 
-    const lookCenterY = isSiege ? 1.92 : isHover ? 1.52 : 1.18;
-
     this.tmpTpPos.set(
       state.position.x + Math.sin(orbitYaw) * trailDist,
       state.position.y + trailHeight,
@@ -309,7 +310,9 @@ export class CameraRig {
     const tpLookX = state.position.x - Math.sin(orbitYaw) * this.smoothLookAhead;
     const tpLookZ = state.position.z - Math.cos(orbitYaw) * this.smoothLookAhead;
     const tpHorizDist = Math.max(1.0, trailDist + this.smoothLookAhead);
-    const baseTpLookY = state.position.y + lookCenterY + slopeLookY;
+    // Near-level default horizon pitch (~-0.86°..-1.26°) so unlocked shots travel cleanly downrange instead of diving into the floor
+    const baseHorizonPitch = isDelta ? -0.015 : isHover ? -0.018 : isSiege ? -0.02 : -0.022;
+    const baseTpLookY = this.tmpTpPos.y + Math.tan(baseHorizonPitch) * tpHorizDist + slopeLookY;
     const baseTpPitch = Math.atan2(baseTpLookY - this.tmpTpPos.y, tpHorizDist);
     const pitchAngle = clampScalar(baseTpPitch + this.lookPitchOffset, -0.78, 0.88);
     const lookDist = tpHorizDist / Math.max(0.25, Math.cos(pitchAngle));

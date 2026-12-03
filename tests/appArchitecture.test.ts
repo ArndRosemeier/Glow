@@ -423,8 +423,11 @@ describe('v0.024 — BaseModal, SaveController & InputBindings architecture', ()
     const onEscapePressed = vi.fn();
     const onMorphForm = vi.fn();
     const onCameraLookMove = vi.fn();
+    const onCameraPitchDelta = vi.fn();
     const onFireWeapon = vi.fn();
     const onWheelZoom = vi.fn();
+    const onClearTargetLock = vi.fn();
+    const onTriggerVehicleAbility = vi.fn();
 
     const handle = installInputBindings({
       canvas,
@@ -447,7 +450,8 @@ describe('v0.024 — BaseModal, SaveController & InputBindings architecture', ()
       onOpenSignals: () => {},
       onToggleTelemetry: () => {},
       onCycleTabLock: () => {},
-      onClearTargetLock: () => {},
+      onClearTargetLock,
+      onTriggerVehicleAbility,
       onExecuteSync: () => {},
       onToggleOverclockSlot: () => {},
       onToggleCoreBoost: () => {},
@@ -457,7 +461,7 @@ describe('v0.024 — BaseModal, SaveController & InputBindings architecture', ()
       onWheelZoom,
       onPointerNdc: () => {},
       onCameraLookMove,
-      onCameraPitchDelta: () => {},
+      onCameraPitchDelta,
       onWindowResize: () => {},
       now: opts.now,
     });
@@ -470,8 +474,11 @@ describe('v0.024 — BaseModal, SaveController & InputBindings architecture', ()
       onEscapePressed,
       onMorphForm,
       onCameraLookMove,
+      onCameraPitchDelta,
       onFireWeapon,
       onWheelZoom,
+      onClearTargetLock,
+      onTriggerVehicleAbility,
     };
   }
 
@@ -519,6 +526,34 @@ describe('v0.024 — BaseModal, SaveController & InputBindings architecture', ()
     expect(handle.isFreeLookActive()).toBe(false);
     emitWindow('keydown', { code: 'Escape' });
     expect(onEscapePressed).toHaveBeenCalledTimes(1);
+  });
+
+  it('binds KeyQ to vehicle ability, Shift+Tab & Backquote to clear lock, and routes Hover Prism RMB vertical drag to camera pitch', () => {
+    const {
+      emitWindow,
+      handle,
+      onTriggerVehicleAbility,
+      onClearTargetLock,
+      onCameraPitchDelta,
+    } = createInputBindingsHarness({ getActiveFormId: () => 'hover_prism' });
+
+    emitWindow('keydown', { code: 'KeyQ' });
+    expect(onTriggerVehicleAbility).toHaveBeenCalledTimes(1);
+    expect(onClearTargetLock).not.toHaveBeenCalled();
+
+    emitWindow('keydown', { code: 'Tab', shiftKey: true });
+    emitWindow('keydown', { code: 'Backquote' });
+    expect(onClearTargetLock).toHaveBeenCalledTimes(2);
+
+    // Hover Prism RMB drag steers yaw horizontally and pitches camera vertically
+    emitWindow('mousedown', { button: 2 });
+    emitWindow('mousemove', { clientX: 640, clientY: 360, movementX: 8, movementY: -12 });
+    expect(onCameraPitchDelta).toHaveBeenCalledWith(-12);
+    const deltas = handle.consumePendingSteerDeltas();
+    expect(deltas.yawDelta).toBeCloseTo(-8 * MOUSE_STEER_YAW_SENS, 6);
+    expect(deltas.pitchDelta).toBe(0);
+    emitWindow('mouseup', { button: 2 });
+    handle.dispose();
   });
 
   it('supports Alt+mouse/drag ergonomic free-look and guards wheel zoom for 220ms after MMB press/release', () => {

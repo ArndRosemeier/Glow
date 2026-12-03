@@ -35,6 +35,7 @@ export interface InputBindingsContext {
   onToggleTelemetry: () => void;
   onCycleTabLock: () => void;
   onClearTargetLock: () => void;
+  onTriggerVehicleAbility?: () => void;
   onExecuteSync: () => void;
   onToggleOverclockSlot: (slotIndex: 0 | 1) => void;
   onTriggerOverdrive?: () => void;
@@ -192,7 +193,11 @@ export function installInputBindings(ctx: InputBindingsContext): InputBindingHan
     if (e.code === 'Tab') {
       e.preventDefault();
       if (!e.repeat && ctx.isPlaying() && !ctx.isAnyModalOpen()) {
-        ctx.onCycleTabLock();
+        if (e.shiftKey) {
+          ctx.onClearTargetLock();
+        } else {
+          ctx.onCycleTabLock();
+        }
       }
       return;
     }
@@ -242,6 +247,13 @@ export function installInputBindings(ctx: InputBindingsContext): InputBindingHan
     }
 
     if (e.code === 'KeyQ' && playing) {
+      e.preventDefault();
+      ctx.unlockAudio();
+      ctx.onTriggerVehicleAbility?.();
+      return;
+    }
+    if (e.code === 'Backquote' && playing) {
+      e.preventDefault();
       ctx.onClearTargetLock();
       return;
     }
@@ -319,7 +331,7 @@ export function installInputBindings(ctx: InputBindingsContext): InputBindingHan
       ctx.unlockAudio();
       altMouseDragging = true;
     } else if (e.button === 2) {
-      // Right Mouse Button: direct vehicle mouse steering (+ flyer vertical pitch / climb)
+      // Right Mouse Button: direct vehicle mouse steering (+ flyer vertical pitch / camera pitch)
       e.preventDefault();
       ctx.unlockAudio();
       rmbSteeringHeld = true;
@@ -363,10 +375,8 @@ export function installInputBindings(ctx: InputBindingsContext): InputBindingHan
       if (activeFormId === 'delta_wing') {
         // Canonical drag-up = positive pitch delta; CycleController.setInvertFlightPitch() applies flight inversion
         pendingSteerPitchDelta += -e.movementY * MOUSE_STEER_PITCH_SENS;
-      } else if (activeFormId === 'hover_prism') {
-        const ySign = ctx.getInvertLookY() ? 1 : -1;
-        pendingSteerPitchDelta += e.movementY * MOUSE_STEER_PITCH_SENS * ySign;
       } else {
+        // Cycle, Hover Prism (Space/C handle climb/descend), and Siege Monolith all pitch camera cleanly on RMB vertical drag
         ctx.onCameraPitchDelta(e.movementY);
       }
     }

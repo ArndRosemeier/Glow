@@ -41,6 +41,41 @@ export type VehicleSilhouetteKey =
   | 'solaris_crescent_seraph'
   | 'vault_obelisk_sovereign';
 
+export type VehicleAbilityKind =
+  | 'phase_slip_dash'
+  | 'refraction_decoy'
+  | 'vector_snap_boost'
+  | 'lancet_fan_barrage'
+  | 'tactical_lock_pulse'
+  | 'focal_overcharge'
+  | 'multi_lock_matrix'
+  | 'hardlight_aegis_wall'
+  | 'slag_thruster_ram'
+  | 'molten_vent'
+  | 'flak_airburst_barrage'
+  | 'overpressure_nova'
+  | 'harmonic_surge'
+  | 'sanctuary_ward_dome'
+  | 'solar_disruptor_wave'
+  | 'astrolabe_convergence';
+
+/**
+ * Active [Q] signature ability spec for a faction vehicle.
+ * Runtime cooldowns, active buffs, projectile interception & FX are owned by VehicleAbilitySystem (`src/player/vehicleAbilitySystem.ts`).
+ */
+export interface FactionVehicleAbilitySpec {
+  readonly id: VehicleAbilityKind;
+  readonly kind: VehicleAbilityKind;
+  readonly name: string;
+  readonly shortLabel: string;
+  readonly cooldownSec: number;
+  readonly energyCost: number;
+  readonly durationSec: number;
+  readonly range: number;
+  readonly damage: number;
+  readonly description: string;
+}
+
 export interface VehicleStatBars {
   readonly speed: StatBarRating;
   readonly firepower: StatBarRating;
@@ -85,6 +120,8 @@ export interface FactionVehicleSpec {
   readonly accentHex: string;
   readonly secondaryHex: string;
   readonly statBars: VehicleStatBars;
+  /** Active [Q] signature ability; runtime state is owned exclusively by VehicleAbilitySystem. */
+  readonly secondaryAbility: FactionVehicleAbilitySpec;
 }
 
 export interface FactionNpcCombatSpec {
@@ -156,6 +193,7 @@ function makeVehicle(input: VehicleSeedInput): FactionVehicleSpec {
     accentHex: FACTION_IDENTITIES[input.factionId].primaryHex,
     secondaryHex: FACTION_SECONDARY_HEX[input.factionId],
     statBars: Object.freeze({ ...input.statBars }),
+    secondaryAbility: Object.freeze({ ...input.secondaryAbility }),
   });
 }
 
@@ -201,6 +239,18 @@ export const FACTION_VEHICLES: Readonly<
       beamRampMax: 1.0,
       lockRangeMultiplier: 1.05,
       statBars: { speed: 5, firepower: 4, defense: 2, utility: 5 },
+      secondaryAbility: {
+        id: 'phase_slip_dash',
+        kind: 'phase_slip_dash',
+        name: 'Phase Slip-Dash',
+        shortLabel: 'PHASE DASH',
+        cooldownSec: 8.5,
+        energyCost: 16,
+        durationSec: 1.2,
+        range: 18,
+        damage: 20,
+        description: 'Surges 18m forward in a hardlight slipstream burst, shearing close hostiles and shedding enemy locks for 1.2s.',
+      },
     }),
     hover_prism: makeVehicle({
       factionId: 'weavers',
@@ -236,6 +286,18 @@ export const FACTION_VEHICLES: Readonly<
       beamRampMax: 1.15,
       lockRangeMultiplier: 1.12,
       statBars: { speed: 5, firepower: 4, defense: 2, utility: 4 },
+      secondaryAbility: {
+        id: 'refraction_decoy',
+        kind: 'refraction_decoy',
+        name: 'Refraction Decoy',
+        shortLabel: 'DECOY',
+        cooldownSec: 11.0,
+        energyCost: 18,
+        durationSec: 4.0,
+        range: 42,
+        damage: 0,
+        description: 'Projects a cyan origami mirror-decoy on your flank for 4.0s drawing enemy fire while boosting strafe velocity.',
+      },
     }),
     delta_wing: makeVehicle({
       factionId: 'weavers',
@@ -271,6 +333,18 @@ export const FACTION_VEHICLES: Readonly<
       beamRampMax: 1.0,
       lockRangeMultiplier: 1.09,
       statBars: { speed: 5, firepower: 4, defense: 1, utility: 4 },
+      secondaryAbility: {
+        id: 'vector_snap_boost',
+        kind: 'vector_snap_boost',
+        name: 'Vector Snap-Boost',
+        shortLabel: 'SNAP BOOST',
+        cooldownSec: 9.0,
+        energyCost: 15,
+        durationSec: 1.5,
+        range: 30,
+        damage: 0,
+        description: 'Ignites a 1.5s aerial burst with an evasion spike, sheds hostile locks, and resets Shatter Salvo cooldown.',
+      },
     }),
     siege_monolith: makeVehicle({
       factionId: 'weavers',
@@ -306,6 +380,18 @@ export const FACTION_VEHICLES: Readonly<
       beamRampMax: 1.08,
       lockRangeMultiplier: 1.11,
       statBars: { speed: 4, firepower: 4, defense: 3, utility: 4 },
+      secondaryAbility: {
+        id: 'lancet_fan_barrage',
+        kind: 'lancet_fan_barrage',
+        name: 'Lancet Fan Barrage',
+        shortLabel: 'LANCET FAN',
+        cooldownSec: 8.5,
+        energyCost: 20,
+        durationSec: 0.4,
+        range: 148,
+        damage: 22,
+        description: 'Launches 3 converging high-velocity prism lancets along your aim vector, slicing airborne and armored foes.',
+      },
     }),
   }),
 
@@ -344,6 +430,18 @@ export const FACTION_VEHICLES: Readonly<
       beamRampMax: 1.39,
       lockRangeMultiplier: 1.29,
       statBars: { speed: 3, firepower: 4, defense: 3, utility: 4 },
+      secondaryAbility: {
+        id: 'tactical_lock_pulse',
+        kind: 'tactical_lock_pulse',
+        name: 'Tactical Lock-Pulse',
+        shortLabel: 'LOCK PULSE',
+        cooldownSec: 10.5,
+        energyCost: 16,
+        durationSec: 5.0,
+        range: 70,
+        damage: 10,
+        description: 'Emits a 70m violet scan-ring painting hostiles for 5.0s (+25% damage taken, -20% movement speed).',
+      },
     }),
     hover_prism: makeVehicle({
       factionId: 'architects',
@@ -379,6 +477,18 @@ export const FACTION_VEHICLES: Readonly<
       beamRampMax: 1.84,
       lockRangeMultiplier: 1.345,
       statBars: { speed: 3, firepower: 5, defense: 3, utility: 4 },
+      secondaryAbility: {
+        id: 'focal_overcharge',
+        kind: 'focal_overcharge',
+        name: 'Focal Overcharge',
+        shortLabel: 'OVERCHARGE',
+        cooldownSec: 11.0,
+        energyCost: 18,
+        durationSec: 3.5,
+        range: 165,
+        damage: 0,
+        description: 'Snaps Focus Beam immediately to max 1.84× ramp for 3.5s and extends target lock range by +25%.',
+      },
     }),
     delta_wing: makeVehicle({
       factionId: 'architects',
@@ -414,6 +524,18 @@ export const FACTION_VEHICLES: Readonly<
       beamRampMax: 1.35,
       lockRangeMultiplier: 1.36,
       statBars: { speed: 4, firepower: 4, defense: 3, utility: 5 },
+      secondaryAbility: {
+        id: 'multi_lock_matrix',
+        kind: 'multi_lock_matrix',
+        name: 'Multi-Lock Matrix',
+        shortLabel: 'LOCK MATRIX',
+        cooldownSec: 10.0,
+        energyCost: 20,
+        durationSec: 1.2,
+        range: 175,
+        damage: 24,
+        description: 'Paints up to 6 targets across a wide standoff cone and fires a synchronized precision rail volley.',
+      },
     }),
     siege_monolith: makeVehicle({
       factionId: 'architects',
@@ -449,6 +571,18 @@ export const FACTION_VEHICLES: Readonly<
       beamRampMax: 1.345,
       lockRangeMultiplier: 1.36,
       statBars: { speed: 2, firepower: 5, defense: 4, utility: 4 },
+      secondaryAbility: {
+        id: 'hardlight_aegis_wall',
+        kind: 'hardlight_aegis_wall',
+        name: 'Hardlight Aegis Wall',
+        shortLabel: 'AEGIS WALL',
+        cooldownSec: 12.0,
+        energyCost: 20,
+        durationSec: 5.0,
+        range: 14,
+        damage: 0,
+        description: 'Deploys a brutalist violet energy barrier for 5.0s blocking incoming enemy projectiles while your shots pass through.',
+      },
     }),
   }),
 
@@ -487,6 +621,18 @@ export const FACTION_VEHICLES: Readonly<
       beamRampMax: 1.0,
       lockRangeMultiplier: 0.92,
       statBars: { speed: 2, firepower: 5, defense: 4, utility: 2 },
+      secondaryAbility: {
+        id: 'slag_thruster_ram',
+        kind: 'slag_thruster_ram',
+        name: 'Slag-Thruster Ram',
+        shortLabel: 'SLAG RAM',
+        cooldownSec: 9.0,
+        energyCost: 16,
+        durationSec: 1.4,
+        range: 24,
+        damage: 30,
+        description: 'Ignites a 1.4s armored ramming surge with frontal mitigation, heavy contact knockback, and ember splash.',
+      },
     }),
     hover_prism: makeVehicle({
       factionId: 'reclaimers',
@@ -522,6 +668,18 @@ export const FACTION_VEHICLES: Readonly<
       beamRampMax: 1.12,
       lockRangeMultiplier: 0.9,
       statBars: { speed: 2, firepower: 5, defense: 5, utility: 2 },
+      secondaryAbility: {
+        id: 'molten_vent',
+        kind: 'molten_vent',
+        name: 'Molten Vent',
+        shortLabel: 'MOLTEN VENT',
+        cooldownSec: 9.5,
+        energyCost: 18,
+        durationSec: 0.8,
+        range: 18,
+        damage: 34,
+        description: 'Vents a 360° 18m thermal shock-ring that shreds close swarms and blasts flanking attackers backward.',
+      },
     }),
     delta_wing: makeVehicle({
       factionId: 'reclaimers',
@@ -557,6 +715,18 @@ export const FACTION_VEHICLES: Readonly<
       beamRampMax: 1.0,
       lockRangeMultiplier: 0.92,
       statBars: { speed: 2, firepower: 5, defense: 5, utility: 2 },
+      secondaryAbility: {
+        id: 'flak_airburst_barrage',
+        kind: 'flak_airburst_barrage',
+        name: 'Flak Airburst Barrage',
+        shortLabel: 'FLAK BURST',
+        cooldownSec: 8.5,
+        energyCost: 20,
+        durationSec: 1.8,
+        range: 125,
+        damage: 24,
+        description: 'Fires a forward spread of 5 proximity-fuzed molten flak shells straight ahead that airburst in ember spheres near airborne or ground targets.',
+      },
     }),
     siege_monolith: makeVehicle({
       factionId: 'reclaimers',
@@ -592,6 +762,18 @@ export const FACTION_VEHICLES: Readonly<
       beamRampMax: 1.0,
       lockRangeMultiplier: 0.94,
       statBars: { speed: 1, firepower: 5, defense: 5, utility: 2 },
+      secondaryAbility: {
+        id: 'overpressure_nova',
+        kind: 'overpressure_nova',
+        name: 'Overpressure Nova',
+        shortLabel: 'OVERPRESSURE',
+        cooldownSec: 11.5,
+        energyCost: 22,
+        durationSec: 1.0,
+        range: 26,
+        damage: 42,
+        description: 'Detonates a double-ring seismic shockwave throwing back hostiles, clearing nearby enemy bolts, and dealing heavy splash damage.',
+      },
     }),
   }),
 
@@ -630,6 +812,18 @@ export const FACTION_VEHICLES: Readonly<
       beamRampMax: 1.0,
       lockRangeMultiplier: 1.085,
       statBars: { speed: 3, firepower: 3, defense: 4, utility: 5 },
+      secondaryAbility: {
+        id: 'harmonic_surge',
+        kind: 'harmonic_surge',
+        name: 'Harmonic Surge',
+        shortLabel: 'WARD SURGE',
+        cooldownSec: 10.5,
+        energyCost: 16,
+        durationSec: 0.8,
+        range: 16,
+        damage: 14,
+        description: 'Instantly restores +35 Harmonic Shield, resets shield regen delay to 0, and pulses a close knockback halo.',
+      },
     }),
     hover_prism: makeVehicle({
       factionId: 'archivists',
@@ -665,6 +859,18 @@ export const FACTION_VEHICLES: Readonly<
       beamRampMax: 1.16,
       lockRangeMultiplier: 1.12,
       statBars: { speed: 3, firepower: 3, defense: 5, utility: 5 },
+      secondaryAbility: {
+        id: 'sanctuary_ward_dome',
+        kind: 'sanctuary_ward_dome',
+        name: 'Sanctuary Ward Dome',
+        shortLabel: 'WARD DOME',
+        cooldownSec: 13.0,
+        energyCost: 20,
+        durationSec: 4.5,
+        range: 14,
+        damage: 0,
+        description: 'Projects a 14m golden resonance dome for 4.5s intercepting hostile bolts and rapidly recharging player and ally shields.',
+      },
     }),
     delta_wing: makeVehicle({
       factionId: 'archivists',
@@ -700,6 +906,18 @@ export const FACTION_VEHICLES: Readonly<
       beamRampMax: 1.0,
       lockRangeMultiplier: 1.16,
       statBars: { speed: 4, firepower: 3, defense: 4, utility: 5 },
+      secondaryAbility: {
+        id: 'solar_disruptor_wave',
+        kind: 'solar_disruptor_wave',
+        name: 'Solar Disruptor Wave',
+        shortLabel: 'SOLAR WAVE',
+        cooldownSec: 9.5,
+        energyCost: 18,
+        durationSec: 1.2,
+        range: 45,
+        damage: 20,
+        description: 'Sweeps a 45m forward golden crescent wave stripping enemy shields, canceling sniper locks, and refunding shield per hit.',
+      },
     }),
     siege_monolith: makeVehicle({
       factionId: 'archivists',
@@ -735,6 +953,18 @@ export const FACTION_VEHICLES: Readonly<
       beamRampMax: 1.0,
       lockRangeMultiplier: 1.14,
       statBars: { speed: 2, firepower: 4, defense: 5, utility: 5 },
+      secondaryAbility: {
+        id: 'astrolabe_convergence',
+        kind: 'astrolabe_convergence',
+        name: 'Astrolabe Convergence',
+        shortLabel: 'CONVERGENCE',
+        cooldownSec: 12.5,
+        energyCost: 20,
+        durationSec: 1.5,
+        range: 28,
+        damage: 44,
+        description: 'Channels 40% of current Harmonic Shield into a huge resonant sanctuary nova damaging enemies and repairing nearby allies.',
+      },
     }),
   }),
 });

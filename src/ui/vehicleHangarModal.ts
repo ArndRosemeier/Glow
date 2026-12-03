@@ -1178,6 +1178,43 @@ const VEHICLE_HANGAR_CSS = /* css */ `
   font-size: 9.2px;
 }
 
+.gvec-vh-ability-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 5px 8px;
+  background: rgba(5, 13, 26, 0.88);
+  border: 1px solid rgba(44, 246, 255, 0.28);
+  clip-path: var(--gvec-chamfer-sm);
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
+.gvec-vh-ability-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 9px;
+}
+
+.gvec-vh-ability-key {
+  display: inline-block;
+  padding: 1px 4px;
+  border: 1px solid currentColor;
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  margin-right: 4px;
+}
+
+.gvec-vh-ability-desc {
+  margin: 0;
+  font-family: var(--font-sans, system-ui, sans-serif);
+  font-size: 9.6px;
+  line-height: 1.3;
+  color: rgba(196, 224, 244, 0.86);
+}
+
 .gvec-vh-bars {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1442,6 +1479,10 @@ export class VehicleHangarModal extends BaseModal {
   private vTaglineEl: HTMLParagraphElement | null = null;
   private vWeaponEl: HTMLSpanElement | null = null;
   private vWeaponKindEl: HTMLSpanElement | null = null;
+  private vAbilityBarEl: HTMLDivElement | null = null;
+  private vAbilityNameEl: HTMLElement | null = null;
+  private vAbilityMetaEl: HTMLSpanElement | null = null;
+  private vAbilityDescEl: HTMLParagraphElement | null = null;
   private vRatingBarsEl: HTMLDivElement | null = null;
   private vTelemetryEl: HTMLDivElement | null = null;
   private vPartsListEl: HTMLDivElement | null = null;
@@ -1566,6 +1607,13 @@ export class VehicleHangarModal extends BaseModal {
                 <div><span style="color:var(--gvec-text-dim);">ARMAMENT: </span><strong data-ref="vWeapon">&mdash;</strong></div>
                 <span class="gvec-vh-badge" data-ref="vWeaponKind">BOLT</span>
               </div>
+              <div class="gvec-vh-ability-bar" data-ref="vAbilityBar">
+                <div class="gvec-vh-ability-head">
+                  <div><span class="gvec-vh-ability-key">[Q]</span><strong data-ref="vAbilityName" style="color:#eefcff;">&mdash;</strong></div>
+                  <span class="gvec-vh-badge" data-ref="vAbilityMeta">CD</span>
+                </div>
+                <p class="gvec-vh-ability-desc" data-ref="vAbilityDesc"></p>
+              </div>
               <div class="gvec-vh-bars" data-ref="vRatingBars"></div>
               <div class="gvec-vh-telemetry" data-ref="vTelemetry"></div>
               <div style="padding-top:5px;border-top:1px solid rgba(148,200,232,0.14);">
@@ -1661,6 +1709,10 @@ export class VehicleHangarModal extends BaseModal {
     this.vTaglineEl = q<HTMLParagraphElement>('vTagline');
     this.vWeaponEl = q<HTMLSpanElement>('vWeapon');
     this.vWeaponKindEl = q<HTMLSpanElement>('vWeaponKind');
+    this.vAbilityBarEl = q<HTMLDivElement>('vAbilityBar');
+    this.vAbilityNameEl = q<HTMLElement>('vAbilityName');
+    this.vAbilityMetaEl = q<HTMLSpanElement>('vAbilityMeta');
+    this.vAbilityDescEl = q<HTMLParagraphElement>('vAbilityDesc');
     this.vRatingBarsEl = q<HTMLDivElement>('vRatingBars');
     this.vTelemetryEl = q<HTMLDivElement>('vTelemetry');
     this.vPartsListEl = q<HTMLDivElement>('vPartsList');
@@ -2458,6 +2510,20 @@ export class VehicleHangarModal extends BaseModal {
     if (this.vTaglineEl) this.vTaglineEl.textContent = spec.tagline;
     if (this.vWeaponEl) this.vWeaponEl.textContent = spec.weaponLabel;
     if (this.vWeaponKindEl) this.vWeaponKindEl.textContent = spec.weaponKind.toUpperCase();
+    const ab = spec.secondaryAbility;
+    if (this.vAbilityBarEl) {
+      this.vAbilityBarEl.style.borderColor = `${ident.primaryHex}66`;
+    }
+    if (this.vAbilityNameEl) {
+      this.vAbilityNameEl.textContent = ab.name;
+    }
+    if (this.vAbilityMetaEl) {
+      this.vAbilityMetaEl.textContent = `${ab.cooldownSec.toFixed(1).replace(/\.0$/, '')}s CD \u00b7 ${ab.energyCost} E`;
+      this.vAbilityMetaEl.style.color = ident.primaryHex;
+    }
+    if (this.vAbilityDescEl) {
+      this.vAbilityDescEl.textContent = ab.description;
+    }
 
     if (this.vRatingBarsEl) {
       const bars: readonly (readonly [string, number])[] = [

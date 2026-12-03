@@ -5,6 +5,7 @@ import {
   FACTION_NPC_PROFILES,
   FACTION_VEHICLES,
   type FactionNpcCombatSpec,
+  type FactionVehicleAbilitySpec,
   type FactionVehicleSpec,
   type NpcCombatRole,
 } from './factionVehicles.ts';
@@ -58,6 +59,7 @@ export interface CombatantBlueprint {
   readonly telegraphSec: number;
   readonly isBeam: boolean;
   readonly shieldBolsterOnHit: boolean;
+  readonly secondaryAbility?: FactionVehicleAbilitySpec;
 }
 
 interface SimUnit {
@@ -82,6 +84,16 @@ interface SimUnit {
   shieldCycleTimer: number;
   harmonicDisruptTimer: number;
   damageDealt: number;
+  // [Q] Signature Ability state
+  abilityCooldown: number;
+  evasionBuffTimer: number;
+  evasionBuffBonus: number;
+  decoyTimer: number;
+  focalOverchargeTimer: number;
+  aegisWallTimer: number;
+  wardDomeTimer: number;
+  ramArmorTimer: number;
+  paintedTimer: number;
 }
 
 interface InFlightProjectile {
@@ -214,6 +226,7 @@ export function vehicleToBlueprint(spec: FactionVehicleSpec, tag = ''): Combatan
     telegraphSec: 0,
     isBeam: spec.weaponKind === 'beam',
     shieldBolsterOnHit: spec.factionId === 'archivists' && spec.weaponKind === 'beam',
+    secondaryAbility: spec.secondaryAbility,
   };
 }
 
@@ -299,6 +312,15 @@ function spawnUnitsForTeam(
       shieldCycleTimer: 0,
       harmonicDisruptTimer: 0,
       damageDealt: 0,
+      abilityCooldown: 1.4 + rng() * 2.4,
+      evasionBuffTimer: 0,
+      evasionBuffBonus: 0,
+      decoyTimer: 0,
+      focalOverchargeTimer: 0,
+      aegisWallTimer: 0,
+      wardDomeTimer: 0,
+      ramArmorTimer: 0,
+      paintedTimer: 0,
     };
   });
 }
@@ -334,6 +356,12 @@ function applyDamageToUnit(
   if (!target.alive || rawDamage <= 0) return 0;
 
   let mitigated = rawDamage;
+  if (target.paintedTimer > 0) {
+    mitigated *= target.bp.damageMultiplier < 0.85 ? 1.06 : 1.25;
+  }
+  if (target.ramArmorTimer > 0) {
+    mitigated *= 0.78;
+  }
   if (target.bp.frontalShieldReduction > 0) {
     // Fast flanking attackers partially bypass Bastion frontal arc
     const flankBypass = clamp((attackerSpeed - 34) / 55, 0, 0.55);
@@ -423,6 +451,41 @@ export function simulateBattle(
       if (unit.harmonicDisruptTimer > 0) {
         unit.harmonicDisruptTimer = Math.max(0, unit.harmonicDisruptTimer - dt);
       }
+      if (unit.abilityCooldown > 0) {
+        unit.abilityCooldown = Math.max(0, unit.abilityCooldown - dt);
+      }
+      if (unit.evasionBuffTimer > 0) {
+        unit.evasionBuffTimer = Math.max(0, unit.evasionBuffTimer - dt);
+        if (unit.evasionBuffTimer <= 0) unit.evasionBuffBonus = 0;
+      }
+      if (unit.decoyTimer > 0) {
+        unit.decoyTimer = Math.max(0, unit.decoyTimer - dt);
+      }
+      if (unit.focalOverchargeTimer > 0) {
+        unit.focalOverchargeTimer = Math.max(0, unit.focalOverchargeTimer - dt);
+      }
+      if (unit.aegisWallTimer > 0) {
+        unit.aegisWallTimer = Math.max(0, unit.aegisWallTimer - dt);
+      }
+      if (unit.wardDomeTimer > 0) {
+        unit.wardDomeTimer = Math.max(0, unit.wardDomeTimer - dt);
+        if (unit.bp.maxShield > 0 && unit.shield < unit.bp.maxShield) {
+          unit.shield = Math.min(unit.bp.maxShield, unit.shield + 4.0 * dt);
+        }
+        const allies = unit.team === 0 ? team0 : team1;
+        for (const ally of allies) {
+          if (!ally.alive || ally.bp.id === unit.bp.id || ally.bp.maxShield <= 0) continue;
+          if (Math.hypot(ally.x - unit.x, ally.z - unit.z) <= 18) {
+            ally.shield = Math.min(ally.bp.maxShield, ally.shield + 0.55 * dt);
+          }
+        }
+      }
+      if (unit.ramArmorTimer > 0) {
+        unit.ramArmorTimer = Math.max(0, unit.ramArmorTimer - dt);
+      }
+      if (unit.paintedTimer > 0) {
+        unit.paintedTimer = Math.max(0, unit.paintedTimer - dt);
+      }
       if (unit.bp.maxShield > 0 && unit.shield < unit.bp.maxShield) {
         if (unit.timeSinceDamaged >= unit.bp.shieldRegenDelaySec) {
           unit.shieldBroken = false;
@@ -455,7 +518,10 @@ export function simulateBattle(
         if (rng() < 0.5) unit.orbitDir = unit.orbitDir === 1 ? -1 : 1;
       }
       const isBoosting = isFlanker ? unit.boostTimer < 1.55 : unit.boostTimer < 0.65;
-      const moveSpeed = isBoosting ? unit.bp.boostSpeed : unit.bp.cruiseSpeed;
+      let moveSpeed = isBoosting ? unit.bp.boostSpeed : unit.bp.cruiseSpeed;
+      if (unit.decoyTimer > 0) moveSpeed *= 1.14;
+      if (unit.ramArmorTimer > 0) moveSpeed *= 1.34;
+      if (unit.paintedTimer > 0) moveSpeed *= unit.bp.damageMultiplier < 0.85 ? 0.94 : 0.8;
 
       // Archivists briefly weave defensively when shields dip low so regen windows kick in
       if (isShieldCycler && unit.shield < unit.bp.maxShield * 0.25 && unit.shieldCycleTimer <= 0 && rng() < 0.1) {
@@ -490,6 +556,348 @@ export function simulateBattle(
       unit.x += unit.vx * dt;
       unit.z += unit.vz * dt;
 
+      // [Q] Signature Active Ability execution (all 16 vehicles read from spec.secondaryAbility)
+      const ab = unit.bp.secondaryAbility;
+      if (ab && unit.abilityCooldown <= 0) {
+        let firedAbility = false;
+        const isMulti = enemies.length > 1;
+        const aoeMitigate = (enemy: SimUnit, d: number, maxR: number): number =>
+          clamp(1 - (d / Math.max(1, maxR)) * 0.42, 0.45, 1.0) * (1 - enemy.bp.evasionRating * 0.6);
+
+        switch (ab.kind) {
+          case 'phase_slip_dash': {
+            if (dist <= 115) {
+              unit.x += (nx * 0.72 + tx * 0.68) * Math.min(ab.range, dist * 0.65);
+              unit.z += (nz * 0.72 + tz * 0.68) * Math.min(ab.range, dist * 0.65);
+              unit.evasionBuffTimer = ab.durationSec * (isMulti ? 1.45 : 1.0);
+              unit.evasionBuffBonus = isMulti ? 0.34 : 0.27;
+              const hitR = ab.range + (isMulti ? 36 : 28);
+              for (const enemy of enemies) {
+                if (!enemy.alive) continue;
+                if (enemy.lockedTargetId === unit.bp.id) enemy.lockDurationSec = 0;
+                const d = Math.hypot(enemy.x - unit.x, enemy.z - unit.z);
+                if (d <= hitR) {
+                  unit.damageDealt += applyDamageToUnit(
+                    enemy,
+                    ab.damage * (isMulti ? 0.82 : 0.68) * aoeMitigate(enemy, d, hitR),
+                    unit.x,
+                    unit.z,
+                    unit.bp.boostSpeed,
+                  );
+                }
+              }
+              firedAbility = true;
+            }
+            break;
+          }
+          case 'refraction_decoy': {
+            if (dist <= unit.bp.weaponRange * 1.15) {
+              unit.decoyTimer = ab.durationSec;
+              for (const enemy of enemies) {
+                if (enemy.alive && enemy.lockedTargetId === unit.bp.id) {
+                  enemy.lockDurationSec = 0;
+                }
+              }
+              firedAbility = true;
+            }
+            break;
+          }
+          case 'vector_snap_boost': {
+            if (dist <= unit.bp.weaponRange * 1.15) {
+              unit.evasionBuffTimer = ab.durationSec * (isMulti ? 1.35 : 1.0);
+              unit.evasionBuffBonus = isMulti ? 0.28 : 0.2;
+              for (const enemy of enemies) {
+                if (enemy.alive && enemy.lockedTargetId === unit.bp.id) {
+                  enemy.lockDurationSec = 0;
+                }
+              }
+              unit.fireCooldown = Math.min(unit.fireCooldown, 0);
+              firedAbility = true;
+            }
+            break;
+          }
+          case 'lancet_fan_barrage': {
+            if (dist <= ab.range) {
+              const aliveEnemies = enemies.filter((e) => e.alive);
+              for (let k = 0; k < 3; k++) {
+                const pick = isMulti && aliveEnemies.length > 0 ? aliveEnemies[k % aliveEnemies.length]! : target;
+                const dPick = Math.max(1, Math.hypot(pick.x - unit.x, pick.z - unit.z));
+                projectiles.push({
+                  team: unit.team,
+                  attackerId: unit.bp.id,
+                  targetId: pick.bp.id,
+                  damage: ab.damage * (isMulti ? 0.78 : 0.54),
+                  splashRadius: 2.6,
+                  projectileSpeed: 225,
+                  lockRangeMultiplier: unit.bp.lockRangeMultiplier * 1.1,
+                  isBeam: false,
+                  fromTelegraph: false,
+                  shieldBolsterAttacker: false,
+                  originX: unit.x,
+                  originZ: unit.z,
+                  remainingSec: Math.max(0.06, dPick / 225) + k * 0.03,
+                });
+              }
+              firedAbility = true;
+            }
+            break;
+          }
+          case 'tactical_lock_pulse': {
+            if (dist <= ab.range + 32) {
+              const hitR = ab.range + 32;
+              let painted = 0;
+              for (const enemy of enemies) {
+                if (!enemy.alive || (isMulti && painted >= 3)) continue;
+                const d = Math.hypot(enemy.x - unit.x, enemy.z - unit.z);
+                if (d <= hitR) {
+                  enemy.paintedTimer = Math.max(enemy.paintedTimer, isMulti ? ab.durationSec * 0.72 : ab.durationSec);
+                  unit.damageDealt += applyDamageToUnit(enemy, ab.damage * 0.72, unit.x, unit.z, moveSpeed);
+                  painted++;
+                }
+              }
+              firedAbility = true;
+            }
+            break;
+          }
+          case 'focal_overcharge': {
+            if (dist <= ab.range) {
+              unit.focalOverchargeTimer = ab.durationSec * 0.5;
+              unit.lockDurationSec = 4.4;
+              firedAbility = true;
+            }
+            break;
+          }
+          case 'multi_lock_matrix': {
+            if (dist <= ab.range) {
+              let hits = 0;
+              for (const enemy of enemies) {
+                if (!enemy.alive || hits >= 6) continue;
+                const d = Math.hypot(enemy.x - unit.x, enemy.z - unit.z);
+                if (d <= ab.range) {
+                  projectiles.push({
+                    team: unit.team,
+                    attackerId: unit.bp.id,
+                    targetId: enemy.bp.id,
+                    damage: ab.damage * (isMulti ? 0.16 : 0.94),
+                    splashRadius: 1.4,
+                    projectileSpeed: 235,
+                    lockRangeMultiplier: unit.bp.lockRangeMultiplier * 1.15,
+                    isBeam: false,
+                    fromTelegraph: false,
+                    shieldBolsterAttacker: false,
+                    originX: unit.x,
+                    originZ: unit.z,
+                    remainingSec: Math.max(0.06, d / 235) + hits * 0.04,
+                  });
+                  hits++;
+                }
+              }
+              if (hits > 0) firedAbility = true;
+            }
+            break;
+          }
+          case 'hardlight_aegis_wall': {
+            if (dist <= unit.bp.weaponRange * 1.1) {
+              unit.aegisWallTimer = isMulti ? ab.durationSec * 0.8 : ab.durationSec;
+              firedAbility = true;
+            }
+            break;
+          }
+          case 'slag_thruster_ram': {
+            if (dist <= 135) {
+              unit.ramArmorTimer = ab.durationSec;
+              unit.paintedTimer = 0;
+              unit.x += nx * Math.min(20, dist * 0.45);
+              unit.z += nz * Math.min(20, dist * 0.45);
+              const hitR = ab.range + 18;
+              for (const enemy of enemies) {
+                if (!enemy.alive) continue;
+                const d = Math.hypot(enemy.x - unit.x, enemy.z - unit.z);
+                if (d <= hitR) {
+                  unit.damageDealt += applyDamageToUnit(
+                    enemy,
+                    ab.damage * (isMulti ? 0.65 : 0.34) * aoeMitigate(enemy, d, hitR),
+                    unit.x,
+                    unit.z,
+                    unit.bp.boostSpeed,
+                  );
+                }
+              }
+              firedAbility = true;
+            }
+            break;
+          }
+          case 'molten_vent': {
+            const hitR = ab.range + 42;
+            if (dist <= hitR) {
+              unit.paintedTimer = 0;
+              for (const enemy of enemies) {
+                if (!enemy.alive) continue;
+                const d = Math.hypot(enemy.x - unit.x, enemy.z - unit.z);
+                if (d <= hitR) {
+                  unit.damageDealt += applyDamageToUnit(
+                    enemy,
+                    ab.damage * (isMulti ? 0.7 : 0.64) * aoeMitigate(enemy, d, hitR),
+                    unit.x,
+                    unit.z,
+                    moveSpeed,
+                  );
+                }
+              }
+              firedAbility = true;
+            }
+            break;
+          }
+          case 'flak_airburst_barrage': {
+            if (dist <= ab.range + 28) {
+              const travel = Math.max(0.08, dist / 148);
+              for (let k = 0; k < 5; k++) {
+                projectiles.push({
+                  team: unit.team,
+                  attackerId: unit.bp.id,
+                  targetId: target.bp.id,
+                  damage: ab.damage * (isMulti ? 0.24 : 0.19),
+                  splashRadius: isMulti ? 7.4 : 6.2,
+                  projectileSpeed: 148,
+                  lockRangeMultiplier: 1.18,
+                  isBeam: false,
+                  fromTelegraph: false,
+                  shieldBolsterAttacker: false,
+                  originX: unit.x,
+                  originZ: unit.z,
+                  remainingSec: travel + k * 0.03,
+                });
+              }
+              firedAbility = true;
+            }
+            break;
+          }
+          case 'overpressure_nova': {
+            const hitR = ab.range + 52;
+            if (dist <= hitR) {
+              unit.paintedTimer = 0;
+              for (let pi = projectiles.length - 1; pi >= 0; pi--) {
+                const p = projectiles[pi]!;
+                if (p.team !== unit.team && p.targetId === unit.bp.id && p.remainingSec <= 0.95) {
+                  projectiles.splice(pi, 1);
+                }
+              }
+              for (const enemy of enemies) {
+                if (!enemy.alive) continue;
+                const d = Math.hypot(enemy.x - unit.x, enemy.z - unit.z);
+                if (d <= hitR) {
+                  unit.damageDealt += applyDamageToUnit(
+                    enemy,
+                    ab.damage * (isMulti ? 0.88 : 0.54) * aoeMitigate(enemy, d, hitR),
+                    unit.x,
+                    unit.z,
+                    moveSpeed,
+                  );
+                }
+              }
+              firedAbility = true;
+            }
+            break;
+          }
+          case 'harmonic_surge': {
+            if (unit.shield < unit.bp.maxShield * 0.56) {
+              unit.shield = Math.min(unit.bp.maxShield, unit.shield + (isMulti ? 11 : 14));
+              unit.shieldBroken = false;
+              unit.timeSinceDamaged = unit.bp.shieldRegenDelaySec * 0.75;
+              if (dist <= ab.range + 16) {
+                unit.damageDealt += applyDamageToUnit(
+                  target,
+                  ab.damage * 0.36 * aoeMitigate(target, dist, ab.range + 16),
+                  unit.x,
+                  unit.z,
+                  moveSpeed,
+                );
+              }
+              firedAbility = true;
+            }
+            break;
+          }
+          case 'sanctuary_ward_dome': {
+            if (unit.shield < unit.bp.maxShield * 0.85 || dist <= unit.bp.weaponRange) {
+              unit.wardDomeTimer = isMulti ? ab.durationSec * 0.72 : ab.durationSec;
+              firedAbility = true;
+            }
+            break;
+          }
+          case 'solar_disruptor_wave': {
+            const hitR = ab.range + 54;
+            if (dist <= hitR) {
+              let waveHits = 0;
+              for (const enemy of enemies) {
+                if (!enemy.alive || (isMulti && waveHits >= 3)) continue;
+                const d = Math.hypot(enemy.x - unit.x, enemy.z - unit.z);
+                if (d <= hitR) {
+                  if (enemy.shield > 0) {
+                    enemy.shield = Math.max(0, enemy.shield - (isMulti ? 13 : 20));
+                  }
+                  enemy.harmonicDisruptTimer = Math.max(enemy.harmonicDisruptTimer, 2.2);
+                  enemy.telegraphRemaining = 0;
+                  unit.damageDealt += applyDamageToUnit(
+                    enemy,
+                    ab.damage * (isMulti ? 0.5 : 0.78) * aoeMitigate(enemy, d, hitR),
+                    unit.x,
+                    unit.z,
+                    moveSpeed,
+                  );
+                  waveHits++;
+                }
+              }
+              if (waveHits > 0) {
+                unit.shield = Math.min(
+                  unit.bp.maxShield,
+                  unit.shield + Math.min(isMulti ? 11 : 20, waveHits * (isMulti ? 4.5 : 9)),
+                );
+                firedAbility = true;
+              }
+            }
+            break;
+          }
+          case 'astrolabe_convergence': {
+            const hitR = ab.range + 46;
+            if (dist <= hitR && unit.shield >= unit.bp.maxShield * 0.24) {
+              const spent = unit.shield * 0.3;
+              unit.shield = Math.max(0, unit.shield - spent);
+              const novaDmg = (ab.damage * 0.88 + spent * 0.8) * (isMulti ? 0.56 : 1.0);
+              let hits = 0;
+              for (const enemy of enemies) {
+                if (!enemy.alive || (isMulti && hits >= 3)) continue;
+                const d = Math.hypot(enemy.x - unit.x, enemy.z - unit.z);
+                if (d <= hitR) {
+                  unit.damageDealt += applyDamageToUnit(
+                    enemy,
+                    novaDmg * aoeMitigate(enemy, d, hitR),
+                    unit.x,
+                    unit.z,
+                    moveSpeed,
+                  );
+                  hits++;
+                }
+              }
+              const allies = unit.team === 0 ? team0 : team1;
+              for (const ally of allies) {
+                if (!ally.alive || ally.bp.id === unit.bp.id) continue;
+                if (Math.hypot(ally.x - unit.x, ally.z - unit.z) <= 38) {
+                  ally.hull = Math.min(ally.bp.maxHull, ally.hull + 1.8);
+                  if (ally.bp.maxShield > 0) {
+                    ally.shield = Math.min(ally.bp.maxShield, ally.shield + 2.6);
+                  }
+                }
+              }
+              firedAbility = true;
+            }
+            break;
+          }
+        }
+        if (firedAbility) {
+          unit.abilityCooldown = ab.cooldownSec;
+        }
+      }
+
       // Extended Weaver light-wake ribbons disrupt pursuing locks & graze slower foes at close flank range
       if (unit.bp.wakeDurationMultiplier > 1.2 && dist < 68 && isBoosting) {
         if (target.lockedTargetId === unit.bp.id) {
@@ -512,21 +920,28 @@ export function simulateBattle(
       }
 
       // Target lock maintenance
+      const activeLockMult =
+        unit.bp.lockRangeMultiplier * (unit.focalOverchargeTimer > 0 ? 1.25 : 1.0);
       if (unit.lockedTargetId !== target.bp.id) {
         unit.lockedTargetId = target.bp.id;
-        unit.lockDurationSec = 0;
-      } else if (dist <= unit.bp.weaponRange * unit.bp.lockRangeMultiplier) {
+        unit.lockDurationSec = unit.focalOverchargeTimer > 0 ? 4.4 : 0;
+      } else if (dist <= unit.bp.weaponRange * activeLockMult) {
         unit.lockDurationSec = Math.min(4.4, unit.lockDurationSec + dt);
       } else {
         unit.lockDurationSec = Math.max(0, unit.lockDurationSec - dt * 1.6);
       }
 
       // Weapon cooldown & telegraph handling
-      const effectiveRange = unit.bp.weaponRange * (0.94 + 0.06 * unit.bp.lockRangeMultiplier);
+      const effectiveRange = unit.bp.weaponRange * (0.94 + 0.06 * activeLockMult);
+      const computeRamp = (): number =>
+        unit.focalOverchargeTimer > 0
+          ? unit.bp.beamRampMax
+          : 1 + (unit.bp.beamRampMax - 1) * clamp(unit.lockDurationSec / 4.2, 0, 1);
+
       if (unit.telegraphRemaining > 0) {
         unit.telegraphRemaining -= dt;
         if (unit.telegraphRemaining <= 0) {
-          const ramp = 1 + (unit.bp.beamRampMax - 1) * clamp(unit.lockDurationSec / 4.2, 0, 1);
+          const ramp = computeRamp();
           const travel = Math.max(0.05, dist / Math.max(20, unit.bp.projectileSpeed));
           projectiles.push({
             team: unit.team,
@@ -535,7 +950,7 @@ export function simulateBattle(
             damage: unit.bp.weaponDamage * ramp,
             splashRadius: unit.bp.splashRadius,
             projectileSpeed: unit.bp.projectileSpeed,
-            lockRangeMultiplier: unit.bp.lockRangeMultiplier,
+            lockRangeMultiplier: activeLockMult,
             isBeam: unit.bp.isBeam,
             fromTelegraph: true,
             shieldBolsterAttacker: unit.bp.shieldBolsterOnHit,
@@ -553,7 +968,7 @@ export function simulateBattle(
             unit.telegraphRemaining = Math.max(0.05, unit.bp.telegraphSec + unit.fireCooldown);
             unit.fireCooldown = 0;
           } else {
-            const ramp = 1 + (unit.bp.beamRampMax - 1) * clamp(unit.lockDurationSec / 4.2, 0, 1);
+            const ramp = computeRamp();
             const travel = unit.bp.isBeam ? 0.05 : Math.max(0.06, dist / Math.max(20, unit.bp.projectileSpeed));
             for (let b = 0; b < unit.bp.burstCount; b++) {
               projectiles.push({
@@ -563,7 +978,7 @@ export function simulateBattle(
                 damage: unit.bp.weaponDamage * ramp,
                 splashRadius: unit.bp.splashRadius,
                 projectileSpeed: unit.bp.projectileSpeed,
-                lockRangeMultiplier: unit.bp.lockRangeMultiplier,
+                lockRangeMultiplier: activeLockMult,
                 isBeam: unit.bp.isBeam,
                 fromTelegraph: false,
                 shieldBolsterAttacker: unit.bp.shieldBolsterOnHit,
@@ -578,7 +993,7 @@ export function simulateBattle(
       }
     }
 
-    // 2. Resolve arriving projectiles with speed/turn-based evasion, velocity tracking, and splash
+    // 2. Resolve arriving projectiles with speed/turn-based evasion, velocity tracking, ability barriers, and splash
     for (let i = projectiles.length - 1; i >= 0; i--) {
       const p = projectiles[i]!;
       p.remainingSec -= dt;
@@ -587,6 +1002,23 @@ export function simulateBattle(
 
       const target = unitById.get(p.targetId);
       if (!target || !target.alive) continue;
+
+      // Hardlight Aegis Wall (stationary frontal barrier) & Sanctuary Ward Dome intercept incoming non-beam shots
+      if (!p.isBeam) {
+        if (target.aegisWallTimer > 0) {
+          // Stationary frontal barrier blocks direct fire cleanly; heavy >=5m explosive ordnance blasts around it
+          const blockProb = p.splashRadius >= 12.0 ? 0.0 : p.splashRadius >= 5.0 ? 0.04 : 0.18;
+          if (blockProb > 0 && rng() < blockProb) continue;
+        }
+        if (target.wardDomeTimer > 0 && rng() < 0.26) {
+          continue;
+        }
+      }
+      // Refraction Decoy diverts a realistic share of incoming fire (beams re-track faster)
+      if (target.decoyTimer > 0 && rng() < (p.isBeam ? 0.13 : 0.2)) {
+        continue;
+      }
+
       const attacker = unitById.get(p.attackerId);
       const attackerSpeed = attacker ? Math.hypot(attacker.vx, attacker.vz) : 35;
 
@@ -595,11 +1027,15 @@ export function simulateBattle(
       const lockTracking = clamp(p.lockRangeMultiplier, 0.88, 1.42);
       const agilityBoost = clamp(0.65 + 0.35 * target.bp.turnRateMultiplier, 0.85, 1.25);
       const shieldWeaveBonus = target.shieldCycleTimer > 0 ? 0.08 : 0;
+      const abilityEvadeBonus = target.evasionBuffTimer > 0 ? target.evasionBuffBonus : 0;
       const telegraphDodgeBonus = p.fromTelegraph ? target.bp.evasionRating * 0.5 : 0;
       const distPenalty = clamp(dist / 220, 0, 0.36);
 
       const rawEvade =
-        (target.bp.evasionRating * agilityBoost * 1.18 + shieldWeaveBonus + telegraphDodgeBonus) *
+        (target.bp.evasionRating * agilityBoost * 1.18 +
+          shieldWeaveBonus +
+          abilityEvadeBonus +
+          telegraphDodgeBonus) *
         (0.78 + distPenalty) /
         (velocityCounter * (0.7 + 0.3 * lockTracking));
       const baseAcc = p.isBeam ? 0.92 : 0.88;

@@ -80,6 +80,8 @@ import {
   TitleCameraDirector,
   UpgradeStore,
   VECTOR_CYCLE_FORM_ID,
+  VehicleAbilitySystem,
+  computeInterceptPoint,
   computeMirrorPulseFalloffDamage,
   computeSeismicFalloffDamage,
   createFactionFormDefinition,
@@ -1208,8 +1210,14 @@ function bootstrap(): void {
       playUiChime(0.45, 1.24);
       onTitleNextVistaRef?.();
     },
+    onTriggerVehicleAbility: () => {
+      if (!playing || isAnyModalOpen()) return;
+      audio.unlock();
+      triggerActiveVehicleAbilityRef?.();
+    },
   });
   let onTitleNextVistaRef: (() => void) | null = null;
+  let triggerActiveVehicleAbilityRef: (() => void) | null = null;
   hudRef = hud;
   hud.setBootStatus(false, 'WARMING SECTORS & CANONICAL SHADERS...');
 
@@ -2552,6 +2560,8 @@ function bootstrap(): void {
     moveEntity: (pos, delta, opts, out) => sectorManager.moveEntity(pos, delta, opts, out),
     stepProjectile: (prevPos, nextPos, opts, out) =>
       stepProjectile(combatWorldQuery, prevPos, nextPos, opts, out),
+    hasLineOfSight: (from, to, targetMargin, ignoreSourceId) =>
+      sectorManager.hasLineOfSight(from, to, targetMargin, ignoreSourceId),
     raycast: (origin, direction, maxDistance): WorldHit | null => {
       let bestHit = sectorManager.raycast(origin, direction, maxDistance);
       let bestDist = bestHit ? bestHit.distance : maxDistance;
@@ -3036,6 +3046,21 @@ function bootstrap(): void {
     },
     onBeamDamage: (hit, direction, damage, bounces, meta) => {
       applyWeaponHitDamage(hit, direction, damage, bounces, false, 'beam', meta);
+      const beamSplash = beamCutterSystem.currentSplashRadius;
+      if (beamSplash > 0.5) {
+        const splashMax = Math.max(4, Math.round(damage * 0.65));
+        const splashMin = Math.max(2, Math.round(damage * 0.25));
+        applyRadialAreaDamage({
+          origin: hit.point,
+          radius: beamSplash,
+          weapon: 'beam',
+          bankShot: bounces > 0,
+          includeDestructibles: true,
+          shieldPiercing: false,
+          computeDamage: (d) =>
+            computeSeismicFalloffDamage(d, beamSplash, splashMax, splashMin),
+        });
+      }
       triggerPrismRefractionSplit(hit.point);
     },
     onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
@@ -3085,6 +3110,17 @@ function bootstrap(): void {
   });
   scene.add(seismicCannonSystem.group);
 
+  // Pre-allocate all pooled [Q] Signature Ability FX & projectiles BEFORE pipeline.prewarm() (0 runtime compiles)
+  const vehicleAbilitySystem = new VehicleAbilitySystem({
+    onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
+    onAbilityTriggered: (spec, accentHex, summary) => {
+      audio.playSfx('boost_surge', { volume: 0.74, playbackRate: 1.12 });
+      cameraRig.addTrauma(0.22);
+      hud.notifyWorldEvent(`[Q] ${spec.name.toUpperCase()} · ${summary}`, accentHex);
+    },
+  });
+  scene.add(vehicleAbilitySystem.group);
+
   const parseAccentHexNumber = (hex: string): number =>
     Number.parseInt(hex.replace('#', ''), 16);
 
@@ -3098,7 +3134,9 @@ function bootstrap(): void {
     const siegeSpec = getFactionVehicle(factionId, 'siege_monolith');
     const boltSpec = activeFormId === 'delta_wing' ? deltaSpec : cycleSpec;
 
-    targetingSystem.setLockRangeMultiplier(activeSpec.lockRangeMultiplier);
+    targetingSystem.setLockRangeMultiplier(
+      activeSpec.lockRangeMultiplier * vehicleAbilitySystem.getLockRangeBonusMultiplier(),
+    );
     boltSystem.setFactionWeaponProfile({
       boltDamage: Math.round(boltSpec.weaponDamage * 3.3),
       cooldownSec:
@@ -3114,6 +3152,7 @@ function bootstrap(): void {
       baseDps: Math.round((hoverSpec.weaponDamage / Math.max(0.1, hoverSpec.fireIntervalSec)) * 2.15),
       maxRange: Math.round(hoverSpec.weaponRange * 1.25),
       beamRampMax: hoverSpec.beamRampMax,
+      splashRadius: hoverSpec.splashRadius,
       accentHex: parseAccentHexNumber(hoverSpec.accentHex),
     });
     const mods = upgradeStore.getModifiers(controller.mode);
@@ -4166,6 +4205,14 @@ function bootstrap(): void {
     return fired;
   };
 
+  const tmpSalvoLead = new THREE.Vector3();
+  const tmpAbilityMuzzle = new THREE.Vector3();
+  const tmpAbilityAimOrigin = new THREE.Vector3();
+  const tmpAbilityAimDir = new THREE.Vector3();
+  const tmpDecoyPos = new THREE.Vector3();
+  const tmpBeamToTarget = new THREE.Vector3();
+  const BEAM_LOCK_MIN_COS = Math.cos((36 * Math.PI) / 180);
+
   const tryFireShatterSalvo = (): boolean => {
     const activeForm = getActiveFormVisual();
     if (activeForm.getSecondaryMuzzles) {
@@ -4175,22 +4222,36 @@ function bootstrap(): void {
       tmpSalvoMuzzles.length = 1;
       tmpSalvoMuzzles[0] = tmpMuzzle;
     }
+    const centerMuzzle = tmpSalvoMuzzles[0] ?? tmpMuzzle;
     cameraRig.getAimRay(tmpAimOrigin, tmpAimDir);
     const mods = upgradeStore.getModifiers(controller.mode);
     const deltaSpec = getFactionVehicle(activeVehicleFaction, 'delta_wing');
     const maxLocks = mods.deltaMaxLocks;
-    const coneDeg = 24 * mods.deltaLockConeMultiplier;
+    const coneDeg = 34 * mods.deltaLockConeMultiplier;
 
-    const multiTargets = targetingSystem.acquireMultiLockTargets(
-      camera,
-      controller.getState().position,
-      maxLocks,
-      coneDeg,
-    );
-    const salvoTargets = multiTargets.map((ent) => ({
-      id: ent.id,
-      aimPoint: ent.position.clone(),
-    }));
+    const multiTargets =
+      targetingSystem.mode === 'manual'
+        ? []
+        : targetingSystem.acquireMultiLockTargets(
+            camera,
+            controller.getState().position,
+            maxLocks,
+            coneDeg,
+          );
+    const allowHoming = targetingSystem.mode === 'homing';
+    const salvoTargets = multiTargets.map((ent) => {
+      computeInterceptPoint(
+        centerMuzzle,
+        boltSystem.speed,
+        ent.position,
+        ent.velocity,
+        tmpSalvoLead,
+      );
+      return {
+        id: allowHoming ? ent.id : null,
+        aimPoint: tmpSalvoLead.clone(),
+      };
+    });
     const fired =
       boltSystem.tryFireSalvo(tmpSalvoMuzzles, tmpAimOrigin, tmpAimDir, combatWorldQuery, {
         targets: salvoTargets,
@@ -4207,13 +4268,160 @@ function bootstrap(): void {
   const tryFireSeismicCannon = (): boolean => {
     getActiveFormVisual().getMuzzleWorldPosition(tmpMuzzle);
     cameraRig.getAimRay(tmpAimOrigin, tmpAimDir);
-    const fired = seismicCannonSystem.tryFire(tmpMuzzle, tmpAimOrigin, tmpAimDir, combatWorldQuery);
+    const lockedEntity = targetingSystem.getLockedEntity();
+    let fired: boolean;
+    if (lockedEntity && targetingSystem.mode !== 'manual') {
+      computeInterceptPoint(
+        tmpMuzzle,
+        seismicCannonSystem.speed,
+        lockedEntity.position,
+        lockedEntity.velocity,
+        tmpFallbackAim,
+      );
+      fired = seismicCannonSystem.tryFire(tmpMuzzle, tmpAimOrigin, tmpAimDir, combatWorldQuery, {
+        overrideAimPoint: tmpFallbackAim,
+      });
+    } else {
+      fired = seismicCannonSystem.tryFire(tmpMuzzle, tmpAimOrigin, tmpAimDir, combatWorldQuery);
+    }
     if (fired) {
       clearCombatGrace();
       actorSystem.notifyPlayerWeaponFiredInNexus(controller.getState().position);
     }
     return fired;
   };
+
+  const triggerActiveVehicleAbility = (): boolean => {
+    if (!playing || isAnyModalOpen() || controller.isReassembling || controller.isGameOver) {
+      return false;
+    }
+    const st = controller.getState();
+    const spec = getFactionVehicle(activeVehicleFaction, controller.activeFormId);
+    getActiveFormVisual().getMuzzleWorldPosition(tmpAbilityMuzzle);
+    cameraRig.getAimRay(tmpAbilityAimOrigin, tmpAbilityAimDir);
+    const targets = getAllTargetableEntities();
+
+    const result = vehicleAbilitySystem.trigger({
+      spec,
+      energyPool,
+      world: combatWorldQuery,
+      playerPos: st.position,
+      playerForward: st.forward,
+      playerYaw: st.yaw,
+      muzzlePos: tmpAbilityMuzzle,
+      aimDirection: tmpAbilityAimDir,
+      targets,
+      onApplyPlayerDash: (distanceMeters, boostSpeed, durationSec) => {
+        controller.applyForwardDash(distanceMeters, boostSpeed, durationSec, combatWorldQuery);
+      },
+      onResetSalvoCooldown: () => {
+        boltSystem.resetCooldown();
+      },
+      onForceBeamMaxRamp: (durationSec) => {
+        beamCutterSystem.forceMaxRamp(durationSec);
+        syncActiveFactionWeaponProfile();
+      },
+      onRestorePlayerShield: (amount, resetRegenDelay) => {
+        controller.restoreShield(amount, resetRegenDelay);
+      },
+      onConsumePlayerShieldFraction: (fraction) => controller.consumeShieldFraction(fraction),
+      onDamageArea: (origin, radius, maxDamage, minDamage, knockbackSpeed, shieldPiercing) => {
+        const res = applyRadialAreaDamage({
+          origin,
+          radius,
+          weapon: controller.activeFormId === 'siege_monolith' ? 'seismic' : 'bolt',
+          bankShot: false,
+          includeDestructibles: true,
+          knockbackSpeed,
+          shieldPiercing: Boolean(shieldPiercing),
+          computeDamage: (d) => computeSeismicFalloffDamage(d, radius, maxDamage, minDamage),
+        });
+        return res.hits;
+      },
+      onPaintHostiles: (origin, radius, durationSec, damageTakenMult, speedMult) =>
+        actorSystem.paintActorsInRadius(origin, radius, durationSec, damageTakenMult, speedMult),
+      onStripEnemyShieldsAndTelegraphs: (origin, forward, range, minCos, damage) => {
+        const res = actorSystem.disruptHostilesInCone(
+          origin,
+          forward,
+          range,
+          minCos,
+          damage,
+          'player',
+        );
+        return res.hits + res.shieldsStripped + res.telegraphsCanceled;
+      },
+      onShedHostileLocks: (durationSec) => {
+        actorSystem.shedHostileLocksOnPlayer(durationSec);
+      },
+      onClearNearbyHostileBolts: (origin, radius) =>
+        actorSystem.clearHostileBoltsInRadius(origin, radius),
+      onHealNearbyAllies: (origin, radius, amount) => {
+        controller.healIntegrity(Math.round(amount * 0.45));
+        return actorSystem.healAlliedActorsInRadius(origin, radius, amount);
+      },
+      onMultiLockRailVolley: (maxTargets, coneDeg, _damage) => {
+        const activeForm = getActiveFormVisual();
+        if (activeForm.getSecondaryMuzzles) {
+          activeForm.getSecondaryMuzzles(tmpSalvoMuzzles);
+        } else {
+          tmpSalvoMuzzles.length = 1;
+          tmpSalvoMuzzles[0] = tmpAbilityMuzzle;
+        }
+        const centerMuzzle = tmpSalvoMuzzles[0] ?? tmpAbilityMuzzle;
+        const locked = targetingSystem.acquireMultiLockTargets(
+          camera,
+          st.position,
+          maxTargets,
+          coneDeg,
+        );
+        const allowHoming = targetingSystem.mode === 'homing';
+        const salvoTargets = locked.map((ent) => {
+          computeInterceptPoint(
+            centerMuzzle,
+            boltSystem.speed,
+            ent.position,
+            ent.velocity,
+            tmpSalvoLead,
+          );
+          return {
+            id: allowHoming ? ent.id : null,
+            aimPoint: tmpSalvoLead.clone(),
+          };
+        });
+        boltSystem.resetCooldown();
+        const fired = boltSystem.tryFireSalvo(
+          tmpSalvoMuzzles,
+          tmpAbilityAimOrigin,
+          tmpAbilityAimDir,
+          combatWorldQuery,
+          {
+            targets: salvoTargets,
+            maxBolts: Math.max(1, maxTargets),
+            energyCost: 0,
+            lockoutSec: 0,
+            cooldownSec: 0.35,
+          },
+        );
+        return Math.max(locked.length, fired);
+      },
+    });
+
+    if (result.ok) {
+      clearCombatGrace();
+      if (
+        spec.secondaryAbility.kind !== 'harmonic_surge' &&
+        spec.secondaryAbility.kind !== 'sanctuary_ward_dome' &&
+        spec.secondaryAbility.kind !== 'hardlight_aegis_wall' &&
+        spec.secondaryAbility.kind !== 'refraction_decoy'
+      ) {
+        actorSystem.notifyPlayerWeaponFiredInNexus(st.position);
+      }
+      return true;
+    }
+    return false;
+  };
+  triggerActiveVehicleAbilityRef = triggerActiveVehicleAbility;
 
   const tryFireActiveWeapon = (): boolean => {
     switch (controller.activeFormId) {
@@ -4619,6 +4827,7 @@ function bootstrap(): void {
       state.integrity ?? controller.integrity,
       state.maxIntegrity ?? controller.maxIntegrity,
     );
+    const activeVehicleSpec = getFactionVehicle(activeVehicleFaction, controller.activeFormId);
     hud.update({
       dt: hudDt,
       speed: state.speed,
@@ -4632,6 +4841,7 @@ function bootstrap(): void {
       energyRegenPaused: energyPool.isRegenPaused,
       activeFormId: controller.activeFormId,
       formSlots: buildFormSlotsHud(),
+      vehicleAbility: vehicleAbilitySystem.getHudSnapshot(activeVehicleSpec, energyPool.energy),
       integrity: state.integrity,
       maxIntegrity: state.maxIntegrity,
       quantaCollected: quantaSystem.collectedCount,
@@ -4996,6 +5206,7 @@ function bootstrap(): void {
     boltSystem.reset();
     beamCutterSystem.reset();
     seismicCannonSystem.reset();
+    vehicleAbilitySystem.reset();
     morphEffect.reset();
     elasticSlingshotFx.reset(pipeline.circuitAbyssMaterial);
     syncRingFx.reset();
@@ -5223,6 +5434,9 @@ function bootstrap(): void {
     },
     onCycleTabLock: cycleTabLockTarget,
     onClearTargetLock: () => targetingSystem.clearLock(),
+    onTriggerVehicleAbility: () => {
+      triggerActiveVehicleAbility();
+    },
     onExecuteSync: () => {
       tryExecuteSync();
     },
@@ -5757,7 +5971,9 @@ function bootstrap(): void {
       );
       camera.lookAt(state.position.x, state.position.y + 1.4, state.position.z);
     } else if (playing) {
-      cameraRig.update(dt, state, sectorManager, activeFormVis, activeFormDef);
+      cameraRig.update(dt, state, sectorManager, activeFormVis, activeFormDef, {
+        holdPitchRecenter: Boolean(latestTargetingHud.locked) || mouseFireHeld || mergedInput.fire,
+      });
     } else {
       const titleFrame = applyTitleCameraFrame(dt);
       titleFocusPos = titleFrame.focusAnchor;
@@ -5803,6 +6019,23 @@ function bootstrap(): void {
     if (firingBeam) {
       activeFormVis.getMuzzleWorldPosition(tmpMuzzle);
       cameraRig.getAimRay(tmpAimOrigin, tmpAimDir);
+      let beamOverrideAim: THREE.Vector3 | null = null;
+      if (targetingSystem.mode !== 'manual') {
+        const lockedBeamTarget = targetingSystem.getLockedEntity();
+        if (lockedBeamTarget) {
+          tmpBeamToTarget.subVectors(lockedBeamTarget.position, tmpMuzzle);
+          const targetDist = tmpBeamToTarget.length();
+          if (targetDist > 0.5 && targetDist <= beamCutterSystem.currentMaxRange) {
+            tmpBeamToTarget.divideScalar(targetDist);
+            if (
+              tmpBeamToTarget.dot(tmpAimDir) >= BEAM_LOCK_MIN_COS &&
+              sectorManager.hasLineOfSight(tmpMuzzle, lockedBeamTarget.position)
+            ) {
+              beamOverrideAim = lockedBeamTarget.position;
+            }
+          }
+        }
+      }
       const beamRes = beamCutterSystem.update(
         dt,
         true,
@@ -5812,6 +6045,7 @@ function bootstrap(): void {
         combatWorldQuery,
         camera.position,
         elapsedSec,
+        beamOverrideAim ? { overrideAimPoint: beamOverrideAim } : undefined,
       );
       beamAudioActive = beamRes.active;
       beamAudioHitting = Boolean(beamRes.hit);
@@ -6132,6 +6366,7 @@ function bootstrap(): void {
       netSession.tick(nowMs);
     }
 
+    const frameTargets = getAllTargetableEntities();
     boltSystem.update(
       dt,
       combatWorldQuery,
@@ -6140,13 +6375,77 @@ function bootstrap(): void {
       targetingSystem.mode === 'homing'
         ? (origin, reflectedDir) => targetingSystem.findRicochetTarget(origin, reflectedDir, 120, 32)
         : undefined,
+      frameTargets,
     );
-    seismicCannonSystem.update(dt, combatWorldQuery, elapsedSec);
+    seismicCannonSystem.update(dt, combatWorldQuery, elapsedSec, frameTargets);
+    vehicleAbilitySystem.update(dt, {
+      world: combatWorldQuery,
+      playerPos: state.position,
+      playerForward: state.forward,
+      playerYaw: state.yaw,
+      elapsedSec,
+      airburstTargets: frameTargets,
+      onDamageArea: (origin, radius, maxDamage, minDamage, knockbackSpeed, shieldPiercing) => {
+        const res = applyRadialAreaDamage({
+          origin,
+          radius,
+          weapon: 'bolt',
+          bankShot: false,
+          includeDestructibles: true,
+          knockbackSpeed,
+          shieldPiercing: Boolean(shieldPiercing),
+          computeDamage: (d) => computeSeismicFalloffDamage(d, radius, maxDamage, minDamage),
+        });
+        return res.hits;
+      },
+      onRestorePlayerShield: (amount, resetRegenDelay) => {
+        controller.restoreShield(amount, resetRegenDelay);
+      },
+      onHealNearbyAllies: (origin, radius, amount) =>
+        actorSystem.healAlliedActorsInRadius(origin, radius, amount),
+      onProjectileImpact: (point, _direction, damage, splashRadius) => {
+        const dist = state.position.distanceTo(point);
+        const prox = Math.max(0.2, 1 - dist / 140);
+        audio.playSfx('bolt_impact', { volume: 0.72 * prox, playbackRate: 0.85 });
+        applyRadialAreaDamage({
+          origin: point,
+          radius: Math.max(2.6, splashRadius),
+          weapon: 'bolt',
+          bankShot: false,
+          includeDestructibles: true,
+          knockbackSpeed: splashRadius > 4 ? 14 : 6,
+          shieldPiercing: false,
+          computeDamage: (d) =>
+            computeSeismicFalloffDamage(
+              d,
+              Math.max(2.6, splashRadius),
+              damage,
+              Math.round(damage * 0.45),
+            ),
+        });
+      },
+    });
+    controller.setAbilityModifiers({
+      speedMultiplier: vehicleAbilitySystem.getPlayerSpeedMultiplier(),
+      damageTakenMultiplier: vehicleAbilitySystem.getPlayerDamageTakenMultiplier(),
+    });
+    const activeVehSpecForLock = getFactionVehicle(activeVehicleFaction, controller.activeFormId);
+    targetingSystem.setLockRangeMultiplier(
+      activeVehSpecForLock.lockRangeMultiplier * vehicleAbilitySystem.getLockRangeBonusMultiplier(),
+    );
+
     destruction.update(dt, sectorManager);
     const allowCombatFire =
       activePlay && !controller.isReassembling && !isCombatGraceActive();
+    const hasActiveDecoy = vehicleAbilitySystem.getActiveDecoyPosition(tmpDecoyPos);
     actorSystem.update(dt, elapsedSec, state.position, allowCombatFire, {
       playerVelocity: state.velocity,
+      decoyPosition: hasActiveDecoy ? tmpDecoyPos : null,
+      lockShedActive: vehicleAbilitySystem.isLockShedActive(),
+      interceptHostileProjectile:
+        vehicleAbilitySystem.isAegisWallActive() || vehicleAbilitySystem.isWardDomeActive()
+          ? (prevPos, nextPos) => vehicleAbilitySystem.interceptsHostileProjectile(prevPos, nextPos)
+          : undefined,
     });
     latestSovereignRaidHud = sovereignCoreSystem.update(
       dt,
@@ -6238,13 +6537,22 @@ function bootstrap(): void {
     if (playing) {
       quantaSystem.update(dt, elapsedSec, state.position, sectorManager);
     }
-    const liveDeltaLocks = upgradeStore.getModifiers(controller.mode).deltaMaxLocks;
+    const liveMods = upgradeStore.getModifiers(controller.mode);
+    const activeWeaponProjectileSpeed =
+      controller.activeFormId === 'hover_prism'
+        ? Infinity
+        : controller.activeFormId === 'siege_monolith'
+          ? seismicCannonSystem.speed
+          : boltSystem.speed;
     latestTargetingHud = targetingSystem.update(
       camera,
       state.position,
-      boltSystem.speed,
-      getAllTargetableEntities(),
-      { multiLockCount: controller.activeFormId === 'delta_wing' ? liveDeltaLocks : 1 },
+      activeWeaponProjectileSpeed,
+      frameTargets,
+      {
+        multiLockCount: controller.activeFormId === 'delta_wing' ? liveMods.deltaMaxLocks : 1,
+        multiLockConeDeg: 34 * liveMods.deltaLockConeMultiplier,
+      },
     );
     syncBiomeAndBackdrop(state, activeFocusPos);
 

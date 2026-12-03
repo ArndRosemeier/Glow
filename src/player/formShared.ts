@@ -109,6 +109,75 @@ export function addMirroredBox(
   });
 }
 
+/** Target descriptor consumed by the shared LOS-guarded proximity airburst / flak fuse. */
+export interface ProximityAirburstTarget {
+  readonly id: string;
+  readonly position: THREE.Vector3;
+  readonly hitRadius: number;
+  readonly hostile: boolean;
+}
+
+const _airburstSeg = new THREE.Vector3();
+const _airburstClosest = new THREE.Vector3();
+
+/**
+ * Canonical zero-allocation mid-air proximity / flak fuse check along projectile segment `[prevPos, currPos]`.
+ * Guards every candidate with `world.hasLineOfSight(closestPoint, target.position)` so splash shells and
+ * flak rounds NEVER airburst through solid walls, ceilings, or terrain ridges.
+ * Writes the detonation point into `outPoint` and returns the matched target ID (or `null`).
+ */
+export function findProximityAirburstTarget(
+  prevPos: THREE.Vector3,
+  currPos: THREE.Vector3,
+  fuseRadius: number,
+  targets: readonly ProximityAirburstTarget[] | undefined,
+  world: WorldQuery,
+  outPoint: THREE.Vector3,
+): string | null {
+  if (!targets || targets.length === 0 || fuseRadius <= 0) return null;
+  _airburstSeg.subVectors(currPos, prevPos);
+  const segLenSq = _airburstSeg.lengthSq();
+
+  let bestId: string | null = null;
+  let bestDistSq = Infinity;
+
+  for (let i = 0; i < targets.length; i++) {
+    const t = targets[i]!;
+    if (!t.hostile) continue;
+    let frac = 0;
+    if (segLenSq > 1e-8) {
+      frac =
+        ((t.position.x - prevPos.x) * _airburstSeg.x +
+          (t.position.y - prevPos.y) * _airburstSeg.y +
+          (t.position.z - prevPos.z) * _airburstSeg.z) /
+        segLenSq;
+      if (frac < 0) frac = 0;
+      else if (frac > 1) frac = 1;
+    }
+    _airburstClosest.set(
+      prevPos.x + _airburstSeg.x * frac,
+      prevPos.y + _airburstSeg.y * frac,
+      prevPos.z + _airburstSeg.z * frac,
+    );
+    const dx = t.position.x - _airburstClosest.x;
+    const dy = t.position.y - _airburstClosest.y;
+    const dz = t.position.z - _airburstClosest.z;
+    const distSq = dx * dx + dy * dy + dz * dz;
+    const triggerR = fuseRadius + Math.max(0.5, t.hitRadius);
+    if (distSq > triggerR * triggerR || distSq >= bestDistSq) continue;
+
+    // World Law: never detonate through solid walls/ceilings/ridges
+    if (world.hasLineOfSight && !world.hasLineOfSight(_airburstClosest, t.position)) {
+      continue;
+    }
+    bestDistSq = distSq;
+    bestId = t.id;
+    outPoint.copy(_airburstClosest);
+  }
+
+  return bestId;
+}
+
 /** Resolves a world-space aim target along an aim ray with fallback distance when open sky. */
 export function resolveAimWorldPoint(
   aimOrigin: THREE.Vector3,

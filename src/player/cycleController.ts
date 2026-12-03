@@ -317,6 +317,8 @@ export class CycleController {
   private _elasticLaunchMultiplier = 1.0;
   private _topSpeedMultiplier = 1.0;
   private _cycleTopSpeedMultiplier = 1.0;
+  private _abilitySpeedMultiplier = 1.0;
+  private _abilityDamageTakenMultiplier = 1.0;
   private _deltaClimbExhausted = false;
   private _reassemblyRemainingSec = 0;
   private _reassemblyTotalSec = NORMAL_REASSEMBLY_DURATION_SEC;
@@ -462,24 +464,25 @@ export class CycleController {
 
   get maxCruiseSpeed(): number {
     const spec = this.getActiveFactionVehicle();
+    const abilityMult = this._abilitySpeedMultiplier;
     if (spec) {
       const cycleMult = this._activeFormId === 'cycle' ? this._cycleTopSpeedMultiplier : 1.0;
-      return spec.cruiseSpeed * cycleMult * this._topSpeedMultiplier;
+      return spec.cruiseSpeed * cycleMult * this._topSpeedMultiplier * abilityMult;
     }
     switch (this._activeFormId) {
       case 'hover_prism':
-        return HOVER_CRUISE_SPEED * this._topSpeedMultiplier;
+        return HOVER_CRUISE_SPEED * this._topSpeedMultiplier * abilityMult;
       case 'delta_wing':
-        return DELTA_CRUISE_SPEED * this._topSpeedMultiplier;
+        return DELTA_CRUISE_SPEED * this._topSpeedMultiplier * abilityMult;
       case 'siege_monolith':
-        return SIEGE_GROUND_TUNING.cruiseMax * this._topSpeedMultiplier;
+        return SIEGE_GROUND_TUNING.cruiseMax * this._topSpeedMultiplier * abilityMult;
       default:
-        return CRUISE_MAX_SPEED * this._cycleTopSpeedMultiplier * this._topSpeedMultiplier;
+        return CRUISE_MAX_SPEED * this._cycleTopSpeedMultiplier * this._topSpeedMultiplier * abilityMult;
     }
   }
 
   get maxBoostSpeed(): number {
-    const mult = this._boostSpeedMultiplier;
+    const mult = this._boostSpeedMultiplier * this._abilitySpeedMultiplier;
     const spec = this.getActiveFactionVehicle();
     if (spec) {
       const cycleMult = this._activeFormId === 'cycle' ? this._cycleTopSpeedMultiplier : 1.0;
@@ -786,7 +789,7 @@ export class CycleController {
     const subroutineMult =
       source === 'fall'
         ? this._fallDamageMultiplier * this._difficultyFallDamageMultiplier
-        : this._enforcerDamageMultiplier;
+        : this._enforcerDamageMultiplier * this._abilityDamageTakenMultiplier;
     const effective = amount * formMult * subroutineMult;
     let remainingDamage = effective;
     if (this._maxShield > 0 && spec) {
@@ -826,6 +829,161 @@ export class CycleController {
     const prev = this._integrity;
     this._integrity = Math.min(this._maxIntegrity, this._integrity + amount);
     return this._integrity - prev;
+  }
+
+  /** Sets live temporary speed and damage-taken multipliers from active `[Q]` vehicle abilities. */
+  setAbilityModifiers(mods: { speedMultiplier?: number; damageTakenMultiplier?: number }): void {
+    if (mods.speedMultiplier !== undefined && Number.isFinite(mods.speedMultiplier)) {
+      this._abilitySpeedMultiplier = clampScalar(mods.speedMultiplier, 0.5, 2.2);
+    }
+    if (mods.damageTakenMultiplier !== undefined && Number.isFinite(mods.damageTakenMultiplier)) {
+      this._abilityDamageTakenMultiplier = clampScalar(mods.damageTakenMultiplier, 0.25, 2.0);
+    }
+  }
+
+  /**
+   * Restores Harmonic Shield safely (clamped to `maxShield`) and optionally resets the shield
+   * regen delay to `0` (e.g. Archivist Harmonic Surge / Sanctuary Ward Dome).
+   */
+  restoreShield(amount: number, resetRegenDelay = false): number {
+    if (
+      this._isGameOver ||
+      this._reassemblyRemainingSec > 0 ||
+      this._maxShield <= 0 ||
+      !Number.isFinite(amount) ||
+      amount <= 0
+    ) {
+      return 0;
+    }
+    const prev = this._shield;
+    this._shield = Math.min(this._maxShield, this._shield + amount);
+    if (resetRegenDelay) {
+      this._shieldRegenDelay = 0;
+    }
+    return this._shield - prev;
+  }
+
+  /** Consumes a fraction of current Harmonic Shield (e.g. Vault Sovereign Astrolabe Convergence) and returns the spent amount. */
+  consumeShieldFraction(fraction: number): number {
+    if (
+      this._isGameOver ||
+      this._reassemblyRemainingSec > 0 ||
+      this._maxShield <= 0 ||
+      this._shield <= 0 ||
+      !Number.isFinite(fraction) ||
+      fraction <= 0
+    ) {
+      return 0;
+    }
+    const clampedFrac = clampScalar(fraction, 0, 1);
+    const spent = this._shield * clampedFrac;
+    this._shield = Math.max(0, this._shield - spent);
+    return spent;
+  }
+
+  /**
+   * Executes a collision-safe forward slip-dash / thruster surge for `[Q]` mobility abilities
+   * (`Phase Slip-Dash`, `Vector Snap-Boost`, `Slag-Thruster Ram`), honoring walls, floors,
+   * ceilings, and the world perimeter barrier via `world.resolveHorizontalCollision`.
+   */
+  applyForwardDash(
+    distanceMeters: number,
+    burstSpeed: number,
+    durationSec: number,
+    world: WorldQuery,
+  ): number {
+    if (this._isGameOver || this._reassemblyRemainingSec > 0) return 0;
+    const spec = this.getActiveFactionVehicle();
+    const collisionRadius = spec ? spec.collisionRadius : FORM_COLLISION_RADIUS[this._activeFormId];
+    const headClearance = spec ? spec.headClearance : FORM_HEAD_CLEARANCE[this._activeFormId];
+    const dirX = this.forward.x;
+    const dirY = this._activeFormId === 'delta_wing' ? this.forward.y : 0;
+    const dirZ = this.forward.z;
+    const dirLen = Math.hypot(dirX, dirY, dirZ);
+    const nx = dirLen > 1e-5 ? dirX / dirLen : -Math.sin(this._yaw);
+    const ny = dirLen > 1e-5 ? dirY / dirLen : 0;
+    const nz = dirLen > 1e-5 ? dirZ / dirLen : -Math.cos(this._yaw);
+
+    let moved = 0;
+    const totalDist = Math.max(0, distanceMeters);
+    if (totalDist > 0.05) {
+      const steps = Math.max(1, Math.min(18, Math.ceil(totalDist / 1.1)));
+      const stepDist = totalDist / steps;
+      for (let i = 0; i < steps; i++) {
+        const prevX = this.position.x;
+        const prevY = this.position.y;
+        const prevZ = this.position.z;
+        this.position.x += nx * stepDist;
+        this.position.y += ny * stepDist;
+        this.position.z += nz * stepDist;
+
+        const wallHit = world.resolveHorizontalCollision?.(
+          this.position.x,
+          this.position.y,
+          this.position.z,
+          collisionRadius,
+          1.15,
+          headClearance,
+        );
+        if (wallHit) {
+          this.position.x += wallHit.pushX;
+          this.position.z += wallHit.pushZ;
+          const stepProg =
+            (this.position.x - prevX) * nx +
+            (this.position.y - prevY) * ny +
+            (this.position.z - prevZ) * nz;
+          if (stepProg < stepDist * 0.25) {
+            moved += Math.max(0, stepProg);
+            break;
+          }
+        }
+
+        const surf = world.sampleSurface(this.position.x, this.position.z, Math.max(prevY, this.position.y), 1.15);
+        if (surf.surfaceType !== 'abyss') {
+          const minY =
+            this._activeFormId === 'hover_prism'
+              ? surf.height + HOVER_FLOOR_CUSHION
+              : this._activeFormId === 'delta_wing'
+                ? surf.height + DELTA_FLOOR_CUSHION
+                : surf.height;
+          if (this.position.y < minY) {
+            this.position.y = minY;
+          } else if (
+            (this._activeFormId === 'cycle' || this._activeFormId === 'siege_monolith') &&
+            this._grounded &&
+            this.position.y - surf.height <= 0.9
+          ) {
+            this.position.y = surf.height;
+          }
+        }
+
+        const ceil = world.sampleCeiling?.(
+          this.position.x,
+          this.position.y,
+          this.position.z,
+          collisionRadius * 0.65,
+          headClearance + 2.0,
+        );
+        if (ceil && this.position.y > ceil.height - headClearance) {
+          this.position.y = Math.max(prevY, ceil.height - headClearance);
+        }
+
+        moved += Math.hypot(
+          this.position.x - prevX,
+          this.position.y - prevY,
+          this.position.z - prevZ,
+        );
+      }
+    }
+
+    const safeBurst = Math.max(this._forwardSpeed, burstSpeed);
+    if (safeBurst > this.maxBoostSpeed) {
+      this._overspeedCap = Math.max(this._overspeedCap, safeBurst);
+      this._overspeedTimer = Math.max(this._overspeedTimer, clampScalar(durationSec, 0.2, 2.2));
+    }
+    this._forwardSpeed = safeBurst;
+    this.velocity.set(nx * safeBurst, ny * safeBurst + (this._activeFormId === 'cycle' ? 0 : this.velocity.y * 0.25), nz * safeBurst);
+    return moved;
   }
 
   /** Records one or more projectile launches in run telemetry. */
@@ -946,6 +1104,8 @@ export class CycleController {
     this._abyssSlingshotCount = 0;
     this._elasticBounceCount = 0;
     this._surfaceType = 'highway';
+    this._abilitySpeedMultiplier = 1.0;
+    this._abilityDamageTakenMultiplier = 1.0;
 
     this.energyPool.reset();
 

@@ -7,7 +7,12 @@ import {
   type StepProjectileResult,
 } from '../world/entityMotion.ts';
 import type { EnergyPool } from './energyPool.ts';
-import { alignPlanarEffectToNormal, resolveAimWorldPoint } from './formShared.ts';
+import {
+  alignPlanarEffectToNormal,
+  findProximityAirburstTarget,
+  resolveAimWorldPoint,
+  type ProximityAirburstTarget,
+} from './formShared.ts';
 import { clampScalar, type WorldQuery } from './types.ts';
 
 export interface SeismicDetonationEvent {
@@ -52,6 +57,8 @@ export interface SeismicCannonSystemOptions {
 export interface SeismicFireOptions {
   readonly cooldownMultiplier?: number;
   readonly damageMultiplier?: number;
+  /** Optional predictive/locked world aim point for anti-air lead + gravity arc compensation. */
+  readonly overrideAimPoint?: THREE.Vector3 | null;
 }
 
 /** Pooled Seismic Cannon shell; position is owned by `body` and MUST advance via `SectorManager.stepProjectile`. */
@@ -148,6 +155,8 @@ export class SeismicCannonSystem {
   private readonly tmpDir = new THREE.Vector3();
   private readonly tmpTarget = new THREE.Vector3();
   private readonly tmpNextPos = new THREE.Vector3();
+  private readonly tmpAirburstPoint = new THREE.Vector3();
+  private readonly tmpAirburstNormal = new THREE.Vector3(0, 1, 0);
   private readonly tmpStepResult: StepProjectileResult = createStepProjectileResult();
 
   constructor(options: SeismicCannonSystemOptions) {
@@ -300,6 +309,10 @@ export class SeismicCannonSystem {
     }
   }
 
+  get speed(): number {
+    return this.shellSpeed;
+  }
+
   get effectiveCooldownSec(): number {
     return this.cooldownSec * this.cooldownMultiplier;
   }
@@ -339,7 +352,11 @@ export class SeismicCannonSystem {
     if (this.cooldownRemaining > 0) return false;
     if (!this.energyPool.trySpend(this.energyCost, this.lockoutSec)) return false;
 
-    resolveAimWorldPoint(aimOrigin, aimDirection, world, 180, 120, 4.0, this.tmpTarget);
+    if (options?.overrideAimPoint) {
+      this.tmpTarget.copy(options.overrideAimPoint);
+    } else {
+      resolveAimWorldPoint(aimOrigin, aimDirection, world, 180, 120, 4.0, this.tmpTarget);
+    }
 
     this.tmpDir.subVectors(this.tmpTarget, muzzlePosition);
     const dist = this.tmpDir.length();
@@ -347,7 +364,7 @@ export class SeismicCannonSystem {
       this.tmpDir.copy(aimDirection);
     } else {
       this.tmpDir.divideScalar(dist);
-      // Slight upward ballistic arc lead so mid-range shots land squarely on reticle
+      // Upward ballistic gravity-arc compensation so mid-range & anti-air locked shots land squarely on target
       const flightSec = clampScalar(dist / this.shellSpeed, 0, 1.8);
       this.tmpDir.y += (0.5 * this.gravity * flightSec * flightSec) / Math.max(8, dist);
       this.tmpDir.normalize();
@@ -393,8 +410,13 @@ export class SeismicCannonSystem {
     slot.mesh.visible = true;
   }
 
-  /** Advances parabolic shells, checks world/terrain impacts, and expands 16m shockwave rings. */
-  update(dt: number, world: WorldQuery, elapsedSec?: number): void {
+  /** Advances parabolic shells, checks world/terrain impacts & mid-air proximity flak fuse, and expands shockwave rings. */
+  update(
+    dt: number,
+    world: WorldQuery,
+    elapsedSec?: number,
+    airburstTargets?: readonly ProximityAirburstTarget[],
+  ): void {
     const safeDt = clampScalar(dt, 0, 0.05);
     if (this.cooldownRemaining > 0) {
       this.cooldownRemaining = Math.max(0, this.cooldownRemaining - safeDt);
@@ -403,6 +425,8 @@ export class SeismicCannonSystem {
     if (elapsedSec !== undefined && this.shellMaterial.uniforms['uTime']) {
       this.shellMaterial.uniforms['uTime'].value = elapsedSec;
     }
+
+    const airburstFuseRadius = clampScalar(this.blastRadius * 0.42, 2.6, 6.2);
 
     for (const shell of this.shells) {
       if (!shell.active) continue;
@@ -424,6 +448,27 @@ export class SeismicCannonSystem {
       if (stepRes.hitWorld) {
         this.detonateShell(shell, stepRes.hitPoint.clone(), stepRes.hitNormal.clone());
         continue;
+      }
+
+      // LOS-guarded mid-air proximity airburst fuse for all 4 Siege Monolith cannons
+      if (
+        !shell.cosmetic &&
+        shell.age >= 0.08 &&
+        airburstTargets &&
+        airburstTargets.length > 0
+      ) {
+        const matchedId = findProximityAirburstTarget(
+          shell.body.asReadonlyPrevVector3(),
+          shell.body.asReadonlyVector3(),
+          airburstFuseRadius,
+          airburstTargets,
+          world,
+          this.tmpAirburstPoint,
+        );
+        if (matchedId !== null) {
+          this.detonateShell(shell, this.tmpAirburstPoint.clone(), this.tmpAirburstNormal.clone());
+          continue;
+        }
       }
 
       shell.mesh.position.set(shell.position.x, shell.position.y, shell.position.z);

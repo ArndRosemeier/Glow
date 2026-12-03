@@ -16,6 +16,8 @@ export interface BeamCutterPerkModifiers {
   readonly energyDiscount?: number;
   /** Outgoing beam damage multiplier `>= 1` (e.g. Forge Allied perk). */
   readonly damageMultiplier?: number;
+  /** Optional world-space aim override (e.g. live target lock tracking for anti-air beams). */
+  readonly overrideAimPoint?: THREE.Vector3 | null;
 }
 
 export interface BeamCutterSystemOptions {
@@ -98,7 +100,9 @@ export class BeamCutterSystem {
   private maxRange: number;
   private baseDps: number;
   private beamRampMax = 1.0;
+  private beamSplashRadius = 0;
   private sustainedHoldSec = 0;
+  private forceMaxRampTimer = 0;
   private readonly tickIntervalSec: number;
   private bankBonusMultiplier: number;
   private energyDiscount = 0;
@@ -242,11 +246,12 @@ export class BeamCutterSystem {
     }
   }
 
-  /** Applies faction vehicle beam stats (DPS, range, Architects sustained-lock ramp, and glow color). */
+  /** Applies faction vehicle beam stats (DPS, range, splash, Architects sustained-lock ramp, and glow color). */
   setFactionWeaponProfile(profile: {
     readonly baseDps?: number;
     readonly maxRange?: number;
     readonly beamRampMax?: number;
+    readonly splashRadius?: number;
     readonly accentHex?: number;
   }): void {
     if (profile.baseDps !== undefined && Number.isFinite(profile.baseDps)) {
@@ -258,6 +263,9 @@ export class BeamCutterSystem {
     if (profile.beamRampMax !== undefined && Number.isFinite(profile.beamRampMax)) {
       this.beamRampMax = clampScalar(profile.beamRampMax, 1.0, 2.5);
     }
+    if (profile.splashRadius !== undefined && Number.isFinite(profile.splashRadius)) {
+      this.beamSplashRadius = clampScalar(profile.splashRadius, 0, 16);
+    }
     if (profile.accentHex !== undefined && Number.isFinite(profile.accentHex)) {
       const mat0 = this.beamMaterials[0];
       const uColor = mat0?.uniforms['uColor'];
@@ -267,8 +275,25 @@ export class BeamCutterSystem {
     }
   }
 
+  /** Forces the Focus Beam straight to max ramp for `durationSec` (e.g. Lattice Lens Focal Overcharge). */
+  forceMaxRamp(durationSec: number): void {
+    if (Number.isFinite(durationSec) && durationSec > 0) {
+      this.forceMaxRampTimer = Math.max(this.forceMaxRampTimer, durationSec);
+      this.sustainedHoldSec = 3.5;
+    }
+  }
+
+  get currentMaxRange(): number {
+    return this.maxRange;
+  }
+
+  get currentSplashRadius(): number {
+    return this.beamSplashRadius;
+  }
+
   get currentBeamRampMultiplier(): number {
     if (this.beamRampMax <= 1.0) return 1.0;
+    if (this.forceMaxRampTimer > 0) return this.beamRampMax;
     return 1 + (this.beamRampMax - 1) * clampScalar(this.sustainedHoldSec / 3.0, 0, 1);
   }
 
@@ -305,10 +330,15 @@ export class BeamCutterSystem {
     if (this.mirrorPulseCooldown > 0) {
       this.mirrorPulseCooldown = Math.max(0, this.mirrorPulseCooldown - safeDt);
     }
+    if (this.forceMaxRampTimer > 0) {
+      this.forceMaxRampTimer = Math.max(0, this.forceMaxRampTimer - safeDt);
+    }
 
     if (!firing || safeDt <= 0) {
       this.damageTickAccum = 0;
-      this.sustainedHoldSec = 0;
+      if (this.forceMaxRampTimer <= 0) {
+        this.sustainedHoldSec = 0;
+      }
       this.hideAllSegments();
       return {
         active: false,
@@ -333,7 +363,9 @@ export class BeamCutterSystem {
 
     if (!this.energyPool.drainContinuous(effectiveEnergyRate, safeDt, this.lockoutSec)) {
       this.damageTickAccum = 0;
-      this.sustainedHoldSec = 0;
+      if (this.forceMaxRampTimer <= 0) {
+        this.sustainedHoldSec = 0;
+      }
       this.hideAllSegments();
       return {
         active: false,
@@ -346,16 +378,20 @@ export class BeamCutterSystem {
       };
     }
 
-    // Resolve initial beam aim point so 3P crosshair aligns cleanly with muzzle beam
-    resolveAimWorldPoint(
-      aimOrigin,
-      aimDirection,
-      world,
-      this.maxRange,
-      this.maxRange,
-      2.5,
-      this.tmpTarget,
-    );
+    // Resolve initial beam aim point (using locked anti-air override when active, else crosshair ray)
+    if (modifiers?.overrideAimPoint) {
+      this.tmpTarget.copy(modifiers.overrideAimPoint);
+    } else {
+      resolveAimWorldPoint(
+        aimOrigin,
+        aimDirection,
+        world,
+        this.maxRange,
+        this.maxRange,
+        2.5,
+        this.tmpTarget,
+      );
+    }
 
     this.tmpDir.subVectors(this.tmpTarget, muzzlePosition);
     if (this.tmpDir.lengthSq() < 1e-6) {

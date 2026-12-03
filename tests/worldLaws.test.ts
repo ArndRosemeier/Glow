@@ -59,6 +59,7 @@ describe('Glow World Laws — Canonical Seam Architectural Guards', () => {
       ['src/actors/actorSystem.ts', ACTOR_SOURCES['../src/actors/actorSystem.ts']],
       ['src/player/energyBoltSystem.ts', PLAYER_SOURCES['../src/player/energyBoltSystem.ts']],
       ['src/player/seismicCannonSystem.ts', PLAYER_SOURCES['../src/player/seismicCannonSystem.ts']],
+      ['src/player/vehicleAbilitySystem.ts', PLAYER_SOURCES['../src/player/vehicleAbilitySystem.ts']],
     ];
     for (const [label, src] of projectileFiles) {
       expect(src, `Expected source file ${label}`).toBeDefined();
@@ -76,6 +77,7 @@ describe('Glow World Laws — Canonical Seam Architectural Guards', () => {
       'WorldBody',
       'ProjectileBody',
       'factionVehicles.ts',
+      'VehicleAbilitySystem',
       'shaderRegistry.ts',
       'DamageSource',
       'saveStore.ts',

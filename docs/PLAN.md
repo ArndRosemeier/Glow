@@ -287,3 +287,30 @@ Healthy StarCraft-style asymmetric rock-paper-scissors triangle without any auto
   - `npm run balance:sim`: exit `0` (all 4 balance gates passing across `3,640` simulated battles).
   - `python3 scripts/verify-visual.py`: exit `0` — `53/53` screenshots captured (`1280×720` + `1024×768`), `0` console/page errors, `v0.039`, `4` canonical shaders, `0` runtime compiles, `0` budget violations.
   - `python3 scripts/playtest-session.py`: exit `0` — `7/7` scenarios verified, `8/8` screenshots captured, `0` console/page errors, `4` canonical shaders, `0` runtime compiles, `v0.039`.
+
+---
+
+## 14. Glow v0.040 — `[Q]` Signature Active Abilities for All 16 Vehicles & All-4-Slot Anti-Air & Aiming Overhaul
+
+- [x] **`[Q]` Signature Active Abilities for All 16 Vehicles — Single Canonical Seam (`src/factions/factionVehicles.ts`, `src/player/vehicleAbilitySystem.ts`, `src/player/cycleController.ts`, `src/actors/actorSystem.ts`, `src/app/inputBindings.ts`, `AGENTS.md`)**:
+  - Added frozen `secondaryAbility: FactionVehicleAbilitySpec` to all 16 faction vehicles:
+    - **Weavers**: `Phase Slip-Dash` (`Silkblade Runner`), `Refraction Decoy` (`Prism Glider`), `Vector Snap-Boost` (`Zephyr Kite`), `Lancet Fan Barrage` (`Spire Weaver`).
+    - **Architects**: `Tactical Lock-Pulse` (`Vector Strider`), `Focal Overcharge` (`Lattice Lens`), `Multi-Lock Matrix` (`Orthogon Hawk`), `Hardlight Aegis Wall` (`Monolith Cube`, blocks incoming hostile bolts while letting player shots pass through).
+    - **Reclaimers**: `Slag-Thruster Ram` (`Forge Ram`), `Molten Vent` (`Crucible Skiff`), `Flak Airburst Barrage` (`Slag Gunship`, 5-shell forward mid-air proximity flak spread with zero downward bombs), `Overpressure Nova` (`Foundry Dreadnought`).
+    - **Archivists**: `Harmonic Surge` (`Astrolabe Chariot`), `Sanctuary Ward Dome` (`Sanctuary Vessel`, 14m intercept dome + shield recharge), `Solar Disruptor Wave` (`Solaris Seraph`), `Astrolabe Convergence` (`Vault Sovereign`).
+  - Created `VehicleAbilitySystem` (`src/player/vehicleAbilitySystem.ts`) pre-allocated before `pipeline.prewarm()` (`4` canonical shaders, `0` runtime compiles), using pooled `ProjectileBody` projectiles and zero-allocation per-frame `update()` + `interceptsHostileProjectile()`. Documented the seam in `AGENTS.md` and guarded it in `tests/worldLaws.test.ts`.
+  - Bound `KeyQ` to `onTriggerVehicleAbility` and moved `onClearTargetLock` cleanly to `Shift+Tab` and `Backquote`.
+- [x] **All-4-Slot Anti-Air & Aiming Overhaul (`src/player/cameraRig.ts`, `src/player/targetingSystem.ts`, `src/player/beamCutterSystem.ts`, `src/player/energyBoltSystem.ts`, `src/player/seismicCannonSystem.ts`, `src/player/formShared.ts`, `src/main.ts`)**:
+  - Leveled neutral 3P downward camera pitch across all 4 slots (`~-0.86°..-1.26°`), widened upper `reticleNdc.y` clamp (`[-0.34, +0.46]`), paused upward `lookPitchOffset` auto-recenter when pitching upward (`> 0.05`) or locked/firing, and routed `hover_prism` RMB vertical drag to `onCameraPitchDelta`.
+  - Widened `TargetingSystem` soft auto-lock cone (`16° → 24°` + `32°` airborne upward tolerance) and Delta multi-lock cone (`24° → 34°`), passing active weapon projectile speed per form (`Infinity` for Beam Cutter, `seismicCannonSystem.speed` for Siege Monolith).
+  - Wired locked `overrideAimPoint` tracking (range + forward cone + LOS guarded) + faction `splashRadius` (`Crucible Skiff 5.8m`, `Sanctuary Vessel 1.9m`) into `BeamCutterSystem`, predictive `computeInterceptPoint` lead (`predictive` vs `homing`) into `tryFireShatterSalvo`, locked predictive lead + gravity-arc compensation into `tryFireSeismicCannon`, and a shared LOS-guarded mid-air proximity airburst/flak fuse (`findProximityAirburstTarget`) for splash bolts and all Siege Monolith shells.
+- [x] **Headless Balance Re-Verification & UI Surfacing (`src/factions/balanceSimulator.ts`, `src/ui/hud.ts`, `src/ui/vehicleHangarModal.ts`, `tests/vehicleAbilitiesAndAntiAir.test.ts`)**:
+  - Modeled all 16 `[Q]` abilities directly from `spec.secondaryAbility` in `balanceSimulator.ts`, passing all 4 balance gates across `3,640` deterministic battles (`48.1%–52.8%` overall, `42.9%–56.0%` per slot, `35.6%–64.4%` pairwise, `49.4% / 50.6%` 2v2 coalition).
+  - Added clickable `[Q]` Ability Pill inside the bottom HUD form strip (`src/ui/hud.ts`) plus `Q Ability` in bottom-left hints, and surfaced every vehicle's `[Q]` Signature Ability card in the 3D Vehicle Hangar Showcase (`src/ui/vehicleHangarModal.ts`).
+- [x] **Visual Inspection & Release Verification (`v0.040`)**:
+  - Visually inspected `reports/visual/01_boot_overlay.png`, `reports/visual/02_origami_3p_spawn.png`, `reports/visual/30_tablet_touch_controls.png`, and `reports/visual/51_vehicle_hangar_showcase.png` confirming crisp `[Q]` Ability Pill on desktop & tablet touch, leveled 3P horizon, Hangar Showcase `[Q]` ability card, and zero clipping/overlap.
+  - `npm run check`: exit `0` (`tsc --noEmit`, Vitest `57/57` files / `419/419` tests including `tests/vehicleAbilitiesAndAntiAir.test.ts`, `test:tools` `50/50` tests, `dup:candidates`, `repeated:code`, `vite build`).
+  - `npm run balance:sim`: exit `0` (all 4 balance gates passing across `3,640` deterministic battles).
+  - `python3 scripts/verify-visual.py`: exit `0` — `53/53` screenshots captured (`1280×720` + `1024×768`), `0` console/page errors, `v0.040`, `4` canonical shaders, `0` runtime compiles, `0` budget violations.
+  - `python3 scripts/playtest-session.py`: exit `0` — `7/7` scenarios verified, `8/8` screenshots captured, `0` console/page errors, `4` canonical shaders, `0` runtime compiles, `v0.040`.
+

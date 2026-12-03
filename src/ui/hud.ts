@@ -18,6 +18,7 @@ import {
 } from '../player/difficulty.ts';
 import type { FormShortLabel } from '../player/formRegistry.ts';
 import type { TargetingHudSnapshot } from '../player/targetingSystem.ts';
+import type { VehicleAbilityHudSnapshot } from '../player/vehicleAbilitySystem.ts';
 import type { ShaderCompileStats } from '../render/index.ts';
 import {
   clampScalar,
@@ -111,6 +112,7 @@ export interface HudUpdateState {
   energyRegenPaused?: boolean;
   activeFormId?: PlayerFormId;
   formSlots?: readonly FormStripSlotHud[];
+  vehicleAbility?: VehicleAbilityHudSnapshot;
   morphCooldownRatio?: number;
   integrity?: number;
   maxIntegrity?: number;
@@ -156,6 +158,7 @@ export interface GlowHudCallbacks {
   onSelectDifficulty?: (difficulty: DifficultyId) => void;
   onSelectAllegiance?: (factionId: FactionId) => void;
   onSelectForm?: (formId: PlayerFormId) => void;
+  onTriggerVehicleAbility?: () => void;
   onRebootRogue?: () => void;
   onSwitchToSandbox?: () => void;
   onOpenUpgrades?: () => void;
@@ -1276,6 +1279,58 @@ body.glow-touch-active .glow-hud-form-meta,
   overflow: hidden;
   text-overflow: ellipsis;
   color: rgba(186, 222, 245, 0.72);
+}
+.glow-hud-ability-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--ability-accent, #2cf6ff) 55%, transparent);
+  background: rgba(4, 14, 28, 0.86);
+  color: #eefcff;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  line-height: 1.15;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  pointer-events: auto;
+  flex-shrink: 0;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, opacity 0.14s ease;
+}
+.glow-hud-ability-pill:hover {
+  border-color: var(--ability-accent, #2cf6ff);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--ability-accent, #2cf6ff) 45%, transparent);
+}
+.glow-hud-ability-pill.is-ready {
+  border-color: var(--ability-accent, #2cf6ff);
+  box-shadow: 0 0 7px color-mix(in srgb, var(--ability-accent, #2cf6ff) 32%, transparent);
+}
+.glow-hud-ability-pill.is-active {
+  border-color: #ffffff;
+  background: color-mix(in srgb, var(--ability-accent, #2cf6ff) 24%, rgba(4, 14, 28, 0.9));
+  box-shadow: 0 0 11px color-mix(in srgb, var(--ability-accent, #2cf6ff) 65%, transparent);
+}
+.glow-hud-ability-pill.is-cooldown {
+  opacity: 0.62;
+}
+.glow-ability-key {
+  color: var(--ability-accent, #2cf6ff);
+  font-weight: 700;
+}
+.glow-ability-label {
+  color: #eefcff;
+  font-weight: 600;
+}
+.glow-ability-state {
+  color: #24ff9e;
+  font-weight: 700;
+}
+.glow-hud-ability-pill.is-cooldown .glow-ability-state {
+  color: #ffbe2e;
+}
+.glow-hud-ability-pill.is-active .glow-ability-state {
+  color: #ffffff;
 }
 
 .glow-secondary-locks {
@@ -2773,6 +2828,10 @@ export class GlowHud {
   private formSlotsEl: HTMLDivElement | null = null;
   private formWeaponEl: HTMLSpanElement | null = null;
   private formHintEl: HTMLSpanElement | null = null;
+  private vehicleAbilityBtnEl: HTMLButtonElement | null = null;
+  private vehicleAbilityLabelEl: HTMLSpanElement | null = null;
+  private vehicleAbilityStateEl: HTMLSpanElement | null = null;
+  private lastVehicleAbilitySig = '';
   private telemetryEl: HTMLDivElement | null = null;
   private telemetryBodyEl: HTMLDivElement | null = null;
 
@@ -3027,13 +3086,18 @@ export class GlowHud {
       <div class="glow-hud-sync-prompt" data-ref="syncPrompt"></div>
 
       <div class="glow-hud-hints" data-ref="hints">
-        1-4 Morph &middot; V Overdrive &middot; G Repair &middot; Z/X/B Mods &middot; RMB Steer &middot; MMB/Alt Look &middot; E Sync &middot; K Saves &middot; M Map &middot; I Hangar &middot; H Guide &middot; ESC
+        1-4 Morph &middot; Q Ability &middot; V Overdrive &middot; G Repair &middot; Z/X/B Mods &middot; RMB Steer &middot; MMB/Alt Look &middot; E Sync &middot; K Saves &middot; M Map &middot; I Hangar &middot; H Guide &middot; ESC
       </div>
 
       <div class="glow-hud-form-strip" data-ref="formStrip">
         <div class="glow-hud-form-slots" data-ref="formSlots"></div>
         <div class="glow-hud-form-meta">
           <span class="glow-hud-form-weapon" data-ref="formWeapon">ENERGY BOLT</span>
+          <button type="button" class="glow-hud-ability-pill is-ready" data-ref="vehicleAbilityBtn" title="Trigger Signature Ability [Q]">
+            <span class="glow-ability-key">[Q]</span>
+            <span class="glow-ability-label" data-ref="vehicleAbilityLabel">PHASE DASH</span>
+            <span class="glow-ability-state" data-ref="vehicleAbilityState">READY</span>
+          </button>
           <span class="glow-hud-form-hint" data-ref="formHint">WASD Drive &middot; SHIFT Boost &middot; SPACE Jump &middot; LMB Bolt</span>
         </div>
       </div>
@@ -3247,6 +3311,9 @@ export class GlowHud {
     this.formSlotsEl = q<HTMLDivElement>('formSlots');
     this.formWeaponEl = q<HTMLSpanElement>('formWeapon');
     this.formHintEl = q<HTMLSpanElement>('formHint');
+    this.vehicleAbilityBtnEl = q<HTMLButtonElement>('vehicleAbilityBtn');
+    this.vehicleAbilityLabelEl = q<HTMLSpanElement>('vehicleAbilityLabel');
+    this.vehicleAbilityStateEl = q<HTMLSpanElement>('vehicleAbilityState');
     this.telemetryEl = q<HTMLDivElement>('telemetry');
     this.telemetryBodyEl = q<HTMLDivElement>('telemetryBody');
 
@@ -3324,6 +3391,11 @@ export class GlowHud {
       if (formId) {
         this.callbacks.onSelectForm?.(formId);
       }
+    });
+
+    this.vehicleAbilityBtnEl?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onTriggerVehicleAbility?.();
     });
 
     this.normalBtnEl?.addEventListener('click', () => {
@@ -4184,6 +4256,32 @@ export class GlowHud {
         'active',
         !isOverlayActive && rawIntegrity > 0 && integrityRatio < 0.3,
       );
+    }
+
+    if (this.vehicleAbilityBtnEl && state.vehicleAbility) {
+      const ab = state.vehicleAbility;
+      const stateText = ab.active
+        ? `${ab.activeRemainingSec.toFixed(1)}S`
+        : ab.cooldownRemainingSec > 0.05
+          ? `${ab.cooldownRemainingSec.toFixed(1)}S`
+          : ab.ready
+            ? 'READY'
+            : `${ab.energyCost}E`;
+      const sig = `${ab.id}|${ab.shortLabel}|${stateText}|${ab.active ? 1 : 0}|${ab.ready ? 1 : 0}|${ab.accentHex}`;
+      if (sig !== this.lastVehicleAbilitySig) {
+        this.lastVehicleAbilitySig = sig;
+        this.vehicleAbilityBtnEl.style.setProperty('--ability-accent', ab.accentHex);
+        this.vehicleAbilityBtnEl.title = `[Q] ${ab.name} (${ab.energyCost} E, ${ab.cooldownTotalSec.toFixed(1)}s CD) — ${ab.description}`;
+        this.vehicleAbilityBtnEl.classList.toggle('is-active', ab.active);
+        this.vehicleAbilityBtnEl.classList.toggle('is-ready', !ab.active && ab.ready);
+        this.vehicleAbilityBtnEl.classList.toggle('is-cooldown', !ab.active && !ab.ready);
+        if (this.vehicleAbilityLabelEl) {
+          this.vehicleAbilityLabelEl.textContent = ab.shortLabel;
+        }
+        if (this.vehicleAbilityStateEl) {
+          this.vehicleAbilityStateEl.textContent = stateText;
+        }
+      }
     }
 
     if (this.sanctuaryPillEl) {

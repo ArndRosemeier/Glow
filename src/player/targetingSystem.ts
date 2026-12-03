@@ -86,6 +86,9 @@ export function computeInterceptPoint(
   const vy = targetVel.y;
   const vz = targetVel.z;
 
+  if (!Number.isFinite(projectileSpeed) || projectileSpeed >= 1e5) {
+    return out.copy(targetPos);
+  }
   const vSq = vx * vx + vy * vy + vz * vz;
   const sSq = projectileSpeed * projectileSpeed;
   if (vSq < 1e-4 || sSq <= 1e-4) {
@@ -123,7 +126,9 @@ export function computeInterceptPoint(
 }
 
 const MAX_LOCK_RANGE = 175;
-const AUTO_CONE_COS = Math.cos((16 * Math.PI) / 180); // generous 16-degree half-cone
+const AUTO_CONE_COS = Math.cos((24 * Math.PI) / 180); // generous 24-degree half-cone
+const AIRBORNE_CONE_COS = Math.cos((32 * Math.PI) / 180); // extra upward elevation tolerance for airborne targets
+const DEFAULT_MULTI_LOCK_CONE_DEG = 34;
 
 /**
  * Dual-mode onboard vector fire-control system supporting:
@@ -333,7 +338,7 @@ export class TargetingSystem {
     camera: THREE.Camera,
     playerPos: THREE.Vector3,
     maxCount = 3,
-    maxConeDeg = 24,
+    maxConeDeg = DEFAULT_MULTI_LOCK_CONE_DEG,
     targets: readonly TargetableEntity[] = this.latestTargets,
   ): TargetableEntity[] {
     if (this.targetingMode === 'manual' || maxCount <= 0 || targets.length === 0) {
@@ -384,6 +389,8 @@ export class TargetingSystem {
     const showLead =
       this.targetingMode === 'predictive' &&
       leadProj.onScreen &&
+      Number.isFinite(boltSpeed) &&
+      boltSpeed < 1e5 &&
       entity.velocity.lengthSq() > 1.5;
 
     return {
@@ -413,7 +420,7 @@ export class TargetingSystem {
     playerPos: THREE.Vector3,
     boltSpeed: number,
     targets: readonly TargetableEntity[],
-    options?: { multiLockCount?: number },
+    options?: { multiLockCount?: number; multiLockConeDeg?: number },
   ): TargetingHudSnapshot {
     this.latestTargets = targets;
     const maxLockRange = this.effectiveMaxLockRange;
@@ -430,7 +437,7 @@ export class TargetingSystem {
         }
       }
 
-      // Soft auto-lock inside forward screen cone when no hard-lock is active
+      // Soft auto-lock inside forward screen cone (with extra upward elevation tolerance for airborne flyers)
       if (this.hardLockedId === null && this.autoLockMode === 'autoCone') {
         camera.getWorldDirection(this.tmpCamDir);
         let bestId: string | null = null;
@@ -441,7 +448,9 @@ export class TargetingSystem {
           if (dist > maxLockRange) continue;
           this.tmpToTarget.subVectors(t.position, camera.position).normalize();
           const cosAng = this.tmpCamDir.dot(this.tmpToTarget);
-          if (cosAng < AUTO_CONE_COS) continue;
+          const isAirborneAbove = t.position.y > playerPos.y + 4.5 && this.tmpToTarget.y > 0.05;
+          const requiredCos = isAirborneAbove ? AIRBORNE_CONE_COS : AUTO_CONE_COS;
+          if (cosAng < requiredCos) continue;
 
           // Strongly prioritize hostile attackers, then centeredness & proximity
           const anglePenalty = (1 - cosAng) * 420;
@@ -466,9 +475,16 @@ export class TargetingSystem {
     }
 
     const multiLockCount = options?.multiLockCount ?? 1;
+    const multiLockConeDeg = options?.multiLockConeDeg ?? DEFAULT_MULTI_LOCK_CONE_DEG;
     const secondaryLocks: ScreenLockMarker[] = [];
     if (multiLockCount > 1 && this.targetingMode !== 'manual') {
-      const multi = this.acquireMultiLockTargets(camera, playerPos, multiLockCount, 24, targets);
+      const multi = this.acquireMultiLockTargets(
+        camera,
+        playerPos,
+        multiLockCount,
+        multiLockConeDeg,
+        targets,
+      );
       for (const ent of multi) {
         if (lockedEntity && ent.id === lockedEntity.id) continue;
         const marker = this.buildScreenLockMarker(camera, playerPos, boltSpeed, ent);

@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.039';
+export const APP_VERSION = '0.040';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,16 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.040',
+    title: '[Q] Signature Active Abilities for All 16 Vehicles & All-4-Slot Anti-Air & Aiming Overhaul',
+    date: '2026-12-03',
+    highlights: [
+      '16 Unique `[Q]` Signature Active Abilities (`src/factions/factionVehicles.ts`, `src/player/vehicleAbilitySystem.ts`, `src/app/inputBindings.ts`): every faction vehicle across all 4 slots now carries its own tactical `[Q]` active ability owned by a single canonical `VehicleAbilitySystem` seam (pre-allocated pooled `tronRibbonEffect` FX & `ProjectileBody` projectiles before `pipeline.prewarm()` — `4` canonical shaders, `0` runtime compiles): Weavers (`Phase Slip-Dash`, `Refraction Decoy`, `Vector Snap-Boost`, `Lancet Fan Barrage`), Architects (`Tactical Lock-Pulse`, `Focal Overcharge`, `Multi-Lock Matrix`, `Hardlight Aegis Wall` blocking incoming hostile bolts while letting player fire pass through), Reclaimers (`Slag-Thruster Ram`, `Molten Vent`, `Flak Airburst Barrage` firing a 5-shell forward mid-air proximity flak spread with zero downward bombs, `Overpressure Nova`), and Archivists (`Harmonic Surge`, `Sanctuary Ward Dome` intercepting enemy bolts & regenerating shields, `Solar Disruptor Wave`, `Astrolabe Convergence`). Target lock clearing moves cleanly to `Shift+Tab` and `` ` ``.',
+      'All-4-Slot Anti-Air & Aiming Overhaul (`src/player/cameraRig.ts`, `src/player/targetingSystem.ts`, `src/player/beamCutterSystem.ts`, `src/player/energyBoltSystem.ts`, `src/player/seismicCannonSystem.ts`, `src/player/formShared.ts`): leveled neutral 3P camera horizon pitch across all 4 slots (`~-0.8°..-1.3°`), widened upper reticle clamp (`+0.46`) and paused upward pitch auto-recenter when aiming up or locked/firing, enabled Hover Prism RMB vertical camera pitch, widened auto-lock (`24°` + `32°` airborne tolerance) and Delta multi-lock (`34°`) cones, wired live locked target tracking + faction splash (`Crucible Skiff 5.8m`, `Sanctuary Vessel 1.9m`) on Beam Cutter, predictive `computeInterceptPoint` lead on Delta Wing salvos (`predictive` vs `homing`) and Siege Monolith shells (with gravity-arc compensation), and a shared LOS-guarded mid-air proximity airburst/flak fuse for splash rockets and all Siege Monolith shells.',
+      'Headless Balance Re-Verification & UI Surfacing (`src/factions/balanceSimulator.ts`, `src/ui/hud.ts`, `src/ui/vehicleHangarModal.ts`, `tests/vehicleAbilitiesAndAntiAir.test.ts`): modeled all 16 `[Q]` abilities directly in the deterministic Monte Carlo duel simulator passing all 4 balance gates across `3,640` battles (`48.1%–52.8%` overall, `42.9%–56.0%` per slot, `35.6%–64.4%` pairwise, `49.4% / 50.6%` 2v2 coalition), added a live clickable `[Q]` Ability Pill in the bottom HUD combat strip, and surfaced every vehicle’s `[Q]` Signature Ability card in the 3D Vehicle Hangar Showcase.',
+    ],
+  },
   {
     version: '0.039',
     title: 'Tactical World Map & Minimap 60 FPS Performance Overhaul',

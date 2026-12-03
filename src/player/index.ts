@@ -16,5 +16,6 @@ export * from './targetingSystem.ts';
 export * from './energyBoltSystem.ts';
 export * from './beamCutterSystem.ts';
 export * from './seismicCannonSystem.ts';
+export * from './vehicleAbilitySystem.ts';
 export * from './upgradeSystem.ts';
 export * from './difficulty.ts';

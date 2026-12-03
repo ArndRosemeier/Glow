@@ -7,7 +7,12 @@ import {
   type StepProjectileResult,
 } from '../world/entityMotion.ts';
 import type { EnergyPool } from './energyPool.ts';
-import { alignPlanarEffectToNormal, resolveAimWorldPoint } from './formShared.ts';
+import {
+  alignPlanarEffectToNormal,
+  findProximityAirburstTarget,
+  resolveAimWorldPoint,
+  type ProximityAirburstTarget,
+} from './formShared.ts';
 import type { WorldHit, WorldQuery } from './types.ts';
 
 export interface RicochetEvent {
@@ -193,6 +198,7 @@ export class EnergyBoltSystem {
   private readonly tmpNormal = new THREE.Vector3();
   private readonly tmpIncoming = new THREE.Vector3();
   private readonly tmpNextPos = new THREE.Vector3();
+  private readonly tmpAirburstPoint = new THREE.Vector3();
   private readonly tmpStepResult: StepProjectileResult = createStepProjectileResult();
 
   constructor(options: EnergyBoltSystemOptions) {
@@ -518,6 +524,11 @@ export class EnergyBoltSystem {
     return true;
   }
 
+  /** Immediately clears weapon fire cooldown (e.g. Zephyr Kite Vector Snap-Boost salvo reset). */
+  resetCooldown(): void {
+    this.cooldownRemaining = 0;
+  }
+
   /**
    * Form 3 (Delta Wing) Shatter Salvo: spends 16 E (0.9s lockout, 0.42s cooldown) to launch
    * 3 (or 5 with Storm Salvo Matrix overclock) synchronized bolts fanning outward onto locked targets.
@@ -528,7 +539,7 @@ export class EnergyBoltSystem {
     aimDirection: THREE.Vector3,
     world: WorldQuery,
     options?: {
-      targets?: readonly { id: string; aimPoint: THREE.Vector3 }[];
+      targets?: readonly { id: string | null; aimPoint: THREE.Vector3 }[];
       maxBolts?: number;
       energyCost?: number;
       lockoutSec?: number;
@@ -573,6 +584,7 @@ export class EnergyBoltSystem {
       const muzzle = muzzles[i % muzzles.length] ?? centerMuzzle;
       const locked = targets.length > 0 ? targets[i % targets.length]! : null;
       const targetPt = locked ? locked.aimPoint : defaultPoint;
+      const isHoming = Boolean(locked && locked.id !== null);
 
       launchDir.subVectors(targetPt, muzzle);
       if (launchDir.lengthSq() < 1e-6) {
@@ -580,12 +592,12 @@ export class EnergyBoltSystem {
       }
       launchDir.normalize();
 
-      // Fan outward slightly when locked so bolts arc gracefully; tight forward spread if unlocked
-      const lat = locked ? fanOffsets[i]! : spreadOffsets[i]!;
+      // Fan outward gracefully when homing; tighter spread for predictive lead or unlocked forward bursts
+      const lat = isHoming ? fanOffsets[i]! : spreadOffsets[i]!;
       if (Math.abs(lat) > 1e-5) {
         launchDir.addScaledVector(lateralRight, lat).normalize();
       }
-      if (locked && i > 0) {
+      if (isHoming && i > 0) {
         launchDir.y += i >= 3 ? 0.065 : 0.035;
         launchDir.normalize();
       }
@@ -602,7 +614,7 @@ export class EnergyBoltSystem {
   /**
    * Advances active projectiles, applies smooth Tron homing arcs, performs substepped
    * mirror/indestructible ricochet reflections with post-bounce homing re-acquisition,
-   * and animates prism/impact sparks and scorch decals.
+   * LOS-guarded mid-air proximity flak airburst for splash bolts, and animates sparks & scorch decals.
    */
   update(
     dt: number,
@@ -610,6 +622,7 @@ export class EnergyBoltSystem {
     cameraPosition?: THREE.Vector3,
     resolveTargetPos?: (id: string, out: THREE.Vector3) => boolean,
     findRicochetTarget?: (origin: THREE.Vector3, reflectedDir: THREE.Vector3) => string | null,
+    airburstTargets?: readonly ProximityAirburstTarget[],
   ): void {
     const safeDt = Math.max(0, Math.min(dt, 0.05));
     if (this.cooldownRemaining > 0) {
@@ -632,10 +645,14 @@ export class EnergyBoltSystem {
       }
     }
 
-    // Swept bolt motion + optional smooth Tron homing arc + substepped mirror ricochet
+    // Swept bolt motion + optional smooth Tron homing arc + substepped mirror ricochet + proximity airburst
     const stepLen = this.boltSpeed * safeDt;
     const homingTurnRate = 11.5;
     const maxSubsteps = this.maxBounces + 1;
+    const airburstFuseRadius =
+      this.boltSplashRadius > 0.5
+        ? Math.max(1.4, Math.min(5.2, this.boltSplashRadius * 0.72))
+        : 0;
 
     for (const bolt of this.bolts) {
       if (!bolt.active) continue;
@@ -681,6 +698,41 @@ export class EnergyBoltSystem {
         );
         const hit = stepRes.worldHit;
         if (!hit) {
+          // LOS-guarded mid-air proximity flak fuse for splash bolts/rockets after brief arming delay
+          if (
+            !bolt.cosmetic &&
+            airburstFuseRadius > 0 &&
+            bolt.age >= 0.06 &&
+            airburstTargets &&
+            airburstTargets.length > 0
+          ) {
+            const matchedId = findProximityAirburstTarget(
+              bolt.body.asReadonlyPrevVector3(),
+              bolt.body.asReadonlyVector3(),
+              airburstFuseRadius,
+              airburstTargets,
+              world,
+              this.tmpAirburstPoint,
+            );
+            if (matchedId !== null) {
+              bolt.homingTargetId = null;
+              const baseDamage = this.boltDamage * this.damageMultiplier;
+              const finalDamage =
+                bolt.bounces > 0
+                  ? Math.round(baseDamage * this.ricochetBonusMultiplier)
+                  : Math.round(baseDamage);
+              this.tmpNormal.copy(bolt.direction).negate();
+              const airburstHit: WorldHit = {
+                point: this.tmpAirburstPoint.clone(),
+                normal: this.tmpNormal.clone(),
+                distance: 0,
+                surfaceClass: 'actor',
+              };
+              this.handleImpact(bolt, airburstHit, finalDamage, bolt.bounces);
+              this.spawnSparkBurst(airburstHit.point, this.tmpUp, false);
+              break;
+            }
+          }
           remainingDist = 0;
           break;
         }

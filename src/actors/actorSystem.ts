@@ -112,6 +112,9 @@ export interface GridHeatSnapshot {
 
 export interface ActorUpdateContext {
   readonly playerVelocity?: THREE.Vector3;
+  readonly decoyPosition?: THREE.Vector3 | null;
+  readonly lockShedActive?: boolean;
+  readonly interceptHostileProjectile?: (prevPos: THREE.Vector3, nextPos: THREE.Vector3) => boolean;
 }
 
 export interface DamageActorOptions {
@@ -384,6 +387,10 @@ interface ActorEntity {
   avoidDir: THREE.Vector3;
   // Demo freeze timer (briefly holds staged tableau steady for inspection)
   demoLockTimer: number;
+  // Tactical Lock-Pulse paint debuff (incoming damage amp + speed slow)
+  paintTimer: number;
+  paintDamageMult: number;
+  paintSpeedMult: number;
 }
 
 /** Spatial position owned by `body`; MUST advance via `SectorManager.stepProjectile` (through `body.step`). */
@@ -1613,6 +1620,9 @@ export class ActorSystem {
       avoidTimer: 0,
       avoidDir: new THREE.Vector3(),
       demoLockTimer: 0,
+      paintTimer: 0,
+      paintDamageMult: 1,
+      paintSpeedMult: 1,
     };
 
     this.actors.push(entity);
@@ -3425,7 +3435,12 @@ export class ActorSystem {
     );
   }
 
-  private updateHostileBolts(dt: number, playerPos: THREE.Vector3, allowPlayerDamage: boolean): void {
+  private updateHostileBolts(
+    dt: number,
+    playerPos: THREE.Vector3,
+    allowPlayerDamage: boolean,
+    interceptHostileProjectile?: (prevPos: THREE.Vector3, nextPos: THREE.Vector3) => boolean,
+  ): void {
     this.tmpVecA.set(playerPos.x, playerPos.y + 1.0, playerPos.z);
     for (const bolt of this.hostileBolts) {
       if (!bolt.active) continue;
@@ -3439,6 +3454,11 @@ export class ActorSystem {
       const stepRes = this.stepBoltBody(bolt, dt);
       const prevPos = bolt.body.asReadonlyPrevVector3();
       const curPos = bolt.body.asReadonlyVector3();
+      if (bolt.targetActorId === null && interceptHostileProjectile?.(prevPos, curPos)) {
+        bolt.active = false;
+        bolt.mesh.visible = false;
+        continue;
+      }
       this.tmpBoltDir.subVectors(curPos, prevPos);
       const stepLen = this.tmpBoltDir.length();
       if (stepLen > 1e-4) {
@@ -3617,7 +3637,8 @@ export class ActorSystem {
     this.tmpVecC.subVectors(goal, actor.position);
     const dist = this.tmpVecC.length();
     if (dist > 0.2) {
-      const desiredSpeed = Math.min(maxSpeed, dist * 1.4);
+      const effectiveMaxSpeed = actor.paintTimer > 0 ? maxSpeed * actor.paintSpeedMult : maxSpeed;
+      const desiredSpeed = Math.min(effectiveMaxSpeed, dist * 1.4);
       this.tmpVecC.divideScalar(dist);
       if (actor.avoidTimer > 0 && actor.avoidDir.lengthSq() > 0.25) {
         const blend = Math.min(0.75, actor.avoidTimer);
@@ -3888,7 +3909,7 @@ export class ActorSystem {
     const resolvedHitDir = hitDir ?? opts?.hitDir ?? this.tmpVecC.set(0, 0, -1);
 
     let shieldDeflected = false;
-    let appliedDamage = damage;
+    let appliedDamage = actor.paintTimer > 0 ? Math.round(damage * actor.paintDamageMult) : damage;
     if (
       actor.role === 'aegis_bastion' &&
       !opts?.shieldPiercing &&
@@ -4050,6 +4071,147 @@ export class ActorSystem {
     return true;
   }
 
+  /** Paints hostile actors within `radius` (e.g. Vector Strider Tactical Lock-Pulse): amplifies incoming damage & slows movement. */
+  paintActorsInRadius(
+    origin: THREE.Vector3,
+    radius: number,
+    durationSec: number,
+    damageTakenMult: number,
+    speedMult: number,
+  ): number {
+    let painted = 0;
+    const rSq = radius * radius;
+    for (let i = 0; i < this.actors.length; i++) {
+      const actor = this.actors[i]!;
+      if (!isHostileActorRole(actor.role) || this.isFactionProtected(actor.factionId)) continue;
+      const dx = actor.position.x - origin.x;
+      const dy = actor.position.y - origin.y;
+      const dz = actor.position.z - origin.z;
+      if (dx * dx + dy * dy + dz * dz > rSq) continue;
+      actor.paintTimer = Math.max(actor.paintTimer, durationSec);
+      actor.paintDamageMult = Math.max(actor.paintDamageMult, damageTakenMult);
+      actor.paintSpeedMult = Math.min(actor.paintSpeedMult, speedMult);
+      painted++;
+    }
+    return painted;
+  }
+
+  /**
+   * Forward disruptor wave (e.g. Solaris Seraph Solar Disruptor Wave): strips enemy Harmonic Shields,
+   * cancels Null-Reaper telegraphs/locks, and applies player-attributed damage inside a forward cone.
+   */
+  disruptHostilesInCone(
+    origin: THREE.Vector3,
+    forward: THREE.Vector3,
+    range: number,
+    minCos: number,
+    damage: number,
+    source: DamageSource = 'player',
+  ): { hits: number; shieldsStripped: number; telegraphsCanceled: number } {
+    let hits = 0;
+    let shieldsStripped = 0;
+    let telegraphsCanceled = 0;
+    const fwdLen = forward.length();
+    const fx = fwdLen > 1e-5 ? forward.x / fwdLen : 0;
+    const fy = fwdLen > 1e-5 ? forward.y / fwdLen : 0;
+    const fz = fwdLen > 1e-5 ? forward.z / fwdLen : -1;
+    const hitIds: string[] = [];
+
+    for (let i = 0; i < this.actors.length; i++) {
+      const actor = this.actors[i]!;
+      if (!isHostileActorRole(actor.role) || this.isFactionProtected(actor.factionId)) continue;
+      const dx = actor.position.x - origin.x;
+      const dy = actor.position.y - origin.y;
+      const dz = actor.position.z - origin.z;
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist > range || dist < 1e-4) continue;
+      const cosA = (dx * fx + dy * fy + dz * fz) / dist;
+      if (cosA < minCos) continue;
+      if (!this.hasCombatLineOfSight(origin, actor.position)) continue;
+
+      if (actor.shield > 0) {
+        actor.shield = 0;
+        actor.shieldHitDelay = Math.max(actor.shieldHitDelay, actor.shieldRegenDelaySec + 1.5);
+        shieldsStripped++;
+      }
+      if (actor.reaperTelegraphTimer > 0) {
+        actor.reaperTelegraphTimer = 0;
+        if (actor.sightBeamMesh) actor.sightBeamMesh.visible = false;
+        telegraphsCanceled++;
+      }
+      actor.fireCooldown = Math.max(actor.fireCooldown, 0.85);
+      hitIds.push(actor.id);
+    }
+
+    for (let i = 0; i < hitIds.length; i++) {
+      const res = this.damageActor(hitIds[i]!, damage, {
+        hitFromPos: origin,
+        shieldPiercing: true,
+        source,
+      });
+      if (res.handled) hits++;
+    }
+    return { hits, shieldsStripped, telegraphsCanceled };
+  }
+
+  /** Sheds active hostile target locks & Null-Reaper telegraphs targeting the player (e.g. Phase Slip-Dash / Vector Snap-Boost). */
+  shedHostileLocksOnPlayer(durationSec: number): void {
+    const safeDelay = Math.max(0.4, Math.min(2.0, durationSec));
+    for (let i = 0; i < this.actors.length; i++) {
+      const actor = this.actors[i]!;
+      if (!isHostileActorRole(actor.role)) continue;
+      if (actor.reaperTelegraphTimer > 0) {
+        actor.reaperTelegraphTimer = 0;
+        if (actor.sightBeamMesh) actor.sightBeamMesh.visible = false;
+      }
+      actor.fireCooldown = Math.max(actor.fireCooldown, safeDelay * 0.75);
+    }
+  }
+
+  /** Destroys active player-targeted hostile bolts within `radius` (e.g. Foundry Dreadnought Overpressure Nova). */
+  clearHostileBoltsInRadius(origin: THREE.Vector3, radius: number): number {
+    let cleared = 0;
+    const rSq = radius * radius;
+    for (let i = 0; i < this.hostileBolts.length; i++) {
+      const bolt = this.hostileBolts[i]!;
+      if (!bolt.active || bolt.targetActorId !== null) continue;
+      const dx = bolt.position.x - origin.x;
+      const dy = bolt.position.y - origin.y;
+      const dz = bolt.position.z - origin.z;
+      if (dx * dx + dy * dy + dz * dz <= rSq) {
+        bolt.active = false;
+        bolt.mesh.visible = false;
+        cleared++;
+      }
+    }
+    return cleared;
+  }
+
+  /** Repairs allied/protected faction actors within `radius` (e.g. Sanctuary Ward Dome / Astrolabe Convergence). */
+  healAlliedActorsInRadius(origin: THREE.Vector3, radius: number, amount: number): number {
+    if (amount <= 0) return 0;
+    let healed = 0;
+    const rSq = radius * radius;
+    for (let i = 0; i < this.actors.length; i++) {
+      const actor = this.actors[i]!;
+      if (!this.isFactionProtected(actor.factionId)) continue;
+      const dx = actor.position.x - origin.x;
+      const dy = actor.position.y - origin.y;
+      const dz = actor.position.z - origin.z;
+      if (dx * dx + dy * dy + dz * dz > rSq) continue;
+      const prevHp = actor.hp;
+      const prevShield = actor.shield;
+      actor.hp = Math.min(actor.maxHp, actor.hp + amount);
+      if (actor.maxShield > 0) {
+        actor.shield = Math.min(actor.maxShield, actor.shield + amount);
+      }
+      if (actor.hp > prevHp || actor.shield > prevShield) {
+        healed++;
+      }
+    }
+    return healed;
+  }
+
   /** Advances Relay Gates, Grid Heat cooling, Harvesters, Builders, hostile archetypes, bolts, and distant space reuse. */
   update(
     dt: number,
@@ -4062,6 +4224,9 @@ export class ActorSystem {
     if (safeDt <= 0) return;
 
     const playerVelocity = context?.playerVelocity ?? ZERO_VEC3;
+    const decoyPosition = context?.decoyPosition ?? null;
+    const lockShedActive = Boolean(context?.lockShedActive);
+    const interceptHostileProjectile = context?.interceptHostileProjectile;
 
     // Passive Grid Heat cooling after 8s without combat escalation
     if (this.heatCooldownDelay > 0) {
@@ -4114,6 +4279,13 @@ export class ActorSystem {
       if (actor.demoLockTimer > 0) {
         actor.demoLockTimer = Math.max(0, actor.demoLockTimer - safeDt);
       }
+      if (actor.paintTimer > 0) {
+        actor.paintTimer = Math.max(0, actor.paintTimer - safeDt);
+        if (actor.paintTimer <= 0) {
+          actor.paintDamageMult = 1;
+          actor.paintSpeedMult = 1;
+        }
+      }
       if (actor.maxShield > 0) {
         if (actor.shieldHitDelay > 0) {
           actor.shieldHitDelay = Math.max(0, actor.shieldHitDelay - safeDt);
@@ -4128,13 +4300,22 @@ export class ActorSystem {
       } else if (actor.role === 'peacekeeper') {
         this.updatePeacekeeper(actor, safeDt, elapsedSec, playerPos, allowCombatFire);
       } else {
+        if (lockShedActive && actor.reaperTelegraphTimer > 0) {
+          actor.reaperTelegraphTimer = 0;
+          if (actor.sightBeamMesh) actor.sightBeamMesh.visible = false;
+        }
+        const decoyDrawn =
+          decoyPosition !== null && actor.body.distanceTo(decoyPosition) <= 95;
+        const targetPos = decoyDrawn ? decoyPosition : playerPos;
+        const targetVel = decoyDrawn ? ZERO_VEC3 : playerVelocity;
+        const allowHostileShot = allowCombatFire && (!lockShedActive || decoyDrawn);
         const shouldDespawn = this.updateHostileActor(
           actor,
           safeDt,
           elapsedSec,
-          playerPos,
-          playerVelocity,
-          allowCombatFire,
+          targetPos,
+          targetVel,
+          allowHostileShot,
         );
         if (shouldDespawn) {
           this.removeActorAt(i);
@@ -4142,7 +4323,7 @@ export class ActorSystem {
       }
     }
 
-    this.updateHostileBolts(safeDt, playerPos, allowCombatFire);
+    this.updateHostileBolts(safeDt, playerPos, allowCombatFire, interceptHostileProjectile);
     this.updatePeacekeeperBolts(safeDt, playerPos, allowCombatFire);
   }
 
