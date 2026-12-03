@@ -69,6 +69,25 @@ describe('Glow World Laws — Canonical Seam Architectural Guards', () => {
     }
   });
 
+  it('enforces Relay Gate Faction Ownership by construction in actorSystem.ts', () => {
+    const actorSrc = ACTOR_SOURCES['../src/actors/actorSystem.ts']!;
+    expect(actorSrc, 'RelayGateRuntimeState must not carry a dispatchFactionId override').not.toMatch(
+      /\bdispatchFactionId\b/,
+    );
+    expect(actorSrc, 'ActorSystem must not mutate live builder factions via setBuilderFaction').not.toMatch(
+      /\bsetBuilderFaction\b/,
+    );
+    expect(actorSrc, 'ActorEntity.factionId must be readonly so live actors cannot flip faction').toContain(
+      'readonly factionId: FactionId;',
+    );
+    expect(
+      actorSrc,
+      'beginGateDispatch must accept (gate, role, durationSec) without a separate factionId override',
+    ).toMatch(
+      /private\s+beginGateDispatch\s*\(\s*gate:\s*RelayGateRuntimeState\s*,\s*role:\s*ActorRole\s*,\s*durationSec:\s*number\s*,?\s*\)/,
+    );
+  });
+
   it('maintains AGENTS.md documenting every canonical World Law entrypoint', () => {
     for (const token of [
       'moveEntity',
@@ -77,6 +96,7 @@ describe('Glow World Laws — Canonical Seam Architectural Guards', () => {
       'WorldBody',
       'ProjectileBody',
       'factionVehicles.ts',
+      'beginGateDispatch',
       'VehicleAbilitySystem',
       'shaderRegistry.ts',
       'DamageSource',

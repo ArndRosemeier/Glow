@@ -12,8 +12,8 @@ import {
   biomeToOwnerFaction,
   getFactionNpcProfile,
   getProtectedFactionsForAllegiance,
+  isCoalitionAlly,
   isCoalitionEnemy,
-  pickCompetingFaction,
   type FactionId,
   type FactionNpcCombatSpec,
   type FactionStructureBlueprintId,
@@ -219,10 +219,15 @@ export interface GateDispatchEvent {
   readonly telegraphSec: number;
 }
 
+/**
+ * Runtime Relay Gate state. All unit dispatches MUST flow through `ActorSystem.beginGateDispatch`
+ * using `gate.factionId` exclusively (no dispatch faction override).
+ * `factionId` is synced solely from `SectorManager.getRelayGatesInActiveSectors()` in `syncRelayGates`.
+ */
 export interface RelayGateRuntimeState {
   readonly gateId: string;
   readonly parcelId: string;
-  readonly factionId: FactionId;
+  factionId: FactionId;
   readonly position: readonly [number, number, number];
   readonly spawnPoint: readonly [number, number, number];
   readonly sx: number;
@@ -233,7 +238,6 @@ export interface RelayGateRuntimeState {
   cooldownRemaining: number;
   dispatching: boolean;
   dispatchRole: ActorRole | null;
-  dispatchFactionId: FactionId | null;
   dispatchTimer: number;
   dispatchDuration: number;
   beamSlot: number;
@@ -341,11 +345,14 @@ export interface ActorSystemOptions {
 
 type BuilderTaskKind = 'parcel' | 'stage_expansion' | 'cross_faction_graft' | null;
 
-/** Spatial position owned by `body`; MUST move via `SectorManager.moveEntity` (through `moveActor`). */
+/**
+ * Spatial position owned by `body` (MUST move via `SectorManager.moveEntity` through `moveActor`).
+ * `factionId` is immutable once spawned: Relay Gates only dispatch `gate.factionId`, and live actors never flip faction mid-flight.
+ */
 interface ActorEntity {
   id: string;
   role: ActorRole;
-  factionId: FactionId;
+  readonly factionId: FactionId;
   mesh: THREE.Mesh;
   readonly body: WorldBody;
   readonly position: ReadonlyVec3;
@@ -1387,7 +1394,6 @@ export class ActorSystem {
       for (const gate of this.relayGates.values()) {
         gate.dispatching = false;
         gate.dispatchRole = null;
-        gate.dispatchFactionId = null;
         gate.dispatchTimer = 0;
         gate.beamSlot = -1;
       }
@@ -1805,19 +1811,6 @@ export class ActorSystem {
     }
   }
 
-  private setBuilderFaction(actor: ActorEntity, factionId: FactionId): void {
-    if (actor.factionId === factionId) return;
-    actor.factionId = factionId;
-    actor.blueprintId = FACTION_DEFINITIONS[factionId].blueprintId;
-    actor.mesh.geometry = this.builderGeoms.get(factionId)!;
-    if (actor.scaffoldMesh) {
-      actor.scaffoldMesh.geometry = this.scaffoldGeoms.get(factionId)!;
-    }
-    const projMat = this.builderBeamMats.get(factionId)!;
-    if (actor.projBeamA) actor.projBeamA.material = projMat;
-    if (actor.projBeamB) actor.projBeamB.material = projMat;
-  }
-
   private removeActorAt(index: number): void {
     const actor = this.actors[index]!;
     this.group.remove(actor.mesh);
@@ -1907,6 +1900,7 @@ export class ActorSystem {
       seen.add(snap.gateId);
       const existing = this.relayGates.get(snap.gateId);
       if (existing) {
+        existing.factionId = snap.factionId;
         if (existing.live && !snap.live) {
           this.silenceGateState(existing);
         } else if (!existing.live && snap.live) {
@@ -1930,7 +1924,6 @@ export class ActorSystem {
           cooldownRemaining: 0,
           dispatching: false,
           dispatchRole: null,
-          dispatchFactionId: null,
           dispatchTimer: 0,
           dispatchDuration: DISPATCH_TELEGRAPH_SEC,
           beamSlot: -1,
@@ -1952,7 +1945,6 @@ export class ActorSystem {
     gate.live = false;
     gate.dispatching = false;
     gate.dispatchRole = null;
-    gate.dispatchFactionId = null;
     gate.dispatchTimer = 0;
     gate.waveRemaining = 0;
     gate.demoHoldTimer = 0;
@@ -1973,15 +1965,15 @@ export class ActorSystem {
     return true;
   }
 
+  /** Canonical Relay Gate dispatch seam: a gate may ONLY ever dispatch its own `gate.factionId`. */
   private beginGateDispatch(
     gate: RelayGateRuntimeState,
     role: ActorRole,
-    factionId: FactionId,
     durationSec: number,
   ): void {
+    const factionId = gate.factionId;
     gate.dispatching = true;
     gate.dispatchRole = role;
-    gate.dispatchFactionId = factionId;
     gate.dispatchDuration = durationSec;
     gate.dispatchTimer = durationSec;
     gate.beamSlot = this.acquireDispatchBeam(gate.gateId, role, factionId);
@@ -2048,10 +2040,9 @@ export class ActorSystem {
 
         if (gate.dispatchTimer <= 0 && gate.demoHoldTimer <= 0) {
           const role = gate.dispatchRole;
-          const fid = gate.dispatchFactionId ?? gate.factionId;
+          const fid = gate.factionId;
           gate.dispatching = false;
           gate.dispatchRole = null;
-          gate.dispatchFactionId = null;
           gate.dispatchTimer = 0;
           this.releaseDispatchBeam(gate);
 
@@ -2067,7 +2058,7 @@ export class ActorSystem {
                 gate.spawnPoint[1],
                 gate.spawnPoint[2],
               );
-              const spawned = this.createActor(role, fid, spawnVec);
+              const spawned = this.createActor(role, gate.factionId, spawnVec);
               spawned.homeGateId = gate.gateId;
               spawned.homePos.copy(spawnVec);
               if (isHostileActorRole(role)) {
@@ -2117,12 +2108,45 @@ export class ActorSystem {
     parcel: SpatialParcel,
     factionOverride?: FactionId,
   ): ActorEntity {
-    const factionId =
-      factionOverride ??
-      pickCompetingFaction(parcel.biomeId, this.nextBuiltSeq + sx * 17 + sz * 31);
+    if (this.relayGates.size === 0) {
+      this.syncRelayGates();
+    }
+    const nativeOwner = biomeToOwnerFaction(parcel.biomeId);
+    let sourceGate: RelayGateRuntimeState | null = null;
+    if (!factionOverride) {
+      let bestOwnerGate: RelayGateRuntimeState | null = null;
+      let bestOwnerDist = Infinity;
+      let bestAnyGate: RelayGateRuntimeState | null = null;
+      let bestAnyDist = Infinity;
+      for (const gate of this.relayGates.values()) {
+        if (!gate.live) continue;
+        const d = Math.hypot(
+          gate.position[0] - parcel.center[0],
+          gate.position[2] - parcel.center[2],
+        );
+        if (gate.factionId === nativeOwner && d < bestOwnerDist) {
+          bestOwnerDist = d;
+          bestOwnerGate = gate;
+        }
+        if (d < bestAnyDist) {
+          bestAnyDist = d;
+          bestAnyGate = gate;
+        }
+      }
+      sourceGate = bestOwnerGate ?? bestAnyGate;
+    }
+    const factionId = factionOverride ?? sourceGate?.factionId ?? nativeOwner;
     const groundY = this.resolveParcelGroundY(parcel);
     const hoverPos = new THREE.Vector3(parcel.center[0], groundY + 17.5, parcel.center[2]);
     const actor = this.createActor('builder', factionId, hoverPos);
+    if (sourceGate) {
+      actor.homeGateId = sourceGate.gateId;
+      actor.homePos.set(
+        sourceGate.spawnPoint[0],
+        sourceGate.spawnPoint[1],
+        sourceGate.spawnPoint[2],
+      );
+    }
     actor.builderTaskKind = 'parcel';
     actor.targetParcelId = parcel.id;
     actor.targetSectorSX = sx;
@@ -2147,14 +2171,28 @@ export class ActorSystem {
     return surf.surfaceType !== 'abyss' ? surf.height : fallbackY;
   }
 
-  private pickNearestLiveUtilityGate(playerPos: ReadonlyVec3): RelayGateRuntimeState | null {
+  private pickNearestLiveUtilityGate(
+    playerPos: ReadonlyVec3,
+    role?: 'harvester' | 'builder',
+  ): RelayGateRuntimeState | null {
     let best: RelayGateRuntimeState | null = null;
-    let bestDist = Infinity;
+    let bestScore = Infinity;
     for (const gate of this.relayGates.values()) {
       if (!gate.live || gate.dispatching) continue;
       const d = Math.hypot(gate.position[0] - playerPos.x, gate.position[2] - playerPos.z);
-      if (d < bestDist) {
-        bestDist = d;
+      let score = d;
+      if (role) {
+        let sameRoleCount = 0;
+        let otherUtilCount = 0;
+        for (const a of this.actors) {
+          if (a.homeGateId !== gate.gateId) continue;
+          if (a.role === role) sameRoleCount++;
+          else if (a.role === 'harvester' || a.role === 'builder') otherUtilCount++;
+        }
+        score += sameRoleCount * 140 + otherUtilCount * 45;
+      }
+      if (score < bestScore) {
+        bestScore = score;
         best = gate;
       }
     }
@@ -2229,12 +2267,7 @@ export class ActorSystem {
         for (const item of eligible) {
           if (hostileSlots <= 0) break;
           const dispatchRole = selectHostileRoleForHeat(heatTier, altitude, counts, this.rng.next());
-          this.beginGateDispatch(
-            item.gate,
-            dispatchRole,
-            item.gate.factionId,
-            DISPATCH_TELEGRAPH_SEC,
-          );
+          this.beginGateDispatch(item.gate, dispatchRole, DISPATCH_TELEGRAPH_SEC);
           if (dispatchRole === 'enforcer') counts.enforcers++;
           else if (dispatchRole === 'interceptor') counts.interceptors++;
           else if (dispatchRole === 'aegis_bastion') counts.aegisBastions++;
@@ -2244,21 +2277,20 @@ export class ActorSystem {
       }
     }
 
-    // 2. Utility Harvesters & Builders emerge physically from the nearest live Relay Gate (0.85s)
+    // 2. Utility Harvesters & Builders emerge physically from nearby live Relay Gates (0.85s),
+    //    strictly matching each gate's own `gate.factionId`.
     //    If all local Relay Gates in loaded sectors are destroyed, zero new actors spawn locally.
     if (this.countByRole('harvester') + this.countPendingByRole('harvester') < this.maxHarvesters) {
-      const gate = this.pickNearestLiveUtilityGate(playerPos);
+      const gate = this.pickNearestLiveUtilityGate(playerPos, 'harvester');
       if (gate) {
-        this.beginGateDispatch(gate, 'harvester', 'reclaimers', UTILITY_TELEGRAPH_SEC);
+        this.beginGateDispatch(gate, 'harvester', UTILITY_TELEGRAPH_SEC);
       }
     }
 
     if (this.countByRole('builder') + this.countPendingByRole('builder') < this.maxBuilders) {
-      const gate = this.pickNearestLiveUtilityGate(playerPos);
+      const gate = this.pickNearestLiveUtilityGate(playerPos, 'builder');
       if (gate) {
-        const biome = this.sectorManager.getBiomeInfoAt(playerPos.x, playerPos.z).id;
-        const fid = pickCompetingFaction(biome, this.nextActorSeq);
-        this.beginGateDispatch(gate, 'builder', fid, UTILITY_TELEGRAPH_SEC);
+        this.beginGateDispatch(gate, 'builder', UTILITY_TELEGRAPH_SEC);
       }
     }
   }
@@ -2286,7 +2318,7 @@ export class ActorSystem {
       }
       if (claimed.has(part.spec.id)) continue;
       const owner = part.spec.factionId ?? biomeToOwnerFaction(sector.biomeId);
-      if (owner === actor.factionId) continue;
+      if (owner === actor.factionId || isCoalitionAlly(owner, actor.factionId)) continue;
 
       const distPlayer = part.mesh.position.distanceTo(playerPos);
       if (distPlayer > 165) continue;
@@ -2402,24 +2434,64 @@ export class ActorSystem {
   }
 
   private emitHarvesterHandoffStream(harvester: ActorEntity): void {
-    let bestTarget: ReadonlyVec3 | null = null;
-    let bestDist = Infinity;
+    let bestSameFaction: ReadonlyVec3 | null = null;
+    let bestSameDist = Infinity;
+    let bestAlly: ReadonlyVec3 | null = null;
+    let bestAllyDist = Infinity;
     for (const other of this.actors) {
       if (other.role !== 'builder') continue;
+      if (!isCoalitionAlly(harvester.factionId, other.factionId)) continue;
       const d = harvester.body.distanceTo(other.position);
-      if (d < bestDist && d > 1.0) {
-        bestDist = d;
-        bestTarget = other.position;
+      if (d <= 1.0) continue;
+      if (other.factionId === harvester.factionId) {
+        if (d < bestSameDist) {
+          bestSameDist = d;
+          bestSameFaction = other.position;
+        }
+      } else if (d < bestAllyDist) {
+        bestAllyDist = d;
+        bestAlly = other.position;
       }
     }
+    let bestTarget: ReadonlyVec3 | null = bestSameFaction ?? bestAlly;
     if (!bestTarget) {
-      const gate = this.pickNearestLiveUtilityGate(harvester.position);
-      if (gate) {
-        bestTarget = this.tmpVecC.set(gate.spawnPoint[0], gate.spawnPoint[1], gate.spawnPoint[2]);
+      let bestGateSame: RelayGateRuntimeState | null = null;
+      let bestGateSameDist = Infinity;
+      let bestGateAlly: RelayGateRuntimeState | null = null;
+      let bestGateAllyDist = Infinity;
+      for (const gate of this.relayGates.values()) {
+        if (!gate.live) continue;
+        if (!isCoalitionAlly(harvester.factionId, gate.factionId)) continue;
+        const d = Math.hypot(
+          gate.position[0] - harvester.position.x,
+          gate.position[2] - harvester.position.z,
+        );
+        if (gate.factionId === harvester.factionId) {
+          if (d < bestGateSameDist) {
+            bestGateSameDist = d;
+            bestGateSame = gate;
+          }
+        } else if (d < bestGateAllyDist) {
+          bestGateAllyDist = d;
+          bestGateAlly = gate;
+        }
+      }
+      const chosenGate = bestGateSame ?? bestGateAlly;
+      if (chosenGate) {
+        bestTarget = this.tmpVecC.set(
+          chosenGate.spawnPoint[0],
+          chosenGate.spawnPoint[1],
+          chosenGate.spawnPoint[2],
+        );
       }
     }
     if (bestTarget) {
-      this.emitActorDataStream(harvester.position, bestTarget, 0xff942e, 'harvester_handoff');
+      this.emitActorDataStream(
+        harvester.position,
+        bestTarget,
+        FACTION_DEFINITIONS[harvester.factionId].glowHex,
+        'harvester_handoff',
+      );
     }
   }
 
@@ -2446,10 +2518,12 @@ export class ActorSystem {
       }
     }
 
-    // Role 1 (Highest priority): Reclaim cleared spatial parcels (preserves Relay Gate rebuilds & space reuse)
+    // Role 1 (Highest priority): Reclaim cleared spatial parcels strictly as actor.factionId
+    // (never mutating a live Builder's faction mid-flight). Prefer own-territory parcels & cleared
+    // relay gates over neutral/enemy expansion parcels.
     const cleared = this.sectorManager.getClearedParcelsInActiveSectors(false);
     let bestParcel: { sx: number; sz: number; parcel: SpatialParcel } | null = null;
-    let bestParcelDist = Infinity;
+    let bestParcelScore = Infinity;
 
     for (const entry of cleared) {
       if (claimedParcels.has(entry.parcel.id)) continue;
@@ -2458,18 +2532,17 @@ export class ActorSystem {
         entry.parcel.center[2] - playerPos.z,
       );
       if (dist > 180) continue;
-      if (dist < bestParcelDist) {
-        bestParcelDist = dist;
+      const parcelOwner = biomeToOwnerFaction(entry.parcel.biomeId);
+      const isOwnTerritory = parcelOwner === actor.factionId;
+      const isOwnRelayGate = entry.parcel.purpose === 'relay_gate' && isOwnTerritory;
+      const score = dist - (isOwnRelayGate ? 45 : isOwnTerritory ? 20 : 0);
+      if (score < bestParcelScore) {
+        bestParcelScore = score;
         bestParcel = { sx: entry.sector.sx, sz: entry.sector.sz, parcel: entry.parcel };
       }
     }
 
     if (bestParcel) {
-      const competing = pickCompetingFaction(
-        bestParcel.parcel.biomeId,
-        this.nextBuiltSeq + bestParcel.sx * 13 + bestParcel.sz * 29,
-      );
-      this.setBuilderFaction(actor, competing);
       const groundY = this.resolveParcelGroundY(bestParcel.parcel);
       this.clearBuilderTask(actor);
       actor.builderTaskKind = 'parcel';
@@ -2483,11 +2556,12 @@ export class ActorSystem {
     }
 
     // Role 2 & 3: Grand Plan Incremental Megastructure Stage Expansion & Cross-Faction Architectural Grafting
+    // Always constructs using actor.factionId without ever mutating a live Builder's faction.
     const gpTargets = this.sectorManager.getGrandPlanTargetsInActiveSectors();
     let bestStageTarget: GrandPlanTarget | null = null;
-    let bestStageDist = Infinity;
+    let bestStageScore = Infinity;
     let bestGraftTarget: GrandPlanTarget | null = null;
-    let bestGraftDist = Infinity;
+    let bestGraftScore = Infinity;
 
     for (const target of gpTargets) {
       if (claimedGrandPlans.has(target.id)) continue;
@@ -2497,13 +2571,15 @@ export class ActorSystem {
       );
       if (dist > 220) continue;
       if (target.kind === 'stage_expansion') {
-        if (dist < bestStageDist) {
-          bestStageDist = dist;
+        const score = dist - (target.nativeFactionId === actor.factionId ? 25 : 0);
+        if (score < bestStageScore) {
+          bestStageScore = score;
           bestStageTarget = target;
         }
       } else if (target.kind === 'cross_faction_graft') {
-        if (dist < bestGraftDist) {
-          bestGraftDist = dist;
+        const score = dist - (target.nativeFactionId !== actor.factionId ? 40 : 0);
+        if (score < bestGraftScore) {
+          bestGraftScore = score;
           bestGraftTarget = target;
         }
       }
@@ -2511,17 +2587,6 @@ export class ActorSystem {
 
     const chosenTarget = bestStageTarget ?? bestGraftTarget;
     if (chosenTarget) {
-      const adoptingFaction =
-        chosenTarget.kind === 'cross_faction_graft'
-          ? pickCompetingFaction(
-              chosenTarget.biomeId,
-              this.nextBuiltSeq + chosenTarget.sx * 19 + chosenTarget.sz * 37,
-            )
-          : pickCompetingFaction(
-              chosenTarget.biomeId,
-              this.nextBuiltSeq + chosenTarget.sx * 11 + chosenTarget.sz * 23,
-            );
-      this.setBuilderFaction(actor, adoptingFaction);
       this.clearBuilderTask(actor);
       actor.builderTaskKind = chosenTarget.kind;
       actor.grandPlanTargetId = chosenTarget.id;
@@ -2568,15 +2633,23 @@ export class ActorSystem {
     // Stream from Builder drone down to the Grand Plan / parcel construction anchor
     this.emitActorDataStream(actor.position, actor.parcelGroundPos, colorHex, 'builder_blueprint');
 
-    // Collaborating Builder peer-to-peer blueprint handshake if another Builder is nearby
+    // Collaborating Builder peer-to-peer blueprint handshake strictly with coalition allies (preferring exact faction)
+    let bestPeer: ReadonlyVec3 | null = null;
+    let bestScore = Infinity;
     for (const other of this.actors) {
-      if (other !== actor && other.role === 'builder') {
-        const d = actor.body.distanceTo(other.position);
-        if (d > 4 && d < 85) {
-          this.emitActorDataStream(actor.position, other.position, colorHex, 'builder_blueprint');
-          break;
+      if (other === actor || other.role !== 'builder') continue;
+      if (!isCoalitionAlly(actor.factionId, other.factionId)) continue;
+      const d = actor.body.distanceTo(other.position);
+      if (d > 4 && d < 85) {
+        const score = other.factionId === actor.factionId ? d : d + 100;
+        if (score < bestScore) {
+          bestScore = score;
+          bestPeer = other.position;
         }
       }
+    }
+    if (bestPeer) {
+      this.emitActorDataStream(actor.position, bestPeer, colorHex, 'builder_blueprint');
     }
   }
 
@@ -3634,7 +3707,7 @@ export class ActorSystem {
         let hitIdx = -1;
         for (let i = 0; i < this.actors.length; i++) {
           const candidate = this.actors[i]!;
-          if (candidate.id === bolt.sourceActorId || candidate.factionId === bolt.factionId) continue;
+          if (candidate.id === bolt.sourceActorId || isCoalitionAlly(candidate.factionId, bolt.factionId)) continue;
           if (
             testProjectileSegmentTarget(
               this.sectorManager,
@@ -3824,7 +3897,8 @@ export class ActorSystem {
   /**
    * Distant Sector Abstract Reuse Tick:
    * Inspects unloaded sectors in SectorDeltaLog for cleared parcels and records
-   * competing-faction BuiltStructureRecords so returning players find transformed plazas.
+   * native-faction BuiltStructureRecords so returning players find rebuilt plazas
+   * honoring each sector's owning faction.
    */
   tickAbstractSpaceReuse(force = false): number {
     const entries = this.sectorManager.deltaLog.listMutatedSectors();
@@ -3843,15 +3917,15 @@ export class ActorSystem {
       const originZ = entry.sz * SECTOR_SIZE;
       const nativeBiome = getDominantBiome(originX, originZ, this.sectorManager.seed);
       const hash = mixHash32(entry.sx * 73856093 ^ entry.sz * 19349663 ^ this.nextBuiltSeq);
-      const competingFaction = pickCompetingFaction(nativeBiome, hash);
-      const def = FACTION_DEFINITIONS[competingFaction];
+      const ownerFaction = biomeToOwnerFaction(nativeBiome);
+      const def = FACTION_DEFINITIONS[ownerFaction];
       const bpSpec = getFactionBlueprintSpec(def.blueprintId);
 
       const record: BuiltStructureRecord = {
         id: `distant_built_${entry.sx}_${entry.sz}_${this.nextBuiltSeq++}`,
         parcelId,
         kind: bpSpec.kind,
-        factionId: competingFaction,
+        factionId: ownerFaction,
         blueprintId: def.blueprintId,
         // [0, 0, 0] signals SectorManager.mountSector to snap directly onto the parcel's exact ground center
         position: [0, 0, 0],
@@ -3885,8 +3959,8 @@ export class ActorSystem {
 
   /**
    * Distant Grand Plan Progression Tick:
-   * Subtly advances unloaded staged megastructures in `SectorDeltaLog` so returning to earlier
-   * sectors reveals newly completed vaulted roofs, upper wings, and cross-faction hybrid trims.
+   * Subtly advances unloaded staged megastructures in `SectorDeltaLog` using the sector's
+   * native faction so returning to earlier sectors reveals newly completed vaulted roofs and wings.
    */
   tickDistantGrandPlans(force = false): number {
     let advanced = 0;
@@ -3900,11 +3974,8 @@ export class ActorSystem {
       if (!force && this.rng.next() > 0.35) continue;
 
       const nextStage = Math.min(4, recorded + 1);
-      const adopting = pickCompetingFaction(
-        info.biomeId,
-        mixHash32(info.sx * 73856093 ^ info.sz * 19349663 ^ nextStage),
-      );
-      this.sectorManager.deltaLog.setGrandPlanStage(megaId, nextStage, adopting);
+      const ownerFaction = biomeToOwnerFaction(info.biomeId);
+      this.sectorManager.deltaLog.setGrandPlanStage(megaId, nextStage, ownerFaction);
       info.currentStage = nextStage;
       this.grandPlanStagesAdvanced++;
       advanced++;
@@ -4945,7 +5016,7 @@ export class ActorSystem {
     }
     gate.cooldownRemaining = 0;
     gate.waveRemaining = ENFORCER_WAVE_BUDGET;
-    this.beginGateDispatch(gate, 'enforcer', gate.factionId, DISPATCH_TELEGRAPH_SEC);
+    this.beginGateDispatch(gate, 'enforcer', DISPATCH_TELEGRAPH_SEC);
     gate.demoHoldTimer = 8.0;
 
     // Place an emerging Enforcer just above the portal cradle so the dispatch source reads at a glance

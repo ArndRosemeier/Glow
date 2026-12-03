@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.044';
+export const APP_VERSION = '0.045';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,16 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.045',
+    title: 'Relay Gate Faction Ownership by Construction & Coalition Purity Across Harvesters, Builders & Data Streams',
+    date: '2026-12-03',
+    highlights: [
+      'Compile-Time Relay Gate Faction Ownership (`src/actors/actorSystem.ts`, `AGENTS.md`, `tests/worldLaws.test.ts`): removed `dispatchFactionId` from `RelayGateRuntimeState` and removed the separate `factionId` parameter from `beginGateDispatch(gate, role, durationSec)` so every Relay Gate can ONLY ever dispatch units matching `gate.factionId` — eliminating friendly Weavers gates spawning Reclaimers Harvesters or enemy Builders, surfacing all 4 unique faction Harvester silhouettes, distributing utility dispatches cleanly across nearby idle live gates (`pickNearestLiveUtilityGate`), and syncing `existing.factionId = snap.factionId` in `syncRelayGates`.',
+      'Immutable Live Actor Factions & Native Space Reuse (`src/actors/actorSystem.ts`): marked `ActorEntity.factionId` `readonly`, deleted `setBuilderFaction`, removed mid-flight faction flipping from `pickBuilderParcel`, updated `spawnBuilderForParcel` to prefer live gate ownership matching the parcel without overriding gate factions, and aligned offline `tickAbstractSpaceReuse` / `tickDistantGrandPlans` to native sector faction ownership while preserving natural cross-faction grafting by genuine foreign Builders.',
+      'Coalition Purity Across Harvester Targeting, Energy Handoffs, Blueprint Streams & Skirmish Bolts (`src/actors/actorSystem.ts`, `tests/relayGates.test.ts`): guarded `pickHarvesterTarget` and skirmish bolt collision with `isCoalitionAlly` so Harvesters never dismantle own-faction or Coalition Ally buildings, filtered `emitHarvesterHandoffStream` (Builders & Relay Gates) and `emitBuilderBlueprintStreams` peer handshakes strictly by `isCoalitionAlly` (preferring exact faction), and added comprehensive regression & World-Law guards across all 4 factions and all 6 dispatchable unit roles.',
+    ],
+  },
   {
     version: '0.044',
     title: 'Competitive Arena Polish — Spectator Orbit, Neutral Warden Hits, Unified Overhead Ceiling & Live CTF/Tournament Gate',

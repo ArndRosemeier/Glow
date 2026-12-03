@@ -2157,8 +2157,8 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.044", (
-            f"Expected version === '0.044', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.045", (
+            f"Expected version === '0.045', got {final_stats.get('version')}"
         )
         assert (
             s1_stats.get("activeMusicTrack") == "ares_pulse"
@@ -2724,7 +2724,7 @@ def main() -> int:
         assert len(shot_reports) == 54, f"Expected 54 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 54/54 screenshots captured, 0 errors, v0.044, 4 shaders, "
+            "\nVISUAL VERIFICATION PASSED: 54/54 screenshots captured, 0 errors, v0.045, 4 shaders, "
             "0 runtime compiles, 2-Column Coalition War Room, Competitive CTF Arena + Overhead Ceiling, "
             "Coalition Grid War Frontline, Citadel Assault Nexus Conduit Surge, World Perimeter Barrier "
             "& 3D Vehicle Hangar verified."

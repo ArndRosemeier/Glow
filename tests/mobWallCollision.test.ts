@@ -271,11 +271,22 @@ describe('Canonical moveEntity, stepProjectile, and Zero-Clipping Across ALL Mov
           const inLongRange =
             snap.position.x >= fx.westTunnel.startX + 4 && snap.position.x <= fx.westTunnel.endX - 4;
           if (inLongRange && snap.position.y < fx.ceilingY - 0.5) {
-            // Must NEVER cross from outside (z < hw.offset - halfWidth) into the bore
+            // Exact chamfered hexagonal bore profile from mountainTunnel.ts:
+            // vertical liner up to relY=9.6m at halfWidth, then 45° chamfer inward to 6.8m at ceiling
+            const relY = snap.position.y - hw.height;
+            const boreHalfWAtY =
+              relY <= 9.6
+                ? fx.halfWidth
+                : Math.max(
+                    6.8,
+                    fx.halfWidth -
+                      ((relY - 9.6) / (fx.westTunnel.height - 9.6)) * (fx.halfWidth - 6.8),
+                  );
+            // Must NEVER cross from outside (z < hw.offset - boreHalfWAtY) into the bore
             expect(
               snap.position.z,
-              `${role} crossed West Bore tunnel wall at frame ${f} (z=${snap.position.z.toFixed(2)})`,
-            ).toBeLessThan(hw.offset - fx.halfWidth + 0.15);
+              `${role} crossed West Bore tunnel wall at frame ${f} (z=${snap.position.z.toFixed(2)}, relY=${relY.toFixed(2)})`,
+            ).toBeLessThan(hw.offset - boreHalfWAtY + 0.15);
           }
         }
       }

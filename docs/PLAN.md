@@ -404,4 +404,26 @@ Healthy StarCraft-style asymmetric rock-paper-scissors triangle without any auto
   - `python3 scripts/verify-visual.py`: exit `0` — `54/54` screenshots captured, `0` console/page errors, `v0.044`, `4` canonical shaders, `0` runtime compiles, `0` budget violations.
   - `python3 scripts/playtest-session.py`: exit `0` — `8/8` scenarios verified, `11/11` screenshots captured, `0` console/page errors, `4` canonical shaders, `0` runtime compiles, `v0.044`.
 
+---
+
+## 19. Glow v0.045 — Relay Gate Faction Ownership by Construction & Coalition Purity
+
+- [x] **Compile-Time Relay Gate Faction Ownership (`src/actors/actorSystem.ts`, `AGENTS.md`, `tests/worldLaws.test.ts`)**:
+  - Removed `dispatchFactionId` from `RelayGateRuntimeState` and removed the separate `factionId` parameter from `beginGateDispatch(gate, role, durationSec)` so `beginGateDispatch` and `updateRelayGates` ALWAYS spawn `this.createActor(role, gate.factionId, spawnVec)`.
+  - Updated `maintainPopulation` to dispatch native Harvesters and Builders matching `gate.factionId` (surfacing all 4 unique faction Harvester silhouettes), upgraded `pickNearestLiveUtilityGate` to distribute utility dispatches cleanly across nearby idle live gates, and synced `existing.factionId = snap.factionId` in `syncRelayGates`.
+  - Documented the **Relay Gate Faction Ownership** World Law in `AGENTS.md` and enforced it statically in `tests/worldLaws.test.ts` (forbidding `dispatchFactionId`, forbidding `setBuilderFaction`, requiring `readonly factionId: FactionId` on `ActorEntity`, and locking the 3-arg `beginGateDispatch` signature).
+- [x] **Immutable Live Actor Factions & Native Space Reuse (`src/actors/actorSystem.ts`)**:
+  - Marked `ActorEntity.factionId` `readonly` and deleted `setBuilderFaction` so live Builders can never flip faction mid-flight in `pickBuilderParcel` (or anywhere else).
+  - Updated `spawnBuilderForParcel` to prefer a live gate matching the parcel's owning faction (or nearest live gate strictly as `gate.factionId`, never overriding gate ownership), updated `pickBuilderParcel` to prefer own-territory/relay-gate parcels and genuine cross-faction graft hosts while always building strictly as `actor.factionId`, and aligned offline `tickAbstractSpaceReuse` / `tickDistantGrandPlans` to native sector ownership.
+- [x] **Coalition Purity Across Harvester Targeting, Data Streams & Skirmish Bolts (`src/actors/actorSystem.ts`, `tests/relayGates.test.ts`, `tests/mobWallCollision.test.ts`)**:
+  - Guarded `pickHarvesterTarget` and skirmish bolt hit checks with `isCoalitionAlly` so Harvesters never dismantle own-faction or Coalition Ally buildings and skirmish bolts never hit Coalition Allies.
+  - Filtered `emitHarvesterHandoffStream` (Builders & Relay Gates) and `emitBuilderBlueprintStreams` peer handshakes strictly by `isCoalitionAlly` (preferring exact faction), with faction-colored harvester handoff beams.
+  - Added 4 comprehensive regression tests in `tests/relayGates.test.ts` (`7/7` passing) covering all 4 factions & all 6 dispatchable unit roles (`harvester`, `builder`, `enforcer`, `interceptor`, `aegis_bastion`, `null_reaper`), immutable Builder `factionId` + natural cross-faction grafting, Coalition-safe Harvester targeting, and Coalition-pure data streams; updated `tests/mobWallCollision.test.ts` to evaluate the exact chamfered hexagonal bore profile (`mountainTunnel.ts`) above the `9.6m` shoulder.
+- [x] **4-Gate Release Verification (`v0.045`)**:
+  - `npm run check`: exit `0` (`tsc --noEmit`, Vitest `59/59` files / `441/441` tests, `test:tools` `50/50` tests, `dup:candidates`, `repeated:code`, `vite build`).
+  - `npm run balance:sim`: exit `0` (all 4 balance gates passing across `3,640` deterministic battles: `2,880` 1v1 + `600` 4v4 + `160` 2v2).
+  - `python3 scripts/verify-visual.py`: exit `0` — `54/54` screenshots captured, `0` console/page errors, `v0.045`, `4` canonical shaders, `0` runtime compiles, `0` budget violations.
+  - `python3 scripts/playtest-session.py`: exit `0` — `8/8` scenarios verified, `11/11` screenshots captured, `0` console/page errors, `4` canonical shaders, `0` runtime compiles, `v0.045`.
+
+
 
