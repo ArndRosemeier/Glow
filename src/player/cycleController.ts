@@ -253,6 +253,15 @@ const DELTA_MAX_PITCH = 0.68;
 const DELTA_MAX_BANK = 0.72;
 const DELTA_FLOOR_CUSHION = 1.4;
 const DELTA_BOOST_LOCKOUT_SEC = 1.1;
+export const FLYER_CAMERA_PITCH_DEADZONE = 0.03;
+
+/** Maps active camera pitch (+up, -down) through a small level deadzone so near-horizontal flight never drifts. */
+function resolveFlyerCameraPitch(cameraPitch: number | undefined): number {
+  if (typeof cameraPitch !== 'number' || !Number.isFinite(cameraPitch)) return 0;
+  const clamped = clampScalar(cameraPitch, -0.78, 0.78);
+  if (Math.abs(clamped) <= FLYER_CAMERA_PITCH_DEADZONE) return 0;
+  return clamped - Math.sign(clamped) * FLYER_CAMERA_PITCH_DEADZONE;
+}
 
 /**
  * Multi-form physics controller supporting on-the-fly morphing across all 4 autonomous forms:
@@ -2065,8 +2074,17 @@ export class CycleController {
       typeof input.steerPitchDelta === 'number' && Number.isFinite(input.steerPitchDelta)
         ? clampScalar(input.steerPitchDelta, -0.45, 0.45)
         : 0;
+    const effectiveCamPitch = resolveFlyerCameraPitch(input.cameraPitch);
     this._yaw += steer * turnRate * safeDt + mouseYaw;
-    this.forward.set(-Math.sin(this._yaw), 0, -Math.cos(this._yaw));
+    const horizFwdX = -Math.sin(this._yaw);
+    const horizFwdZ = -Math.cos(this._yaw);
+
+    // Decompose W/S thrust cleanly along the 3D camera forward vector (cos(pitch) horiz, sin(pitch) vert);
+    // releasing W/S holds current hover altitude cleanly while Space/C remain additive pure-vertical controls.
+    const flightPitch = throttle !== 0 ? effectiveCamPitch : 0;
+    const cosP = Math.cos(flightPitch);
+    const sinP = Math.sin(flightPitch);
+    this.forward.set(horizFwdX * cosP, sinP, horizFwdZ * cosP).normalize();
 
     const maxFwd = this.resolveOverspeedCap(
       this._boosting ? hoverBoostCap : hoverBaseCruise * this._topSpeedMultiplier,
@@ -2085,29 +2103,39 @@ export class CycleController {
 
     const targetVx = this.forward.x * this._forwardSpeed;
     const targetVz = this.forward.z * this._forwardSpeed;
+    const camFlightVy = throttle !== 0 ? this.forward.y * this._forwardSpeed : 0;
     const mouseClimbVel = clampScalar(
       (mousePitch / Math.max(0.008, safeDt)) * 18.0,
       -HOVER_VERTICAL_SPEED * 1.4,
       HOVER_VERTICAL_SPEED * 1.4,
     );
+    const maxVertSpeed = Math.max(HOVER_VERTICAL_SPEED * 1.4, hoverBoostCap * 0.85);
     const targetVy = clampScalar(
-      verticalInput * HOVER_VERTICAL_SPEED + mouseClimbVel,
-      -HOVER_VERTICAL_SPEED * 1.4,
-      HOVER_VERTICAL_SPEED * 1.4,
+      camFlightVy + verticalInput * HOVER_VERTICAL_SPEED + mouseClimbVel,
+      -maxVertSpeed,
+      maxVertSpeed,
     );
     const moveAlpha = expDampFactor(8.5, safeDt);
     this.velocity.x += (targetVx - this.velocity.x) * moveAlpha;
     this.velocity.z += (targetVz - this.velocity.z) * moveAlpha;
     this.velocity.y += (targetVy - this.velocity.y) * expDampFactor(9.5, safeDt);
 
-    // Subtle visual tilt into motion, vertical climb, and mouse steering turn
+    // Responsive chassis nose pitch along camera flight vector, vertical climb, and mouse steering bank
     const mouseSteerNorm = clampScalar(mouseYaw / Math.max(0.01, turnRate * safeDt), -1, 1);
     const effectiveSteer = clampScalar(steer + mouseSteerNorm, -1, 1);
     this._bankAngle += (effectiveSteer * 0.28 - this._bankAngle) * expDampFactor(10, safeDt);
+    const camVisualPitch =
+      throttle !== 0
+        ? effectiveCamPitch * (throttle > 0 ? 0.85 : -0.45)
+        : effectiveCamPitch * 0.35;
+    const levelThrottleTilt = Math.abs(effectiveCamPitch) > 0.01 ? 0 : -throttle * 0.12;
     const targetPitch = clampScalar(
-      -throttle * 0.14 + verticalInput * 0.12 + clampScalar(mousePitch * 4.0, -0.18, 0.18),
-      -0.24,
-      0.24,
+      camVisualPitch +
+        levelThrottleTilt +
+        verticalInput * 0.16 +
+        clampScalar(mousePitch * 4.0, -0.18, 0.18),
+      -0.55,
+      0.55,
     );
     this._pitchAngle += (targetPitch - this._pitchAngle) * expDampFactor(9, safeDt);
     this.surfaceNormal.lerp(this.tmpTargetNormal.set(0, 1, 0), expDampFactor(8, safeDt)).normalize();
@@ -2144,7 +2172,9 @@ export class CycleController {
           this.velocity.x -= wallHit.normalX * inward * 1.05;
           this.velocity.z -= wallHit.normalZ * inward * 1.05;
           this._forwardSpeed =
-            this.velocity.x * this.forward.x + this.velocity.z * this.forward.z;
+            this.velocity.x * this.forward.x +
+            this.velocity.y * this.forward.y +
+            this.velocity.z * this.forward.z;
         }
       }
 
@@ -2286,10 +2316,18 @@ export class CycleController {
         ? clampScalar(input.steerPitchDelta, -0.45, 0.45)
         : 0;
     const mousePitch = this._invertFlightPitch ? -rawMousePitch : rawMousePitch;
+    const hasCameraPitch =
+      typeof input.cameraPitch === 'number' && Number.isFinite(input.cameraPitch);
+    const effectiveCamPitch = resolveFlyerCameraPitch(input.cameraPitch);
 
     // Sustained climbing draws 11 E/s (* energy efficiency); empty energy softens into smooth glide
     // until Energy recharges above DELTA_CLIMB_RECHARGE_THRESHOLD; downward diving grants bonus recovery!
-    const wantsClimb = !dive && (climb || mousePitch > 1e-4 || this._pitchAngle > 0.08);
+    const wantsClimb =
+      !dive &&
+      (climb ||
+        mousePitch > 1e-4 ||
+        (pitchInput === 0 && effectiveCamPitch > 0.05) ||
+        this._pitchAngle > 0.08);
     if (this.energyPool.energy <= DELTA_CLIMB_ENERGY_FLOOR) {
       this._deltaClimbExhausted = true;
     } else if (
@@ -2305,7 +2343,11 @@ export class CycleController {
         const climbScale =
           climb || mousePitch > 1e-4
             ? 1.0
-            : clampScalar(this._pitchAngle / DELTA_MAX_PITCH, 0.35, 1.0);
+            : clampScalar(
+                Math.max(this._pitchAngle, pitchInput === 0 ? effectiveCamPitch : 0) / DELTA_MAX_PITCH,
+                0.35,
+                1.0,
+              );
         this.energyPool.drainContinuous(
           DELTA_CLIMB_ENERGY_RATE * climbScale * this._boostDrainMultiplier,
           safeDt,
@@ -2318,9 +2360,13 @@ export class CycleController {
       } else {
         climbAuthority = 0;
       }
-    } else if (!this._boosting && (dive || this._pitchAngle < -0.08)) {
+    } else if (
+      !this._boosting &&
+      (dive || (pitchInput === 0 && effectiveCamPitch < -0.05) || this._pitchAngle < -0.08)
+    ) {
+      const divePitchRef = Math.min(this._pitchAngle, pitchInput === 0 ? effectiveCamPitch : 0);
       const diveFactor = clampScalar(
-        -this._pitchAngle / DELTA_MAX_PITCH,
+        -divePitchRef / DELTA_MAX_PITCH,
         dive ? 0.5 : 0.2,
         1.0,
       );
@@ -2335,13 +2381,22 @@ export class CycleController {
     if (Math.abs(mousePitch) > 1e-6) {
       const effMousePitch = mousePitch > 0 ? mousePitch * effectiveClimbAuth : mousePitch;
       this._pitchAngle = clampScalar(this._pitchAngle + effMousePitch, -0.85, 0.85);
-    } else if (input.mouseSteerActive && pitchInput === 0) {
-      this._pitchAngle = clampScalar(this._pitchAngle, -0.85, 0.85);
-    } else {
+    } else if (pitchInput !== 0) {
       const effPitchInput = pitchInput > 0 ? pitchInput * effectiveClimbAuth : pitchInput;
       const targetPitch = effPitchInput * DELTA_MAX_PITCH;
-      const pitchLambda = pitchInput !== 0 ? 5.8 : 4.0;
+      this._pitchAngle += (targetPitch - this._pitchAngle) * expDampFactor(5.8, safeDt);
+      this._pitchAngle = clampScalar(this._pitchAngle, -0.85, 0.85);
+    } else if (hasCameraPitch) {
+      // Camera-directed 3D flight: smoothly align Delta Wing trajectory to active camera pitch
+      const targetPitch =
+        effectiveCamPitch > 0 ? effectiveCamPitch * effectiveClimbAuth : effectiveCamPitch;
+      const pitchLambda = Math.abs(effectiveCamPitch) > 1e-4 ? 6.8 : 4.2;
       this._pitchAngle += (targetPitch - this._pitchAngle) * expDampFactor(pitchLambda, safeDt);
+      this._pitchAngle = clampScalar(this._pitchAngle, -0.85, 0.85);
+    } else if (input.mouseSteerActive) {
+      this._pitchAngle = clampScalar(this._pitchAngle, -0.85, 0.85);
+    } else {
+      this._pitchAngle += (0 - this._pitchAngle) * expDampFactor(4.0, safeDt);
       this._pitchAngle = clampScalar(this._pitchAngle, -0.85, 0.85);
     }
 

@@ -500,6 +500,7 @@ function bootstrap(): void {
     steerYawDelta: 0,
     steerPitchDelta: 0,
     mouseSteerActive: false,
+    cameraPitch: undefined,
   };
 
   let dockBoostHeld = false;
@@ -5764,6 +5765,7 @@ function bootstrap(): void {
 
     const steer = inputBindingsRef?.consumePendingSteerDeltas() ?? { yawDelta: 0, pitchDelta: 0 };
     const rmbSteeringHeld = inputBindingsRef?.isRmbSteeringHeld() ?? false;
+    const freeLookActive = inputBindingsRef?.isFreeLookActive() ?? false;
     const mouseFireHeld = inputBindingsRef?.isMouseFireHeld() ?? false;
 
     mergedInput.forward = input.forward || touch.forward;
@@ -5777,6 +5779,7 @@ function bootstrap(): void {
     mergedInput.steerYawDelta = activePlay ? steer.yawDelta : 0;
     mergedInput.steerPitchDelta = activePlay ? steer.pitchDelta : 0;
     mergedInput.mouseSteerActive = activePlay && rmbSteeringHeld;
+    mergedInput.cameraPitch = undefined;
 
     prismSplitCooldown = Math.max(0, prismSplitCooldown - dt);
     repulsorNovaCooldown = Math.max(0, repulsorNovaCooldown - dt);
@@ -5817,6 +5820,18 @@ function bootstrap(): void {
       if (rmbSteeringHeld) {
         cameraRig.decayLookYawOffset(dt);
       }
+      // Keep Delta Wing RMB flight pitch & keyboard Space/C trim cleanly synchronized with CameraRig pitch
+      if (controller.activeFormId === 'delta_wing' && !freeLookActive) {
+        if (Math.abs(steer.pitchDelta) > 1e-6) {
+          const effPitchDelta = controller.invertFlightPitch ? -steer.pitchDelta : steer.pitchDelta;
+          cameraRig.applyPitchRadians(effPitchDelta);
+        } else if (mergedInput.jump || mergedInput.descend) {
+          cameraRig.decayLookPitchOffset(dt, 8.0);
+        }
+      }
+      // Feed active forward-aligned camera pitch into flying/hovering forms (never while peeking with Alt/MMB)
+      const cameraAlignedForward = !freeLookActive && Math.abs(cameraRig.yawOffset) < 0.35;
+      mergedInput.cameraPitch = cameraAlignedForward ? cameraRig.pitchOffset : undefined;
       if (debugForcedSpeed !== null) {
         controller.setForwardSpeed(debugForcedSpeed);
       }
@@ -6050,6 +6065,7 @@ function bootstrap(): void {
     } else if (playing) {
       cameraRig.update(dt, state, sectorManager, activeFormVis, activeFormDef, {
         holdPitchRecenter: Boolean(latestTargetingHud.locked) || mouseFireHeld || mergedInput.fire,
+        freeLookActive,
       });
     } else {
       const titleFrame = applyTitleCameraFrame(dt);

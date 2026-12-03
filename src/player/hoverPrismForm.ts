@@ -325,7 +325,7 @@ const HOVER_PRISM_FORM_SPEC: Omit<PlayerFormDefinition, 'createVisual'> = {
   displayName: 'Hover Prism',
   description:
     'Omnidirectional 6-DOF crystalline repulsor drone with twin counter-rotating gyro rings and continuous mirror-reflecting Beam Cutter.',
-  controlHint: 'WASD Glide · SPACE/C Alt · HOLD LMB Beam',
+  controlHint: 'WASD+RMB Cam Flight · SPACE/C · LMB Beam',
   weaponLabel: 'BEAM CUTTER',
   unlockSource: 'rareRelic',
   morphEnergyCost: 22,

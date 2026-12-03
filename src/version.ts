@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.041';
+export const APP_VERSION = '0.042';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,16 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.042',
+    title: 'Unified 3D Camera-Direction Flight for All Hover & Delta-Wing Flyers',
+    date: '2026-12-03',
+    highlights: [
+      'Intuitive 3D Camera-Direction Flight for All Slot `[2]` Hover Vehicles (`src/player/cycleController.ts`, `src/main.ts`): `Prism Glider`, `Lattice Lens`, `Crucible Skiff`, and `Sanctuary Vessel` now decompose `W`/`S` thrust smoothly along the active 3D camera forward vector (`cos(pitch)` horizontal, `sin(pitch)` vertical, with a `±0.03 rad` level deadzone), tilting the chassis nose into climbs and dives, holding altitude stably when `W`/`S` are released, preserving additive `Space`/`C` pure-vertical controls, and clamping safely against terrain cushions and tunnel ceilings.',
+      'Synchronized Camera & Flight Pitch for All Slot `[3]` Delta-Wing Flyers (`src/player/cycleController.ts`, `src/player/cameraRig.ts`, `src/main.ts`): `Zephyr Kite`, `Orthogon Hawk`, `Slag Gunship`, and `Solaris Seraph` now align their 3D flight trajectory cleanly with active camera look pitch across RMB drag, pointer-lock, and touch drag without double-pitching or desync, while preserving `invertFlightPitch`, `Space`/`C` climb/dive trim, dive energy recovery, and the `150m` soft atmospheric ceiling.',
+      'Flyer Camera Pitch Hold & Free-Look Separation (`src/player/cameraRig.ts`, `src/player/types.ts`, `tests/flyerCameraFlight.test.ts`): disabled pitch auto-recenter for flying/hovering forms so intentional climb/dive angles stay locked where aimed, widened symmetric pitch limits (`-0.68..+0.72 rad`), excluded temporary `Alt`/`MMB` free-look peeks from altering flight pitch, kept ground forms (`cycle`, `siege_monolith`) strictly grounded, and refreshed Slot `[2]`/`[3]` control hints.',
+    ],
+  },
   {
     version: '0.041',
     title: 'Coalition Multiplayer Overhaul — 2-Column Coalition War Room & 4 Host-Selectable Room Rules',

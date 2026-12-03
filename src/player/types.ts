@@ -126,6 +126,11 @@ export interface PlayerInputState {
   steerPitchDelta?: number;
   /** True while right mouse button steering is held (preserves flyer pitch hold without auto-level fight). */
   mouseSteerActive?: boolean;
+  /**
+   * Optional active camera look pitch in radians (+up, -down) for camera-directed 3D flight
+   * in flying/hovering forms (`hover_prism`, `delta_wing`). Omitted while free-looking (`Alt`/`MMB`).
+   */
+  cameraPitch?: number;
 }
 
 /** Persistent telemetry metrics tracked during an active run. */

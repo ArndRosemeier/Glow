@@ -339,4 +339,20 @@ Healthy StarCraft-style asymmetric rock-paper-scissors triangle without any auto
   - `python3 scripts/verify-visual.py`: exit `0` — `53/53` screenshots captured (`1280×720` + `1024×768`), `0` console/page errors, `v0.041`, `4` canonical shaders, `0` runtime compiles, `0` budget violations.
   - `python3 scripts/playtest-session.py`: exit `0` — `7/7` scenarios verified (Scenario 6 migrated to live Coalition Citadel Assault + autosave safety), `8/8` screenshots captured, `0` console/page errors, `4` canonical shaders, `0` runtime compiles, `v0.041`.
 
+---
 
+## 16. Glow v0.042 — Unified 3D Camera-Direction Flight for All Hover & Delta-Wing Flyers
+
+- [x] **Unified 3D Camera-Direction Flight for Slot `[2]` Hover Vehicles (`src/player/cycleController.ts`, `src/player/types.ts`, `src/main.ts`)**:
+  - Added `PlayerInputState.cameraPitch` fed from active forward-aligned `cameraRig.pitchOffset` (strictly excluded while peeking with `Alt`/`MMB` free-look or sideways orbit yaw `>= 0.35 rad`).
+  - Upgraded `CycleController.updateHoverPrism()` so all 4 Slot `[2]` hover vehicles (`Prism Glider`, `Lattice Lens`, `Crucible Skiff`, `Sanctuary Vessel`) decompose `W`/`S` thrust cleanly along the 3D camera forward vector (`cos(pitch)` horizontal, `sin(pitch)` vertical, with a `±0.03 rad` `FLYER_CAMERA_PITCH_DEADZONE` around level), tilt the chassis nose smoothly into climbs and dives, hold altitude stably on `W`/`S` release, preserve additive `Space`/`C` vertical controls, and enforce terrain floor cushions and tunnel ceiling clamps.
+- [x] **Synchronized Camera & Flight Pitch for Slot `[3]` Delta-Wing Flyers (`src/player/cycleController.ts`, `src/player/cameraRig.ts`, `src/main.ts`)**:
+  - Upgraded `CycleController.updateDeltaWing()` so all 4 Slot `[3]` flyers (`Zephyr Kite`, `Orthogon Hawk`, `Slag Gunship`, `Solaris Seraph`) smoothly align 3D flight pitch with active `cameraPitch` across RMB drag, pointer-lock, and touch drag while preserving `invertFlightPitch`, `Space`/`C` climb/dive trim, climb energy & dive recovery tradeoffs, and the `150m` soft atmospheric ceiling.
+  - Updated `CameraRig` to disable pitch auto-recenter for flying/hovering forms (`hover_prism`, `delta_wing`), widen symmetric pitch clamps (`-0.68..+0.72 rad`), add `applyPitchRadians()` and `decayLookPitchOffset()`, and blend Delta Wing camera pitch without double-pitching; ground forms (`cycle`, `siege_monolith`) remain strictly grounded.
+  - Refreshed Slot `[2]` / `[3]` `controlHint` strings in `src/player/hoverPrismForm.ts`, `src/player/deltaWingForm.ts`, and `src/player/factionVehicleVisuals.ts`.
+- [x] **Regression Coverage & 4-Gate Release Verification (`v0.042`, `tests/flyerCameraFlight.test.ts`)**:
+  - Added dedicated unit tests verifying camera-directed climbing, diving, floor cushion clamping, tunnel ceiling clamping, reverse flight, hover stability, deadzone, `Space`/`C`, `CameraRig` pitch sync without double-pitching or auto-recenter, and ground-vehicle invariance.
+  - `npm run check`: exit `0` (`tsc --noEmit`, Vitest `58/58` files / `423/423` tests, `test:tools` `50/50` tests, `dup:candidates`, `repeated:code`, `vite build`).
+  - `npm run balance:sim`: exit `0` (all 4 balance gates passing across `3,640` deterministic battles).
+  - `python3 scripts/verify-visual.py`: exit `0` — `53/53` screenshots captured, `0` console/page errors, `v0.042`, `4` canonical shaders, `0` runtime compiles, `0` budget violations.
+  - `python3 scripts/playtest-session.py`: exit `0` — `7/7` scenarios verified, `8/8` screenshots captured, `0` console/page errors, `4` canonical shaders, `0` runtime compiles, `v0.042`.

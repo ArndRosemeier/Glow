@@ -1846,7 +1846,7 @@ const SLOT_METADATA: Readonly<
   hover_prism: {
     shortLabel: 'PRISM',
     unlockSource: 'rareRelic',
-    controlHint: 'WASD Glide · SPACE/C Alt · HOLD LMB Beam',
+    controlHint: 'WASD+RMB Cam Flight · SPACE/C · LMB Beam',
     cameraTrailDist: 7.8,
     cameraTrailHeight: 3.1,
     cameraLookAhead: 10.5,
@@ -1856,7 +1856,7 @@ const SLOT_METADATA: Readonly<
   delta_wing: {
     shortLabel: 'DELTA',
     unlockSource: 'heist',
-    controlHint: 'W/S Speed · SPACE/C Pitch · LMB Salvo',
+    controlHint: 'W/S Speed · RMB/SPACE/C Pitch · LMB Salvo',
     cameraTrailDist: 9.2,
     cameraTrailHeight: 3.0,
     cameraLookAhead: 14.0,

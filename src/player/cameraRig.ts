@@ -136,18 +136,32 @@ export class CameraRig {
     const sensitivity = this.isFirstPerson ? 0.0022 : 0.0032;
     const ySign = this.invertY ? 1 : -1;
     this.lookYawOffset = clampScalar(this.lookYawOffset - dx * sensitivity, -1.25, 1.25);
-    this.lookPitchOffset = clampScalar(this.lookPitchOffset + dy * sensitivity * ySign, -0.58, 0.68);
+    this.lookPitchOffset = clampScalar(this.lookPitchOffset + dy * sensitivity * ySign, -0.68, 0.72);
     this.orbitIdleTimer = 0;
+  }
+
+  /** Applies a signed camera pitch delta in radians (+up, -down) to keep flyer pitch & camera pitch synchronized. */
+  applyPitchRadians(deltaRad: number): void {
+    if (!Number.isFinite(deltaRad) || deltaRad === 0) return;
+    this.lookPitchOffset = clampScalar(this.lookPitchOffset + deltaRad, -0.68, 0.72);
+    this.orbitIdleTimer = 0;
+  }
+
+  private decayOffset(current: number, dt: number, rate: number): number {
+    const safeDt = clampScalar(dt, 0, 0.05);
+    if (Math.abs(current) < 1e-4) return 0;
+    if (safeDt <= 0) return current;
+    return current + (0 - current) * expDampFactor(rate, safeDt);
   }
 
   /** Smoothly decays horizontal camera orbit offset toward 0 so the camera follows RMB mouse steering. */
   decayLookYawOffset(dt: number, rate = 7.5): void {
-    const safeDt = clampScalar(dt, 0, 0.05);
-    if (safeDt <= 0 || Math.abs(this.lookYawOffset) < 1e-4) {
-      if (Math.abs(this.lookYawOffset) < 1e-4) this.lookYawOffset = 0;
-      return;
-    }
-    this.lookYawOffset += (0 - this.lookYawOffset) * expDampFactor(rate, safeDt);
+    this.lookYawOffset = this.decayOffset(this.lookYawOffset, dt, rate);
+  }
+
+  /** Smoothly decays vertical camera pitch offset toward 0 (e.g. when keyboard Space/C overrides flyer pitch). */
+  decayLookPitchOffset(dt: number, rate = 7.5): void {
+    this.lookPitchOffset = this.decayOffset(this.lookPitchOffset, dt, rate);
   }
 
   /** Applies relative look drag deltas (e.g. MMB drag, tablet touch look zone, or ground RMB pitch), respecting invertY. */
@@ -204,13 +218,15 @@ export class CameraRig {
     world: WorldQuery,
     form?: PlayerFormVisual,
     formDef?: PlayerFormDefinition,
-    options?: { readonly holdPitchRecenter?: boolean },
+    options?: { readonly holdPitchRecenter?: boolean; readonly freeLookActive?: boolean },
   ): void {
     const safeDt = clampScalar(dt, 0, 0.05);
     const formId = state.formId ?? formDef?.id ?? 'cycle';
     const isDelta = formId === 'delta_wing';
     const isSiege = formId === 'siege_monolith';
     const isHover = formId === 'hover_prism';
+    const isFlyer = isHover || isDelta;
+    const freeLookActive = Boolean(options?.freeLookActive);
 
     // 1. Smoothly approach target zoom & form-specific trail envelope
     this._zoom += (this._targetZoom - this._zoom) * expDampFactor(11, safeDt);
@@ -232,15 +248,22 @@ export class CameraRig {
       this.smoothLookAhead += (targetLookAhead - this.smoothLookAhead) * formBlend;
     }
 
-    // Gentle auto-recenter of orbit offset while moving forward; pause upward pitch recenter while tracking flyers/firing/locked
+    // Gentle auto-recenter of orbit yaw while moving; preserve camera pitch for all flyers & anti-air upward aim
     this.orbitIdleTimer += safeDt;
     if (this.orbitIdleTimer > 1.2 && state.speed > 4) {
       const recenter = expDampFactor(2.4, safeDt);
       this.lookYawOffset += (0 - this.lookYawOffset) * recenter;
-      if (!options?.holdPitchRecenter && this.lookPitchOffset <= 0.05) {
+      if (!options?.holdPitchRecenter && !isFlyer && this.lookPitchOffset <= 0.05) {
         this.lookPitchOffset += (0 - this.lookPitchOffset) * recenter;
       }
     }
+
+    // Unified Delta Wing camera pitch: smoothly uses lookPitchOffset when player pitched the camera
+    // (avoiding double-pitching with state.pitchAngle), and follows state.pitchAngle for keyboard Space/C.
+    const camPitchWeight = clampScalar(Math.abs(this.lookPitchOffset) / 0.06, 0, 1);
+    const effectiveDeltaPitch = freeLookActive
+      ? state.pitchAngle * 0.85 + this.lookPitchOffset
+      : state.pitchAngle * 0.85 * (1 - camPitchWeight) + this.lookPitchOffset;
 
     // 2. Compute 1st-person anchor
     if (form) {
@@ -262,11 +285,15 @@ export class CameraRig {
     }
 
     // Apply subtle look yaw/pitch angle offset to 1st-person look direction
-    if (Math.abs(this.lookYawOffset) > 1e-4 || Math.abs(this.lookPitchOffset) > 1e-4) {
+    if (
+      Math.abs(this.lookYawOffset) > 1e-4 ||
+      Math.abs(this.lookPitchOffset) > 1e-4 ||
+      (isDelta && Math.abs(state.pitchAngle) > 1e-4)
+    ) {
       this.tmpDir.subVectors(this.tmpFpLook, this.tmpFpPos).normalize();
       const lookYaw = state.yaw + this.lookYawOffset * 0.65;
-      const basePitch = isDelta ? state.pitchAngle * 0.75 : -0.02;
-      const pitch = clampScalar(basePitch + this.lookPitchOffset, -0.72, 0.78);
+      const rawFpPitch = isDelta ? effectiveDeltaPitch : -0.02 + this.lookPitchOffset;
+      const pitch = clampScalar(rawFpPitch, -0.76, 0.8);
       const cosP = Math.cos(pitch);
       this.tmpFpLook.set(
         this.tmpFpPos.x - Math.sin(lookYaw) * cosP * 22,
@@ -284,8 +311,8 @@ export class CameraRig {
       -0.55,
       0.55,
     );
-    const targetSlopeLookY = isDelta
-      ? Math.sin(state.pitchAngle) * this.smoothLookAhead * 0.85
+    const targetSlopeLookY = isFlyer
+      ? 0
       : state.grounded
         ? slopeGrade * 4.8
         : clampScalar(state.velocity.y * 0.14, -2.4, 2.2);
@@ -295,11 +322,11 @@ export class CameraRig {
 
     // Keep 3rd-person camera anchored at a steady comfortable height behind the form
     // (mouselook pitches the camera viewing angle instead of sliding camera Y into the floor)
-    const deltaPitchBoomY = isDelta ? -Math.sin(state.pitchAngle) * trailDist * 0.52 : 0;
+    const deltaPitchBoomY = isDelta ? -Math.sin(state.pitchAngle) * trailDist * 0.48 : 0;
     const trailHeight =
       this.smoothTrailHeight +
       deltaPitchBoomY +
-      (isDelta ? 0 : clampScalar(-slopeLookY * 0.22, -0.45, 0.85));
+      (isFlyer ? 0 : clampScalar(-slopeLookY * 0.22, -0.45, 0.85));
 
     this.tmpTpPos.set(
       state.position.x + Math.sin(orbitYaw) * trailDist,
@@ -312,9 +339,16 @@ export class CameraRig {
     const tpHorizDist = Math.max(1.0, trailDist + this.smoothLookAhead);
     // Near-level default horizon pitch (~-0.86°..-1.26°) so unlocked shots travel cleanly downrange instead of diving into the floor
     const baseHorizonPitch = isDelta ? -0.015 : isHover ? -0.018 : isSiege ? -0.02 : -0.022;
-    const baseTpLookY = this.tmpTpPos.y + Math.tan(baseHorizonPitch) * tpHorizDist + slopeLookY;
-    const baseTpPitch = Math.atan2(baseTpLookY - this.tmpTpPos.y, tpHorizDist);
-    const pitchAngle = clampScalar(baseTpPitch + this.lookPitchOffset, -0.78, 0.88);
+    let pitchAngle: number;
+    if (isDelta) {
+      pitchAngle = clampScalar(baseHorizonPitch + effectiveDeltaPitch, -0.78, 0.85);
+    } else if (isHover) {
+      pitchAngle = clampScalar(baseHorizonPitch + this.lookPitchOffset, -0.78, 0.85);
+    } else {
+      const baseTpLookY = this.tmpTpPos.y + Math.tan(baseHorizonPitch) * tpHorizDist + slopeLookY;
+      const baseTpPitch = Math.atan2(baseTpLookY - this.tmpTpPos.y, tpHorizDist);
+      pitchAngle = clampScalar(baseTpPitch + this.lookPitchOffset, -0.78, 0.88);
+    }
     const lookDist = tpHorizDist / Math.max(0.25, Math.cos(pitchAngle));
     const tpLookY = this.tmpTpPos.y + Math.sin(pitchAngle) * lookDist;
 

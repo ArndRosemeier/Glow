@@ -269,7 +269,7 @@ const DELTA_WING_FORM_SPEC: Omit<PlayerFormDefinition, 'createVisual'> = {
   displayName: 'Delta Wing',
   description:
     'High-altitude faceted origami flying wing with dive energy recovery, climb thruster tradeoffs, afterburner surge, and 3-lock Shatter Salvo.',
-  controlHint: 'W/S Speed · SPACE/C Pitch · LMB Salvo',
+  controlHint: 'W/S Speed · RMB/SPACE/C Pitch · LMB Salvo',
   weaponLabel: 'SHATTER SALVO',
   unlockSource: 'heist',
   morphEnergyCost: 22,
