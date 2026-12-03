@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.042';
+export const APP_VERSION = '0.043';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,16 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.043',
+    title: 'Competitive Arena Modes (Capture the Flag & Limited-Lives Tournament), Dynamic Arena Barrier & Neutral Warden Retaliation',
+    date: '2026-12-03',
+    highlights: [
+      'Capture the Flag & Limited-Lives Tournament (`src/net/matchModes.ts`, `src/net/protocol.ts`, `src/net/matchModeVisuals.ts`, `src/actors/aiPilotSystem.ts`): added `capture_the_flag` (symmetrical hardlight flag stands, opponents-only pickup with NO friendly put-back, `-40%` heavy flag speed penalty & `30m` AGL flyer altitude cap for both human & AI carriers, live ground drops on death/disconnect, zero-deadlock scoring to `3`/`5` captures) and `stock_tournament` (`3`/`5`/`7` lives per pilot in both Free-For-All and 2v2 Coalition Teams, elimination banner + spectator orbit view), alongside `Grid War` and `Citadel Assault` — all 4 modes support 100% AI-replaceable slots with 5-tier host-selectable `aiDifficulty` (`ZEN`..`APEX`).',
+      'Dynamic Shrunk Perimeter Barrier, Overhead Arena Ceiling & Ground Anti-Air Camera (`src/world/perimeterBarrier.ts`, `src/world/sectorManager.ts`, `src/world/entityMotion.ts`, `src/player/cycleController.ts`, `src/player/cameraRig.ts`): parameterized `PerimeterBarrierSystem.setActiveHalfExtent` + `moveEntity`/`stepProjectile` to shrink flush to Small (`600m`), Medium (`1200m`), or Large (`2400m`) competitive arenas with a pre-allocated translucent ruby-crimson `65m` AGL Overhead Energy Ceiling (`4` canonical shaders, `0` runtime compiles), and raised ground vehicle (`cycle` & `siege_monolith`) upward look pitch to `+1.15 rad` (`+66°`, total clamp `+1.22 rad`) to eliminate anti-air blind cones.',
+      'Pure Neutral Ground, Max-Min Furthest-Safe Respawns, Neutral Warden Retaliation & War Room/Map Overlays (`src/actors/actorSystem.ts`, `src/ui/multiplayerModal.ts`, `src/ui/matchHud.ts`, `src/ui/worldMapData.ts`): suppressed faction Relay Gate armies in competitive arenas, added `resolveFurthestSafeArenaSpawn` (`argmax min dist` + `2.5s` spawn shield canceling on fire), deployed `2`/`4`/`6` white-silver Neutral Peacekeeper Wardens that stay calm until any human or AI pilot triggers a `2+` kill Rampage or fires on a Warden (`18s` Warden Bounty Lock), upgraded `[P]` War Room & `MatchHud`, and rendered live shrunk arena bounds + flag stands/carriers on the Minimap & Tactical World Map.',
+    ],
+  },
   {
     version: '0.042',
     title: 'Unified 3D Camera-Direction Flight for All Hover & Delta-Wing Flyers',

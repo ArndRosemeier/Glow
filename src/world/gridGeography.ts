@@ -213,9 +213,14 @@ export function clampToPlayableGrid(
   x: number,
   z: number,
   margin: number = GRID_HALF_EXTENT - GRID_PLAYABLE_SOFT_LIMIT,
+  halfExtent: number = GRID_HALF_EXTENT,
 ): ClampedGridPosition {
-  const safeMargin = Math.max(0, Math.min(margin, GRID_HALF_EXTENT));
-  const limit = GRID_HALF_EXTENT - safeMargin;
+  const safeHalfExtent =
+    Number.isFinite(halfExtent) && halfExtent > 0
+      ? Math.min(GRID_HALF_EXTENT, halfExtent)
+      : GRID_HALF_EXTENT;
+  const safeMargin = Math.max(0, Math.min(margin, safeHalfExtent));
+  const limit = safeHalfExtent - safeMargin;
 
   let cx = x;
   let cz = z;

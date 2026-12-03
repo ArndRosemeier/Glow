@@ -44,6 +44,7 @@ export interface RemotePilotMetaPatch {
   readonly factionId?: FactionId | null;
   readonly isWingman?: boolean;
   readonly hasCrown?: boolean;
+  readonly carryingFlag?: boolean;
 }
 
 export interface RemoteMapPilot {
@@ -54,6 +55,7 @@ export interface RemoteMapPilot {
   readonly factionId: FactionId | null;
   readonly isWingman: boolean;
   readonly hasCrown: boolean;
+  readonly carryingFlag?: boolean;
   readonly formId: PlayerFormId;
   readonly x: number;
   readonly y: number;
@@ -90,6 +92,7 @@ export interface RemotePlayerSnapshot {
   readonly factionId: FactionId | null;
   readonly isWingman: boolean;
   readonly hasCrown: boolean;
+  readonly carryingFlag?: boolean;
   readonly formId: PlayerFormId;
   readonly position: THREE.Vector3;
   readonly speed: number;
@@ -123,6 +126,7 @@ interface RemoteSlot {
   visualFactionId: FactionId;
   isWingman: boolean;
   hasCrown: boolean;
+  carryingFlag: boolean;
   directLocal: boolean;
   hasPose: boolean;
   activeFormId: PlayerFormId;
@@ -227,6 +231,7 @@ export class RemotePlayerManager {
         visualFactionId: DEFAULT_REMOTE_FACTION,
         isWingman: false,
         hasCrown: false,
+        carryingFlag: false,
         directLocal: false,
         hasPose: false,
         activeFormId: 'cycle',
@@ -286,6 +291,7 @@ export class RemotePlayerManager {
     this.syncSlotFactionVisuals(freeSlot);
     freeSlot.isWingman = meta?.isWingman ?? false;
     freeSlot.hasCrown = meta?.hasCrown ?? false;
+    freeSlot.carryingFlag = meta?.carryingFlag ?? false;
     freeSlot.directLocal = false;
     freeSlot.hasPose = false;
     freeSlot.activeFormId = 'cycle';
@@ -543,6 +549,7 @@ export class RemotePlayerManager {
       factionId: slot.factionId,
       isWingman: slot.isWingman,
       hasCrown: slot.hasCrown,
+      carryingFlag: slot.carryingFlag,
       formId: slot.activeFormId,
       position: slot.position.clone(),
       speed: slot.velocity.length(),
@@ -564,6 +571,7 @@ export class RemotePlayerManager {
         factionId: slot.factionId,
         isWingman: slot.isWingman,
         hasCrown: slot.hasCrown,
+        carryingFlag: slot.carryingFlag,
         formId: slot.activeFormId,
         x: slot.position.x,
         y: slot.position.y,
@@ -746,6 +754,7 @@ export class RemotePlayerManager {
     }
     if (meta.isWingman !== undefined) slot.isWingman = meta.isWingman;
     if (meta.hasCrown !== undefined) slot.hasCrown = meta.hasCrown;
+    if (meta.carryingFlag !== undefined) slot.carryingFlag = meta.carryingFlag;
   }
 
   private applyFlagsFromPose(slot: RemoteSlot, pose: PosePacket): void {
@@ -757,6 +766,7 @@ export class RemotePlayerManager {
     slot.integrityPct = pose.integrityPct;
     if (pose.hasCrown !== undefined) slot.hasCrown = pose.hasCrown;
     if (pose.isWingman !== undefined) slot.isWingman = pose.isWingman;
+    if (pose.carryingFlag !== undefined) slot.carryingFlag = pose.carryingFlag;
   }
 
   private activateForm(slot: RemoteSlot, nextFormId: PlayerFormId, triggerFlash: boolean): void {
@@ -794,6 +804,7 @@ export class RemotePlayerManager {
     slot.factionId = null;
     slot.isWingman = false;
     slot.hasCrown = false;
+    slot.carryingFlag = false;
     slot.directLocal = false;
     slot.hasPose = false;
     slot.activeFormId = 'cycle';

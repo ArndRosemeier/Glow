@@ -9,23 +9,33 @@ import {
 } from '../factions/index.ts';
 import type { PlayerFormId } from '../player/types.ts';
 import {
+  GRID_PERIMETER_BARRIER_EXTENT,
+  evalBaseTerrainHeight,
   getBorderCheckpoints,
+  isChasmAt,
   type RelayGateSnapshot,
   type SovereignCoreId,
 } from '../world/index.ts';
 import {
   AI_PILOT_ID_BASE,
+  ARENA_HALF_EXTENT_BY_SIZE,
   CITADEL_ASSAULT_DEFAULT_DURATION_SEC,
+  COMPETITIVE_ARENA_CEILING_AGL,
+  CTF_DEFAULT_DURATION_SEC,
   MAX_AI_PILOTS,
+  TOURNAMENT_DEFAULT_DURATION_SEC,
   cloneCoalitionRoomRules,
   defaultCoalitionRoomRules,
+  isCompetitiveArenaMode,
   sanitizeCoalitionRoomRules,
   type AiBackfillMode,
+  type AiDifficultyId,
   type AssaultPhaseId,
   type BorderCheckpointState,
   type CoalitionRoomRules,
   type CoalitionWarState,
   type CombatRuleId,
+  type CtfMatchState,
   type MatchModeConfig,
   type MatchModeDelta,
   type MatchModeId,
@@ -33,11 +43,19 @@ import {
   type MatchPhase,
   type NexusSurgeState,
   type PilotHitWeaponKind,
+  type TournamentMatchState,
+  type TournamentPilotStockState,
   type UnlockRuleId,
   type VictoryReasonId,
+  type WardenBountyEntry,
 } from './protocol.ts';
 
-// ---- Scoring, Objective & Fast-Match Progression Constants ----
+/** Maps any faction ID to its canonical Coalition (`harmonic_pact` or `iron_concord`). */
+export function getCoalitionForFaction(factionId: FactionId): CoalitionId {
+  return FACTION_IDENTITIES[factionId].coalitionId;
+}
+
+// ---- Scoring, Objective & Competitive Arena Constants ----
 
 export const BORDER_CHECKPOINT_CAPTURE_RADIUS = 36;
 export const BORDER_CHECKPOINT_CAPTURE_TIME_SEC = 6.0;
@@ -49,6 +67,103 @@ export const NEXUS_SURGE_INTERVAL_SEC = 150;
 export const NEXUS_SURGE_DURATION_SEC = 75;
 export const NEXUS_SURGE_CAPTURE_TIME_SEC = 8.0;
 export const CITADEL_SIEGE_FINAL_WINDOW_SEC = 240;
+
+/** Horizontal pickup radius (`8m`) for opposing-team CTF flag steals. */
+export const CTF_FLAG_PICKUP_RADIUS = 8.0;
+/** Horizontal delivery radius (`10m`) at own team's CTF flag stand. */
+export const CTF_FLAG_CAPTURE_RADIUS = 10.0;
+/** Distance fraction (`0.62x` arena half-extent) placing symmetrical opposite CTF stands. */
+export const CTF_STAND_EXTENT_FRACTION = 0.62;
+export const CTF_CAPTURE_POINTS = 100;
+
+/** Consecutive kills without dying triggering Neutral Peacekeeper Warden retaliation. */
+export const WARDEN_RAMPAGE_KILL_THRESHOLD = 2;
+/** Duration (seconds) a Neutral Warden Bounty Lock persists without a new kill/provocation. */
+export const WARDEN_BOUNTY_COOLDOWN_SEC = 18.0;
+/** Default spawn-shield grace duration (seconds) after competitive arena respawn (cancels on fire). */
+export const ARENA_RESPAWN_SHIELD_SEC = 2.5;
+
+export interface AiDifficultyProfile {
+  readonly id: AiDifficultyId;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly accuracyMult: number;
+  readonly leadPrecision: number;
+  readonly reactionSec: number;
+  readonly fireCooldownMult: number;
+  readonly damageMult: number;
+  readonly abilityUrgency: number;
+  readonly objectiveUrgency: number;
+}
+
+/** Single canonical 5-tier AI commander difficulty curve shared across all 4 match modes. */
+export const AI_DIFFICULTY_PROFILES: Readonly<Record<AiDifficultyId, AiDifficultyProfile>> =
+  Object.freeze({
+    zen: Object.freeze({
+      id: 'zen',
+      label: 'ZEN',
+      shortLabel: 'ZEN',
+      accuracyMult: 0.55,
+      leadPrecision: 0.2,
+      reactionSec: 0.72,
+      fireCooldownMult: 1.55,
+      damageMult: 0.65,
+      abilityUrgency: 0.25,
+      objectiveUrgency: 0.85,
+    }),
+    calm: Object.freeze({
+      id: 'calm',
+      label: 'CALM',
+      shortLabel: 'CALM',
+      accuracyMult: 0.76,
+      leadPrecision: 0.45,
+      reactionSec: 0.52,
+      fireCooldownMult: 1.25,
+      damageMult: 0.82,
+      abilityUrgency: 0.45,
+      objectiveUrgency: 0.92,
+    }),
+    standard: Object.freeze({
+      id: 'standard',
+      label: 'STANDARD',
+      shortLabel: 'STD',
+      accuracyMult: 1.0,
+      leadPrecision: 0.7,
+      reactionSec: 0.35,
+      fireCooldownMult: 1.0,
+      damageMult: 1.0,
+      abilityUrgency: 0.7,
+      objectiveUrgency: 1.0,
+    }),
+    veteran: Object.freeze({
+      id: 'veteran',
+      label: 'VETERAN',
+      shortLabel: 'VET',
+      accuracyMult: 1.18,
+      leadPrecision: 0.88,
+      reactionSec: 0.22,
+      fireCooldownMult: 0.88,
+      damageMult: 1.08,
+      abilityUrgency: 0.88,
+      objectiveUrgency: 1.06,
+    }),
+    apex: Object.freeze({
+      id: 'apex',
+      label: 'APEX',
+      shortLabel: 'APEX',
+      accuracyMult: 1.32,
+      leadPrecision: 1.0,
+      reactionSec: 0.14,
+      fireCooldownMult: 0.76,
+      damageMult: 1.16,
+      abilityUrgency: 1.0,
+      objectiveUrgency: 1.12,
+    }),
+  });
+
+export function getAiDifficultyProfile(difficulty?: AiDifficultyId | null): AiDifficultyProfile {
+  return AI_DIFFICULTY_PROFILES[difficulty ?? 'standard'] ?? AI_DIFFICULTY_PROFILES.standard;
+}
 
 export const COALITION_CHECKPOINT_CAPTURE_PTS = 45;
 export const COALITION_GATE_SILENCED_PTS = 60;
@@ -244,13 +359,16 @@ const CALLSIGNS_BY_FACTION: Readonly<
 });
 
 /**
- * Deterministic balanced AI commander planner across all 4 `AiBackfillMode` options:
+ * Deterministic balanced AI commander planner across all 4 `AiBackfillMode` options
+ * with 100% AI-replaceable player slots:
  * - `humans_only`: `0` AI pilots
- * - `skirmish`: `4` AI commanders — 1 per faction (2 Harmonic Pact, 2 Iron Concord)
- * - `full_war`: `6` AI commanders — 3 Harmonic Pact, 3 Iron Concord
+ * - `skirmish`: 4 AI commanders in solo (`1` per faction), or dynamically fills up to `4` total
+ *   combatants balanced across both coalitions when `2+` humans are present (vacated slots refill on disconnect)
+ * - `full_war`: `6` AI commanders in solo (`3` HP / `3` IC), or fills up to `8` total combatants (`4v4`)
+ *   capped at `MAX_AI_PILOTS` when `2+` humans are present
  * - `auto_balance`: fills missing factions evenly across BOTH coalitions (guaranteed
- *   balanced 2v2 coalition representation across all 4 factions even in a 1–2 human room;
- *   in `coop_alliance`, reinforces the opposing coalition with boosted enemy commanders).
+ *   balanced 2v2 coalition representation across all 4 factions; in `coop_alliance`,
+ *   reinforces the opposing coalition with boosted enemy commanders).
  */
 export function resolveCoalitionAiBackfillPlan(
   aiBackfill: AiBackfillMode,
@@ -262,24 +380,55 @@ export function resolveCoalitionAiBackfillPlan(
   }
 
   let plannedFactions: FactionId[] = [];
+  const humanCounts: Record<FactionId, number> = {
+    weavers: 0,
+    architects: 0,
+    reclaimers: 0,
+    archivists: 0,
+  };
+  for (const f of humanFactions) {
+    humanCounts[f]++;
+  }
 
-  if (aiBackfill === 'skirmish') {
-    plannedFactions = ['weavers', 'architects', 'reclaimers', 'archivists'];
-  } else if (aiBackfill === 'full_war') {
-    // 3 Harmonic Pact (WVR, ARV, WVR) vs 3 Iron Concord (ARC, REC, REC)
-    plannedFactions = ['weavers', 'architects', 'reclaimers', 'archivists', 'weavers', 'reclaimers'];
-  } else {
-    // auto_balance:
-    const humanCounts: Record<FactionId, number> = {
+  const fillBalancedSlots = (targetAiCount: number): void => {
+    const aiCounts: Record<FactionId, number> = {
       weavers: 0,
       architects: 0,
       reclaimers: 0,
       archivists: 0,
     };
-    for (const f of humanFactions) {
-      humanCounts[f]++;
-    }
+    const countTotal = (f: FactionId): number => humanCounts[f] + aiCounts[f];
+    const totalHp = (): number => countTotal('weavers') + countTotal('archivists');
+    const totalIc = (): number => countTotal('architects') + countTotal('reclaimers');
 
+    const cappedTarget = Math.max(0, Math.min(MAX_AI_PILOTS, targetAiCount));
+    for (let i = 0; i < cappedTarget; i++) {
+      let pick: FactionId;
+      if (totalHp() <= totalIc()) {
+        pick = countTotal('weavers') <= countTotal('archivists') ? 'weavers' : 'archivists';
+      } else {
+        pick = countTotal('architects') <= countTotal('reclaimers') ? 'architects' : 'reclaimers';
+      }
+      plannedFactions.push(pick);
+      aiCounts[pick]++;
+    }
+  };
+
+  if (aiBackfill === 'skirmish') {
+    if (humanFactions.length <= 1) {
+      plannedFactions = ['weavers', 'architects', 'reclaimers', 'archivists'];
+    } else {
+      fillBalancedSlots(Math.max(0, 4 - humanFactions.length));
+    }
+  } else if (aiBackfill === 'full_war') {
+    if (humanFactions.length <= 1) {
+      // 3 Harmonic Pact (WVR, ARV, WVR) vs 3 Iron Concord (ARC, REC, REC)
+      plannedFactions = ['weavers', 'architects', 'reclaimers', 'archivists', 'weavers', 'reclaimers'];
+    } else {
+      fillBalancedSlots(Math.min(MAX_AI_PILOTS, Math.max(0, 8 - humanFactions.length)));
+    }
+  } else {
+    // auto_balance:
     if (combatRule === 'coop_alliance') {
       const coopCoalition: CoalitionId =
         humanFactions.length > 0
@@ -360,6 +509,121 @@ export function resolveCoalitionAiBackfillPlan(
   });
 }
 
+// ---- Max-Min Furthest-Safe Competitive Arena Respawn ----
+
+export interface ArenaRespawnPoint {
+  readonly x: number;
+  readonly z: number;
+  readonly weight?: number;
+}
+
+export interface ArenaRespawnCandidate {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly yaw: number;
+  readonly minEnemyDist: number;
+}
+
+export interface ResolveFurthestSafeArenaSpawnParams {
+  readonly arenaHalfExtent: number;
+  readonly seed: number;
+  readonly enemies: ReadonlyArray<ArenaRespawnPoint>;
+  readonly avoidPoints?: ReadonlyArray<ArenaRespawnPoint>;
+  readonly sampleGroundY?: (x: number, z: number) => number;
+  readonly isPointSafe?: (x: number, z: number) => boolean;
+  readonly sampleCount?: number;
+  readonly margin?: number;
+}
+
+/**
+ * Deterministic Max-Min Furthest-Safe Respawn solver for competitive arenas (`CTF` & `Tournament`).
+ * Samples `24–32` interior grounded points well inside `±(arenaHalfExtent - margin)` (default `36m`),
+ * rejects chasms and obstructed/unsafe points, and returns the candidate maximizing the **minimum
+ * distance** (`argmax min dist`) to every active opposing pilot (with tie-break away from `avoidPoints`).
+ */
+export function resolveFurthestSafeArenaSpawn(
+  params: ResolveFurthestSafeArenaSpawnParams,
+): ArenaRespawnCandidate {
+  const safeHalf = Math.max(80, Math.min(GRID_PERIMETER_BARRIER_EXTENT, params.arenaHalfExtent));
+  const margin = Math.max(16, Math.min(safeHalf * 0.35, params.margin ?? 36));
+  const usable = Math.max(24, safeHalf - margin);
+  const count = Math.max(24, Math.min(32, Math.floor(params.sampleCount ?? 28)));
+  const goldenAngle = 2.399963229728653;
+
+  const sampleY = (x: number, z: number): number => {
+    if (params.sampleGroundY) {
+      const h = params.sampleGroundY(x, z);
+      if (Number.isFinite(h)) return h;
+    }
+    return evalBaseTerrainHeight(x, z, params.seed);
+  };
+
+  let best: ArenaRespawnCandidate | null = null;
+  let bestScore = -Infinity;
+
+  for (let i = 0; i < count; i++) {
+    const frac = (i + 0.5) / count;
+    const ringRadius = usable * (0.34 + 0.64 * Math.sqrt(frac));
+    const angle = i * goldenAngle + ((params.seed & 0xff) * 0.017);
+    const cx = Math.max(-usable, Math.min(usable, Math.cos(angle) * ringRadius));
+    const cz = Math.max(-usable, Math.min(usable, Math.sin(angle) * ringRadius));
+
+    if (isChasmAt(cx, cz, params.seed)) continue;
+    if (params.isPointSafe && !params.isPointSafe(cx, cz)) continue;
+
+    let minEnemyDist = Infinity;
+    for (let e = 0; e < params.enemies.length; e++) {
+      const enemy = params.enemies[e]!;
+      const d = Math.hypot(cx - enemy.x, cz - enemy.z);
+      if (d < minEnemyDist) minEnemyDist = d;
+    }
+    if (!Number.isFinite(minEnemyDist)) {
+      minEnemyDist = usable;
+    }
+
+    // Soft penalty for spawning right on top of enemy flag stand / neutral wardens
+    let avoidPenalty = 0;
+    if (params.avoidPoints && params.avoidPoints.length > 0) {
+      for (let a = 0; a < params.avoidPoints.length; a++) {
+        const av = params.avoidPoints[a]!;
+        const d = Math.hypot(cx - av.x, cz - av.z);
+        const w = av.weight ?? 1.0;
+        if (d < 85) {
+          avoidPenalty += (85 - d) * 0.45 * w;
+        }
+      }
+    }
+
+    const score = minEnemyDist - avoidPenalty;
+    if (score > bestScore) {
+      bestScore = score;
+      const gy = sampleY(cx, cz);
+      // Face cleanly inward toward arena center (0, 0) using Glow yaw convention (-sin(yaw), -cos(yaw))
+      const yaw = Math.atan2(cx, cz);
+      best = {
+        x: Math.round(cx * 100) / 100,
+        y: gy + 0.6,
+        z: Math.round(cz * 100) / 100,
+        yaw,
+        minEnemyDist,
+      };
+    }
+  }
+
+  if (best) return best;
+
+  // Deterministic fallback inside arena bounds
+  const gy = sampleY(0, usable * 0.5);
+  return {
+    x: 0,
+    y: gy + 0.6,
+    z: usable * 0.5,
+    yaw: 0,
+    minEnemyDist: usable * 0.5,
+  };
+}
+
 // ---- Match Quanta Reward Helper ----
 
 export interface MatchQuantaReward {
@@ -396,6 +660,7 @@ export interface MatchPilotInput {
   readonly speed: number;
   readonly formId: PlayerFormId;
   readonly factionId?: FactionId | null;
+  readonly alive?: boolean;
 }
 
 export interface SovereignCoreStatusInput {
@@ -405,12 +670,20 @@ export interface SovereignCoreStatusInput {
 
 export interface MatchStartContext {
   readonly liberatedCoreIds?: ReadonlyArray<SovereignCoreId>;
+  readonly sampleGroundY?: (x: number, z: number) => number;
+  readonly initialPilots?: ReadonlyArray<{
+    readonly pilotId: number;
+    readonly name: string;
+    readonly isAi: boolean;
+    readonly factionId: FactionId;
+  }>;
 }
 
 export interface MatchUpdateContext {
   readonly pilots: ReadonlyArray<MatchPilotInput>;
   readonly relayGates?: ReadonlyArray<RelayGateSnapshot>;
   readonly sovereignCores?: ReadonlyArray<SovereignCoreStatusInput>;
+  readonly sampleGroundY?: (x: number, z: number) => number;
 }
 
 export interface PilotHitInput {
@@ -452,9 +725,29 @@ export interface NexusSurgeEvent {
   readonly capturerPilotIds: number[];
 }
 
+export interface CtfFlagEvent {
+  readonly kind: 'picked_up' | 'dropped' | 'captured';
+  readonly flagTeam: CoalitionId;
+  readonly actorPilotId: number;
+  readonly actorName: string;
+  readonly actorCoalition: CoalitionId;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+}
+
+export interface TournamentEliminationEvent {
+  readonly pilotId: number;
+  readonly name: string;
+  readonly factionId: FactionId;
+  readonly remainingAlive: number;
+}
+
 export interface MatchTickResult {
   readonly checkpointsCaptured: BorderCheckpointCaptureEvent[];
   readonly nexusSurgeEvent: NexusSurgeEvent | null;
+  readonly ctfEvents: CtfFlagEvent[];
+  readonly eliminations: TournamentEliminationEvent[];
   readonly victoryTriggered: boolean;
   readonly passiveTickAwarded: boolean;
 }
@@ -488,8 +781,27 @@ interface MutablePilotStat {
   factionId: FactionId;
   score: number;
   kills: number;
+  deaths: number;
   captures: number;
   warProgress: number;
+  lives: number;
+  eliminated: boolean;
+  killStreak: number;
+  wardenBountyRemainingSec: number;
+  wardenBountyReason: 'rampage' | 'provoked' | null;
+}
+
+interface MutableCtfFlag {
+  readonly team: CoalitionId;
+  status: 'home' | 'carried' | 'dropped';
+  readonly standX: number;
+  readonly standY: number;
+  readonly standZ: number;
+  x: number;
+  y: number;
+  z: number;
+  carrierPilotId: number | null;
+  carrierName: string | null;
 }
 
 function emptyFactionRecord(): Record<FactionId, number> {
@@ -573,15 +885,102 @@ function createInitialNexusSurge(campaignStyle: MatchModeId): NexusSurgeState {
   };
 }
 
+function resolveSafeStandCoords(
+  baseX: number,
+  baseZ: number,
+  seed: number,
+  sampleGroundY?: (x: number, z: number) => number,
+): { x: number; y: number; z: number } {
+  let sx = baseX;
+  let sz = baseZ;
+  if (isChasmAt(sx, sz, seed)) {
+    for (let offset = 20; offset <= 120; offset += 20) {
+      if (!isChasmAt(baseX, baseZ + offset, seed)) {
+        sz = baseZ + offset;
+        break;
+      }
+      if (!isChasmAt(baseX, baseZ - offset, seed)) {
+        sz = baseZ - offset;
+        break;
+      }
+    }
+  }
+  const sampled = sampleGroundY?.(sx, sz);
+  const sy =
+    typeof sampled === 'number' && Number.isFinite(sampled)
+      ? sampled
+      : evalBaseTerrainHeight(sx, sz, seed);
+  return { x: sx, y: sy, z: sz };
+}
+
+function createInitialCtfFlags(
+  arenaHalfExtent: number,
+  seed: number,
+  sampleGroundY?: (x: number, z: number) => number,
+): Record<CoalitionId, MutableCtfFlag> {
+  const standDist = Math.round(arenaHalfExtent * CTF_STAND_EXTENT_FRACTION);
+  const hpPos = resolveSafeStandCoords(-standDist, 0, seed, sampleGroundY);
+  const icPos = resolveSafeStandCoords(standDist, 0, seed, sampleGroundY);
+  return {
+    harmonic_pact: {
+      team: 'harmonic_pact',
+      status: 'home',
+      standX: hpPos.x,
+      standY: hpPos.y,
+      standZ: hpPos.z,
+      x: hpPos.x,
+      y: hpPos.y,
+      z: hpPos.z,
+      carrierPilotId: null,
+      carrierName: null,
+    },
+    iron_concord: {
+      team: 'iron_concord',
+      status: 'home',
+      standX: icPos.x,
+      standY: icPos.y,
+      standZ: icPos.z,
+      x: icPos.x,
+      y: icPos.y,
+      z: icPos.z,
+      carrierPilotId: null,
+      carrierName: null,
+    },
+  };
+}
+
+function resolveArenaHalfExtentForRules(rules: CoalitionRoomRules): number {
+  if (!isCompetitiveArenaMode(rules.campaignStyle)) {
+    return GRID_PERIMETER_BARRIER_EXTENT;
+  }
+  return ARENA_HALF_EXTENT_BY_SIZE[rules.arenaSize ?? 'medium'] ?? 600;
+}
+
+function resolveTimeLimitForRules(rules: CoalitionRoomRules): number | null {
+  if (rules.campaignStyle === 'citadel_assault') {
+    return rules.durationSec ?? CITADEL_ASSAULT_DEFAULT_DURATION_SEC;
+  }
+  if (rules.campaignStyle === 'capture_the_flag') {
+    return rules.durationSec ?? CTF_DEFAULT_DURATION_SEC;
+  }
+  if (rules.campaignStyle === 'stock_tournament') {
+    return rules.durationSec ?? TOURNAMENT_DEFAULT_DURATION_SEC;
+  }
+  return null;
+}
+
 /**
- * Single Canonical Coalition War Engine driving both Solo Offline and GameHub Multiplayer rooms:
- * - **Campaign Styles**: `grid_war` (drop-in persistent open-world coalition war with wave reset) &
- *   `citadel_assault` (escalating 3-phase 12-min timed match with Nexus Conduit Surges).
+ * Single Canonical Coalition War & Competitive Arena Engine driving both Solo Offline and GameHub rooms:
+ * - **Campaign & Arena Modes**: `grid_war`, `citadel_assault`, `capture_the_flag`, `stock_tournament`.
  * - **Diplomacy**: `coalition_pvp`, `coop_alliance`, `free_for_all`.
  * - **Unlocks**: `all_unlocked`, `fast_match` (live War-Progress tiers), `keep_save`.
- * - **Objectives**: 16 canonical Border Checkpoints, Relay Gates, 4 Sovereign Citadels, and Nexus Conduit Surge.
+ * - **Competitive Systems**: Symmetrical CTF flags (opponents-only carry, `-40%` speed, `30m` AGL cap,
+ *   no friendly put-back, drop on death, zero-deadlock scoring), Limited-Lives Tournament (`3/5/7` stocks,
+ *   FFA & 2v2 Teams), shrunk arena extents (`600m / 1200m / 2400m`), `65m` AGL overhead ceiling, and
+ *   Neutral Peacekeeper Warden Retaliation Bounties (`2+` kill rampage or direct provocation).
  */
 export class MatchModeController {
+  private readonly seed: number;
   private rules: CoalitionRoomRules = defaultCoalitionRoomRules('grid_war');
   private phase: MatchPhase = 'active';
   private matchSeq = 1;
@@ -604,11 +1003,19 @@ export class MatchModeController {
   private checkpointRevision = 1;
   private readonly pilotStats = new Map<number, MutablePilotStat>();
 
+  // Competitive Arena state (CTF + Stock Tournament)
+  private arenaHalfExtent: number = GRID_PERIMETER_BARRIER_EXTENT;
+  private overheadCeilingAgl: number | null = null;
+  private ctfCaptures: Record<CoalitionId, number> = emptyCoalitionRecord();
+  private ctfFlags: Record<CoalitionId, MutableCtfFlag> | null = null;
+  private lastGroundSampler?: (x: number, z: number) => number;
+
   constructor(
-    _seed = 1337,
+    seed = 1337,
     initialConfig?: MatchModeConfig,
     startContext?: MatchStartContext,
   ) {
+    this.seed = seed;
     this.startMode(initialConfig ?? { mode: 'grid_war' }, startContext);
   }
 
@@ -636,6 +1043,14 @@ export class MatchModeController {
     return this.elapsedSec;
   }
 
+  getArenaHalfExtent(): number {
+    return this.arenaHalfExtent;
+  }
+
+  getOverheadCeilingAgl(): number | null {
+    return this.overheadCeilingAgl;
+  }
+
   getCheckpointRevision(): number {
     return this.checkpointRevision;
   }
@@ -648,9 +1063,99 @@ export class MatchModeController {
     return this.pilotStats.get(pilotId)?.warProgress ?? 0;
   }
 
+  /** Returns `true` when `pilotId` is currently carrying an opposing team's CTF flag. */
+  isPilotCarryingFlag(pilotId: number): boolean {
+    return this.getCarriedFlagTeam(pilotId) !== null;
+  }
+
+  /** Returns the owning coalition of the flag carried by `pilotId`, or `null`. */
+  getCarriedFlagTeam(pilotId: number): CoalitionId | null {
+    if (!this.ctfFlags || this.rules.campaignStyle !== 'capture_the_flag') return null;
+    if (this.ctfFlags.harmonic_pact.status === 'carried' && this.ctfFlags.harmonic_pact.carrierPilotId === pilotId) {
+      return 'harmonic_pact';
+    }
+    if (this.ctfFlags.iron_concord.status === 'carried' && this.ctfFlags.iron_concord.carrierPilotId === pilotId) {
+      return 'iron_concord';
+    }
+    return null;
+  }
+
+  getCtfState(): CtfMatchState | null {
+    if (!this.ctfFlags || this.rules.campaignStyle !== 'capture_the_flag') return null;
+    return {
+      scoreLimit: this.rules.scoreLimit ?? 3,
+      captures: cloneCoalitionRecord(this.ctfCaptures),
+      flags: {
+        harmonic_pact: { ...this.ctfFlags.harmonic_pact },
+        iron_concord: { ...this.ctfFlags.iron_concord },
+      },
+    };
+  }
+
+  /** Returns `true` when `pilotId` has hit `0` lives in `stock_tournament`. */
+  isPilotEliminated(pilotId: number): boolean {
+    if (this.rules.campaignStyle !== 'stock_tournament') return false;
+    return Boolean(this.pilotStats.get(pilotId)?.eliminated);
+  }
+
+  getPilotRemainingLives(pilotId: number): number | null {
+    if (this.rules.campaignStyle !== 'stock_tournament') return null;
+    const st = this.pilotStats.get(pilotId);
+    return st ? st.lives : (this.rules.stockLives ?? 5);
+  }
+
+  getTournamentState(): TournamentMatchState | null {
+    if (this.rules.campaignStyle !== 'stock_tournament') return null;
+    const stockLives = this.rules.stockLives ?? 5;
+    const stocks: TournamentPilotStockState[] = Array.from(this.pilotStats.values())
+      .map((s) => ({
+        pilotId: s.pilotId,
+        name: s.name,
+        isAi: s.isAi,
+        factionId: s.factionId,
+        coalitionId: FACTION_IDENTITIES[s.factionId].coalitionId,
+        lives: s.lives,
+        maxLives: stockLives,
+        eliminated: s.eliminated,
+        kills: s.kills,
+        deaths: s.deaths,
+      }))
+      .sort((a, b) => {
+        if (a.eliminated !== b.eliminated) return a.eliminated ? 1 : -1;
+        if (b.lives !== a.lives) return b.lives - a.lives;
+        if (b.kills !== a.kills) return b.kills - a.kills;
+        return a.pilotId - b.pilotId;
+      });
+    const alivePilots = stocks.filter((s) => !s.eliminated).length;
+    return {
+      stockLives,
+      alivePilots,
+      totalPilots: stocks.length,
+      stocks,
+    };
+  }
+
+  /** Returns all currently active Neutral Peacekeeper Warden Retaliation Bounties. */
+  getActiveWardenBounties(): WardenBountyEntry[] {
+    const out: WardenBountyEntry[] = [];
+    for (const st of this.pilotStats.values()) {
+      if (st.wardenBountyRemainingSec > 0 && st.wardenBountyReason && !st.eliminated) {
+        out.push({
+          pilotId: st.pilotId,
+          name: st.name,
+          reason: st.wardenBountyReason,
+          killStreak: st.killStreak,
+          remainingSec: Math.round(st.wardenBountyRemainingSec * 10) / 10,
+        });
+      }
+    }
+    out.sort((a, b) => b.remainingSec - a.remainingSec || a.pilotId - b.pilotId);
+    return out;
+  }
+
   /**
-   * Updates host-selectable room rules cleanly. Changing `campaignStyle` starts a fresh
-   * campaign/match state; toggling diplomacy, unlocks, or AI backfill updates live in-place!
+   * Updates host-selectable room rules cleanly. Changing `campaignStyle`, `arenaSize`, or
+   * `stockLives` resets match state; toggling diplomacy, unlocks, AI backfill, or AI difficulty updates live!
    */
   updateRules(
     partial: Partial<CoalitionRoomRules>,
@@ -658,20 +1163,33 @@ export class MatchModeController {
   ): MatchModeSnapshot {
     const nextStyle = partial.campaignStyle ?? this.rules.campaignStyle;
     const styleChanged = nextStyle !== this.rules.campaignStyle;
+    const styleDefaults = defaultCoalitionRoomRules(nextStyle);
     const mergedFallback: CoalitionRoomRules = styleChanged
       ? {
-          ...this.rules,
-          campaignStyle: nextStyle,
-          unlockRule:
-            partial.unlockRule ?? (nextStyle === 'citadel_assault' ? 'fast_match' : 'all_unlocked'),
-          durationSec:
-            nextStyle === 'citadel_assault' ? CITADEL_ASSAULT_DEFAULT_DURATION_SEC : undefined,
+          ...styleDefaults,
+          aiBackfill: this.rules.aiBackfill,
+          aiDifficulty: partial.aiDifficulty ?? this.rules.aiDifficulty ?? 'standard',
+          unlockRule: partial.unlockRule ?? styleDefaults.unlockRule,
+          combatRule: partial.combatRule ?? styleDefaults.combatRule,
+          ...(isCompetitiveArenaMode(nextStyle)
+            ? { arenaSize: partial.arenaSize ?? this.rules.arenaSize ?? 'medium' }
+            : {}),
         }
       : this.rules;
 
-    const sanitized = sanitizeCoalitionRoomRules({ ...this.rules, ...partial }, mergedFallback);
+    const sanitized = sanitizeCoalitionRoomRules(
+      styleChanged
+        ? { ...mergedFallback, ...partial, campaignStyle: nextStyle }
+        : { ...this.rules, ...partial },
+      mergedFallback,
+    );
 
-    if (styleChanged || options.resetMatch) {
+    const arenaChanged = sanitized.arenaSize !== this.rules.arenaSize;
+    const livesChanged =
+      sanitized.campaignStyle === 'stock_tournament' &&
+      sanitized.stockLives !== this.rules.stockLives;
+
+    if (styleChanged || arenaChanged || livesChanged || options.resetMatch) {
       return this.startMode(
         {
           mode: sanitized.campaignStyle,
@@ -683,15 +1201,12 @@ export class MatchModeController {
     }
 
     this.rules = sanitized;
-    this.timeLimitSec =
-      sanitized.campaignStyle === 'citadel_assault'
-        ? (sanitized.durationSec ?? CITADEL_ASSAULT_DEFAULT_DURATION_SEC)
-        : null;
+    this.timeLimitSec = resolveTimeLimitForRules(sanitized);
     this.dirty = true;
     return this.exportSnapshot();
   }
 
-  /** Starts a fresh Coalition War (`grid_war` or `citadel_assault`) with sanitized room rules. */
+  /** Starts a fresh match across any of the 4 modes with sanitized room rules. */
   startMode(config: MatchModeConfig, context: MatchStartContext = {}): MatchModeSnapshot {
     const defaults = defaultCoalitionRoomRules(config.mode);
     const mergedRules = sanitizeCoalitionRoomRules(
@@ -712,10 +1227,11 @@ export class MatchModeController {
     this.winnerId = null;
     this.victoryReason = null;
 
-    this.timeLimitSec =
-      mergedRules.campaignStyle === 'citadel_assault'
-        ? (mergedRules.durationSec ?? CITADEL_ASSAULT_DEFAULT_DURATION_SEC)
-        : null;
+    this.timeLimitSec = resolveTimeLimitForRules(mergedRules);
+    this.arenaHalfExtent = resolveArenaHalfExtentForRules(mergedRules);
+    this.overheadCeilingAgl = isCompetitiveArenaMode(mergedRules.campaignStyle)
+      ? COMPETITIVE_ARENA_CEILING_AGL
+      : null;
 
     this.coalitionScores = emptyCoalitionRecord();
     this.factionScores = emptyFactionRecord();
@@ -727,6 +1243,26 @@ export class MatchModeController {
     this.passiveTickAccumSec = 0;
     this.checkpointRevision++;
     this.pilotStats.clear();
+
+    if (context.sampleGroundY) {
+      this.lastGroundSampler = context.sampleGroundY;
+    }
+
+    this.ctfCaptures = emptyCoalitionRecord();
+    this.ctfFlags =
+      mergedRules.campaignStyle === 'capture_the_flag'
+        ? createInitialCtfFlags(
+            this.arenaHalfExtent,
+            config.seed ?? this.seed,
+            context.sampleGroundY ?? this.lastGroundSampler,
+          )
+        : null;
+
+    if (context.initialPilots && context.initialPilots.length > 0) {
+      for (const ip of context.initialPilots) {
+        this.ensurePilotStat(ip.pilotId, ip.name, ip.isAi, ip.factionId);
+      }
+    }
 
     this.dirty = true;
     return this.exportSnapshot();
@@ -782,8 +1318,19 @@ export class MatchModeController {
     if (killerPilotId !== undefined) {
       const st = this.ensurePilotStat(killerPilotId, `PILOT-${killerPilotId}`, false, scoringFaction);
       st.kills++;
+      st.killStreak++;
       st.score += COALITION_COMBAT_KILL_PTS;
       st.warProgress += FAST_MATCH_KILL_PROGRESS;
+
+      // Competitive Neutral Peacekeeper Warden anti-rampage lock (2+ consecutive kills without dying!)
+      if (
+        isCompetitiveArenaMode(this.rules.campaignStyle) &&
+        st.killStreak >= WARDEN_RAMPAGE_KILL_THRESHOLD
+      ) {
+        st.wardenBountyRemainingSec = WARDEN_BOUNTY_COOLDOWN_SEC;
+        st.wardenBountyReason = 'rampage';
+        this.dirty = true;
+      }
     }
     if (assistPilotId !== undefined && assistPilotId !== killerPilotId) {
       const ast = this.ensurePilotStat(assistPilotId, `PILOT-${assistPilotId}`, false, scoringFaction);
@@ -791,6 +1338,106 @@ export class MatchModeController {
       ast.warProgress += FAST_MATCH_ASSIST_PROGRESS;
     }
     return this.awardFactionDominance(scoringFaction, COALITION_COMBAT_KILL_PTS);
+  }
+
+  /**
+   * Triggers immediate Neutral Peacekeeper Warden retaliation against a pilot (human OR AI)
+   * who fires directly at a Neutral Peacekeeper Warden in a competitive arena.
+   */
+  recordWardenProvocation(
+    pilotId: number,
+    opts: { name?: string; isAi?: boolean; factionId?: FactionId } = {},
+  ): WardenBountyEntry | null {
+    if (this.phase !== 'active') return null;
+    const existing = this.pilotStats.get(pilotId);
+    const st = this.ensurePilotStat(
+      pilotId,
+      opts.name ?? existing?.name ?? `PILOT-${pilotId}`,
+      opts.isAi ?? existing?.isAi ?? false,
+      opts.factionId ?? existing?.factionId ?? 'weavers',
+    );
+    st.wardenBountyRemainingSec = WARDEN_BOUNTY_COOLDOWN_SEC;
+    if (st.wardenBountyReason !== 'rampage') {
+      st.wardenBountyReason = 'provoked';
+    }
+    this.dirty = true;
+    return {
+      pilotId: st.pilotId,
+      name: st.name,
+      reason: st.wardenBountyReason,
+      killStreak: st.killStreak,
+      remainingSec: st.wardenBountyRemainingSec,
+    };
+  }
+
+  /** Returns true when Neutral Peacekeeper Wardens currently hold an active retaliation bounty on `pilotId`. */
+  hasActiveWardenBounty(pilotId: number): boolean {
+    const st = this.pilotStats.get(pilotId);
+    return Boolean(st && st.wardenBountyRemainingSec > 0 && st.wardenBountyReason !== null);
+  }
+
+  /**
+   * Records a pilot's death across competitive modes:
+   * - Clears victim's killStreak & Warden Bounty lock.
+   * - In `capture_the_flag`: drops any carried enemy flag at the exact ground position.
+   * - In `stock_tournament`: decrements lives, marks `eliminated` at `0` lives, and checks victory!
+   */
+  recordPilotDeath(
+    victimPilotId: number,
+    opts: {
+      readonly position?: { readonly x: number; readonly y: number; readonly z: number };
+      readonly name?: string;
+      readonly isAi?: boolean;
+      readonly factionId?: FactionId;
+      readonly sampleGroundY?: (x: number, z: number) => number;
+    } = {},
+  ): {
+    readonly droppedFlag: CtfFlagEvent | null;
+    readonly elimination: TournamentEliminationEvent | null;
+    readonly victoryTriggered: boolean;
+  } {
+    const existing = this.pilotStats.get(victimPilotId);
+    const st = this.ensurePilotStat(
+      victimPilotId,
+      opts.name ?? existing?.name ?? `PILOT-${victimPilotId}`,
+      opts.isAi ?? existing?.isAi ?? false,
+      opts.factionId ?? existing?.factionId ?? 'weavers',
+    );
+    st.deaths++;
+    st.killStreak = 0;
+    st.wardenBountyRemainingSec = 0;
+    st.wardenBountyReason = null;
+    this.dirty = true;
+
+    const droppedFlag = this.dropFlagHeldBy(victimPilotId, opts.position, opts.sampleGroundY);
+
+    let elimination: TournamentEliminationEvent | null = null;
+    let victoryTriggered = false;
+    if (this.rules.campaignStyle === 'stock_tournament' && this.phase === 'active' && !st.eliminated) {
+      st.lives = Math.max(0, st.lives - 1);
+      if (st.lives <= 0) {
+        st.eliminated = true;
+        const aliveCount = Array.from(this.pilotStats.values()).filter((p) => !p.eliminated).length;
+        elimination = {
+          pilotId: st.pilotId,
+          name: st.name,
+          factionId: st.factionId,
+          remainingAlive: aliveCount,
+        };
+        victoryTriggered = this.checkTournamentVictory();
+      }
+    }
+
+    return { droppedFlag, elimination, victoryTriggered };
+  }
+
+  /** Drops any carried CTF flag cleanly when a human carrier disconnects mid-match. */
+  handlePilotDisconnected(
+    pilotId: number,
+    lastPos?: { readonly x: number; readonly y: number; readonly z: number },
+    sampleGroundY?: (x: number, z: number) => number,
+  ): CtfFlagEvent | null {
+    return this.dropFlagHeldBy(pilotId, lastPos, sampleGroundY);
   }
 
   /**
@@ -802,6 +1449,7 @@ export class MatchModeController {
     attackerFaction: FactionId,
     attackerPilotId?: number,
   ): boolean {
+    if (isCompetitiveArenaMode(this.rules.campaignStyle)) return false;
     const citadel = this.citadels.find((c) => c.coreId === coreId);
     if (!citadel || !citadel.standing) return false;
 
@@ -819,6 +1467,7 @@ export class MatchModeController {
 
   /** Synchronizes external `SovereignCoreSystem` liberation states into the war engine. */
   syncSovereignCores(cores: ReadonlyArray<SovereignCoreStatusInput>): boolean {
+    if (isCompetitiveArenaMode(this.rules.campaignStyle)) return false;
     let changed = false;
     for (const input of cores) {
       const citadel = this.citadels.find((c) => c.coreId === input.coreId);
@@ -840,7 +1489,7 @@ export class MatchModeController {
    * Enforces canonical `combatRule` diplomacy on a pilot-vs-pilot hit:
    * - `coalition_pvp`: opposing coalitions take full lethal damage; coalition allies strictly blocked.
    * - `coop_alliance`: human-to-human & allied friendly fire strictly blocked; hostile AI takes full damage.
-   * - `free_for_all`: all other 3 factions take full lethal damage.
+   * - `free_for_all`: all other pilots take full lethal damage (in `stock_tournament` FFA, even same-faction pilots!).
    */
   applyPilotHit(hit: PilotHitInput): PilotHitResult {
     if (hit.targetPilotId === hit.attackerPilotId) {
@@ -852,22 +1501,30 @@ export class MatchModeController {
 
     const attackerStat = this.pilotStats.get(hit.attackerPilotId);
     const targetStat = this.pilotStats.get(hit.targetPilotId);
+    if (attackerStat?.eliminated || targetStat?.eliminated) {
+      return { handled: true, allowed: false, friendlyFireBlocked: false, damageApplied: 0 };
+    }
+
     const attackerFaction = hit.attackerFactionId ?? attackerStat?.factionId ?? 'weavers';
     const targetFaction = hit.targetFactionId ?? targetStat?.factionId ?? 'architects';
 
-    const allowed = canPilotDamagePilot(
-      {
-        pilotId: hit.attackerPilotId,
-        isAi: Boolean(hit.attackerIsAi ?? attackerStat?.isAi),
-        factionId: attackerFaction,
-      },
-      {
-        pilotId: hit.targetPilotId,
-        isAi: Boolean(hit.targetIsAi ?? targetStat?.isAi),
-        factionId: targetFaction,
-      },
-      this.rules.combatRule,
-    );
+    // In Stock Tournament Free-For-All, EVERY other contender is a valid opponent regardless of vehicle faction
+    const allowed =
+      this.rules.campaignStyle === 'stock_tournament' && this.rules.combatRule === 'free_for_all'
+        ? true
+        : canPilotDamagePilot(
+            {
+              pilotId: hit.attackerPilotId,
+              isAi: Boolean(hit.attackerIsAi ?? attackerStat?.isAi),
+              factionId: attackerFaction,
+            },
+            {
+              pilotId: hit.targetPilotId,
+              isAi: Boolean(hit.targetIsAi ?? targetStat?.isAi),
+              factionId: targetFaction,
+            },
+            this.rules.combatRule,
+          );
 
     if (!allowed) {
       return {
@@ -889,23 +1546,36 @@ export class MatchModeController {
   }
 
   /**
-   * Advances Coalition War timers, 16 Border Checkpoint captures, periodic Nexus Conduit Surges
-   * (in `citadel_assault`), passive territory ticks, Sovereign Citadel sync, and victory detection.
+   * Advances match timers, CTF flag pickup/delivery, Stock Tournament checks, Neutral Warden
+   * Bounty cooldowns, open-world Border Checkpoints, Nexus Conduit Surges, and victory detection.
    */
   update(dt: number, ctx: MatchUpdateContext): MatchTickResult {
     const safeDt = Math.max(0, Math.min(0.25, dt));
     const checkpointsCaptured: BorderCheckpointCaptureEvent[] = [];
+    const ctfEvents: CtfFlagEvent[] = [];
+    const eliminations: TournamentEliminationEvent[] = [];
     let nexusSurgeEvent: NexusSurgeEvent | null = null;
     let victoryTriggered = false;
     let passiveTickAwarded = false;
 
     if (this.phase !== 'active') {
-      return { checkpointsCaptured, nexusSurgeEvent, victoryTriggered, passiveTickAwarded };
+      return {
+        checkpointsCaptured,
+        nexusSurgeEvent,
+        ctfEvents,
+        eliminations,
+        victoryTriggered,
+        passiveTickAwarded,
+      };
+    }
+
+    if (ctx.sampleGroundY) {
+      this.lastGroundSampler = ctx.sampleGroundY;
     }
 
     this.elapsedSec += safeDt;
 
-    // 1. Register / refresh pilot telemetry entries
+    // 1. Register / refresh pilot telemetry entries & tick Warden Bounty cooldowns
     for (const p of ctx.pilots) {
       if (!p.factionId) continue;
       const st = this.ensurePilotStat(p.pilotId, p.name, p.isAi, p.factionId);
@@ -914,62 +1584,97 @@ export class MatchModeController {
       st.factionId = p.factionId;
     }
 
-    // 2. Sync live Relay Gate counts if provided
-    if (ctx.relayGates) {
-      const counts = emptyFactionRecord();
-      for (const gate of ctx.relayGates) {
-        if (gate.live) {
-          counts[gate.factionId]++;
+    for (const st of this.pilotStats.values()) {
+      if (st.wardenBountyRemainingSec > 0) {
+        st.wardenBountyRemainingSec = Math.max(0, st.wardenBountyRemainingSec - safeDt);
+        if (st.wardenBountyRemainingSec === 0) {
+          st.wardenBountyReason = null;
+          st.killStreak = 0;
+          this.dirty = true;
         }
       }
-      this.factionGates = counts;
     }
 
-    // 3. Sync Sovereign Citadel statuses if provided
-    if (ctx.sovereignCores && ctx.sovereignCores.length > 0) {
-      if (this.syncSovereignCores(ctx.sovereignCores)) {
+    const competitive = isCompetitiveArenaMode(this.rules.campaignStyle);
+
+    if (this.rules.campaignStyle === 'capture_the_flag') {
+      // Competitive Capture the Flag tick
+      const events = this.updateCaptureTheFlag(ctx.pilots, ctx.sampleGroundY);
+      ctfEvents.push(...events);
+      if ((this.phase as MatchPhase) === 'victory') {
         victoryTriggered = true;
       }
-    }
+    } else if (this.rules.campaignStyle === 'stock_tournament') {
+      if (this.checkTournamentVictory()) {
+        victoryTriggered = true;
+      }
+    } else {
+      // Open-world Grid War & Citadel Assault objectives
+      if (ctx.relayGates) {
+        const counts = emptyFactionRecord();
+        for (const gate of ctx.relayGates) {
+          if (gate.live) {
+            counts[gate.factionId]++;
+          }
+        }
+        this.factionGates = counts;
+      }
 
-    // 4. Advance all 16 Border Checkpoints (36m capture radius)
-    if (this.phase === 'active') {
-      const captured = this.updateBorderCheckpoints(safeDt, ctx.pilots);
-      checkpointsCaptured.push(...captured);
-    }
+      if (ctx.sovereignCores && ctx.sovereignCores.length > 0) {
+        if (this.syncSovereignCores(ctx.sovereignCores)) {
+          victoryTriggered = true;
+        }
+      }
 
-    // 5. Advance Citadel Assault Phase 2: Periodic Nexus Conduit Surge
-    if (this.phase === 'active' && this.rules.campaignStyle === 'citadel_assault') {
-      nexusSurgeEvent = this.updateNexusSurge(safeDt, ctx.pilots);
-    }
+      if (this.phase === 'active') {
+        const captured = this.updateBorderCheckpoints(safeDt, ctx.pilots);
+        checkpointsCaptured.push(...captured);
+      }
 
-    // 6. Passive frontline dominance tick every 10s (checkpoints + live Relay Gates)
-    this.passiveTickAccumSec += safeDt;
-    while (this.passiveTickAccumSec >= COALITION_PASSIVE_TICK_SEC && this.phase === 'active') {
-      this.passiveTickAccumSec -= COALITION_PASSIVE_TICK_SEC;
-      const cpByFaction = this.countCheckpointsByFaction();
-      for (const factionId of ALL_FACTION_IDS) {
-        const pts =
-          cpByFaction[factionId] * COALITION_PASSIVE_CHECKPOINT_PTS +
-          this.factionGates[factionId] * COALITION_PASSIVE_GATE_PTS;
-        if (pts > 0) {
-          this.awardFactionDominance(factionId, pts);
-          passiveTickAwarded = true;
+      if (this.phase === 'active' && this.rules.campaignStyle === 'citadel_assault') {
+        nexusSurgeEvent = this.updateNexusSurge(safeDt, ctx.pilots);
+      }
+
+      this.passiveTickAccumSec += safeDt;
+      while (this.passiveTickAccumSec >= COALITION_PASSIVE_TICK_SEC && this.phase === 'active') {
+        this.passiveTickAccumSec -= COALITION_PASSIVE_TICK_SEC;
+        const cpByFaction = this.countCheckpointsByFaction();
+        for (const factionId of ALL_FACTION_IDS) {
+          const pts =
+            cpByFaction[factionId] * COALITION_PASSIVE_CHECKPOINT_PTS +
+            this.factionGates[factionId] * COALITION_PASSIVE_GATE_PTS;
+          if (pts > 0) {
+            this.awardFactionDominance(factionId, pts);
+            passiveTickAwarded = true;
+          }
         }
       }
     }
 
-    // 7. Timed match completion in `citadel_assault`
+    // Timed match completion
     if (
       this.phase === 'active' &&
       this.timeLimitSec !== null &&
       this.elapsedSec >= this.timeLimitSec
     ) {
-      this.finishByDominanceTimer();
+      if (this.rules.campaignStyle === 'capture_the_flag') {
+        this.finishCtfByTimer();
+      } else if (this.rules.campaignStyle === 'stock_tournament') {
+        this.finishTournamentByTimer();
+      } else if (!competitive) {
+        this.finishByDominanceTimer();
+      }
       victoryTriggered = true;
     }
 
-    return { checkpointsCaptured, nexusSurgeEvent, victoryTriggered, passiveTickAwarded };
+    return {
+      checkpointsCaptured,
+      nexusSurgeEvent,
+      ctfEvents,
+      eliminations,
+      victoryTriggered,
+      passiveTickAwarded,
+    };
   }
 
   /** Forces an active Nexus Conduit Surge immediately (useful for live staging & deterministic tests). */
@@ -995,14 +1700,33 @@ export class MatchModeController {
     const cpByFaction = this.countCheckpointsByFaction();
     const citadelsByCoalition = this.countStandingCitadelsByCoalition();
     const sortedStats = Array.from(this.pilotStats.values())
-      .map((s) => ({ ...s }))
+      .map((s) => ({
+        pilotId: s.pilotId,
+        name: s.name,
+        isAi: s.isAi,
+        factionId: s.factionId,
+        score: s.score,
+        kills: s.kills,
+        deaths: s.deaths,
+        captures: s.captures,
+        warProgress: s.warProgress,
+        ...(this.rules.campaignStyle === 'stock_tournament'
+          ? { lives: s.lives, eliminated: s.eliminated }
+          : {}),
+        ...(s.killStreak > 0 ? { killStreak: s.killStreak } : {}),
+      }))
       .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.pilotId - b.pilotId));
     const mvp = sortedStats.length > 0 && sortedStats[0]!.score > 0 ? sortedStats[0]! : null;
+    const ctf = this.getCtfState() ?? undefined;
+    const tournament = this.getTournamentState() ?? undefined;
+    const wardenBounties = this.getActiveWardenBounties();
 
     const war: CoalitionWarState = {
       rules: cloneCoalitionRoomRules(this.rules),
       campaignWave: this.campaignWave,
       assaultPhase: this.resolveAssaultPhase(),
+      arenaHalfExtent: this.arenaHalfExtent,
+      overheadCeilingAgl: this.overheadCeilingAgl,
       coalitionScores: cloneCoalitionRecord(this.coalitionScores),
       factionScores: cloneFactionRecord(this.factionScores),
       checkpoints: this.checkpoints.map((cp) => ({
@@ -1020,6 +1744,9 @@ export class MatchModeController {
         remainingSec: Math.round(this.nexusSurge.remainingSec * 10) / 10,
         captureProgress: Math.round(this.nexusSurge.captureProgress * 1000) / 1000,
       },
+      ...(ctf ? { ctf } : {}),
+      ...(tournament ? { tournament } : {}),
+      ...(wardenBounties.length > 0 ? { wardenBounties } : {}),
       pilotStats: sortedStats,
       mvpPilotName: mvp ? mvp.name : null,
       mvpFactionId: mvp ? mvp.factionId : null,
@@ -1053,6 +1780,14 @@ export class MatchModeController {
     this.winnerLabel = snapshot.winnerLabel;
     this.winnerId = snapshot.winnerId;
     this.victoryReason = snapshot.victoryReason;
+    this.arenaHalfExtent =
+      snapshot.war?.arenaHalfExtent ?? resolveArenaHalfExtentForRules(this.rules);
+    this.overheadCeilingAgl =
+      snapshot.war?.overheadCeilingAgl !== undefined
+        ? snapshot.war.overheadCeilingAgl
+        : isCompetitiveArenaMode(this.rules.campaignStyle)
+          ? COMPETITIVE_ARENA_CEILING_AGL
+          : null;
 
     if (snapshot.war) {
       this.campaignWave = Math.max(1, Math.floor(snapshot.war.campaignWave || 1));
@@ -1063,9 +1798,43 @@ export class MatchModeController {
       this.citadels = snapshot.war.citadels.map((c) => ({ ...c }));
       this.nexusSurge = { ...snapshot.war.nexusSurge };
       this.checkpointRevision = snapshot.war.checkpointRevision;
+
+      if (snapshot.war.ctf) {
+        this.ctfCaptures = cloneCoalitionRecord(snapshot.war.ctf.captures);
+        this.ctfFlags = {
+          harmonic_pact: { ...snapshot.war.ctf.flags.harmonic_pact },
+          iron_concord: { ...snapshot.war.ctf.flags.iron_concord },
+        };
+      } else {
+        this.ctfCaptures = emptyCoalitionRecord();
+        this.ctfFlags = null;
+      }
+
+      const defaultLives = this.rules.stockLives ?? 5;
+      const bountyByPilot = new Map<number, WardenBountyEntry>();
+      for (const b of snapshot.war.wardenBounties ?? []) {
+        bountyByPilot.set(b.pilotId, b);
+      }
+
       this.pilotStats.clear();
       for (const s of snapshot.war.pilotStats) {
-        this.pilotStats.set(s.pilotId, { ...s });
+        const b = bountyByPilot.get(s.pilotId);
+        this.pilotStats.set(s.pilotId, {
+          pilotId: s.pilotId,
+          name: s.name,
+          isAi: s.isAi,
+          factionId: s.factionId,
+          score: s.score,
+          kills: s.kills,
+          deaths: s.deaths ?? 0,
+          captures: s.captures,
+          warProgress: s.warProgress,
+          lives: s.lives ?? defaultLives,
+          eliminated: Boolean(s.eliminated),
+          killStreak: s.killStreak ?? b?.killStreak ?? 0,
+          wardenBountyRemainingSec: b?.remainingSec ?? 0,
+          wardenBountyReason: b?.reason ?? null,
+        });
       }
     }
 
@@ -1086,6 +1855,281 @@ export class MatchModeController {
     this.applySnapshot(delta.snapshot);
   }
 
+  // ---- Internal Competitive CTF & Tournament Helpers ----
+
+  private dropFlagHeldBy(
+    pilotId: number,
+    position?: { readonly x: number; readonly y: number; readonly z: number },
+    sampleGroundY?: (x: number, z: number) => number,
+  ): CtfFlagEvent | null {
+    if (!this.ctfFlags || this.rules.campaignStyle !== 'capture_the_flag') return null;
+    const teams: readonly CoalitionId[] = ['harmonic_pact', 'iron_concord'];
+    for (const team of teams) {
+      const flag = this.ctfFlags[team];
+      if (flag.status === 'carried' && flag.carrierPilotId === pilotId) {
+        const dropX = position ? position.x : flag.x;
+        const dropZ = position ? position.z : flag.z;
+        const sampler = sampleGroundY ?? this.lastGroundSampler;
+        const sampledY = sampler?.(dropX, dropZ);
+        const dropY =
+          typeof sampledY === 'number' && Number.isFinite(sampledY)
+            ? sampledY
+            : evalBaseTerrainHeight(dropX, dropZ, this.seed);
+        const carrierName = flag.carrierName ?? `PILOT-${pilotId}`;
+        const carrierCoalition: CoalitionId =
+          team === 'harmonic_pact' ? 'iron_concord' : 'harmonic_pact';
+        flag.status = 'dropped';
+        flag.carrierPilotId = null;
+        flag.carrierName = null;
+        flag.x = dropX;
+        flag.y = dropY;
+        flag.z = dropZ;
+        this.dirty = true;
+        return {
+          kind: 'dropped',
+          flagTeam: team,
+          actorPilotId: pilotId,
+          actorName: carrierName,
+          actorCoalition: carrierCoalition,
+          x: dropX,
+          y: dropY,
+          z: dropZ,
+        };
+      }
+    }
+    return null;
+  }
+
+  private updateCaptureTheFlag(
+    pilots: ReadonlyArray<MatchPilotInput>,
+    sampleGroundY?: (x: number, z: number) => number,
+  ): CtfFlagEvent[] {
+    if (!this.ctfFlags) return [];
+    const events: CtfFlagEvent[] = [];
+    const pilotById = new Map<number, MatchPilotInput>();
+    for (const p of pilots) {
+      pilotById.set(p.pilotId, p);
+    }
+
+    const pickupRadiusSq = CTF_FLAG_PICKUP_RADIUS * CTF_FLAG_PICKUP_RADIUS;
+    const captureRadiusSq = CTF_FLAG_CAPTURE_RADIUS * CTF_FLAG_CAPTURE_RADIUS;
+    const scoreLimit = this.rules.scoreLimit ?? 3;
+    const teams: readonly CoalitionId[] = ['harmonic_pact', 'iron_concord'];
+
+    // 1. Update active carried flag positions & handle carrier missing/dead fallback
+    for (const team of teams) {
+      const flag = this.ctfFlags[team];
+      if (flag.status !== 'carried' || flag.carrierPilotId === null) continue;
+      const carrier = pilotById.get(flag.carrierPilotId);
+      if (!carrier || carrier.alive === false) {
+        const dropEv = this.dropFlagHeldBy(
+          flag.carrierPilotId,
+          carrier ? { x: carrier.x, y: carrier.y, z: carrier.z } : undefined,
+          sampleGroundY,
+        );
+        if (dropEv) events.push(dropEv);
+        continue;
+      }
+      flag.x = carrier.x;
+      flag.y = carrier.y + 2.4;
+      flag.z = carrier.z;
+      flag.carrierName = carrier.name;
+      this.dirty = true;
+
+      // 2. Check delivery at carrier's OWN stand (zero deadlock: scores even if own flag is away!)
+      if (!carrier.factionId) continue;
+      const carrierCoalition = FACTION_IDENTITIES[carrier.factionId].coalitionId;
+      if (carrierCoalition === team) continue;
+      const ownStand = this.ctfFlags[carrierCoalition];
+      const dx = carrier.x - ownStand.standX;
+      const dz = carrier.z - ownStand.standZ;
+      if (dx * dx + dz * dz <= captureRadiusSq) {
+        this.ctfCaptures[carrierCoalition]++;
+        this.addPilotContribution(
+          carrier.pilotId,
+          carrier.factionId,
+          CTF_CAPTURE_POINTS,
+          FAST_MATCH_NEXUS_SURGE_PROGRESS,
+          true,
+        );
+        this.awardFactionDominance(carrier.factionId, CTF_CAPTURE_POINTS);
+
+        // Reset captured enemy flag cleanly to its home stand
+        flag.status = 'home';
+        flag.carrierPilotId = null;
+        flag.carrierName = null;
+        flag.x = flag.standX;
+        flag.y = flag.standY;
+        flag.z = flag.standZ;
+        this.dirty = true;
+
+        events.push({
+          kind: 'captured',
+          flagTeam: team,
+          actorPilotId: carrier.pilotId,
+          actorName: carrier.name,
+          actorCoalition: carrierCoalition,
+          x: ownStand.standX,
+          y: ownStand.standY,
+          z: ownStand.standZ,
+        });
+
+        if (this.ctfCaptures[carrierCoalition] >= scoreLimit) {
+          this.finishCoalitionVictory(carrierCoalition, 'ctf_cap_limit');
+          return events;
+        }
+      }
+    }
+
+    // 3. Check OPPONENTS-ONLY pickup on home or dropped flags (NO friendly touch-return!)
+    for (const team of teams) {
+      const flag = this.ctfFlags[team];
+      if (flag.status === 'carried') continue;
+      for (const p of pilots) {
+        if (!p.factionId || p.alive === false) continue;
+        const pilotCoalition = FACTION_IDENTITIES[p.factionId].coalitionId;
+        // Strict opponents-only rule: friendly pilots CANNOT pick up or put back their own flag!
+        if (pilotCoalition === team) continue;
+        if (this.isPilotCarryingFlag(p.pilotId)) continue;
+        const dx = p.x - flag.x;
+        const dz = p.z - flag.z;
+        const dy = Math.abs(p.y - flag.y);
+        if (dx * dx + dz * dz <= pickupRadiusSq && dy <= 12.0) {
+          flag.status = 'carried';
+          flag.carrierPilotId = p.pilotId;
+          flag.carrierName = p.name;
+          flag.x = p.x;
+          flag.y = p.y + 2.4;
+          flag.z = p.z;
+          this.dirty = true;
+          events.push({
+            kind: 'picked_up',
+            flagTeam: team,
+            actorPilotId: p.pilotId,
+            actorName: p.name,
+            actorCoalition: pilotCoalition,
+            x: p.x,
+            y: p.y,
+            z: p.z,
+          });
+          break;
+        }
+      }
+    }
+
+    return events;
+  }
+
+  private checkTournamentVictory(): boolean {
+    if (this.rules.campaignStyle !== 'stock_tournament' || this.phase !== 'active') return false;
+    const all = Array.from(this.pilotStats.values());
+    if (all.length < 2) return false;
+
+    if (this.rules.combatRule === 'free_for_all') {
+      const alive = all.filter((s) => !s.eliminated);
+      if (alive.length <= 1) {
+        const winner =
+          alive[0] ??
+          all.slice().sort((a, b) => b.kills - a.kills || a.pilotId - b.pilotId)[0]!;
+        this.phase = 'victory';
+        this.winnerId = winner.factionId;
+        this.winnerLabel = winner.name;
+        this.victoryReason = 'last_standing';
+        this.dirty = true;
+        return true;
+      }
+      return false;
+    }
+
+    // 2v2 Coalition PvP Tournament: last coalition with active lives wins
+    let hpTotal = 0;
+    let icTotal = 0;
+    let hpAlive = 0;
+    let icAlive = 0;
+    for (const s of all) {
+      const coal = FACTION_IDENTITIES[s.factionId].coalitionId;
+      if (coal === 'harmonic_pact') {
+        hpTotal++;
+        if (!s.eliminated) hpAlive++;
+      } else {
+        icTotal++;
+        if (!s.eliminated) icAlive++;
+      }
+    }
+    if (hpTotal === 0 || icTotal === 0) return false;
+    if (icAlive === 0 && hpAlive > 0) {
+      this.finishCoalitionVictory('harmonic_pact', 'last_standing');
+      return true;
+    }
+    if (hpAlive === 0 && icAlive > 0) {
+      this.finishCoalitionVictory('iron_concord', 'last_standing');
+      return true;
+    }
+    if (hpAlive === 0 && icAlive === 0) {
+      const winner: CoalitionId =
+        this.coalitionScores.harmonic_pact >= this.coalitionScores.iron_concord
+          ? 'harmonic_pact'
+          : 'iron_concord';
+      this.finishCoalitionVictory(winner, 'last_standing');
+      return true;
+    }
+    return false;
+  }
+
+  private finishCtfByTimer(): void {
+    const hpCaps = this.ctfCaptures.harmonic_pact;
+    const icCaps = this.ctfCaptures.iron_concord;
+    const winner: CoalitionId =
+      hpCaps !== icCaps
+        ? hpCaps > icCaps
+          ? 'harmonic_pact'
+          : 'iron_concord'
+        : this.coalitionScores.harmonic_pact >= this.coalitionScores.iron_concord
+          ? 'harmonic_pact'
+          : 'iron_concord';
+    this.finishCoalitionVictory(winner, 'ctf_timer');
+  }
+
+  private finishTournamentByTimer(): void {
+    const all = Array.from(this.pilotStats.values());
+    if (this.rules.combatRule === 'free_for_all') {
+      const ranked = all
+        .slice()
+        .sort(
+          (a, b) =>
+            (a.eliminated ? 1 : 0) - (b.eliminated ? 1 : 0) ||
+            b.lives - a.lives ||
+            b.kills - a.kills ||
+            a.pilotId - b.pilotId,
+        );
+      const winner = ranked[0];
+      this.phase = 'victory';
+      this.winnerId = winner?.factionId ?? 'weavers';
+      this.winnerLabel = winner?.name ?? 'DRAW';
+      this.victoryReason = 'dominance_timer';
+      this.dirty = true;
+      return;
+    }
+    let hpLives = 0;
+    let icLives = 0;
+    for (const s of all) {
+      if (FACTION_IDENTITIES[s.factionId].coalitionId === 'harmonic_pact') {
+        hpLives += s.lives;
+      } else {
+        icLives += s.lives;
+      }
+    }
+    const winner: CoalitionId =
+      hpLives !== icLives
+        ? hpLives > icLives
+          ? 'harmonic_pact'
+          : 'iron_concord'
+        : this.coalitionScores.harmonic_pact >= this.coalitionScores.iron_concord
+          ? 'harmonic_pact'
+          : 'iron_concord';
+    this.finishCoalitionVictory(winner, 'dominance_timer');
+  }
+
   // ---- Internal Helpers ----
 
   private ensurePilotStat(
@@ -1103,8 +2147,14 @@ export class MatchModeController {
         factionId,
         score: 0,
         kills: 0,
+        deaths: 0,
         captures: 0,
         warProgress: 0,
+        lives: this.rules.stockLives ?? 5,
+        eliminated: false,
+        killStreak: 0,
+        wardenBountyRemainingSec: 0,
+        wardenBountyReason: null,
       };
       this.pilotStats.set(pilotId, st);
     }

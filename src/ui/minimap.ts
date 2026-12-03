@@ -19,8 +19,10 @@ import {
   drawActiveSignalSymbol,
   drawActorSymbol,
   drawAnalyticalHighways,
+  drawArenaBoundsOverlay,
   drawBlueprintVaultSymbol,
   drawCheckpointCaptureRing,
+  drawCtfFlagSymbol,
   drawNexusSurgeOverlay,
   drawPingHighlightRing,
   drawPlayerArrow,
@@ -463,10 +465,24 @@ export class VectorMinimap {
       drawActiveSignalSymbol(ctx, clampedX, clampedY, activeSignal.accentCss, state.elapsedSec, 0.95);
     }
 
-    // 5c. Coalition War overlays: live Border Checkpoints & active Nexus Conduit Surge (with rim-clamped arrow)
+    // 5c. Coalition War & Competitive Arena overlays: Arena bounds, CTF flags, Border Checkpoints & Nexus Surge
     const matchState = state.matchState;
     const radarRim = { cx, cy, maxEdge: size * 0.5 - 12 };
     if (matchState?.war) {
+      const arenaHalf = matchState.war.arenaHalfExtent ?? 1600;
+      if (arenaHalf < 1599) {
+        drawArenaBoundsOverlay(ctx, worldToScreen, arenaHalf, state.elapsedSec);
+      }
+      if (matchState.war.ctf) {
+        for (const flag of [
+          matchState.war.ctf.flags.harmonic_pact,
+          matchState.war.ctf.flags.iron_concord,
+        ]) {
+          const [stx, sty] = worldToScreen(flag.standX, flag.standZ);
+          const [fx, fy] = worldToScreen(flag.x, flag.z);
+          drawCtfFlagSymbol(ctx, stx, sty, fx, fy, flag, state.elapsedSec, 0.9, radarRim);
+        }
+      }
       const surge = matchState.war.nexusSurge;
       if (surge.active) {
         const [surgeX, surgeY] = worldToScreen(surge.x, surge.z);

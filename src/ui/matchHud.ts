@@ -468,6 +468,33 @@ const MATCH_HUD_CSS = /* css */ `
   gap: 8px;
   margin-top: 2px;
 }
+.glow-match-status-banner {
+  position: fixed;
+  top: 94px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 6px 16px;
+  background: rgba(5, 11, 22, 0.92);
+  border: 1px solid var(--banner-accent, #ffbe2e);
+  border-left: 3px solid var(--banner-accent, #ffbe2e);
+  border-right: 3px solid var(--banner-accent, #ffbe2e);
+  clip-path: var(--gvec-chamfer-sm);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.62), 0 0 18px rgba(255, 190, 46, 0.28);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--banner-accent, #ffbe2e);
+  text-shadow: 0 0 10px rgba(255, 190, 46, 0.4);
+  pointer-events: none;
+  user-select: none;
+  white-space: nowrap;
+  z-index: 26;
+}
+.glow-match-status-banner.hidden {
+  display: none;
+}
 @media (max-width: 1160px) {
   .glow-match-hud {
     right: 12px;
@@ -504,7 +531,7 @@ function formatClockMmSs(seconds: number): string {
 
 function ruleCombatTag(rules: CoalitionRoomRules): string {
   if (rules.combatRule === 'coop_alliance') return 'CO-OP';
-  if (rules.combatRule === 'free_for_all') return '4-WAY FFA';
+  if (rules.combatRule === 'free_for_all') return 'FFA';
   return '2V2 PVP';
 }
 
@@ -514,12 +541,32 @@ function ruleUnlockTag(rules: CoalitionRoomRules): string {
   return 'ALL 4 SLOTS';
 }
 
+function ruleAiDiffTag(rules: CoalitionRoomRules): string {
+  return `AI ${(rules.aiDifficulty ?? 'standard').toUpperCase()}`;
+}
+
 function buildBriefingCopy(
   mode: MatchModeId,
   pledgedFactionId?: FactionId | null,
 ): { title: string; subtitle: string; accent: string; showCountdown: boolean } {
   const def = pledgedFactionId ? FACTION_DEFINITIONS[pledgedFactionId] : null;
   const facName = def ? def.displayName.toUpperCase() : 'THE WEAVERS';
+  if (mode === 'capture_the_flag') {
+    return {
+      title: 'CAPTURE THE FLAG · COMPETITIVE ARENA',
+      subtitle: `${facName} · Opponents-only carry (-40% Spd · 30m Flyer Cap · No Self-Return). Deliver the enemy flag to your stand to score! Watch for Neutral Wardens.`,
+      accent: '#ff4270',
+      showCountdown: true,
+    };
+  }
+  if (mode === 'stock_tournament') {
+    return {
+      title: 'TOURNAMENT · LIMITED LIVES ARENA',
+      subtitle: `${facName} · Pure Neutral Ground with 65m Energy Ceiling. Outlast every rival contender! Going on a rampage draws Neutral Warden Bounty Lock.`,
+      accent: '#24ff9e',
+      showCountdown: true,
+    };
+  }
   if (mode === 'citadel_assault') {
     return {
       title: 'CITADEL ASSAULT · 3-PHASE COALITION MATCH',
@@ -637,6 +684,7 @@ export function projectMatchObjectiveWaypoint(
  */
 export class MatchHud {
   private readonly panelEl: HTMLDivElement | null = null;
+  private readonly statusBannerEl: HTMLDivElement | null = null;
   private readonly briefingEl: HTMLDivElement | null = null;
   private readonly briefingTitleEl: HTMLDivElement | null = null;
   private readonly briefingSubEl: HTMLDivElement | null = null;
@@ -654,6 +702,7 @@ export class MatchHud {
   private readonly callbacks: MatchHudCallbacks;
 
   private lastPanelHtml = '';
+  private lastStatusBannerSig = '';
   private lastVictorySig = '';
   private lastBriefingSig = '';
   private lastWaypoint: ProjectedObjectiveWaypoint | null = null;
@@ -678,6 +727,12 @@ export class MatchHud {
     panel.dataset['ref'] = 'matchHud';
     container.appendChild(panel);
     this.panelEl = panel;
+
+    const statusBanner = document.createElement('div');
+    statusBanner.className = 'glow-match-status-banner hidden';
+    statusBanner.dataset['ref'] = 'matchStatusBanner';
+    container.appendChild(statusBanner);
+    this.statusBannerEl = statusBanner;
 
     const briefing = document.createElement('div');
     briefing.className = 'glow-match-briefing hidden';
@@ -816,9 +871,13 @@ export class MatchHud {
       } else {
         this.panelEl.classList.remove('hidden');
         const accent =
-          snap.mode === 'citadel_assault'
-            ? '#ffbe2e'
-            : COALITION_ACCENT_CSS.harmonic_pact;
+          snap.mode === 'capture_the_flag'
+            ? '#ff4270'
+            : snap.mode === 'stock_tournament'
+              ? '#24ff9e'
+              : snap.mode === 'citadel_assault'
+                ? '#ffbe2e'
+                : COALITION_ACCENT_CSS.harmonic_pact;
         this.panelEl.style.setProperty('--match-accent', accent);
         const html = this.buildFrontlinePanelHtml(snap, state.localPilotId, wingmen);
         if (html !== this.lastPanelHtml) {
@@ -828,23 +887,90 @@ export class MatchHud {
       }
     }
 
+    // Top-center Competitive Status Banner (Flag Carrier / Eliminated Spectator / Warden Bounty Lock)
+    if (this.statusBannerEl) {
+      let bannerText = '';
+      let bannerAccent = '#ffbe2e';
+      if (state.visible && !state.telemetryOpen && snap.phase === 'active') {
+        const ctf = war.ctf;
+        const localCarrying =
+          ctf !== undefined &&
+          (ctf.flags.harmonic_pact.carrierPilotId === state.localPilotId ||
+            ctf.flags.iron_concord.carrierPilotId === state.localPilotId);
+        const localStock = war.tournament?.stocks.find((s) => s.pilotId === state.localPilotId);
+        const localBounty = war.wardenBounties?.find((b) => b.pilotId === state.localPilotId);
+
+        if (localStock?.eliminated) {
+          bannerText = '✕ ELIMINATED · SPECTATOR ORBIT · AWAITING MATCH CONCLUSION';
+          bannerAccent = '#ff4270';
+        } else if (localCarrying) {
+          bannerText = '⚑ CARRYING FLAG · -40% SPD · 30M CAP · RETURN TO STAND';
+          bannerAccent = '#ffbe2e';
+        } else if (localBounty && localBounty.remainingSec > 0) {
+          bannerText = `⚠ WARDEN BOUNTY LOCK (${Math.ceil(localBounty.remainingSec)}S) · NEUTRAL WARDENS HUNTING`;
+          bannerAccent = '#dceeff';
+        }
+      }
+      if (bannerText) {
+        this.statusBannerEl.classList.remove('hidden');
+        const sig = `${bannerAccent}|${bannerText}`;
+        if (sig !== this.lastStatusBannerSig) {
+          this.statusBannerEl.style.setProperty('--banner-accent', bannerAccent);
+          this.statusBannerEl.textContent = bannerText;
+          this.lastStatusBannerSig = sig;
+        }
+      } else {
+        this.statusBannerEl.classList.add('hidden');
+        this.lastStatusBannerSig = '';
+      }
+    }
+
     // Victory banner
     if (this.victoryEl) {
       if (state.visible && snap.phase === 'victory') {
         this.victoryEl.classList.remove('hidden');
         const kicker =
-          snap.victoryReason === 'citadels_shattered'
-            ? 'ENEMY CITADELS SHATTERED · VICTORY'
-            : snap.mode === 'citadel_assault'
-              ? 'CITADEL ASSAULT COMPLETE'
-              : `GRID WAR WAVE ${war.campaignWave} COMPLETE`;
+          snap.victoryReason === 'ctf_cap_limit' || snap.victoryReason === 'ctf_timer'
+            ? 'CAPTURE THE FLAG · VICTORY'
+            : snap.victoryReason === 'last_standing'
+              ? 'TOURNAMENT · LAST CONTENDER STANDING'
+              : snap.victoryReason === 'citadels_shattered'
+                ? 'ENEMY CITADELS SHATTERED · VICTORY'
+                : snap.mode === 'citadel_assault'
+                  ? 'CITADEL ASSAULT COMPLETE'
+                  : `GRID WAR WAVE ${war.campaignWave} COMPLETE`;
         const winner = (snap.winnerLabel ?? 'DRAW').toUpperCase();
         const mvpLine = war.mvpPilotName
           ? ` · MVP: ${safeText(war.mvpPilotName)}`
           : '';
-        const breakdown =
-          `HARMONIC PACT ${Math.round(war.coalitionScores.harmonic_pact)} PTS (${war.checkpointsHeldByCoalition.harmonic_pact} CP · ${war.citadelsStandingByCoalition.harmonic_pact}/2 CIT) · ` +
-          `IRON CONCORD ${Math.round(war.coalitionScores.iron_concord)} PTS (${war.checkpointsHeldByCoalition.iron_concord} CP · ${war.citadelsStandingByCoalition.iron_concord}/2 CIT)${mvpLine}`;
+        let breakdown: string;
+        if (snap.mode === 'capture_the_flag' && war.ctf) {
+          const topStats = war.pilotStats
+            .slice()
+            .sort((a, b) => b.kills - a.kills)
+            .slice(0, 2)
+            .map((p) => `${safeText(p.name)} ${p.kills}K/${p.deaths ?? 0}D`)
+            .join(' · ');
+          breakdown =
+            `HARMONIC PACT ${war.ctf.captures.harmonic_pact} — ${war.ctf.captures.iron_concord} IRON CONCORD (FIRST TO ${war.ctf.scoreLimit})` +
+            (topStats ? ` · ${topStats}` : '') +
+            mvpLine;
+        } else if (snap.mode === 'stock_tournament' && war.tournament) {
+          const topStats = war.pilotStats
+            .slice()
+            .sort((a, b) => b.kills - a.kills)
+            .slice(0, 3)
+            .map((p) => `${safeText(p.name)} ${p.kills}K/${p.deaths ?? 0}D`)
+            .join(' · ');
+          breakdown =
+            `SURVIVORS ${war.tournament.alivePilots}/${war.tournament.totalPilots}` +
+            (topStats ? ` · ${topStats}` : '') +
+            mvpLine;
+        } else {
+          breakdown =
+            `HARMONIC PACT ${Math.round(war.coalitionScores.harmonic_pact)} PTS (${war.checkpointsHeldByCoalition.harmonic_pact} CP · ${war.citadelsStandingByCoalition.harmonic_pact}/2 CIT) · ` +
+            `IRON CONCORD ${Math.round(war.coalitionScores.iron_concord)} PTS (${war.checkpointsHeldByCoalition.iron_concord} CP · ${war.citadelsStandingByCoalition.iron_concord}/2 CIT)${mvpLine}`;
+        }
         const sig = `${kicker}|${winner}|${breakdown}`;
         if (sig !== this.lastVictorySig) {
           if (this.victoryKickerEl) this.victoryKickerEl.textContent = kicker;
@@ -945,19 +1071,131 @@ export class MatchHud {
   ): string {
     const war = snap.war;
     const rules = war.rules;
-    const isAssault = snap.mode === 'citadel_assault';
-    const title = isAssault ? 'CITADEL ASSAULT' : `GRID WAR · W${war.campaignWave}`;
     const clockText =
       snap.timeLimitSec !== null
         ? formatClockMmSs(Math.max(0, snap.timeLimitSec - snap.elapsedSec))
         : 'OPEN WORLD';
 
+    // Competitive Mode 1: CAPTURE THE FLAG HUD
+    if (snap.mode === 'capture_the_flag' && war.ctf) {
+      const ctf = war.ctf;
+      const hpCaps = ctf.captures.harmonic_pact;
+      const icCaps = ctf.captures.iron_concord;
+      const total = hpCaps + icCaps;
+      const hpPct = total > 0 ? Math.max(12, Math.min(88, Math.round((hpCaps / total) * 100))) : 50;
+      const icPct = 100 - hpPct;
+      const arenaSpanM = Math.round((war.arenaHalfExtent ?? 600) * 2);
+
+      const fmtFlagStatus = (flag: typeof ctf.flags.harmonic_pact): string => {
+        if (flag.status === 'carried') {
+          return `CARRIED · ${safeText((flag.carrierName ?? 'PILOT').slice(0, 10))}`;
+        }
+        if (flag.status === 'dropped') return 'DROPPED (FIELD)';
+        return 'AT STAND';
+      };
+
+      let ctfHtml =
+        `<div class="glow-match-tags">` +
+        `<span class="glow-match-tag">${arenaSpanM}M ARENA</span>` +
+        `<span class="glow-match-tag">FIRST TO ${ctf.scoreLimit}</span>` +
+        `<span class="glow-match-tag">${ruleAiDiffTag(rules)}</span>` +
+        `</div>` +
+        `<div class="glow-match-tug">` +
+        `<div class="glow-match-tug-head">` +
+        `<span style="color:#2ee6ff;">HARMONIC ${hpCaps}</span>` +
+        `<span style="color:#ff6e40;">${icCaps} IRON</span>` +
+        `</div>` +
+        `<div class="glow-match-tug-bar">` +
+        `<div class="glow-match-tug-hp" style="width:${hpPct}%;"></div>` +
+        `<div class="glow-match-tug-ic" style="width:${icPct}%;"></div>` +
+        `</div>` +
+        `</div>` +
+        `<div class="glow-match-chip" style="--chip-accent:#2ee6ff;"><span>⚑ HARMONIC</span><span>${fmtFlagStatus(ctf.flags.harmonic_pact)}</span></div>` +
+        `<div class="glow-match-chip" style="--chip-accent:#ff6e40;"><span>⚑ IRON</span><span>${fmtFlagStatus(ctf.flags.iron_concord)}</span></div>`;
+
+      const bounty = war.wardenBounties?.[0];
+      if (bounty && bounty.remainingSec > 0) {
+        ctfHtml += `<div class="glow-match-chip" style="--chip-accent:#dceeff;"><span>⚠ WARDEN LOCK</span><span>${safeText(bounty.name.slice(0, 10))} ${Math.ceil(bounty.remainingSec)}S</span></div>`;
+      }
+
+      return (
+        `<div class="glow-match-head">` +
+        `<span class="glow-match-title">CAPTURE THE FLAG</span>` +
+        `<span class="glow-match-meta">${clockText}</span>` +
+        `</div>` +
+        ctfHtml
+      );
+    }
+
+    // Competitive Mode 2: STOCK TOURNAMENT HUD
+    if (snap.mode === 'stock_tournament' && war.tournament) {
+      const t = war.tournament;
+      const arenaSpanM = Math.round((war.arenaHalfExtent ?? 600) * 2);
+      const localStock = t.stocks.find((s) => s.pilotId === localPilotId);
+      const localLives = localStock ? localStock.lives : t.stockLives;
+      const hearts =
+        localStock?.eliminated
+          ? 'ELIMINATED'
+          : '♥'.repeat(Math.max(0, Math.min(7, localLives))) || '0';
+
+      const sortedStocks = [...t.stocks]
+        .sort((a, b) => {
+          if (a.eliminated !== b.eliminated) return a.eliminated ? 1 : -1;
+          if (b.lives !== a.lives) return b.lives - a.lives;
+          return a.pilotId - b.pilotId;
+        })
+        .slice(0, 4);
+
+      const rows = sortedStocks
+        .map((s) => {
+          const def = FACTION_DEFINITIONS[s.factionId];
+          const livesStr = s.eliminated ? 'OUT' : `${s.lives}♥`;
+          return (
+            `<div class="glow-match-stat-cell" style="opacity:${s.eliminated ? '0.45' : '1'};">` +
+            `<span style="color:${def.cssColor};">${safeText(s.name.slice(0, 10))}</span>` +
+            `<strong>${livesStr}</strong>` +
+            `</div>`
+          );
+        })
+        .join('');
+
+      let tournHtml =
+        `<div class="glow-match-tags">` +
+        `<span class="glow-match-tag">${ruleCombatTag(rules)}</span>` +
+        `<span class="glow-match-tag">${arenaSpanM}M ARENA</span>` +
+        `<span class="glow-match-tag">${ruleAiDiffTag(rules)}</span>` +
+        `</div>` +
+        `<div class="glow-match-stat-grid">` +
+        `<div class="glow-match-stat-cell"><span>LIVES</span><strong style="color:${localStock?.eliminated ? '#ff4270' : '#24ff9e'};">${hearts}</strong></div>` +
+        `<div class="glow-match-stat-cell"><span>ALIVE</span><strong>${t.alivePilots}/${t.totalPilots}</strong></div>` +
+        `</div>` +
+        `<div class="glow-match-stat-grid">${rows}</div>`;
+
+      const bounty = war.wardenBounties?.[0];
+      if (bounty && bounty.remainingSec > 0) {
+        tournHtml += `<div class="glow-match-chip" style="--chip-accent:#dceeff;"><span>⚠ WARDEN LOCK</span><span>${safeText(bounty.name.slice(0, 10))} ${Math.ceil(bounty.remainingSec)}S</span></div>`;
+      }
+
+      return (
+        `<div class="glow-match-head">` +
+        `<span class="glow-match-title">TOURNAMENT</span>` +
+        `<span class="glow-match-meta">${clockText}</span>` +
+        `</div>` +
+        tournHtml
+      );
+    }
+
+    const isAssault = snap.mode === 'citadel_assault';
+    const title = isAssault ? 'CITADEL ASSAULT' : `GRID WAR · W${war.campaignWave}`;
+
     let bodyHtml = '';
 
     // Active rule mini-tags
-    bodyHtml += `<div class="glow-match-tags">` +
+    bodyHtml +=
+      `<div class="glow-match-tags">` +
       `<span class="glow-match-tag">${ruleCombatTag(rules)}</span>` +
       `<span class="glow-match-tag">${ruleUnlockTag(rules)}</span>` +
+      `<span class="glow-match-tag">${ruleAiDiffTag(rules)}</span>` +
       `</div>`;
 
     // Coalition tug-of-war bar OR 4-faction FFA standings
@@ -1069,6 +1307,7 @@ export class MatchHud {
 
   dispose(): void {
     this.panelEl?.remove();
+    this.statusBannerEl?.remove();
     this.briefingEl?.remove();
     this.waypointEl?.remove();
     this.victoryEl?.remove();

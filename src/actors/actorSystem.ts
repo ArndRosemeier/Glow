@@ -110,11 +110,20 @@ export interface GridHeatSnapshot {
   readonly label: string;
 }
 
+export interface WardenBountyTarget {
+  readonly pilotId: number;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly isLocal: boolean;
+}
+
 export interface ActorUpdateContext {
   readonly playerVelocity?: THREE.Vector3;
   readonly decoyPosition?: THREE.Vector3 | null;
   readonly lockShedActive?: boolean;
   readonly interceptHostileProjectile?: (prevPos: THREE.Vector3, nextPos: THREE.Vector3) => boolean;
+  readonly wardenBountyTargets?: ReadonlyArray<WardenBountyTarget>;
 }
 
 export interface DamageActorOptions {
@@ -123,6 +132,7 @@ export interface DamageActorOptions {
   readonly hitPoint?: THREE.Vector3;
   readonly hitDir?: THREE.Vector3;
   readonly source?: DamageSource;
+  readonly attackerPilotId?: number | null;
 }
 
 export interface ActorHit {
@@ -310,6 +320,13 @@ export interface ActorSystemOptions {
   onGateDispatchStart?: (event: GateDispatchEvent) => void;
   onSkirmishBolt?: (event: SkirmishBoltEvent) => void;
   onNexusViolation?: (remainingSec: number) => void;
+  onWardenProvoked?: (attackerPilotId: number | null, source: DamageSource) => void;
+  onPeacekeeperHitPilot?: (
+    targetPilotId: number,
+    damage: number,
+    point: THREE.Vector3,
+    incomingDir?: THREE.Vector3,
+  ) => void;
   maxHarvesters?: number;
   maxBuilders?: number;
   maxEnforcers?: number;
@@ -406,6 +423,7 @@ interface HostileBolt {
   hitRadius: number;
   sourceActorId: string | null;
   targetActorId: string | null;
+  targetPilotId: number | null;
   age: number;
   maxAge: number;
   active: boolean;
@@ -949,6 +967,13 @@ export class ActorSystem {
   private readonly onGateDispatchStart?: (event: GateDispatchEvent) => void;
   private readonly onSkirmishBolt?: (event: SkirmishBoltEvent) => void;
   private readonly onNexusViolation?: (remainingSec: number) => void;
+  private readonly onWardenProvoked?: (attackerPilotId: number | null, source: DamageSource) => void;
+  private readonly onPeacekeeperHitPilot?: (
+    targetPilotId: number,
+    damage: number,
+    point: THREE.Vector3,
+    incomingDir?: THREE.Vector3,
+  ) => void;
 
   private readonly maxHarvesters: number;
   private readonly maxBuilders: number;
@@ -993,6 +1018,8 @@ export class ActorSystem {
   private heatCooldownDelay = 0;
   private heatCooldownMultiplier = 1.0;
   private nexusViolationTimer = 0;
+  private competitiveArenaEnabled = false;
+  private competitiveArenaHalfExtent = 600;
   private difficultyId: DifficultyId = DEFAULT_DIFFICULTY;
   private difficultyPreset: DifficultyPreset = getDifficultyPreset(DEFAULT_DIFFICULTY);
   private playerAllegiance: FactionId | null = null;
@@ -1028,6 +1055,8 @@ export class ActorSystem {
     this.onGateDispatchStart = options.onGateDispatchStart;
     this.onSkirmishBolt = options.onSkirmishBolt;
     this.onNexusViolation = options.onNexusViolation;
+    this.onWardenProvoked = options.onWardenProvoked;
+    this.onPeacekeeperHitPilot = options.onPeacekeeperHitPilot;
 
     this.maxHarvesters = Math.max(0, Math.floor(options.maxHarvesters ?? DEFAULT_MAX_HARVESTERS));
     this.maxBuilders = Math.max(0, Math.floor(options.maxBuilders ?? DEFAULT_MAX_BUILDERS));
@@ -1142,14 +1171,15 @@ export class ActorSystem {
         hitRadius: 2.65,
         sourceActorId: null,
         targetActorId: null,
+        targetPilotId: null,
         age: 0,
         maxAge: 2.6,
         active: false,
       });
     }
 
-    // Pre-allocate 8 white-silver Neutral Peacekeeper deterrent bolts (0 runtime compiles)
-    for (let i = 0; i < 8; i++) {
+    // Pre-allocate 12 white-silver Neutral Peacekeeper deterrent bolts (0 runtime compiles)
+    for (let i = 0; i < 12; i++) {
       const mesh = new THREE.Mesh(this.unitBeamGeom, this.peacekeeperBoltMat);
       mesh.visible = false;
       mesh.frustumCulled = false;
@@ -1167,6 +1197,7 @@ export class ActorSystem {
         hitRadius: 3.1,
         sourceActorId: null,
         targetActorId: null,
+        targetPilotId: null,
         age: 0,
         maxAge: 2.2,
         active: false,
@@ -1327,6 +1358,136 @@ export class ActorSystem {
       pk.targetPos.copy(pos);
       pk.phase = anchor.patrolAngle;
       pk.fireCooldown = 0.15;
+      pk.state = 'patrol';
+      spawned++;
+    }
+    return spawned;
+  }
+
+  /**
+   * Switches between open-world living factions and Pure Neutral Ground competitive arenas
+   * (`capture_the_flag` / `stock_tournament`).
+   *
+   * When enabled:
+   * - Suppresses Relay Gate combat dispatches & faction NPC spawns so NO player gets friendly AI armies.
+   * - Clears non-peacekeeper faction actors and hostile bolts.
+   * - Maintains white-silver Neutral Peacekeeper Wardens patrolling mid-arena lanes scaled by arena size:
+   *   `2` (Small ≤360m), `4` (Medium ≤800m), `6` (Large >800m).
+   */
+  setCompetitiveArenaMode(enabled: boolean, arenaHalfExtent = 600): void {
+    const clampedHalf = Math.max(200, Math.min(1600, Number.isFinite(arenaHalfExtent) ? arenaHalfExtent : 600));
+    const wasEnabled = this.competitiveArenaEnabled;
+    const extentChanged = Math.abs(this.competitiveArenaHalfExtent - clampedHalf) > 1;
+    this.competitiveArenaEnabled = enabled;
+    this.competitiveArenaHalfExtent = clampedHalf;
+
+    if (enabled) {
+      this.gridHeat = 0;
+      this.nexusViolationTimer = 0;
+      for (const gate of this.relayGates.values()) {
+        gate.dispatching = false;
+        gate.dispatchRole = null;
+        gate.dispatchFactionId = null;
+        gate.dispatchTimer = 0;
+        gate.beamSlot = -1;
+      }
+      for (const beam of this.dispatchBeams) {
+        beam.mesh.visible = false;
+        beam.gateId = null;
+      }
+      for (const bolt of this.hostileBolts) {
+        bolt.active = false;
+        bolt.mesh.visible = false;
+        bolt.sourceActorId = null;
+        bolt.targetActorId = null;
+        bolt.targetPilotId = null;
+      }
+      if (!wasEnabled || extentChanged) {
+        for (const bolt of this.peacekeeperBolts) {
+          bolt.active = false;
+          bolt.mesh.visible = false;
+          bolt.sourceActorId = null;
+          bolt.targetActorId = null;
+          bolt.targetPilotId = null;
+        }
+        // Clear all faction actors and previous-size peacekeepers cleanly
+        for (let i = this.actors.length - 1; i >= 0; i--) {
+          this.removeActorAt(i);
+        }
+      } else {
+        // Ensure zero faction actors remain on neutral ground
+        for (let i = this.actors.length - 1; i >= 0; i--) {
+          if (this.actors[i]!.role !== 'peacekeeper') {
+            this.removeActorAt(i);
+          }
+        }
+      }
+      this.ensureCompetitiveWardens();
+      return;
+    }
+
+    if (wasEnabled) {
+      for (const bolt of this.peacekeeperBolts) {
+        bolt.active = false;
+        bolt.mesh.visible = false;
+        bolt.sourceActorId = null;
+        bolt.targetActorId = null;
+        bolt.targetPilotId = null;
+      }
+      for (let i = this.actors.length - 1; i >= 0; i--) {
+        if (this.actors[i]!.id.startsWith('arena_warden_')) {
+          this.removeActorAt(i);
+        }
+      }
+      this.ensureNexusPeacekeepers();
+    }
+  }
+
+  /** True when Pure Neutral Ground competitive arena mode is active. */
+  isCompetitiveArenaMode(): boolean {
+    return this.competitiveArenaEnabled;
+  }
+
+  /** Target Neutral Peacekeeper Warden count scaled by active competitive arena half-extent. */
+  getTargetCompetitiveWardenCount(arenaHalfExtent = this.competitiveArenaHalfExtent): number {
+    if (arenaHalfExtent <= 360) return 2;
+    if (arenaHalfExtent <= 800) return 4;
+    return 6;
+  }
+
+  /** Current active Neutral Peacekeeper / Warden count. */
+  getCompetitiveWardenCount(): number {
+    return this.countByRole('peacekeeper');
+  }
+
+  /** Ensures white-silver Neutral Peacekeeper Wardens patrol neutral mid-arena lanes. */
+  ensureCompetitiveWardens(): number {
+    if (!this.competitiveArenaEnabled) return 0;
+    const count = this.getTargetCompetitiveWardenCount(this.competitiveArenaHalfExtent);
+    const existingIds = new Set<string>();
+    for (const actor of this.actors) {
+      if (actor.role === 'peacekeeper') {
+        existingIds.add(actor.id);
+      }
+    }
+    const ringRadius = Math.max(68, Math.min(this.competitiveArenaHalfExtent - 70, this.competitiveArenaHalfExtent * 0.28));
+    let spawned = 0;
+    for (let i = 0; i < count; i++) {
+      const id = `arena_warden_${i}`;
+      if (existingIds.has(id)) continue;
+      // Place symmetrically around neutral mid-arena lanes (avoiding CTF flag stands along ±X)
+      const angle = Math.PI * 0.5 + (i / count) * Math.PI * 2;
+      const wx = Math.cos(angle) * ringRadius;
+      const wz = Math.sin(angle) * ringRadius;
+      const groundY = this.sampleTerrainY(wx, wz, 6.0);
+      const pos = new THREE.Vector3(wx, groundY + 10.5, wz);
+      const pk = this.createActor('peacekeeper', 'archivists', pos);
+      pk.id = id;
+      pk.mesh.name = id;
+      pk.homePos.copy(pos);
+      pk.targetPos.copy(pos);
+      pk.phase = angle;
+      pk.fireCooldown = 0.2;
       pk.state = 'patrol';
       spawned++;
     }
@@ -3881,7 +4042,11 @@ export class ActorSystem {
     const source: DamageSource = opts?.source ?? 'player';
     const byPlayer = source === 'player';
     if (actor.role === 'peacekeeper') {
-      if (byPlayer) {
+      if (this.competitiveArenaEnabled) {
+        if (source === 'player' || source === 'ai') {
+          this.onWardenProvoked?.(opts?.attackerPilotId ?? null, source);
+        }
+      } else if (byPlayer) {
         this.notifyPlayerWeaponFiredInNexus(actor.position);
       }
       return {
@@ -4227,51 +4392,63 @@ export class ActorSystem {
     const decoyPosition = context?.decoyPosition ?? null;
     const lockShedActive = Boolean(context?.lockShedActive);
     const interceptHostileProjectile = context?.interceptHostileProjectile;
+    const wardenBountyTargets = context?.wardenBountyTargets;
 
-    // Passive Grid Heat cooling after 8s without combat escalation
-    if (this.heatCooldownDelay > 0) {
-      this.heatCooldownDelay = Math.max(0, this.heatCooldownDelay - safeDt);
-    } else if (this.gridHeat > 0) {
-      const effectiveCoolRate =
-        HEAT_COOL_RATE_PER_SEC *
-        this.heatCooldownMultiplier *
-        this.difficultyPreset.heatCooldownMultiplier;
-      this.gridHeat = Math.max(0, this.gridHeat - effectiveCoolRate * safeDt);
-    }
-
-    // Neutral Nexus Peacekeeper violation timer (clears immediately when player exits Nexus buffer)
-    if (this.nexusViolationTimer > 0) {
-      if (!isInsideNeutralNexus(playerPos.x, playerPos.z, true)) {
-        this.nexusViolationTimer = 0;
-      } else {
-        this.nexusViolationTimer = Math.max(0, this.nexusViolationTimer - safeDt);
+    if (this.competitiveArenaEnabled) {
+      // Pure Neutral Ground: suppress faction Relay Gate dispatches & allied NPC armies;
+      // maintain white-silver Neutral Peacekeeper Wardens patrolling neutral mid-arena lanes.
+      this.gridHeat = 0;
+      this.nexusViolationTimer = 0;
+      const targetWardens = this.getTargetCompetitiveWardenCount(this.competitiveArenaHalfExtent);
+      if (this.countByRole('peacekeeper') < targetWardens) {
+        this.ensureCompetitiveWardens();
       }
-    }
-
-    this.updateRelayGates(safeDt, elapsedSec, playerPos);
-
-    if (Math.hypot(playerPos.x, playerPos.z) <= 420) {
-      let pkCount = 0;
-      for (let i = 0; i < this.actors.length; i++) {
-        if (this.actors[i]!.role === 'peacekeeper') pkCount++;
+    } else {
+      // Passive Grid Heat cooling after 8s without combat escalation
+      if (this.heatCooldownDelay > 0) {
+        this.heatCooldownDelay = Math.max(0, this.heatCooldownDelay - safeDt);
+      } else if (this.gridHeat > 0) {
+        const effectiveCoolRate =
+          HEAT_COOL_RATE_PER_SEC *
+          this.heatCooldownMultiplier *
+          this.difficultyPreset.heatCooldownMultiplier;
+        this.gridHeat = Math.max(0, this.gridHeat - effectiveCoolRate * safeDt);
       }
-      if (pkCount < 4) {
-        this.ensureNexusPeacekeepers();
+
+      // Neutral Nexus Peacekeeper violation timer (clears immediately when player exits Nexus buffer)
+      if (this.nexusViolationTimer > 0) {
+        if (!isInsideNeutralNexus(playerPos.x, playerPos.z, true)) {
+          this.nexusViolationTimer = 0;
+        } else {
+          this.nexusViolationTimer = Math.max(0, this.nexusViolationTimer - safeDt);
+        }
       }
-    }
 
-    this.spawnCheckTimer -= safeDt;
-    if (this.spawnCheckTimer <= 0) {
-      this.spawnCheckTimer = 1.4;
-      this.maintainPopulation(playerPos);
-    }
+      this.updateRelayGates(safeDt, elapsedSec, playerPos);
 
-    this.abstractReuseTimer += safeDt;
-    if (this.abstractReuseTimer >= this.abstractReuseIntervalSec) {
-      this.abstractReuseTimer = 0;
-      this.recordKnownStagedMegastructures();
-      this.tickAbstractSpaceReuse(false);
-      this.tickDistantGrandPlans(false);
+      if (Math.hypot(playerPos.x, playerPos.z) <= 420) {
+        let pkCount = 0;
+        for (let i = 0; i < this.actors.length; i++) {
+          if (this.actors[i]!.role === 'peacekeeper') pkCount++;
+        }
+        if (pkCount < 4) {
+          this.ensureNexusPeacekeepers();
+        }
+      }
+
+      this.spawnCheckTimer -= safeDt;
+      if (this.spawnCheckTimer <= 0) {
+        this.spawnCheckTimer = 1.4;
+        this.maintainPopulation(playerPos);
+      }
+
+      this.abstractReuseTimer += safeDt;
+      if (this.abstractReuseTimer >= this.abstractReuseIntervalSec) {
+        this.abstractReuseTimer = 0;
+        this.recordKnownStagedMegastructures();
+        this.tickAbstractSpaceReuse(false);
+        this.tickDistantGrandPlans(false);
+      }
     }
 
     for (let i = this.actors.length - 1; i >= 0; i--) {
@@ -4298,7 +4475,14 @@ export class ActorSystem {
       } else if (actor.role === 'builder') {
         this.updateBuilder(actor, safeDt, elapsedSec, playerPos);
       } else if (actor.role === 'peacekeeper') {
-        this.updatePeacekeeper(actor, safeDt, elapsedSec, playerPos, allowCombatFire);
+        this.updatePeacekeeper(
+          actor,
+          safeDt,
+          elapsedSec,
+          playerPos,
+          allowCombatFire,
+          wardenBountyTargets,
+        );
       } else {
         if (lockShedActive && actor.reaperTelegraphTimer > 0) {
           actor.reaperTelegraphTimer = 0;
@@ -4324,7 +4508,13 @@ export class ActorSystem {
     }
 
     this.updateHostileBolts(safeDt, playerPos, allowCombatFire, interceptHostileProjectile);
-    this.updatePeacekeeperBolts(safeDt, playerPos, allowCombatFire);
+    this.updatePeacekeeperBolts(
+      safeDt,
+      playerPos,
+      allowCombatFire,
+      wardenBountyTargets,
+      interceptHostileProjectile,
+    );
   }
 
   private updatePeacekeeper(
@@ -4333,8 +4523,87 @@ export class ActorSystem {
     elapsedSec: number,
     playerPos: THREE.Vector3,
     allowCombatFire: boolean,
+    wardenBountyTargets?: ReadonlyArray<WardenBountyTarget>,
   ): void {
-    // 1. Graceful orbital patrol around assigned cardinal Nexus gate
+    actor.fireCooldown = Math.max(0, actor.fireCooldown - dt);
+
+    // Competitive Arena Mode: Neutral Peacekeeper Wardens patrol neutral mid-arena lanes calmly,
+    // and actively hunt & retaliate ONLY against pilots with an active Warden Bounty Lock
+    // (2+ kill rampage or direct Warden provocation).
+    if (this.competitiveArenaEnabled) {
+      let bestTarget: WardenBountyTarget | null = null;
+      let bestDistSq = Math.pow(Math.max(380, this.competitiveArenaHalfExtent * 1.15), 2);
+      if (allowCombatFire && wardenBountyTargets && wardenBountyTargets.length > 0) {
+        for (let i = 0; i < wardenBountyTargets.length; i++) {
+          const cand = wardenBountyTargets[i]!;
+          const dx = cand.x - actor.position.x;
+          const dy = cand.y - actor.position.y;
+          const dz = cand.z - actor.position.z;
+          const dSq = dx * dx + dy * dy + dz * dz;
+          if (dSq < bestDistSq) {
+            bestDistSq = dSq;
+            bestTarget = cand;
+          }
+        }
+      }
+
+      if (bestTarget) {
+        actor.state = 'pursue';
+        const dx = bestTarget.x - actor.position.x;
+        const dz = bestTarget.z - actor.position.z;
+        const horizDist = Math.hypot(dx, dz) || 1;
+        const standOff = 36;
+        const clampBound = Math.max(40, this.competitiveArenaHalfExtent - 34);
+        const orbitTheta = actor.phase + elapsedSec * 1.15;
+        let desiredX = bestTarget.x - (dx / horizDist) * standOff + Math.cos(orbitTheta) * 14;
+        let desiredZ = bestTarget.z - (dz / horizDist) * standOff + Math.sin(orbitTheta) * 14;
+        desiredX = Math.max(-clampBound, Math.min(clampBound, desiredX));
+        desiredZ = Math.max(-clampBound, Math.min(clampBound, desiredZ));
+        const groundY = this.sampleTerrainY(desiredX, desiredZ, bestTarget.y);
+        const desiredY = Math.max(groundY + 10.5, bestTarget.y + 7.5);
+        actor.targetPos.set(desiredX, desiredY, desiredZ);
+        this.steerToward(actor, actor.targetPos, 48, dt, elapsedSec);
+
+        this.tmpVecD.set(bestTarget.x, bestTarget.y + 1.2, bestTarget.z);
+        this.setActorFacing(actor, this.tmpVecD, dt, 0);
+        if (
+          actor.fireCooldown <= 0 &&
+          bestDistSq <= 250 * 250 &&
+          this.hasCombatLineOfSight(actor.position, this.tmpVecD)
+        ) {
+          this.firePeacekeeperBolt(actor, this.tmpVecD, null, 18, bestTarget.pilotId);
+          actor.fireCooldown = 0.65;
+        }
+        return;
+      }
+
+      // Passive mid-arena patrol when no rampaging/provoking pilots hold a Warden Bounty
+      actor.state = 'patrol';
+      const orbitAngle = actor.phase + elapsedSec * 0.36;
+      const orbitRadius = Math.min(28, this.competitiveArenaHalfExtent * 0.08);
+      const clampBound = Math.max(40, this.competitiveArenaHalfExtent - 38);
+      const desiredX = Math.max(
+        -clampBound,
+        Math.min(clampBound, actor.homePos.x + Math.cos(orbitAngle) * orbitRadius),
+      );
+      const desiredZ = Math.max(
+        -clampBound,
+        Math.min(clampBound, actor.homePos.z + Math.sin(orbitAngle) * orbitRadius),
+      );
+      const groundY = this.sampleTerrainY(desiredX, desiredZ, actor.homePos.y - 10.5);
+      const desiredY = groundY + 10.5 + Math.sin(elapsedSec * 1.7 + actor.phase) * 1.2;
+      actor.targetPos.set(desiredX, desiredY, desiredZ);
+      this.steerToward(actor, actor.targetPos, 28, dt, elapsedSec);
+      this.tmpVecD.set(
+        desiredX - Math.sin(orbitAngle) * 20,
+        actor.position.y,
+        desiredZ + Math.cos(orbitAngle) * 20,
+      );
+      this.setActorFacing(actor, this.tmpVecD, dt, 0);
+      return;
+    }
+
+    // 1. Open-world graceful orbital patrol around assigned cardinal Nexus gate
     const orbitAngle = actor.phase + elapsedSec * 0.42;
     const desiredX = actor.homePos.x + Math.cos(orbitAngle) * 14.0;
     const desiredZ = actor.homePos.z + Math.sin(orbitAngle) * 14.0;
@@ -4342,8 +4611,6 @@ export class ActorSystem {
     const desiredY = groundY + 8.5 + Math.sin(elapsedSec * 1.9 + actor.phase) * 1.1;
     actor.targetPos.set(desiredX, desiredY, desiredZ);
     this.steerToward(actor, actor.targetPos, 26, dt, elapsedSec);
-
-    actor.fireCooldown = Math.max(0, actor.fireCooldown - dt);
 
     // 2. Priority 1: Immediately intercept ANY hostile faction actor entering NEXUS_PEACEKEEPER_RADIUS (235m)
     let intruder: ActorEntity | null = null;
@@ -4361,7 +4628,7 @@ export class ActorSystem {
     if (intruder) {
       this.setActorFacing(actor, intruder.position, dt, 0);
       if (actor.fireCooldown <= 0) {
-        this.firePeacekeeperBolt(actor, intruder.position, intruder.id, 24);
+        this.firePeacekeeperBolt(actor, intruder.position, intruder.id, 24, null);
         actor.fireCooldown = 0.45;
       }
       return;
@@ -4380,7 +4647,7 @@ export class ActorSystem {
         actor.body.distanceTo(playerPos) <= 240 &&
         this.hasCombatLineOfSight(actor.position, this.tmpVecD)
       ) {
-        this.firePeacekeeperBolt(actor, this.tmpVecD, null, 10);
+        this.firePeacekeeperBolt(actor, this.tmpVecD, null, 10, null);
         actor.fireCooldown = 0.75;
       }
       return;
@@ -4396,6 +4663,7 @@ export class ActorSystem {
     targetPos: ReadonlyVec3,
     targetActorId: string | null,
     damage: number,
+    targetPilotId: number | null = null,
   ): void {
     const slot = this.peacekeeperBolts.find((b) => !b.active);
     if (!slot) return;
@@ -4414,6 +4682,7 @@ export class ActorSystem {
     slot.damage = damage;
     slot.sourceActorId = shooter.id;
     slot.targetActorId = targetActorId;
+    slot.targetPilotId = targetPilotId;
     slot.age = 0;
     slot.maxAge = 2.2;
     slot.active = true;
@@ -4426,12 +4695,15 @@ export class ActorSystem {
     dt: number,
     playerPos: THREE.Vector3,
     allowPlayerDamage: boolean,
+    wardenBountyTargets?: ReadonlyArray<WardenBountyTarget>,
+    interceptHostileProjectile?: (prevPos: THREE.Vector3, nextPos: THREE.Vector3) => boolean,
   ): void {
     const deactivateBolt = (bolt: (typeof this.peacekeeperBolts)[number]): void => {
       bolt.active = false;
       bolt.mesh.visible = false;
       bolt.sourceActorId = null;
       bolt.targetActorId = null;
+      bolt.targetPilotId = null;
     };
 
     for (const bolt of this.peacekeeperBolts) {
@@ -4458,7 +4730,65 @@ export class ActorSystem {
       if (dir.lengthSq() > 1e-6) dir.normalize();
       else dir.set(0, 0, -1);
 
-      if (bolt.targetActorId) {
+      if (bolt.targetPilotId !== null && wardenBountyTargets) {
+        let target: WardenBountyTarget | null = null;
+        for (let i = 0; i < wardenBountyTargets.length; i++) {
+          if (wardenBountyTargets[i]!.pilotId === bolt.targetPilotId) {
+            target = wardenBountyTargets[i]!;
+            break;
+          }
+        }
+        if (target) {
+          this.tmpVecC.set(target.x, target.y + 1.2, target.z);
+          this.tmpVecD.subVectors(this.tmpVecC, curPos);
+          const distToTarget = this.tmpVecD.length();
+          if (distToTarget > 1e-3) {
+            this.tmpVecD.multiplyScalar(1 / distToTarget);
+            const speed = bolt.velocity.length() || 155;
+            bolt.velocity.lerp(this.tmpVecD.multiplyScalar(speed), Math.min(1, dt * 6.5));
+          }
+          if (
+            target.isLocal &&
+            interceptHostileProjectile &&
+            interceptHostileProjectile(prevPos, curPos)
+          ) {
+            deactivateBolt(bolt);
+            continue;
+          }
+          if (
+            testProjectileSegmentTarget(
+              this.sectorManager,
+              prevPos,
+              this.tmpBoltDir,
+              stepLen,
+              this.tmpVecC,
+              bolt.hitRadius + 1.4,
+              worldHitDist,
+              this.tmpBoltHitPoint,
+            )
+          ) {
+            if (target.isLocal) {
+              if (allowPlayerDamage) {
+                this.onPlayerHit?.(
+                  this.scaleHostileDamage(bolt.damage),
+                  'archivists',
+                  this.tmpBoltHitPoint.clone(),
+                  dir.clone(),
+                );
+              }
+            } else {
+              this.onPeacekeeperHitPilot?.(
+                target.pilotId,
+                bolt.damage,
+                this.tmpBoltHitPoint.clone(),
+                dir.clone(),
+              );
+            }
+            deactivateBolt(bolt);
+            continue;
+          }
+        }
+      } else if (bolt.targetActorId) {
         const target = this.actors.find((a) => a.id === bolt.targetActorId);
         if (target) {
           this.tmpVecC.set(

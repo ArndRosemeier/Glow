@@ -4,6 +4,10 @@ import {
   type FactionId,
   type FactionVehicleSpec,
 } from '../factions/index.ts';
+import {
+  CTF_FLAG_CARRIER_MAX_AGL,
+  CTF_FLAG_CARRIER_SPEED_MULT,
+} from '../net/protocol.ts';
 import type { SaveTelemetryData } from '../persistence/saveStore.ts';
 import { EnergyPool } from './energyPool.ts';
 import {
@@ -328,6 +332,8 @@ export class CycleController {
   private _cycleTopSpeedMultiplier = 1.0;
   private _abilitySpeedMultiplier = 1.0;
   private _abilityDamageTakenMultiplier = 1.0;
+  private _carryingFlag = false;
+  private _arenaOverheadCeilingAgl: number | null = null;
   private _deltaClimbExhausted = false;
   private _reassemblyRemainingSec = 0;
   private _reassemblyTotalSec = NORMAL_REASSEMBLY_DURATION_SEC;
@@ -471,9 +477,43 @@ export class CycleController {
     return Math.hypot(this.velocity.x, this.velocity.z);
   }
 
+  get isCarryingFlag(): boolean {
+    return this._carryingFlag;
+  }
+
+  /** Enables or clears the Capture-the-Flag heavy carrier penalty (`-40%` speed & `30m` AGL cap for flyers). */
+  setFlagCarrierState(carrying: boolean): void {
+    this._carryingFlag = Boolean(carrying);
+  }
+
+  /** Sets the competitive arena overhead energy ceiling AGL in meters (`null` restores open sky). */
+  setArenaOverheadCeilingAgl(maxAgl: number | null): void {
+    this._arenaOverheadCeilingAgl =
+      maxAgl !== null && Number.isFinite(maxAgl) && maxAgl > 0 ? maxAgl : null;
+  }
+
+  get arenaOverheadCeilingAgl(): number | null {
+    return this._arenaOverheadCeilingAgl;
+  }
+
+  getFlagSpeedMultiplier(): number {
+    return this._carryingFlag ? CTF_FLAG_CARRIER_SPEED_MULT : 1.0;
+  }
+
+  /** Returns the effective hard AGL altitude ceiling for the current form (`30m` carrying flag, `65m` arena, or `null`). */
+  getEffectiveMaxAgl(): number | null {
+    const isFlyer = this._activeFormId === 'hover_prism' || this._activeFormId === 'delta_wing';
+    if (isFlyer && this._carryingFlag) {
+      return this._arenaOverheadCeilingAgl !== null
+        ? Math.min(this._arenaOverheadCeilingAgl, CTF_FLAG_CARRIER_MAX_AGL)
+        : CTF_FLAG_CARRIER_MAX_AGL;
+    }
+    return this._arenaOverheadCeilingAgl;
+  }
+
   get maxCruiseSpeed(): number {
     const spec = this.getActiveFactionVehicle();
-    const abilityMult = this._abilitySpeedMultiplier;
+    const abilityMult = this._abilitySpeedMultiplier * this.getFlagSpeedMultiplier();
     if (spec) {
       const cycleMult = this._activeFormId === 'cycle' ? this._cycleTopSpeedMultiplier : 1.0;
       return spec.cruiseSpeed * cycleMult * this._topSpeedMultiplier * abilityMult;
@@ -491,7 +531,8 @@ export class CycleController {
   }
 
   get maxBoostSpeed(): number {
-    const mult = this._boostSpeedMultiplier * this._abilitySpeedMultiplier;
+    const mult =
+      this._boostSpeedMultiplier * this._abilitySpeedMultiplier * this.getFlagSpeedMultiplier();
     const spec = this.getActiveFactionVehicle();
     if (spec) {
       const cycleMult = this._activeFormId === 'cycle' ? this._cycleTopSpeedMultiplier : 1.0;
@@ -1539,10 +1580,11 @@ export class CycleController {
     // 2. Non-inverted steering: A always turns left (CCW), D always turns right (CW), plus optional RMB mouse steering
     const cycleSpeedMult =
       this._activeFormId === 'cycle' ? this._cycleTopSpeedMultiplier : 1.0;
+    const flagSpeedMult = this.getFlagSpeedMultiplier();
     const baseCruise = spec ? spec.cruiseSpeed : t.cruiseMax;
     const baseBoost = spec ? spec.boostSpeed : t.boostMax;
-    const effectiveCruiseMax = baseCruise * cycleSpeedMult * this._topSpeedMultiplier;
-    const effectiveBoostMax = baseBoost * this._boostSpeedMultiplier * cycleSpeedMult;
+    const effectiveCruiseMax = baseCruise * cycleSpeedMult * this._topSpeedMultiplier * flagSpeedMult;
+    const effectiveBoostMax = baseBoost * this._boostSpeedMultiplier * cycleSpeedMult * flagSpeedMult;
     const speedRatio = clampScalar(Math.abs(this._forwardSpeed) / effectiveBoostMax, 0, 1);
     const turnMult = spec ? spec.turnRateMultiplier : 1.0;
     const turnRate =
@@ -2061,8 +2103,9 @@ export class CycleController {
       this.callbacks.onBoostStart?.();
     }
 
-    const hoverBaseCruise = spec ? spec.cruiseSpeed : HOVER_CRUISE_SPEED;
-    const hoverBaseBoost = spec ? spec.boostSpeed : HOVER_BOOST_SPEED;
+    const flagSpeedMult = this.getFlagSpeedMultiplier();
+    const hoverBaseCruise = (spec ? spec.cruiseSpeed : HOVER_CRUISE_SPEED) * flagSpeedMult;
+    const hoverBaseBoost = (spec ? spec.boostSpeed : HOVER_BOOST_SPEED) * flagSpeedMult;
     const hoverBoostCap = hoverBaseBoost * this._boostSpeedMultiplier;
     const speedRatio = clampScalar(Math.abs(this._forwardSpeed) / hoverBoostCap, 0, 1);
     const turnRate = (2.65 - speedRatio * 0.55) * (spec ? spec.turnRateMultiplier : 1.0);
@@ -2090,7 +2133,7 @@ export class CycleController {
       this._boosting ? hoverBoostCap : hoverBaseCruise * this._topSpeedMultiplier,
     );
     const targetSpeed =
-      throttle > 0 ? maxFwd : throttle < 0 ? -HOVER_REVERSE_SPEED : 0;
+      throttle > 0 ? maxFwd : throttle < 0 ? -HOVER_REVERSE_SPEED * flagSpeedMult : 0;
     const accelLambda =
       this._overspeedTimer > 0 && this._forwardSpeed > hoverBoostCap
         ? 1.4
@@ -2205,6 +2248,16 @@ export class CycleController {
     this._surfaceType = surface.surfaceType;
     this.trackBiome(surface.biomeId);
 
+    const maxAgl = this.getEffectiveMaxAgl();
+    if (maxAgl !== null) {
+      const groundRefY = surface.surfaceType !== 'abyss' ? surface.height : 0;
+      const maxAllowedY = groundRefY + maxAgl;
+      if (this.position.y > maxAllowedY) {
+        this.position.y = maxAllowedY;
+        if (this.velocity.y > 0) this.velocity.y = 0;
+      }
+    }
+
     if (surface.surfaceType !== 'abyss') {
       const ceilingAbove = world.sampleCeiling?.(
         this.position.x,
@@ -2274,11 +2327,15 @@ export class CycleController {
       this.callbacks.onBoostStart?.();
     }
 
-    // Continuous forward airspeed: S airbrake (32 m/s), neutral glide, W cruise, Shift afterburner
+    // Continuous forward airspeed: S airbrake, neutral glide, W cruise, Shift afterburner (scaled -40% when carrying CTF flag)
     const airbraking = throttle < 0 && !this._boosting;
-    const deltaBaseCruise = spec ? spec.cruiseSpeed : DELTA_CRUISE_SPEED;
-    const deltaBaseBoost = spec ? spec.boostSpeed : DELTA_BOOST_SPEED;
-    const deltaGlide = spec ? Math.max(DELTA_AIRBRAKE_SPEED + 4, deltaBaseCruise * 0.82) : DELTA_GLIDE_SPEED;
+    const flagSpeedMult = this.getFlagSpeedMultiplier();
+    const effectiveAirbrakeSpeed = DELTA_AIRBRAKE_SPEED * flagSpeedMult;
+    const deltaBaseCruise = (spec ? spec.cruiseSpeed : DELTA_CRUISE_SPEED) * flagSpeedMult;
+    const deltaBaseBoost = (spec ? spec.boostSpeed : DELTA_BOOST_SPEED) * flagSpeedMult;
+    const deltaGlide = spec
+      ? Math.max(effectiveAirbrakeSpeed + 2, deltaBaseCruise * 0.82)
+      : DELTA_GLIDE_SPEED * flagSpeedMult;
     const deltaBoostCap = deltaBaseBoost * this._boostSpeedMultiplier;
     const deltaMaxCap = this.resolveOverspeedCap(deltaBoostCap);
     const baseTargetSpeed = this._boosting
@@ -2286,7 +2343,7 @@ export class CycleController {
       : throttle > 0
         ? deltaBaseCruise * this._topSpeedMultiplier
         : airbraking
-          ? DELTA_AIRBRAKE_SPEED
+          ? effectiveAirbrakeSpeed
           : deltaGlide;
     const targetSpeed = airbraking ? baseTargetSpeed : this.resolveOverspeedCap(baseTargetSpeed);
     const speedLambda =
@@ -2299,10 +2356,10 @@ export class CycleController {
             : throttle > 0
               ? 4.8
               : 2.4;
-    const currentSpeed = Math.max(DELTA_AIRBRAKE_SPEED, this._forwardSpeed);
+    const currentSpeed = Math.max(effectiveAirbrakeSpeed, this._forwardSpeed);
     this._forwardSpeed = clampScalar(
       currentSpeed + (targetSpeed - currentSpeed) * expDampFactor(speedLambda, safeDt),
-      DELTA_AIRBRAKE_SPEED,
+      effectiveAirbrakeSpeed,
       deltaMaxCap,
     );
 
@@ -2373,9 +2430,17 @@ export class CycleController {
       this.energyPool.restore(DELTA_DIVE_ENERGY_BONUS_RATE * diveFactor * safeDt);
     }
 
-    // Soft atmospheric ceiling drag above 150m smoothly curves nose back level
-    const ceilingExcess = Math.max(0, this.position.y - DELTA_SOFT_CEILING_Y);
-    const ceilingDrag = clampScalar(ceilingExcess / 30.0, 0, 1);
+    // Soft atmospheric ceiling drag above 150m (or below active competitive/flag-carrier AGL cap)
+    const effectiveMaxAgl = this.getEffectiveMaxAgl();
+    const preSurf = world.sampleSurface(this.position.x, this.position.z, this.position.y, 1.5);
+    const preGroundY = preSurf.surfaceType !== 'abyss' ? preSurf.height : 0;
+    const softCeilingY =
+      effectiveMaxAgl !== null
+        ? preGroundY + Math.max(4, effectiveMaxAgl - 6)
+        : DELTA_SOFT_CEILING_Y;
+    const ceilingExcess = Math.max(0, this.position.y - softCeilingY);
+    const ceilingBand = effectiveMaxAgl !== null ? 6.0 : 30.0;
+    const ceilingDrag = clampScalar(ceilingExcess / ceilingBand, 0, 1);
     const effectiveClimbAuth = climbAuthority * (1 - ceilingDrag);
 
     if (Math.abs(mousePitch) > 1e-6) {
@@ -2404,7 +2469,7 @@ export class CycleController {
       this._pitchAngle += (0 - this._pitchAngle) * expDampFactor(4.5, safeDt);
     }
     if (ceilingExcess > 0) {
-      const ceilingTargetPitch = ceilingExcess > 24 ? -0.05 : 0;
+      const ceilingTargetPitch = ceilingExcess > (effectiveMaxAgl !== null ? 3 : 24) ? -0.05 : 0;
       if (this._pitchAngle > ceilingTargetPitch) {
         const ceilingPull = 2.4 + ceilingDrag * 7.6;
         this._pitchAngle +=
@@ -2414,7 +2479,7 @@ export class CycleController {
 
     // Banked aerodynamic turn (±0.72 rad roll) with tighter turn authority during S airbrake
     const airbrakeTurnBonus = clampScalar(
-      (deltaBaseCruise - this._forwardSpeed) / Math.max(4, deltaBaseCruise - DELTA_AIRBRAKE_SPEED),
+      (deltaBaseCruise - this._forwardSpeed) / Math.max(4, deltaBaseCruise - effectiveAirbrakeSpeed),
       0,
       1,
     );
@@ -2445,9 +2510,9 @@ export class CycleController {
     const invSub = 1 / subSteps;
     const radius = spec ? spec.collisionRadius : FORM_COLLISION_RADIUS.delta_wing;
     const headClearance = spec ? spec.headClearance : FORM_HEAD_CLEARANCE.delta_wing;
-    const minWallSpeed = airbraking ? DELTA_AIRBRAKE_SPEED : DELTA_LAUNCH_AIRSPEED;
+    const minWallSpeed = airbraking ? effectiveAirbrakeSpeed : DELTA_LAUNCH_AIRSPEED * flagSpeedMult;
 
-    let latestSurface = world.sampleSurface(this.position.x, this.position.z, this.position.y, 1.5);
+    let latestSurface = preSurf;
     for (let s = 0; s < subSteps; s++) {
       const subPrevX = this.position.x;
       const subPrevZ = this.position.z;
@@ -2517,6 +2582,17 @@ export class CycleController {
           if (this.velocity.y < 0) this.velocity.y = 0;
           if (this._pitchAngle < 0.05) this._pitchAngle = 0.05;
         }
+      }
+    }
+
+    // Firm competitive overhead energy ceiling (65m AGL) & heavy CTF flag carrier ceiling (30m AGL)
+    if (effectiveMaxAgl !== null) {
+      const groundRefY = latestSurface.surfaceType !== 'abyss' ? latestSurface.height : 0;
+      const maxAllowedY = groundRefY + effectiveMaxAgl;
+      if (this.position.y > maxAllowedY) {
+        this.position.y = maxAllowedY;
+        if (this.velocity.y > 0) this.velocity.y = 0;
+        if (this._pitchAngle > 0) this._pitchAngle = 0;
       }
     }
 

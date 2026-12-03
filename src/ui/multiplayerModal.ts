@@ -13,7 +13,11 @@ import type { RoomSummary } from '../net/gamehub.ts';
 import {
   cloneCoalitionRoomRules,
   defaultCoalitionRoomRules,
+  isCompetitiveArenaMode,
+  sanitizeCoalitionRoomRules,
   type AiBackfillMode,
+  type AiDifficultyId,
+  type ArenaSizeId,
   type CampaignStyleId,
   type CoalitionRoomRules,
   type CombatRuleId,
@@ -470,8 +474,8 @@ const MULTIPLAYER_MODAL_CSS = /* css */ `
 .gvec-mp-rules-card {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  padding: 9px 12px;
+  gap: 5px;
+  padding: 7px 11px;
   background: linear-gradient(125deg, rgba(44, 246, 255, 0.07), rgba(5, 13, 26, 0.88) 58%);
   border: 1px solid rgba(44, 246, 255, 0.34);
   border-left: 3px solid var(--gvec-cyan);
@@ -497,7 +501,7 @@ const MULTIPLAYER_MODAL_CSS = /* css */ `
 .gvec-mp-rules-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 7px 12px;
+  gap: 5px 10px;
 }
 
 @media (max-width: 780px) {
@@ -511,10 +515,18 @@ const MULTIPLAYER_MODAL_CSS = /* css */ `
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 5px 8px;
+  padding: 4px 8px;
   background: rgba(3, 9, 20, 0.78);
   border: 1px solid rgba(148, 200, 232, 0.16);
   clip-path: var(--gvec-chamfer-sm);
+}
+
+.gvec-mp-rule-strip.is-full {
+  grid-column: 1 / -1;
+}
+
+.gvec-mp-rule-strip.hidden {
+  display: none;
 }
 
 .gvec-mp-rule-strip .gvec-seg-group {
@@ -523,9 +535,9 @@ const MULTIPLAYER_MODAL_CSS = /* css */ `
 }
 
 .gvec-mp-rule-strip .gvec-seg-btn {
-  padding: 4px 7px;
+  padding: 3px 7px;
   font-size: 8.5px;
-  letter-spacing: 0.1em;
+  letter-spacing: 0.09em;
 }
 
 .gvec-mp-rule-strip .gvec-seg-btn:disabled {
@@ -538,14 +550,14 @@ const MULTIPLAYER_MODAL_CSS = /* css */ `
 }
 
 .gvec-mp-mode-blurb {
-  padding: 5px 9px;
+  padding: 4px 9px;
   background: rgba(3, 10, 22, 0.8);
   border: 1px solid rgba(44, 246, 255, 0.2);
   border-left: 2px solid var(--blurb-accent, var(--gvec-cyan));
   clip-path: var(--gvec-chamfer-sm);
   font-family: var(--font-mono);
-  font-size: 9px;
-  line-height: 1.38;
+  font-size: 8.8px;
+  line-height: 1.34;
   letter-spacing: 0.05em;
   color: rgba(218, 242, 255, 0.9);
 }
@@ -555,8 +567,8 @@ const MULTIPLAYER_MODAL_CSS = /* css */ `
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  margin-top: 8px;
-  padding-top: 8px;
+  margin-top: 6px;
+  padding-top: 7px;
   border-top: 1px solid rgba(44, 246, 255, 0.16);
   flex-shrink: 0;
 }
@@ -594,7 +606,43 @@ function statusPillLabel(status: NetConnectionStatus, configured: boolean): stri
   }
 }
 
+function formatArenaSizeLabel(size?: ArenaSizeId): string {
+  if (size === 'small') return '600M SMALL';
+  if (size === 'large') return '2400M LARGE';
+  return '1200M MEDIUM';
+}
+
+function formatCampaignTitle(style: CampaignStyleId): string {
+  switch (style) {
+    case 'citadel_assault':
+      return 'CITADEL ASSAULT';
+    case 'capture_the_flag':
+      return 'CAPTURE THE FLAG';
+    case 'stock_tournament':
+      return 'TOURNAMENT';
+    default:
+      return 'GRID WAR';
+  }
+}
+
 function describeRuleCombination(rules: CoalitionRoomRules): { text: string; accent: string } {
+  const aiDiff = (rules.aiDifficulty ?? 'standard').toUpperCase();
+  const arenaLabel = formatArenaSizeLabel(rules.arenaSize);
+  if (rules.campaignStyle === 'capture_the_flag') {
+    const capTarget = rules.scoreLimit ?? 3;
+    return {
+      text: `CAPTURE THE FLAG (${arenaLabel} Arena · 65m Ceiling · First to ${capTarget} Caps) · Opponents-Only Carry (-40% Spd · 30m Flyer Cap · No Self-Return) · Neutral Wardens · AI ${aiDiff}.`,
+      accent: '#ff4270',
+    };
+  }
+  if (rules.campaignStyle === 'stock_tournament') {
+    const lives = rules.stockLives ?? 3;
+    const fmt = rules.combatRule === 'free_for_all' ? 'Free-For-All' : '2v2 Coalition Teams';
+    return {
+      text: `TOURNAMENT (${arenaLabel} Arena · 65m Ceiling · ${lives} Lives · ${fmt}) · Pure Neutral Ground · Last Contender Standing Wins · Neutral Warden Anti-Rampage · AI ${aiDiff}.`,
+      accent: '#24ff9e',
+    };
+  }
   const styleText =
     rules.campaignStyle === 'citadel_assault'
       ? 'CITADEL ASSAULT (12m · 3-Phase: Border Clash → Nexus Conduit Surge → Citadel Siege)'
@@ -612,7 +660,7 @@ function describeRuleCombination(rules: CoalitionRoomRules): { text: string; acc
         ? 'Fast-Match War-Progress Unlocks'
         : 'Keep Solo Save Unlocks';
   return {
-    text: `${styleText} · ${combatText} · ${unlockText}.`,
+    text: `${styleText} · ${combatText} · ${unlockText} · AI ${aiDiff}.`,
     accent: rules.campaignStyle === 'citadel_assault' ? '#ffbe2e' : '#2ee6ff',
   };
 }
@@ -772,7 +820,7 @@ export class MultiplayerModal extends BaseModal {
         <div class="gvec-mp-head">
           <div>
             <div style="font-family:var(--font-sans);font-size:17px;font-weight:700;letter-spacing:0.24em;text-shadow:0 0 18px rgba(44,246,255,0.45);">COALITION WAR ROOM</div>
-            <div style="font-family:var(--font-mono);font-size:9px;letter-spacing:0.16em;color:var(--gvec-text-dim);margin-top:2px;">2V2 GRID WAR · CITADEL ASSAULT · UP TO 8 PILOTS &amp; BALANCED AI COMMANDERS</div>
+            <div style="font-family:var(--font-mono);font-size:9px;letter-spacing:0.15em;color:var(--gvec-text-dim);margin-top:2px;">GRID WAR · CITADEL ASSAULT · CAPTURE THE FLAG · TOURNAMENT · AI-REPLACEABLE SLOTS</div>
           </div>
           <div class="gvec-mp-head-right">
             <button type="button" class="gvec-btn" style="padding:5px 10px;font-size:9.5px;" data-action="openHangar" data-ref="openHangarBtn">◈ 3D HANGAR</button>
@@ -884,7 +932,7 @@ export class MultiplayerModal extends BaseModal {
             </div>
           </div>
 
-          <!-- 4 Host-Selectable Rule Strips -->
+          <!-- Host-Selectable Rule Strips (4 Modes + Context-Smart Competitive Arena Strips) -->
           <div class="gvec-mp-rules-card" data-ref="rulesCard">
             <div class="gvec-mp-rules-head">
               <span class="gvec-mp-card-title">Room Rules</span>
@@ -892,11 +940,39 @@ export class MultiplayerModal extends BaseModal {
             </div>
 
             <div class="gvec-mp-rules-grid">
-              <div class="gvec-mp-rule-strip">
-                <span class="gvec-mp-label">CAMPAIGN</span>
+              <div class="gvec-mp-rule-strip is-full">
+                <span class="gvec-mp-label">MODE</span>
                 <div class="gvec-seg-group" data-seg="campaignStyle">
                   <button type="button" class="gvec-seg-btn active" data-val="grid_war">GRID WAR</button>
                   <button type="button" class="gvec-seg-btn" data-val="citadel_assault">CITADEL ASSAULT</button>
+                  <button type="button" class="gvec-seg-btn" data-val="capture_the_flag">CAPTURE THE FLAG</button>
+                  <button type="button" class="gvec-seg-btn" data-val="stock_tournament">TOURNAMENT</button>
+                </div>
+              </div>
+
+              <div class="gvec-mp-rule-strip hidden" data-ref="arenaSizeStrip">
+                <span class="gvec-mp-label">ARENA SIZE</span>
+                <div class="gvec-seg-group" data-seg="arenaSize">
+                  <button type="button" class="gvec-seg-btn" data-val="small">SMALL 600M</button>
+                  <button type="button" class="gvec-seg-btn active" data-val="medium">MED 1200M</button>
+                  <button type="button" class="gvec-seg-btn" data-val="large">LARGE 2400M</button>
+                </div>
+              </div>
+
+              <div class="gvec-mp-rule-strip hidden" data-ref="ctfTargetStrip">
+                <span class="gvec-mp-label">TARGET</span>
+                <div class="gvec-seg-group" data-seg="scoreLimit">
+                  <button type="button" class="gvec-seg-btn active" data-val="3">3 CAPS</button>
+                  <button type="button" class="gvec-seg-btn" data-val="5">5 CAPS</button>
+                </div>
+              </div>
+
+              <div class="gvec-mp-rule-strip hidden" data-ref="tournamentLivesStrip">
+                <span class="gvec-mp-label">TARGET</span>
+                <div class="gvec-seg-group" data-seg="stockLives">
+                  <button type="button" class="gvec-seg-btn active" data-val="3">3 LIVES</button>
+                  <button type="button" class="gvec-seg-btn" data-val="5">5 LIVES</button>
+                  <button type="button" class="gvec-seg-btn" data-val="7">7 LIVES</button>
                 </div>
               </div>
 
@@ -921,10 +997,21 @@ export class MultiplayerModal extends BaseModal {
               <div class="gvec-mp-rule-strip">
                 <span class="gvec-mp-label">AI BACKFILL</span>
                 <div class="gvec-seg-group" data-seg="aiBackfill">
-                  <button type="button" class="gvec-seg-btn active" data-val="auto_balance">AUTO-BALANCE</button>
-                  <button type="button" class="gvec-seg-btn" data-val="full_war">FULL WAR</button>
-                  <button type="button" class="gvec-seg-btn" data-val="skirmish">SKIRMISH</button>
-                  <button type="button" class="gvec-seg-btn" data-val="humans_only">HUMANS ONLY</button>
+                  <button type="button" class="gvec-seg-btn active" data-val="auto_balance">AUTO</button>
+                  <button type="button" class="gvec-seg-btn" data-val="full_war">FULL (8)</button>
+                  <button type="button" class="gvec-seg-btn" data-val="skirmish">SKIRMISH (4)</button>
+                  <button type="button" class="gvec-seg-btn" data-val="humans_only">HUMANS</button>
+                </div>
+              </div>
+
+              <div class="gvec-mp-rule-strip">
+                <span class="gvec-mp-label">AI DIFFICULTY</span>
+                <div class="gvec-seg-group" data-seg="aiDifficulty">
+                  <button type="button" class="gvec-seg-btn" data-val="zen">ZEN</button>
+                  <button type="button" class="gvec-seg-btn" data-val="calm">CALM</button>
+                  <button type="button" class="gvec-seg-btn active" data-val="standard">STD</button>
+                  <button type="button" class="gvec-seg-btn" data-val="veteran">VET</button>
+                  <button type="button" class="gvec-seg-btn" data-val="apex">APEX</button>
                 </div>
               </div>
             </div>
@@ -996,35 +1083,91 @@ export class MultiplayerModal extends BaseModal {
         }
         if (!this.canEditRules()) return;
 
-        if (seg === 'campaignStyle' && (val === 'grid_war' || val === 'citadel_assault')) {
+        if (
+          seg === 'campaignStyle' &&
+          (val === 'grid_war' ||
+            val === 'citadel_assault' ||
+            val === 'capture_the_flag' ||
+            val === 'stock_tournament')
+        ) {
           const style = val as CampaignStyleId;
-          this.selectedRules = {
+          const defaults = defaultCoalitionRoomRules(style);
+          this.selectedRules = sanitizeCoalitionRoomRules({
             ...this.selectedRules,
             campaignStyle: style,
+            combatRule:
+              style === 'capture_the_flag'
+                ? 'coalition_pvp'
+                : style === 'stock_tournament' && this.selectedRules.combatRule === 'coop_alliance'
+                  ? 'free_for_all'
+                  : this.selectedRules.combatRule,
             unlockRule: style === 'citadel_assault' ? 'fast_match' : 'all_unlocked',
-            ...(style === 'citadel_assault' ? { durationSec: 720 } : {}),
-          };
+            arenaSize: this.selectedRules.arenaSize ?? defaults.arenaSize,
+            scoreLimit: this.selectedRules.scoreLimit ?? defaults.scoreLimit,
+            stockLives: this.selectedRules.stockLives ?? defaults.stockLives,
+            durationSec: defaults.durationSec,
+          });
           this.callbacks.onUpdateRules?.(cloneCoalitionRoomRules(this.selectedRules));
           this.renderState();
         } else if (
           seg === 'combatRule' &&
           (val === 'coalition_pvp' || val === 'coop_alliance' || val === 'free_for_all')
         ) {
-          this.selectedRules = { ...this.selectedRules, combatRule: val as CombatRuleId };
+          this.selectedRules = sanitizeCoalitionRoomRules({
+            ...this.selectedRules,
+            combatRule: val as CombatRuleId,
+          });
           this.callbacks.onUpdateRules?.(cloneCoalitionRoomRules(this.selectedRules));
           this.renderState();
         } else if (
           seg === 'unlockRule' &&
           (val === 'all_unlocked' || val === 'fast_match' || val === 'keep_save')
         ) {
-          this.selectedRules = { ...this.selectedRules, unlockRule: val as UnlockRuleId };
+          this.selectedRules = sanitizeCoalitionRoomRules({
+            ...this.selectedRules,
+            unlockRule: val as UnlockRuleId,
+          });
           this.callbacks.onUpdateRules?.(cloneCoalitionRoomRules(this.selectedRules));
           this.renderState();
         } else if (
           seg === 'aiBackfill' &&
           (val === 'auto_balance' || val === 'full_war' || val === 'skirmish' || val === 'humans_only')
         ) {
-          this.selectedRules = { ...this.selectedRules, aiBackfill: val as AiBackfillMode };
+          this.selectedRules = sanitizeCoalitionRoomRules({
+            ...this.selectedRules,
+            aiBackfill: val as AiBackfillMode,
+          });
+          this.callbacks.onUpdateRules?.(cloneCoalitionRoomRules(this.selectedRules));
+          this.renderState();
+        } else if (
+          seg === 'aiDifficulty' &&
+          (val === 'zen' || val === 'calm' || val === 'standard' || val === 'veteran' || val === 'apex')
+        ) {
+          this.selectedRules = sanitizeCoalitionRoomRules({
+            ...this.selectedRules,
+            aiDifficulty: val as AiDifficultyId,
+          });
+          this.callbacks.onUpdateRules?.(cloneCoalitionRoomRules(this.selectedRules));
+          this.renderState();
+        } else if (seg === 'arenaSize' && (val === 'small' || val === 'medium' || val === 'large')) {
+          this.selectedRules = sanitizeCoalitionRoomRules({
+            ...this.selectedRules,
+            arenaSize: val as ArenaSizeId,
+          });
+          this.callbacks.onUpdateRules?.(cloneCoalitionRoomRules(this.selectedRules));
+          this.renderState();
+        } else if (seg === 'scoreLimit' && (val === '3' || val === '5')) {
+          this.selectedRules = sanitizeCoalitionRoomRules({
+            ...this.selectedRules,
+            scoreLimit: Number(val),
+          });
+          this.callbacks.onUpdateRules?.(cloneCoalitionRoomRules(this.selectedRules));
+          this.renderState();
+        } else if (seg === 'stockLives' && (val === '3' || val === '5' || val === '7')) {
+          this.selectedRules = sanitizeCoalitionRoomRules({
+            ...this.selectedRules,
+            stockLives: Number(val),
+          });
           this.callbacks.onUpdateRules?.(cloneCoalitionRoomRules(this.selectedRules));
           this.renderState();
         }
@@ -1151,21 +1294,45 @@ export class MultiplayerModal extends BaseModal {
     const root = this.backdrop;
     if (!root) return;
     const editable = this.canEditRules();
+    const style = this.selectedRules.campaignStyle;
+    const isCompetitive = isCompetitiveArenaMode(style);
+    const isCtf = style === 'capture_the_flag';
+    const isTournament = style === 'stock_tournament';
 
-    const applySeg = (segName: string, activeVal: string, lockable: boolean): void => {
+    const applySeg = (
+      segName: string,
+      activeVal: string,
+      lockable: boolean,
+      disableVal?: (val: string) => boolean,
+    ): void => {
       const group = root.querySelector<HTMLElement>(`.gvec-seg-group[data-seg="${segName}"]`);
       if (!group) return;
       group.querySelectorAll<HTMLButtonElement>('.gvec-seg-btn').forEach((btn) => {
-        btn.classList.toggle('active', btn.dataset['val'] === activeVal);
-        btn.disabled = lockable && !editable;
+        const val = btn.dataset['val'] ?? '';
+        btn.classList.toggle('active', val === activeVal);
+        btn.disabled = (lockable && !editable) || Boolean(disableVal?.(val));
       });
     };
 
+    root.querySelector<HTMLElement>('[data-ref="arenaSizeStrip"]')?.classList.toggle('hidden', !isCompetitive);
+    root.querySelector<HTMLElement>('[data-ref="ctfTargetStrip"]')?.classList.toggle('hidden', !isCtf);
+    root
+      .querySelector<HTMLElement>('[data-ref="tournamentLivesStrip"]')
+      ?.classList.toggle('hidden', !isTournament);
+
     applySeg('visibility', this.createPublic ? 'public' : 'private', false);
-    applySeg('campaignStyle', this.selectedRules.campaignStyle, true);
-    applySeg('combatRule', this.selectedRules.combatRule, true);
+    applySeg('campaignStyle', style, true);
+    applySeg('combatRule', this.selectedRules.combatRule, true, (val) => {
+      if (isCtf) return val !== 'coalition_pvp';
+      if (isTournament) return val === 'coop_alliance';
+      return false;
+    });
     applySeg('unlockRule', this.selectedRules.unlockRule, true);
     applySeg('aiBackfill', this.selectedRules.aiBackfill, true);
+    applySeg('aiDifficulty', this.selectedRules.aiDifficulty ?? 'standard', true);
+    applySeg('arenaSize', this.selectedRules.arenaSize ?? 'medium', true);
+    applySeg('scoreLimit', String(this.selectedRules.scoreLimit ?? 3), true);
+    applySeg('stockLives', String(this.selectedRules.stockLives ?? 3), true);
 
     if (this.rulesRoleLabelEl) {
       this.rulesRoleLabelEl.textContent = editable
@@ -1334,8 +1501,15 @@ export class MultiplayerModal extends BaseModal {
         this.lobbyListEl.innerHTML = s.lobbyRooms
           .map((room) => {
             const meta = parseGlowRoomMeta(room.meta);
+            const style = meta?.rules?.campaignStyle ?? 'grid_war';
             const styleLabel =
-              meta?.rules?.campaignStyle === 'citadel_assault' ? 'ASSAULT' : 'GRID WAR';
+              style === 'citadel_assault'
+                ? 'ASSAULT'
+                : style === 'capture_the_flag'
+                  ? 'CTF'
+                  : style === 'stock_tournament'
+                    ? 'TOURNAMENT'
+                    : 'GRID WAR';
             const full = room.players >= room.maxPlayers;
             return `<div class="gvec-mp-room-pill"><span>${escapeHtml(room.name)}</span><span style="color:var(--gvec-text-dim);">${room.players}/${room.maxPlayers} · ${styleLabel}</span><button type="button" class="gvec-btn" style="padding:2px 7px;font-size:8.5px;" data-action="joinLobbyRoom" data-room-id="${escapeHtml(room.id)}" ${full || inRoom ? 'disabled' : ''}>${full ? 'FULL' : 'JOIN'}</button></div>`;
           })
@@ -1344,8 +1518,7 @@ export class MultiplayerModal extends BaseModal {
     }
 
     if (this.launchBtnEl) {
-      const styleTitle =
-        this.selectedRules.campaignStyle === 'citadel_assault' ? 'CITADEL ASSAULT' : 'GRID WAR';
+      const styleTitle = formatCampaignTitle(this.selectedRules.campaignStyle);
       this.launchBtnEl.textContent =
         inRoom && !s.isHost ? 'DEPLOY TO GRID' : `LAUNCH · ${styleTitle}`;
     }

@@ -8,6 +8,7 @@ import {
   isHostileActorRole,
   type AiStructureTarget,
   type AiWorldPilotTarget,
+  type WardenBountyTarget,
 } from './actors/index.ts';
 import type {
   DebugDestructibleTarget,
@@ -114,6 +115,8 @@ import {
   type GameSaveSnapshot,
 } from './persistence/saveStore.ts';
 import {
+  ARENA_HALF_EXTENT_BY_SIZE,
+  COMPETITIVE_ARENA_CEILING_AGL,
   GLOW_PROTOCOL_VERSION,
   GlowNetSession,
   MAX_TOTAL_REMOTE_SLOTS,
@@ -129,12 +132,15 @@ import {
   computeFastMatchUnlockedForms,
   computeMatchQuantaReward,
   defaultCoalitionRoomRules,
+  getCoalitionForFaction,
   getProtectedFactionsForRule,
   isAiPilotId,
+  isCompetitiveArenaMode,
   isFormUnlockedUnderRule,
   parseGlowRoomMeta,
   parseRoomCodeFromSearch,
   resolveCoalitionAiBackfillPlan,
+  resolveFurthestSafeArenaSpawn,
   serializeDeltaLog,
   type CoalitionRoomRules,
   type FrontlineBeaconTarget,
@@ -190,6 +196,7 @@ import {
 } from './ui/index.ts';
 import {
   FORM_REWARD_META,
+  GRID_PERIMETER_BARRIER_EXTENT,
   PerimeterBarrierSystem,
   RELIC_SHRINE_ABSORB_RADIUS,
   SectorManager,
@@ -1361,10 +1368,94 @@ function bootstrap(): void {
     );
   };
 
+  let localDerezzHandledByPilotHit = false;
+
+  const resolveCompetitiveArenaRespawn = (
+    pilotId: number,
+    pilotFactionId: FactionId,
+    seedSalt: number,
+  ): { position: THREE.Vector3; yaw: number; baseName: string } => {
+    const snap = matchModeController.exportSnapshot();
+    const rules = snap.rules;
+    const arenaHalf = snap.war.arenaHalfExtent ?? ARENA_HALF_EXTENT_BY_SIZE[rules.arenaSize ?? 'medium'];
+    const enemies: { x: number; z: number }[] = [];
+
+    const localId = getLocalPilotId();
+    if (pilotId !== localId) {
+      const localPos = controllerRef?.getState().position;
+      if (
+        localPos &&
+        canPilotDamagePilot(
+          { pilotId, isAi: isAiPilotId(pilotId), factionId: pilotFactionId },
+          { pilotId: localId, isAi: false, factionId: pledgedFactionId },
+          rules.combatRule,
+        )
+      ) {
+        enemies.push({ x: localPos.x, z: localPos.z });
+      }
+    }
+
+    for (const remote of remotePlayerManager.getRemoteMapPilots()) {
+      if (remote.playerId === pilotId) continue;
+      if (
+        remote.factionId &&
+        canPilotDamagePilot(
+          { pilotId, isAi: isAiPilotId(pilotId), factionId: pilotFactionId },
+          { pilotId: remote.playerId, isAi: remote.isAi, factionId: remote.factionId },
+          rules.combatRule,
+        )
+      ) {
+        enemies.push({ x: remote.x, z: remote.z });
+      }
+    }
+
+    const avoidPoints: { x: number; z: number }[] = [];
+    if (snap.war.ctf) {
+      const myCoal = getCoalitionForFaction(pilotFactionId);
+      const enemyCoal = myCoal === 'harmonic_pact' ? 'iron_concord' : 'harmonic_pact';
+      const enemyFlag = snap.war.ctf.flags[enemyCoal];
+      avoidPoints.push({ x: enemyFlag.standX, z: enemyFlag.standZ });
+    }
+    if (actorSystemRef) {
+      for (const a of actorSystemRef.getMapActors()) {
+        if (a.role === 'peacekeeper') {
+          avoidPoints.push({ x: a.x, z: a.z });
+        }
+      }
+    }
+
+    const chosen = resolveFurthestSafeArenaSpawn({
+      arenaHalfExtent: arenaHalf,
+      enemies,
+      avoidPoints,
+      seed: activeWorldSeed ^ seedSalt,
+      sampleGroundY: (x, z) => sectorManager.sampleSurface(x, z).height,
+      isPointSafe: (x, z) => {
+        const gy = sectorManager.sampleSurface(x, z).height;
+        return sectorManager.resolveHorizontalCollision(x, gy + 1.1, z, 3.4, 0.8, 2.6, 0.55) === null;
+      },
+    });
+    sectorManager.warmupAround(chosen.x, chosen.z, 1);
+    const pad = resolveSafeSurfacePose(sectorManager, chosen.x, chosen.z, activeWorldSeed, chosen.y);
+    return {
+      position: pad.pos,
+      yaw: chosen.yaw,
+      baseName: 'NEUTRAL ARENA SPAWN',
+    };
+  };
+
   const resolveSafeRespawnPose = (
     fromPos: THREE.Vector3,
   ): { position: THREE.Vector3; yaw: number; baseName: string } => {
     const preferredFaction = factionSystemRef?.getAllegiance() ?? settingsStore.get().allegianceFaction;
+    if (isCompetitiveArenaMode(matchModeController.getRules().campaignStyle)) {
+      return resolveCompetitiveArenaRespawn(
+        getLocalPilotId(),
+        preferredFaction,
+        Math.floor(elapsedSec * 100) + 17,
+      );
+    }
+
     const tmpGatePos = new THREE.Vector3();
     let bestAllied: { x: number; y: number; z: number; distSq: number; code: string } | null = null;
     let bestNeutral: { x: number; y: number; z: number; distSq: number; code: string } | null = null;
@@ -1428,13 +1519,18 @@ function bootstrap(): void {
     respawnPos: THREE.Vector3,
     opts?: { notify?: boolean; baseName?: string },
   ): void => {
-    actorSystemRef?.clearHostilesAround(respawnPos, 180);
-    actorSystemRef?.coolHeat(100);
-    respawnProtectionRemainingSec = 5.0;
+    const isComp = isCompetitiveArenaMode(matchModeController.getRules().campaignStyle);
+    if (!isComp) {
+      actorSystemRef?.clearHostilesAround(respawnPos, 180);
+      actorSystemRef?.coolHeat(100);
+    }
+    respawnProtectionRemainingSec = isComp ? 2.5 : 5.0;
     arrivalGraceRemainingSec = 0;
     if (opts?.notify) {
       hud.notifyWorldEvent(
-        `SANCTUARY SAFE \u00b7 ${(opts.baseName ?? 'HOME HUB').toUpperCase()} \u00b7 5S GRACE`,
+        isComp
+          ? `ARENA RESPAWN · 2.5S SPAWN SHIELD (CANCELS ON FIRE)`
+          : `SANCTUARY SAFE \u00b7 ${(opts.baseName ?? 'HOME HUB').toUpperCase()} \u00b7 5S GRACE`,
         '#38f2d0',
       );
     }
@@ -1468,6 +1564,7 @@ function bootstrap(): void {
       },
       onFormMorph: (_prevForm, nextForm, pos) => {
         syncVisibleFormVisual(nextForm);
+        cameraRig.setActiveForm(nextForm);
         syncActiveFactionWeaponProfileRef?.();
         const vis = formVisuals.get(nextForm);
         vis?.resetTrail();
@@ -1519,10 +1616,29 @@ function bootstrap(): void {
       },
       resolveBaseReassemblyPose: (fallPos) => resolveSafeRespawnPose(fallPos),
       onDerezz: (event) => {
+        const isComp = isCompetitiveArenaMode(matchModeController.getRules().campaignStyle);
+        if (!localDerezzHandledByPilotHit && isMatchAuthority() && isComp) {
+          const deathPos = controller.getState().position;
+          const deathRes = matchModeController.recordPilotDeath(getLocalPilotId(), {
+            position: { x: deathPos.x, y: deathPos.y, z: deathPos.z },
+            name: netSessionRef?.callsign ?? 'LOCAL PILOT',
+            isAi: false,
+            factionId: pledgedFactionId,
+          });
+          if (deathRes.droppedFlag) {
+            hud.notifyWorldEvent('FLAG DROPPED ON FIELD!', '#ffbe2e');
+          }
+          if (deathRes.elimination) {
+            hud.notifyWorldEvent('ELIMINATED · ENTERING SPECTATOR ORBIT', '#ff4270');
+          }
+        }
+        localDerezzHandledByPilotHit = false;
         if (event.mode === 'normal') {
-          upgradeStore.stripQuantaOnDeath('normal');
-          syncUpgradeModifiersRef?.({ silent: true });
-          syncUpgradeModalRef?.();
+          if (!isComp) {
+            upgradeStore.stripQuantaOnDeath('normal');
+            syncUpgradeModifiersRef?.({ silent: true });
+            syncUpgradeModalRef?.();
+          }
           factionSignalSystem.abandonSignal(worldMapStore);
           resetInputs();
           debugForcedSpeed = null;
@@ -1535,7 +1651,9 @@ function bootstrap(): void {
           hud.triggerRespawnFlash();
           audio.playSfx('bolt_impact', { volume: 0.72, playbackRate: 0.78 });
           hud.notifyWorldEvent(
-            `DEREZZED · RECOMPILING AT ${(event.baseName ?? 'BASE').toUpperCase()} · QUANTA PURGED`,
+            isComp
+              ? 'DEREZZED · REDEPLOYING TO FURTHEST SAFE ARENA SPAWN (2.5S SHIELD)'
+              : `DEREZZED · RECOMPILING AT ${(event.baseName ?? 'BASE').toUpperCase()} · QUANTA PURGED`,
             '#ff9f2e',
           );
         } else if (event.mode === 'sandbox') {
@@ -1996,6 +2114,64 @@ function bootstrap(): void {
           'NEXUS PEACEKEEPER ALERT — CEASE FIRE IN NEUTRAL HUB!',
           '#eaf4ff',
         );
+      }
+    },
+    onWardenProvoked: (attackerPilotId, source) => {
+      if (!isMatchAuthority()) return;
+      const pid = attackerPilotId ?? (source === 'player' ? getLocalPilotId() : null);
+      if (pid === null) return;
+      const name =
+        pid === getLocalPilotId()
+          ? netSessionRef?.callsign ?? 'LOCAL PILOT'
+          : (aiPilotSystem.getPilot(pid)?.name ?? pilotNameById.get(pid) ?? `PILOT-${pid}`);
+      const bounty = matchModeController.recordWardenProvocation(pid, {
+        name,
+        isAi: isAiPilotId(pid),
+        factionId: resolvePilotFactionId(pid),
+      });
+      if (bounty && playing) {
+        hud.notifyWorldEvent(
+          `⚠ NEUTRAL WARDEN PROVOKED BY ${name.toUpperCase()} — BOUNTY LOCK ENGAGED!`,
+          '#dceeff',
+        );
+      }
+    },
+    onPeacekeeperHitPilot: (targetPilotId, damage, point) => {
+      if (!isMatchAuthority()) return;
+      const nextHp = (factionWarPilotHp.get(targetPilotId) ?? 100) - damage;
+      if (nextHp <= 0) {
+        factionWarPilotHp.set(targetPilotId, 100);
+        const aiPilot = aiPilotSystem.getPilot(targetPilotId);
+        const deathPos = aiPilot
+          ? { x: aiPilot.x, y: aiPilot.y, z: aiPilot.z }
+          : { x: point.x, y: point.y, z: point.z };
+        const deathRes = matchModeController.recordPilotDeath(targetPilotId, {
+          position: deathPos,
+          name: aiPilot?.name ?? pilotNameById.get(targetPilotId) ?? `PILOT-${targetPilotId}`,
+          isAi: isAiPilotId(targetPilotId),
+          factionId: resolvePilotFactionId(targetPilotId),
+        });
+        syncRingFx.trigger(point, 'overcharge', 0xdceeff);
+        if (aiPilot && !deathRes.elimination && isCompetitiveArenaMode(matchModeController.getRules().campaignStyle)) {
+          const spawn = resolveCompetitiveArenaRespawn(
+            targetPilotId,
+            aiPilot.factionId,
+            targetPilotId + Math.floor(elapsedSec * 10),
+          );
+          aiPilot.x = spawn.position.x;
+          aiPilot.y = spawn.position.y;
+          aiPilot.z = spawn.position.z;
+          aiPilot.vx = 0;
+          aiPilot.vy = 0;
+          aiPilot.vz = 0;
+          aiPilot.yaw = spawn.yaw;
+        }
+        if (playing) {
+          hud.notifyWorldEvent('NEUTRAL WARDEN NEUTRALIZED RAMPAGING PILOT!', '#dceeff');
+        }
+      } else {
+        factionWarPilotHp.set(targetPilotId, nextHp);
+        syncRingFx.trigger(point, 'handshake', 0xdceeff);
       }
     },
     onStructureBuilt: (event) => {
@@ -2512,17 +2688,41 @@ function bootstrap(): void {
     const appliedDamage = res.damageApplied > 0 ? res.damageApplied : damage;
 
     if (targetPilotId === localId) {
+      const prePos = controller.getState().position;
+      const preX = prePos.x;
+      const preY = prePos.y;
+      const preZ = prePos.z;
+      localDerezzHandledByPilotHit = true;
       applyIncomingPilotDamageToLocal(attackerPilotId, appliedDamage, direction);
       const derezzed =
         controller.integrity <= 0 || controller.isReassembling || controller.isGameOver;
       if (derezzed) {
+        const hadBounty = matchModeController.hasActiveWardenBounty(attackerPilotId);
         matchModeController.recordCombatKill(attackerFaction, attackerPilotId);
+        if (isCompetitiveArenaMode(matchModeController.getRules().campaignStyle)) {
+          const deathRes = matchModeController.recordPilotDeath(localId, {
+            position: { x: preX, y: preY, z: preZ },
+            name: netSessionRef?.callsign ?? 'LOCAL PILOT',
+            isAi: false,
+            factionId: pledgedFactionId,
+          });
+          if (deathRes.droppedFlag) {
+            hud.notifyWorldEvent('FLAG DROPPED ON FIELD!', '#ffbe2e');
+          }
+          if (!hadBounty && matchModeController.hasActiveWardenBounty(attackerPilotId)) {
+            hud.notifyWorldEvent('⚠ WARDEN BOUNTY LOCK — RAMPAGE DETECTED!', '#dceeff');
+          }
+          if (deathRes.elimination) {
+            hud.notifyWorldEvent('ELIMINATED · ENTERING SPECTATOR ORBIT', '#ff4270');
+          }
+        }
         syncRingFx.trigger(hitPoint, 'overcharge', FACTION_DEFINITIONS[attackerFaction].glowHex);
         hud.notifyWorldEvent(
           `DEREZZED BY HOSTILE PILOT · +25 ${FACTION_DEFINITIONS[attackerFaction].shortCode}`,
           FACTION_DEFINITIONS[attackerFaction].cssColor,
         );
       } else {
+        localDerezzHandledByPilotHit = false;
         syncRingFx.trigger(hitPoint, 'handshake', 0xff3a5c);
       }
       return;
@@ -2543,7 +2743,44 @@ function bootstrap(): void {
     const nextHp = (factionWarPilotHp.get(targetPilotId) ?? 100) - appliedDamage;
     if (nextHp <= 0) {
       factionWarPilotHp.set(targetPilotId, 100);
+      const isComp = isCompetitiveArenaMode(matchModeController.getRules().campaignStyle);
+      const hadBounty = matchModeController.hasActiveWardenBounty(attackerPilotId);
       matchModeController.recordCombatKill(attackerFaction, attackerPilotId);
+      if (isComp) {
+        const aiPilot = aiPilotSystem.getPilot(targetPilotId);
+        const deathPos = aiPilot
+          ? { x: aiPilot.x, y: aiPilot.y, z: aiPilot.z }
+          : { x: hitPoint.x, y: hitPoint.y, z: hitPoint.z };
+        const deathRes = matchModeController.recordPilotDeath(targetPilotId, {
+          position: deathPos,
+          name: aiPilot?.name ?? pilotNameById.get(targetPilotId) ?? `PILOT-${targetPilotId}`,
+          isAi: targetIsAi,
+          factionId: targetFaction,
+        });
+        if (deathRes.droppedFlag) {
+          hud.notifyWorldEvent('ENEMY CARRIER DOWN · FLAG DROPPED ON FIELD!', '#ffbe2e');
+        }
+        if (!hadBounty && matchModeController.hasActiveWardenBounty(attackerPilotId)) {
+          hud.notifyWorldEvent(
+            '⚠ WARDEN BOUNTY LOCK — NEUTRAL WARDENS HUNTING RAMPAGE!',
+            '#dceeff',
+          );
+        }
+        if (aiPilot && !deathRes.elimination) {
+          const spawn = resolveCompetitiveArenaRespawn(
+            targetPilotId,
+            aiPilot.factionId,
+            targetPilotId + Math.floor(elapsedSec * 10),
+          );
+          aiPilot.x = spawn.position.x;
+          aiPilot.y = spawn.position.y;
+          aiPilot.z = spawn.position.z;
+          aiPilot.vx = 0;
+          aiPilot.vy = 0;
+          aiPilot.vz = 0;
+          aiPilot.yaw = spawn.yaw;
+        }
+      }
       if (attackerPilotId === localId) {
         triggerHitConfirm('kill', false);
       }
@@ -2588,6 +2825,8 @@ function bootstrap(): void {
         maxWallNormalY,
       ),
     findNearestSolidRim: (x, z) => sectorManager.findNearestSolidRim(x, z),
+    getActivePerimeterExtent: () => sectorManager.getActivePerimeterExtent(),
+    getOverheadCeilingAgl: () => sectorManager.getOverheadCeilingAgl(),
     moveEntity: (pos, delta, opts, out) => sectorManager.moveEntity(pos, delta, opts, out),
     stepProjectile: (prevPos, nextPos, opts, out) =>
       stepProjectile(combatWorldQuery, prevPos, nextPos, opts, out),
@@ -3452,6 +3691,103 @@ function bootstrap(): void {
     }
 
     const war = matchSnap.war;
+    const localId = getLocalPilotId();
+
+    // Competitive Mode 1: Capture the Flag waypoint (Return Flag -> Own Stand, else Enemy Flag)
+    if (matchSnap.mode === 'capture_the_flag' && war.ctf) {
+      const myCoal = getCoalitionForFaction(pledgedFactionId);
+      const enemyCoal = myCoal === 'harmonic_pact' ? 'iron_concord' : 'harmonic_pact';
+      const myFlag = war.ctf.flags[myCoal];
+      const enemyFlag = war.ctf.flags[enemyCoal];
+
+      if (enemyFlag.carrierPilotId === localId) {
+        const groundY = sectorManager.sampleSurface(myFlag.standX, myFlag.standZ).height;
+        const distM = Math.round(
+          Math.hypot(myFlag.standX - state.position.x, groundY - state.position.y, myFlag.standZ - state.position.z),
+        );
+        return {
+          waypoint: {
+            id: 'ctf_return_stand',
+            label: `⚑ RETURN FLAG · ${distM}M`,
+            sublabel: 'SCORE AT STAND',
+            accent: '#ffbe2e',
+            worldX: myFlag.standX,
+            worldY: groundY + 12.0,
+            worldZ: myFlag.standZ,
+            distanceM: distM,
+            icon: 'star',
+          },
+          frontlineBeacon: {
+            x: myFlag.standX,
+            y: groundY,
+            z: myFlag.standZ,
+            colorHex: 0xffbe2e,
+            ringRadius: 12,
+          },
+        };
+      }
+
+      const groundY = sectorManager.sampleSurface(enemyFlag.x, enemyFlag.z).height;
+      const distM = Math.round(
+        Math.hypot(enemyFlag.x - state.position.x, groundY - state.position.y, enemyFlag.z - state.position.z),
+      );
+      const accent = enemyCoal === 'harmonic_pact' ? '#2ee6ff' : '#ff6e40';
+      return {
+        waypoint: {
+          id: 'ctf_enemy_flag',
+          label: `⚑ ENEMY FLAG · ${distM}M`,
+          sublabel:
+            enemyFlag.status === 'dropped'
+              ? 'DROPPED'
+              : enemyFlag.status === 'carried'
+                ? 'CARRIED'
+                : 'AT STAND',
+          accent,
+          worldX: enemyFlag.x,
+          worldY: groundY + 12.0,
+          worldZ: enemyFlag.z,
+          distanceM: distM,
+          icon: 'diamond',
+        },
+        frontlineBeacon: null,
+      };
+    }
+
+    // Competitive Mode 2: Stock Tournament waypoint (nearest active hostile contender)
+    if (matchSnap.mode === 'stock_tournament') {
+      let bestTarget: RemoteMapPilot | null = null;
+      let bestDistSq = Infinity;
+      for (const remote of remotePlayerManager.getRemoteMapPilots()) {
+        if (!isPilotHostileToLocal(remote)) continue;
+        const dx = remote.x - state.position.x;
+        const dz = remote.z - state.position.z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < bestDistSq) {
+          bestDistSq = d2;
+          bestTarget = remote;
+        }
+      }
+      if (bestTarget) {
+        const distM = Math.round(Math.sqrt(bestDistSq));
+        return {
+          waypoint: {
+            id: `tourn_target_${bestTarget.playerId}`,
+            label: `${bestTarget.name.toUpperCase()} · ${distM}M`,
+            sublabel: 'CONTENDER',
+            accent: '#24ff9e',
+            worldX: bestTarget.x,
+            worldY: bestTarget.y + 6.0,
+            worldZ: bestTarget.z,
+            distanceM: distM,
+            icon: 'diamond',
+            subtle: true,
+          },
+          frontlineBeacon: null,
+        };
+      }
+      return { waypoint: null, frontlineBeacon: null };
+    }
+
     const surge = war.nexusSurge;
     if (surge.active) {
       const groundY = sectorManager.sampleSurface(surge.x, surge.z).height;
@@ -3521,6 +3857,7 @@ function bootstrap(): void {
 
   const buildMatchStartContext = () => ({
     liberatedCoreIds: sovereignCoreSystem.exportLiberatedCoreIds(),
+    sampleGroundY: (x: number, z: number) => sectorManager.sampleSurface(x, z).height,
   });
 
   const getAiWingmanCandidates = (): AiWingmanCandidate[] => {
@@ -3594,6 +3931,26 @@ function bootstrap(): void {
     actorSystem.setProtectedFactions(protectedFactions);
   };
 
+  /**
+   * Synchronizes canonical dynamic Perimeter Energy Barrier extent, visible 65m Overhead Ceiling,
+   * player flyer ceiling cap, and Pure Neutral Ground Warden mode from active room rules.
+   */
+  const syncActiveArenaState = (rules: CoalitionRoomRules): void => {
+    const isComp = isCompetitiveArenaMode(rules.campaignStyle);
+    const halfExtent = isComp
+      ? ARENA_HALF_EXTENT_BY_SIZE[rules.arenaSize ?? 'medium']
+      : GRID_PERIMETER_BARRIER_EXTENT;
+    const ceilingAgl = isComp ? COMPETITIVE_ARENA_CEILING_AGL : null;
+    const baseY = sectorManager.sampleSurface(0, 0).height;
+    sectorManager.setActiveArenaBounds(halfExtent, ceilingAgl);
+    perimeterBarrier.setActiveHalfExtent(halfExtent, ceilingAgl, baseY);
+    controller.setArenaOverheadCeilingAgl(ceilingAgl);
+    if (!isComp) {
+      controller.setFlagCarrierState(false);
+    }
+    actorSystem.setCompetitiveArenaMode(isComp, halfExtent);
+  };
+
   const collectRoomHumanFactions = (): FactionId[] => {
     humanFactionById.set(getLocalPilotId(), pledgedFactionId);
     if (netSessionRef?.isInRoom()) {
@@ -3643,6 +4000,7 @@ function bootstrap(): void {
       seed: activeWorldSeed,
     };
     syncDiplomacyProtectionToWorld();
+    syncActiveArenaState(snap.rules);
     if (coalitionHudActive || netSessionRef?.isInRoom()) {
       syncCoalitionAiBackfill();
     }
@@ -3696,10 +4054,12 @@ function bootstrap(): void {
     }
 
     const isAssault = cfg.rules.campaignStyle === 'citadel_assault';
+    const isCompetitive = isCompetitiveArenaMode(cfg.rules.campaignStyle);
     if (isAssault) {
       sovereignCoreSystem.reset();
     }
 
+    syncActiveArenaState(cfg.rules);
     matchModeController.startMode(currentMatchConfig, buildMatchStartContext());
     syncDiplomacyProtectionToWorld();
     worldMapStore.syncCheckpointOwnership(matchModeController.getCheckpoints());
@@ -3711,7 +4071,80 @@ function bootstrap(): void {
     );
     desiredAiPilotCount = plan.length;
 
-    if (isAssault) {
+    if (isCompetitive) {
+      const snap0 = matchModeController.exportSnapshot();
+      const arenaHalf = snap0.war.arenaHalfExtent ?? ARENA_HALF_EXTENT_BY_SIZE[cfg.rules.arenaSize ?? 'medium'];
+      let stageX = 0;
+      let stageZ = 0;
+      let stageYaw = 0;
+      if (cfg.rules.campaignStyle === 'capture_the_flag' && snap0.war.ctf) {
+        const myCoal = getCoalitionForFaction(pledgedFactionId);
+        const myStand = snap0.war.ctf.flags[myCoal];
+        const inwardSign = myStand.standX < 0 ? 1 : -1;
+        stageX = myStand.standX + inwardSign * 26;
+        stageZ = myStand.standZ;
+        stageYaw = Math.atan2(-(-stageX), -(-stageZ));
+      } else {
+        const spawn = resolveFurthestSafeArenaSpawn({
+          arenaHalfExtent: arenaHalf,
+          enemies: [],
+          seed: activeWorldSeed ^ 901,
+          sampleGroundY: (x, z) => sectorManager.sampleSurface(x, z).height,
+        });
+        stageX = spawn.x;
+        stageZ = spawn.z;
+        stageYaw = spawn.yaw;
+      }
+      sectorManager.warmupAround(stageX, stageZ, 2);
+      const { pos: stagedPos, surface: stagedSurf } = resolveSafeSurfacePose(
+        sectorManager,
+        stageX,
+        stageZ,
+        activeWorldSeed,
+      );
+      controller.teleport(stagedPos, stageYaw, stagedSurf);
+      getActiveFormVisual().resetTrail();
+      aiPilotSystem.applyCoalitionBackfill(plan, { x: 0, z: 0 }, activeWorldSeed);
+      // Place AI pilots cleanly inside the active competitive arena bounds
+      const placedAi = aiPilotSystem.getActivePilots();
+      for (let i = 0; i < placedAi.length; i++) {
+        const ai = placedAi[i]!;
+        let ax = 0;
+        let az = 0;
+        if (cfg.rules.campaignStyle === 'capture_the_flag' && snap0.war.ctf) {
+          const coal = getCoalitionForFaction(ai.factionId);
+          const stand = snap0.war.ctf.flags[coal];
+          const inSign = stand.standX < 0 ? 1 : -1;
+          ax = stand.standX + inSign * (24 + (i % 3) * 14);
+          az = stand.standZ + ((i % 2 === 0 ? 1 : -1) * (18 + Math.floor(i / 2) * 14));
+        } else {
+          const ang = (i / Math.max(1, placedAi.length)) * Math.PI * 2 + 0.5;
+          const r = Math.max(60, arenaHalf * 0.55);
+          ax = Math.cos(ang) * r;
+          az = Math.sin(ang) * r;
+        }
+        const safeBound = Math.max(48, arenaHalf - 44);
+        ax = Math.max(-safeBound, Math.min(safeBound, ax));
+        az = Math.max(-safeBound, Math.min(safeBound, az));
+        const gy = sectorManager.sampleSurface(ax, az).height;
+        ai.x = ax;
+        ai.y = gy + (ai.activeFormId === 'delta_wing' ? 12 : 1.1);
+        ai.z = az;
+        ai.vx = 0;
+        ai.vy = 0;
+        ai.vz = 0;
+        ai.yaw = Math.atan2(ax, az);
+      }
+      remotePlayerManager.resetAllTrails();
+      syncAiSlotsToRemoteManager();
+
+      const stagedState = controller.getState();
+      cameraRig.reset();
+      const activeVis = getActiveFormVisual();
+      activeVis.update(0, stagedState, elapsedSec);
+      cameraRig.update(0, stagedState, sectorManager, activeVis, getActiveFormDef());
+      camera.updateMatrixWorld(true);
+    } else if (isAssault) {
       const home = activeHomeSpawnPos;
       const stageYaw = activeHomeSpawnYaw;
       sectorManager.warmupAround(home.x, home.z, 2);
@@ -3756,6 +4189,7 @@ function bootstrap(): void {
       frontlineBeacon,
       sectorManager.sampleSurface(0, 0).height,
     );
+    perimeterBarrier.update(curState.position, elapsedSec);
 
     if (netSessionRef?.isHost()) {
       netSessionRef.enqueueHostDelta({
@@ -3769,10 +4203,25 @@ function bootstrap(): void {
 
     if (opts.notify !== false) {
       matchHud.triggerBriefing(snap.mode, { pledgedFactionId });
-      const modeTitle = snap.mode === 'citadel_assault' ? 'CITADEL ASSAULT' : 'COALITION GRID WAR';
+      const modeTitle =
+        snap.mode === 'capture_the_flag'
+          ? 'CAPTURE THE FLAG'
+          : snap.mode === 'stock_tournament'
+            ? 'STOCK TOURNAMENT'
+            : snap.mode === 'citadel_assault'
+              ? 'CITADEL ASSAULT'
+              : 'COALITION GRID WAR';
+      const modeAccent =
+        snap.mode === 'capture_the_flag'
+          ? '#ff4270'
+          : snap.mode === 'stock_tournament'
+            ? '#24ff9e'
+            : snap.mode === 'citadel_assault'
+              ? '#ffbe2e'
+              : '#2ee6ff';
       hud.notifyWorldEvent(
         `${modeTitle} · ${desiredAiPilotCount} AI COMMANDERS DEPLOYED`,
-        snap.mode === 'citadel_assault' ? '#ffbe2e' : '#2ee6ff',
+        modeAccent,
       );
     } else {
       matchHud.dismissBriefing();
@@ -3809,6 +4258,7 @@ function bootstrap(): void {
           seed: activeWorldSeed,
         };
         syncDiplomacyProtectionToWorld();
+        syncActiveArenaState(snapshot.matchState.rules);
         worldMapStore.syncCheckpointOwnership(snapshot.matchState.war.checkpoints);
         if (playing && snapshot.matchState.matchSeq !== prevSeq) {
           matchHud.triggerBriefing(snapshot.matchState.mode, { pledgedFactionId });
@@ -3883,6 +4333,7 @@ function bootstrap(): void {
           seed: activeWorldSeed,
         };
         syncDiplomacyProtectionToWorld();
+        syncActiveArenaState(delta.matchDelta.snapshot.rules);
         worldMapStore.syncCheckpointOwnership(delta.matchDelta.snapshot.war.checkpoints);
         if (playing && delta.matchDelta.snapshot.matchSeq !== prevSeq) {
           matchHud.triggerBriefing(delta.matchDelta.snapshot.mode, { pledgedFactionId });
@@ -4081,6 +4532,7 @@ function bootstrap(): void {
         pilotNameById.clear();
         humanFactionById.clear();
         latestReplicatedAiMeta = [];
+        syncActiveArenaState(defaultCoalitionRoomRules('grid_war'));
         const p = controller.getState().position;
         aiPilotSystem.setPilotCount(desiredAiPilotCount, { x: p.x, z: p.z }, activeWorldSeed);
         syncAiSlotsToRemoteManager();
@@ -4106,10 +4558,15 @@ function bootstrap(): void {
       },
       onPlayerLeft: (playerId) => {
         const name = pilotNameById.get(playerId) ?? `PILOT-${playerId}`;
+        const lastPos = remotePlayerManager.getRemotePlayerState(playerId)?.position;
         pilotNameById.delete(playerId);
         humanFactionById.delete(playerId);
         remotePlayerManager.onPlayerLeft(playerId);
         if (netSession.isHost()) {
+          matchModeController.handlePilotDisconnected(
+            playerId,
+            lastPos ? { x: lastPos.x, y: lastPos.y, z: lastPos.z } : undefined,
+          );
           syncCoalitionAiBackfill();
         }
         hud.notifyWorldEvent(`PILOT ${name.toUpperCase()} LEFT THE GRID`, '#ff942e');
@@ -5310,9 +5767,11 @@ function bootstrap(): void {
       secondaryLocks: [],
       offscreenThreats: [],
     };
+    cameraRig.setActiveForm(controller.activeFormId);
     cameraRig.reset();
 
     if (!options?.preserveNetSession && !netSession.isInRoom()) {
+      syncActiveArenaState(defaultCoalitionRoomRules('grid_war'));
       aiPilotSystem.setPilotCount(0, { x: targetPos.x, z: targetPos.z }, activeWorldSeed);
       aiPilotSystem.setPilotCount(
         desiredAiPilotCount,
@@ -5832,16 +6291,21 @@ function bootstrap(): void {
       // Feed active forward-aligned camera pitch into flying/hovering forms (never while peeking with Alt/MMB)
       const cameraAlignedForward = !freeLookActive && Math.abs(cameraRig.yawOffset) < 0.35;
       mergedInput.cameraPitch = cameraAlignedForward ? cameraRig.pitchOffset : undefined;
+      const localEliminatedNow = matchModeController.isPilotEliminated(getLocalPilotId());
+      controller.setFlagCarrierState(matchModeController.isPilotCarryingFlag(getLocalPilotId()));
       if (debugForcedSpeed !== null) {
         controller.setForwardSpeed(debugForcedSpeed);
       }
-      state = controller.update(dt, mergedInput, combatWorldQuery);
+      state = localEliminatedNow
+        ? controller.getState()
+        : controller.update(dt, mergedInput, combatWorldQuery);
       perimeterRimToastCooldown = Math.max(0, perimeterRimToastCooldown - dt);
       const playerBarrierMargin = FORM_COLLISION_RADIUS[controller.activeFormId] + 0.35;
       const rimClamp = clampToPlayableGrid(
         controller.position.x,
         controller.position.z,
         playerBarrierMargin,
+        sectorManager.getActivePerimeterExtent(),
       );
       if (rimClamp.clamped) {
         controller.position.x = rimClamp.x;
@@ -5857,11 +6321,16 @@ function bootstrap(): void {
         }
         if (perimeterRimToastCooldown <= 0) {
           perimeterRimToastCooldown = 2.6;
-          hud.notifyWorldEvent('GRID PERIMETER BARRIER — DEFLECTING INWARD', '#ff3b6b');
+          hud.notifyWorldEvent(
+            isCompetitiveArenaMode(matchModeController.getRules().campaignStyle)
+              ? 'ARENA PERIMETER BARRIER — DEFLECTING INWARD'
+              : 'GRID PERIMETER BARRIER — DEFLECTING INWARD',
+            '#ff3b6b',
+          );
         }
       }
 
-      if (!controller.isReassembling) {
+      if (!controller.isReassembling && !localEliminatedNow) {
         if ((mergedInput.fire || mouseFireHeld) && controller.activeFormId !== 'hover_prism') {
           tryFireActiveWeapon();
         }
@@ -6054,7 +6523,20 @@ function bootstrap(): void {
       }
     }
 
-    if (playing && controller.isReassembling) {
+    const localEliminatedCam = playing && matchModeController.isPilotEliminated(getLocalPilotId());
+    if (localEliminatedCam) {
+      const orbitYaw = elapsedSec * 0.28;
+      const aliveRemote = remotePlayerManager.getRemoteMapPilots()[0];
+      const focusX = aliveRemote ? aliveRemote.x : 0;
+      const focusY = aliveRemote ? aliveRemote.y + 4 : sectorManager.sampleSurface(0, 0).height + 8;
+      const focusZ = aliveRemote ? aliveRemote.z : 0;
+      camera.position.set(
+        focusX + Math.sin(orbitYaw) * 44,
+        focusY + 24 + Math.sin(elapsedSec * 0.6) * 2.5,
+        focusZ + Math.cos(orbitYaw) * 44,
+      );
+      camera.lookAt(focusX, focusY, focusZ);
+    } else if (playing && controller.isReassembling) {
       const orbitYaw = state.yaw + elapsedSec * 0.65;
       camera.position.set(
         state.position.x + Math.sin(orbitYaw) * 9.5,
@@ -6318,6 +6800,10 @@ function bootstrap(): void {
           speed: state.speed,
           formId: controller.activeFormId,
           factionId: pledgedFactionId,
+          alive:
+            !controller.isReassembling &&
+            !controller.isGameOver &&
+            !matchModeController.isPilotEliminated(localId),
         },
         ...remoteHumans.map((h) => ({
           pilotId: h.playerId,
@@ -6329,6 +6815,7 @@ function bootstrap(): void {
           speed: h.speed,
           formId: h.formId,
           factionId: h.factionId ?? humanFactionById.get(h.playerId) ?? null,
+          alive: !matchModeController.isPilotEliminated(h.playerId),
         })),
         ...aiPilotSystem.getMatchPilotInputs(),
       ];
@@ -6338,6 +6825,36 @@ function bootstrap(): void {
         relayGates,
         sovereignCores: sovereignCoreSystem.getCoreSnapshots(),
       });
+
+      if (matchTick.ctfEvents.length > 0) {
+        for (const ctfEv of matchTick.ctfEvents) {
+          const flagLabel = ctfEv.flagTeam === 'harmonic_pact' ? 'HARMONIC FLAG' : 'IRON FLAG';
+          if (ctfEv.kind === 'picked_up') {
+            audio.playSyncPulse(ctfEv.actorPilotId === localId ? 'overcharge' : 'handshake');
+            hud.notifyWorldEvent(
+              ctfEv.actorPilotId === localId
+                ? `⚑ YOU SEIZED THE ${flagLabel} · -40% SPD · 30M CAP`
+                : `⚑ ${ctfEv.actorName.toUpperCase()} SEIZED THE ${flagLabel}!`,
+              '#ffbe2e',
+            );
+          } else if (ctfEv.kind === 'captured') {
+            audio.playSyncPulse('signal_complete');
+            const scorer = ctfEv.actorCoalition === 'harmonic_pact' ? 'HARMONIC PACT' : 'IRON CONCORD';
+            hud.notifyWorldEvent(
+              `⚑ FLAG CAPTURED BY ${ctfEv.actorName.toUpperCase()} · +1 ${scorer}!`,
+              ctfEv.actorCoalition === 'harmonic_pact' ? '#2ee6ff' : '#ff6e40',
+            );
+          } else if (ctfEv.kind === 'dropped') {
+            hud.notifyWorldEvent(`⚑ ${flagLabel} DROPPED ON THE FIELD!`, '#ff942e');
+          }
+        }
+      }
+
+      if (matchTick.eliminations.length > 0) {
+        for (const elim of matchTick.eliminations) {
+          hud.notifyWorldEvent(`✕ ${elim.name.toUpperCase()} ELIMINATED (0 LIVES)!`, '#ff4270');
+        }
+      }
 
       if (matchTick.checkpointsCaptured.length > 0) {
         worldMapStore.syncCheckpointOwnership(matchModeController.getCheckpoints());
@@ -6390,7 +6907,7 @@ function bootstrap(): void {
         const localCoalition = getFactionIdentity(pledgedFactionId).coalitionId;
         let placement = 2;
         if (snapNow.rules.combatRule === 'free_for_all') {
-          if (snapNow.winnerId === pledgedFactionId) {
+          if (snapNow.winnerId === pledgedFactionId || snapNow.winnerId === String(localId)) {
             placement = 1;
           } else {
             const myScore = snapNow.war.factionScores[pledgedFactionId] ?? 0;
@@ -6454,8 +6971,9 @@ function bootstrap(): void {
           grounded: state.grounded,
           firingBeam,
           abyssSlingshotActive: Boolean(state.abyssSlingshotActive),
-          isGameOver: state.isGameOver,
+          isGameOver: state.isGameOver || matchModeController.isPilotEliminated(getLocalPilotId()),
           hasCrown: false,
+          carryingFlag: controller.isCarryingFlag,
           integrityPct,
           x: state.position.x,
           y: state.position.y,
@@ -6545,6 +7063,49 @@ function bootstrap(): void {
     const allowCombatFire =
       activePlay && !controller.isReassembling && !isCombatGraceActive();
     const hasActiveDecoy = vehicleAbilitySystem.getActiveDecoyPosition(tmpDecoyPos);
+    const activeBounties = frameMatchSnap.war.wardenBounties;
+    let wardenBountyTargets: WardenBountyTarget[] | undefined;
+    if (activeBounties && activeBounties.length > 0) {
+      wardenBountyTargets = [];
+      const localPid = getLocalPilotId();
+      for (let i = 0; i < activeBounties.length; i++) {
+        const b = activeBounties[i]!;
+        if (b.remainingSec <= 0) continue;
+        if (b.pilotId === localPid) {
+          if (!controller.isReassembling && !controller.isGameOver && !matchModeController.isPilotEliminated(localPid)) {
+            wardenBountyTargets.push({
+              pilotId: localPid,
+              x: state.position.x,
+              y: state.position.y,
+              z: state.position.z,
+              isLocal: true,
+            });
+          }
+        } else {
+          const aiP = aiPilotSystem.getPilot(b.pilotId);
+          if (aiP && !aiP.eliminated) {
+            wardenBountyTargets.push({
+              pilotId: aiP.pilotId,
+              x: aiP.x,
+              y: aiP.y,
+              z: aiP.z,
+              isLocal: false,
+            });
+          } else {
+            const rem = remotePlayerManager.getRemotePlayerState(b.pilotId);
+            if (rem) {
+              wardenBountyTargets.push({
+                pilotId: rem.playerId,
+                x: rem.position.x,
+                y: rem.position.y,
+                z: rem.position.z,
+                isLocal: false,
+              });
+            }
+          }
+        }
+      }
+    }
     actorSystem.update(dt, elapsedSec, state.position, allowCombatFire, {
       playerVelocity: state.velocity,
       decoyPosition: hasActiveDecoy ? tmpDecoyPos : null,
@@ -6553,6 +7114,7 @@ function bootstrap(): void {
         vehicleAbilitySystem.isAegisWallActive() || vehicleAbilitySystem.isWardDomeActive()
           ? (prevPos, nextPos) => vehicleAbilitySystem.interceptsHostileProjectile(prevPos, nextPos)
           : undefined,
+      wardenBountyTargets,
     });
     latestSovereignRaidHud = sovereignCoreSystem.update(
       dt,

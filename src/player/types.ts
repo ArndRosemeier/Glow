@@ -103,6 +103,8 @@ export interface WorldQuery {
     ignoreSourceId?: string,
   ): boolean;
   findNearestSolidRim?(x: number, z: number): SolidRimTarget | null;
+  getActivePerimeterExtent?(): number;
+  getOverheadCeilingAgl?(): number | null;
 }
 
 export type GameMode = 'normal' | 'sandbox' | 'rogue';

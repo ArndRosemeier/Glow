@@ -2,9 +2,14 @@ import * as THREE from 'three';
 import { getFactionVehicle, type FactionId } from '../factions/index.ts';
 import {
   AI_PILOT_ID_BASE,
+  CTF_FLAG_CARRIER_MAX_AGL,
+  CTF_FLAG_CARRIER_SPEED_MULT,
   MAX_AI_PILOTS,
   areFactionsHostileUnderRule,
   canPilotDamagePilot,
+  getAiDifficultyProfile,
+  getCoalitionForFaction,
+  isCompetitiveArenaMode,
   wrapSignedAngle,
   type AiPoseBatchEntry,
   type CoalitionAiCommanderSpec,
@@ -123,6 +128,8 @@ export interface AiWorldPilotTarget {
   readonly formId: PlayerFormId;
   readonly factionId?: FactionId | null;
   readonly hasCrown?: boolean;
+  readonly alive?: boolean;
+  readonly carryingFlag?: boolean;
 }
 
 export interface AiStructureTarget {
@@ -226,6 +233,11 @@ export type AiGoalKind =
   | 'structure'
   | 'wingman_escort'
   | 'bumper_slingshot'
+  | 'ctf_return'
+  | 'ctf_hunt_carrier'
+  | 'ctf_guard_flag'
+  | 'ctf_pursue_flag'
+  | 'tournament_hunt'
   | 'patrol';
 
 interface AiGoal {
@@ -265,6 +277,8 @@ export interface AiPilotState {
   maxShield: number;
   shieldRegenDelaySec: number;
   hasCrown: boolean;
+  carryingFlag: boolean;
+  eliminated: boolean;
   inTunnel: boolean;
   activeTunnelId: string | null;
   tunnelExitDir: -1 | 0 | 1;
@@ -633,9 +647,10 @@ export class AiPilotSystem {
       grounded: pilot.grounded,
       firingBeam: pilot.firingBeam,
       abyssSlingshotActive: pilot.abyssSlingshotActive,
-      isGameOver: false,
+      isGameOver: pilot.eliminated,
       hasCrown: pilot.hasCrown,
       isWingman: pilot.wingmanOwnerId !== null && pilot.wingmanRemainingSec > 0,
+      carryingFlag: pilot.carryingFlag,
       integrityPct: pilot.integrityPct,
       x: pilot.x,
       y: pilot.y,
@@ -670,6 +685,7 @@ export class AiPilotSystem {
       speed: Math.hypot(p.vx, p.vy, p.vz),
       formId: p.activeFormId,
       factionId: p.factionId,
+      alive: !p.eliminated,
     }));
   }
 
@@ -684,6 +700,7 @@ export class AiPilotSystem {
       wingmanOwnerId: p.wingmanOwnerId,
       wingmanRemainingSec: Math.round(p.wingmanRemainingSec * 100) / 100,
       hasCrown: p.hasCrown,
+      carryingFlag: p.carryingFlag,
     }));
   }
 
@@ -710,6 +727,7 @@ export class AiPilotSystem {
       const yaw = slotState ? slotState.yaw : 0;
       const activeFormId = slotState ? slotState.formId : meta.activeFormId;
       const hasCrown = slotState ? slotState.hasCrown : Boolean(meta.hasCrown);
+      const carryingFlag = Boolean(meta.carryingFlag);
 
       this.pilots.set(
         meta.pilotId,
@@ -726,6 +744,7 @@ export class AiPilotSystem {
           yaw,
           boosting: slotState ? slotState.boosting : false,
           hasCrown,
+          carryingFlag,
           fireCooldownSec: 0.5,
           wingmanOwnerId: meta.wingmanOwnerId,
           wingmanRemainingSec: Math.max(0, meta.wingmanRemainingSec),
@@ -750,6 +769,7 @@ export class AiPilotSystem {
     yaw: number;
     boosting: boolean;
     hasCrown: boolean;
+    carryingFlag?: boolean;
     fireCooldownSec: number;
     wingmanOwnerId: number | null;
     wingmanRemainingSec: number;
@@ -781,6 +801,8 @@ export class AiPilotSystem {
       maxShield: fv.maxShield,
       shieldRegenDelaySec: 0,
       hasCrown: init.hasCrown,
+      carryingFlag: Boolean(init.carryingFlag),
+      eliminated: false,
       inTunnel: false,
       activeTunnelId: null,
       tunnelExitDir: 0,
@@ -821,9 +843,37 @@ export class AiPilotSystem {
 
     this.seed = ctx.seed;
 
+    const ctf = ctx.matchState?.war.ctf ?? null;
+    const tournament = ctx.matchState?.war.tournament ?? null;
+    const eliminatedIds = new Set<number>();
+    if (tournament) {
+      for (const stock of tournament.stocks) {
+        if (stock.eliminated) eliminatedIds.add(stock.pilotId);
+      }
+    }
+    const carrierIds = new Set<number>();
+    if (ctf) {
+      if (ctf.flags.harmonic_pact.status === 'carried' && ctf.flags.harmonic_pact.carrierPilotId !== null) {
+        carrierIds.add(ctf.flags.harmonic_pact.carrierPilotId);
+      }
+      if (ctf.flags.iron_concord.status === 'carried' && ctf.flags.iron_concord.carrierPilotId !== null) {
+        carrierIds.add(ctf.flags.iron_concord.carrierPilotId);
+      }
+    }
+
+    const activePilots = this.getActivePilots();
+    for (const p of activePilots) {
+      p.carryingFlag = carrierIds.has(p.pilotId);
+      p.eliminated = eliminatedIds.has(p.pilotId);
+    }
+
     const allPilots: AiWorldPilotTarget[] = [
-      ...(ctx.humanPilots ?? []),
-      ...this.getActivePilots().map((p) => ({
+      ...(ctx.humanPilots ?? []).map((hp) => ({
+        ...hp,
+        alive: hp.alive !== false && !eliminatedIds.has(hp.pilotId),
+        carryingFlag: hp.carryingFlag || carrierIds.has(hp.pilotId),
+      })),
+      ...activePilots.map((p) => ({
         pilotId: p.pilotId,
         name: p.name,
         isAi: true,
@@ -836,11 +886,22 @@ export class AiPilotSystem {
         formId: p.activeFormId,
         factionId: p.factionId,
         hasCrown: false,
+        alive: !p.eliminated,
+        carryingFlag: p.carryingFlag,
       })),
     ];
 
-    for (const pilot of this.getActivePilots()) {
+    for (const pilot of activePilots) {
       pilot.hasCrown = false;
+      if (pilot.eliminated) {
+        pilot.vx = 0;
+        pilot.vy = 0;
+        pilot.vz = 0;
+        pilot.boosting = false;
+        pilot.firingBeam = false;
+        pilot.carryingFlag = false;
+        continue;
+      }
 
       if (pilot.morphCooldownSec > 0) {
         pilot.morphCooldownSec = Math.max(0, pilot.morphCooldownSec - safeDt);
@@ -978,11 +1039,14 @@ export class AiPilotSystem {
   private selectGoal(
     pilot: AiPilotState,
     ctx: AiUpdateContext,
-    _allPilots: ReadonlyArray<AiWorldPilotTarget>,
+    allPilots: ReadonlyArray<AiWorldPilotTarget>,
     wingmanOwner: AiWorldPilotTarget | null,
   ): AiGoal {
     const war = ctx.matchState?.war;
     const combatRule = war?.rules.combatRule ?? 'coalition_pvp';
+    const campaignStyle = war?.rules.campaignStyle ?? 'grid_war';
+    const arenaHalfExtent = war?.arenaHalfExtent ?? 1600;
+    const isCompetitive = isCompetitiveArenaMode(campaignStyle);
 
     // Priority 1: Active Escort Wingman echelon formation around owner
     if (wingmanOwner && pilot.wingmanRemainingSec > 0) {
@@ -1001,6 +1065,116 @@ export class AiPilotSystem {
       };
     }
 
+    // Priority 1B: Capture the Flag — return enemy flag, hunt enemy carrier, guard dropped own flag, or pursue enemy flag
+    if (war && ctx.matchState?.phase === 'active' && campaignStyle === 'capture_the_flag' && war.ctf) {
+      const myCoalition = getCoalitionForFaction(pilot.factionId);
+      const enemyCoalition = myCoalition === 'harmonic_pact' ? 'iron_concord' : 'harmonic_pact';
+      const myFlag = war.ctf.flags[myCoalition];
+      const enemyFlag = war.ctf.flags[enemyCoalition];
+
+      // (a) Carrying enemy flag -> sprint home to our stand!
+      if (pilot.carryingFlag || enemyFlag.carrierPilotId === pilot.pilotId) {
+        const sy = groundYAt(myFlag.standX, myFlag.standZ, ctx.seed, ctx.sampleGroundY) + 1.4;
+        return {
+          kind: 'ctf_return',
+          x: myFlag.standX,
+          y: sy,
+          z: myFlag.standZ,
+        };
+      }
+
+      // (b) Our flag is being carried by an enemy -> intercept the carrier!
+      if (myFlag.status === 'carried' && myFlag.carrierPilotId !== null) {
+        const carrier = allPilots.find((p) => p.pilotId === myFlag.carrierPilotId && p.alive !== false);
+        const cx = carrier ? carrier.x : myFlag.x;
+        const cz = carrier ? carrier.z : myFlag.z;
+        const cy = carrier ? carrier.y : myFlag.y;
+        const distToCarrier = Math.hypot(cx - pilot.x, cz - pilot.z);
+        const distToEnemyFlag = Math.hypot(enemyFlag.x - pilot.x, enemyFlag.z - pilot.z);
+        if (pilot.rosterIndex % 2 === 1 || distToCarrier <= distToEnemyFlag * 1.15) {
+          return {
+            kind: 'ctf_hunt_carrier',
+            x: cx,
+            y: cy,
+            z: cz,
+            targetPilotId: myFlag.carrierPilotId,
+          };
+        }
+      }
+
+      // (c) Our flag is dropped on the field (cannot be touch-returned by friendlies!) -> defender guards it
+      if (myFlag.status === 'dropped' && pilot.rosterIndex % 2 === 1) {
+        const orbitAng = pilot.patrolPhase * 1.3 + 0.6;
+        const gx = clampScalar(myFlag.x + Math.cos(orbitAng) * 18, -(arenaHalfExtent - 34), arenaHalfExtent - 34);
+        const gz = clampScalar(myFlag.z + Math.sin(orbitAng) * 18, -(arenaHalfExtent - 34), arenaHalfExtent - 34);
+        const gy = groundYAt(gx, gz, ctx.seed, ctx.sampleGroundY) + 1.4;
+        return {
+          kind: 'ctf_guard_flag',
+          x: gx,
+          y: gy,
+          z: gz,
+        };
+      }
+
+      // (d) Enemy flag is already carried by a teammate -> escort them home
+      if (enemyFlag.status === 'carried' && enemyFlag.carrierPilotId !== null) {
+        const mate = allPilots.find((p) => p.pilotId === enemyFlag.carrierPilotId && p.alive !== false);
+        if (mate) {
+          return {
+            kind: 'ctf_pursue_flag',
+            x: mate.x,
+            y: mate.y,
+            z: mate.z,
+            targetPilotId: mate.pilotId,
+          };
+        }
+      }
+
+      // (e) Pursue enemy flag (either at enemy stand or dropped on the field!)
+      const ey = groundYAt(enemyFlag.x, enemyFlag.z, ctx.seed, ctx.sampleGroundY) + 1.4;
+      return {
+        kind: 'ctf_pursue_flag',
+        x: enemyFlag.x,
+        y: ey,
+        z: enemyFlag.z,
+      };
+    }
+
+    // Priority 1C: Stock Tournament (FFA or 2v2 Teams) -> actively hunt nearest alive opponent inside arena
+    if (war && ctx.matchState?.phase === 'active' && campaignStyle === 'stock_tournament') {
+      let bestTarget: AiWorldPilotTarget | null = null;
+      let bestDistSq = Infinity;
+      for (const other of allPilots) {
+        if (other.pilotId === pilot.pilotId || other.alive === false) continue;
+        if (!other.factionId) continue;
+        if (
+          !canPilotDamagePilot(
+            { pilotId: pilot.pilotId, isAi: true, factionId: pilot.factionId },
+            { pilotId: other.pilotId, isAi: other.isAi, factionId: other.factionId },
+            combatRule,
+          )
+        ) {
+          continue;
+        }
+        const dx = other.x - pilot.x;
+        const dz = other.z - pilot.z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < bestDistSq) {
+          bestDistSq = d2;
+          bestTarget = other;
+        }
+      }
+      if (bestTarget) {
+        return {
+          kind: 'tournament_hunt',
+          x: clampScalar(bestTarget.x, -(arenaHalfExtent - 30), arenaHalfExtent - 30),
+          y: bestTarget.y,
+          z: clampScalar(bestTarget.z, -(arenaHalfExtent - 30), arenaHalfExtent - 30),
+          targetPilotId: bestTarget.pilotId,
+        };
+      }
+    }
+
     // Priority 2: Active Nexus Conduit Surge in Citadel Assault (Phase 2 central objective)
     if (war && ctx.matchState?.phase === 'active' && war.nexusSurge.active) {
       const sy = groundYAt(war.nexusSurge.x, war.nexusSurge.z, ctx.seed, ctx.sampleGroundY) + 1.5;
@@ -1013,7 +1187,7 @@ export class AiPilotSystem {
     }
 
     // Priority 3: Coalition Frontline — rival Relay Gate, hostile structure, or enemy Border Checkpoint
-    if (war && ctx.matchState?.phase === 'active') {
+    if (war && ctx.matchState?.phase === 'active' && !isCompetitive) {
       let bestGate: RelayGateSnapshot | null = null;
       let bestGateDistSq = Infinity;
       for (const gate of ctx.relayGates ?? []) {
@@ -1130,21 +1304,26 @@ export class AiPilotSystem {
       }
     }
 
-    // Default: Arterial / tunnel patrol loop
+    // Default: Arterial / tunnel patrol loop (clamped inside shrunk competitive arena when active)
+    const patrolBound = Math.max(80, arenaHalfExtent - 65);
     const anchorIdx = Math.abs(Math.floor(pilot.patrolPhase)) % FREE_ROAM_PATROL_ANCHORS.length;
-    const anchor = FREE_ROAM_PATROL_ANCHORS[anchorIdx]!;
-    const distToAnchor = Math.hypot(anchor[0] - pilot.x, anchor[1] - pilot.z);
+    const rawAnchor = FREE_ROAM_PATROL_ANCHORS[anchorIdx]!;
+    const ax0 = clampScalar(rawAnchor[0], -patrolBound, patrolBound);
+    const az0 = clampScalar(rawAnchor[1], -patrolBound, patrolBound);
+    const distToAnchor = Math.hypot(ax0 - pilot.x, az0 - pilot.z);
     if (distToAnchor < 22) {
       pilot.patrolPhase = (anchorIdx + 1) % FREE_ROAM_PATROL_ANCHORS.length;
     }
     const targetAnchor =
       FREE_ROAM_PATROL_ANCHORS[Math.abs(Math.floor(pilot.patrolPhase)) % FREE_ROAM_PATROL_ANCHORS.length]!;
-    const ay = groundYAt(targetAnchor[0], targetAnchor[1], ctx.seed, ctx.sampleGroundY) + 1.4;
+    const tx = clampScalar(targetAnchor[0], -patrolBound, patrolBound);
+    const tz = clampScalar(targetAnchor[1], -patrolBound, patrolBound);
+    const ay = groundYAt(tx, tz, ctx.seed, ctx.sampleGroundY) + 1.4;
     return {
       kind: 'patrol',
-      x: targetAnchor[0],
+      x: tx,
       y: ay,
-      z: targetAnchor[1],
+      z: tz,
     };
   }
 
@@ -1195,6 +1374,14 @@ export class AiPilotSystem {
     const goalGroundY = groundYAt(goal.x, goal.z, ctx.seed, ctx.sampleGroundY);
     const goalAltAboveGround = goal.y - goalGroundY;
 
+    // 2B. CTF Flag Carrier: armored Siege Monolith if heavy under fire, or agile ground/low-skim form
+    if (pilot.carryingFlag) {
+      if (pilot.underFireTimer > 0 && pilot.integrityPct < 55) {
+        return 'siege_monolith';
+      }
+      return pilot.preferredFormId === 'hover_prism' ? 'hover_prism' : 'cycle';
+    }
+
     // 3. Holding a Border Checkpoint or Nexus Conduit Surge under fire -> Siege Monolith
     if (
       (goal.kind === 'border_checkpoint' || goal.kind === 'nexus_surge') &&
@@ -1227,9 +1414,14 @@ export class AiPilotSystem {
     }
 
     // 7. Aerial objectives or long-range transit (> 150m) -> Delta-Wing
+    const longRangeThreshold = isCompetitiveArenaMode(
+      ctx.matchState?.war.rules.campaignStyle ?? 'grid_war',
+    )
+      ? 220
+      : AI_LONG_RANGE_FLIGHT_DIST;
     if (
       goalAltAboveGround > AI_AERIAL_CHECKPOINT_ALT ||
-      (totalDist > AI_LONG_RANGE_FLIGHT_DIST && goal.kind !== 'bumper_slingshot')
+      (totalDist > longRangeThreshold && goal.kind !== 'bumper_slingshot')
     ) {
       return 'delta_wing';
     }
@@ -1258,9 +1450,17 @@ export class AiPilotSystem {
   ): void {
     const baseSpec = FORM_SPEEDS[pilot.activeFormId];
     const fv = getFactionVehicle(pilot.factionId, pilot.activeFormId);
+    const war = ctx.matchState?.war;
+    const diffProfile = getAiDifficultyProfile(war?.rules.aiDifficulty ?? 'standard');
+    const flagSpeedMult = pilot.carryingFlag ? CTF_FLAG_CARRIER_SPEED_MULT : 1.0;
+    const arenaHalfExtent = war?.arenaHalfExtent ?? 1600;
+    const arenaOverheadCeilingAgl = war?.overheadCeilingAgl ?? null;
+    const effectiveMaxAgl = pilot.carryingFlag
+      ? Math.min(CTF_FLAG_CARRIER_MAX_AGL, arenaOverheadCeilingAgl ?? CTF_FLAG_CARRIER_MAX_AGL)
+      : arenaOverheadCeilingAgl;
     const spec = {
-      cruise: clampScalar(fv.cruiseSpeed * 0.92, 18, 66),
-      boost: clampScalar(fv.boostSpeed * 0.72, 26, 86),
+      cruise: clampScalar(fv.cruiseSpeed * 0.92, 18, 66) * flagSpeedMult,
+      boost: clampScalar(fv.boostSpeed * 0.72, 26, 86) * flagSpeedMult,
       turnRate: baseSpec.turnRate * fv.turnRateMultiplier,
     };
     let dx = goal.x - pilot.x;
@@ -1304,6 +1504,11 @@ export class AiPilotSystem {
               pilot.watchdogTargetX = pilot.x + (pilot.x >= 0 ? -90 : 90);
               pilot.watchdogTargetZ = ew.offset;
             }
+          }
+          if (arenaHalfExtent < 1600) {
+            const safeBound = Math.max(60, arenaHalfExtent - 45);
+            pilot.watchdogTargetX = clampScalar(pilot.watchdogTargetX, -safeBound, safeBound);
+            pilot.watchdogTargetZ = clampScalar(pilot.watchdogTargetZ, -safeBound, safeBound);
           }
         }
       }
@@ -1405,20 +1610,30 @@ export class AiPilotSystem {
     pilot.aimYaw = desiredYaw;
     pilot.bankAngle = clampScalar(-yawDiff * 0.45, -0.55, 0.55);
 
+    const boostDistThreshold = Math.round(45 / Math.max(0.65, diffProfile.objectiveUrgency));
+    const isUrgentGoal =
+      goal.kind === 'border_checkpoint' ||
+      goal.kind === 'nexus_surge' ||
+      goal.kind === 'ctf_return' ||
+      goal.kind === 'ctf_hunt_carrier' ||
+      goal.kind === 'ctf_pursue_flag' ||
+      goal.kind === 'tournament_hunt';
     const rawBoost =
       pilot.bumperSlingshotSec > 0 ||
       goal.kind === 'bumper_slingshot' ||
-      ((goal.kind === 'border_checkpoint' || goal.kind === 'nexus_surge') && horizDist > 30) ||
-      horizDist > 45;
+      (isUrgentGoal && horizDist > 26 / Math.max(0.7, diffProfile.objectiveUrgency)) ||
+      horizDist > boostDistThreshold;
     const wantsBoost = rawBoost && absYawDiff <= 0.85 && pilot.obstacleAvoidSec <= 0;
     pilot.boosting = wantsBoost;
 
     let targetSpeed = wantsBoost ? spec.boost : spec.cruise;
     if (pilot.bumperSlingshotSec > 0) {
-      targetSpeed = Math.max(targetSpeed, 82);
+      targetSpeed = Math.max(targetSpeed, 82 * flagSpeedMult);
     } else if ((goal.kind === 'border_checkpoint' || goal.kind === 'nexus_surge') && horizDist < 22) {
       // Orbit/hold inside capture perimeter smoothly
       targetSpeed = Math.min(targetSpeed, 14);
+    } else if (goal.kind === 'ctf_guard_flag' && horizDist < 16) {
+      targetSpeed = Math.min(targetSpeed, 16);
     } else if (goal.kind === 'wingman_escort' && horizDist < 8) {
       targetSpeed = Math.min(targetSpeed, horizDist * 3.5);
     } else if ((goal.kind === 'relay_gate' || goal.kind === 'structure') && goalDistBeforeSteer < 24) {
@@ -1428,7 +1643,7 @@ export class AiPilotSystem {
 
     // Damp speed cleanly during sharp turns so turning radius never exceeds the tunnel width
     if (absYawDiff > 0.6) {
-      targetSpeed = Math.max(16, targetSpeed * Math.max(0.32, Math.cos(yawDiff)));
+      targetSpeed = Math.max(16 * flagSpeedMult, targetSpeed * Math.max(0.32, Math.cos(yawDiff)));
     }
 
     const fwdX = -Math.sin(pilot.yaw);
@@ -1499,10 +1714,16 @@ export class AiPilotSystem {
       pilot.pitchAngle = 0;
     } else if (pilot.activeFormId === 'delta_wing') {
       const minCruiseY = Math.max(groundY + 14.0, mountainMinY, ABYSS_Y + 34.0);
-      const targetY = Math.max(minCruiseY, goal.y);
+      let targetY = Math.max(minCruiseY, goal.y);
+      const maxAllowedY = effectiveMaxAgl !== null ? groundY + effectiveMaxAgl : Infinity;
+      if (targetY > maxAllowedY) targetY = maxAllowedY;
       const dy = targetY - prevY;
       pilot.vy = clampScalar(dy * 2.4, -36, 42);
       nextY = prevY + pilot.vy * dt;
+      if (nextY > maxAllowedY) {
+        nextY = maxAllowedY;
+        pilot.vy = Math.min(0, pilot.vy);
+      }
       if (nextY < groundY + 4.5) {
         nextY = groundY + 4.5;
         pilot.vy = Math.max(0, pilot.vy);
@@ -1510,10 +1731,16 @@ export class AiPilotSystem {
       pilot.grounded = false;
       pilot.pitchAngle = clampScalar(pilot.vy / 48, -0.5, 0.5);
     } else if (pilot.activeFormId === 'hover_prism') {
-      const targetY = Math.max(groundY + 3.2, mountainMinY, goal.y);
+      let targetY = Math.max(groundY + 3.2, mountainMinY, goal.y);
+      const maxAllowedY = effectiveMaxAgl !== null ? groundY + effectiveMaxAgl : Infinity;
+      if (targetY > maxAllowedY) targetY = maxAllowedY;
       const dy = targetY - prevY;
       pilot.vy = clampScalar(dy * 3.2, -22, 26);
       nextY = prevY + pilot.vy * dt;
+      if (nextY > maxAllowedY) {
+        nextY = maxAllowedY;
+        pilot.vy = Math.min(0, pilot.vy);
+      }
       pilot.grounded = nextY <= groundY + 3.6;
       pilot.pitchAngle = clampScalar(pilot.vy / 36, -0.35, 0.35);
     } else {
@@ -1720,10 +1947,14 @@ export class AiPilotSystem {
     pilot.firingBeam = false;
     const war = ctx.matchState?.war;
     const combatRule = war?.rules.combatRule ?? 'coalition_pvp';
+    const campaignStyle = war?.rules.campaignStyle ?? 'grid_war';
+    const isCompetitive = isCompetitiveArenaMode(campaignStyle);
+    const diffProfile = getAiDifficultyProfile(war?.rules.aiDifficulty ?? 'standard');
     const matchActive = ctx.matchState ? ctx.matchState.phase === 'active' : false;
     const originY = pilot.y + 1.4;
 
     const isHostilePilot = (other: AiWorldPilotTarget): boolean => {
+      if (other.alive === false) return false;
       if (other.pilotId === pilot.pilotId || other.pilotId === pilot.wingmanOwnerId) return false;
       if (!other.factionId) return false;
       return canPilotDamagePilot(
@@ -1733,11 +1964,12 @@ export class AiPilotSystem {
       );
     };
 
-    // Select hostile pilot target with real LOS check (NEVER wingmanOwnerId, NEVER allies, NEVER self!)
+    // Select hostile pilot target with real LOS check (NEVER wingmanOwnerId, NEVER allies, NEVER self, NEVER eliminated!)
     let targetPilot: AiWorldPilotTarget | null = null;
     if (wingmanOwner && pilot.wingmanRemainingSec > 0) {
       let bestDist = AI_WINGMAN_ENGAGE_RADIUS;
       for (const other of allPilots) {
+        if (other.alive === false) continue;
         if (other.pilotId === pilot.pilotId || other.pilotId === wingmanOwner.pilotId) continue;
         if (other.factionId && !areFactionsHostileUnderRule(pilot.factionId, other.factionId, combatRule)) {
           continue;
@@ -1752,16 +1984,18 @@ export class AiPilotSystem {
         }
       }
     } else if (matchActive) {
-      // Engage nearest hostile coalition/FFA pilot within 90m with clear LOS
-      let bestDist = 90;
+      // Engage nearest hostile coalition/FFA pilot within 90m (prioritizing enemy flag carriers in CTF!)
+      let bestScore = 90;
       for (const other of allPilots) {
         if (!isHostilePilot(other)) continue;
         const dist = Math.hypot(other.x - pilot.x, other.y - pilot.y, other.z - pilot.z);
+        if (dist > 90) continue;
+        const effectiveDist = other.carryingFlag ? dist * 0.65 : dist;
         if (
-          dist <= bestDist &&
+          effectiveDist <= bestScore &&
           this.hasClearLos(ctx, pilot.x, originY, pilot.z, other.x, other.y + 1.2, other.z)
         ) {
-          bestDist = dist;
+          bestScore = effectiveDist;
           targetPilot = other;
         }
       }
@@ -1771,7 +2005,7 @@ export class AiPilotSystem {
       // Final ironclad wingman-owner safety guard
       if (targetPilot.pilotId === pilot.wingmanOwnerId) return;
 
-      // Track LOS acquisition time for realistic human-like reaction window
+      // Track LOS acquisition time for difficulty-scaled human-like reaction window
       if (pilot.trackedTargetId === targetPilot.pilotId) {
         pilot.targetTrackSec += dt;
       } else {
@@ -1779,8 +2013,9 @@ export class AiPilotSystem {
         pilot.targetTrackSec = dt;
       }
 
+      const reactionThreshold = ctx.matchState ? diffProfile.reactionSec : AI_TARGET_REACTION_SEC;
       if (pilot.fireCooldownSec > 0) return;
-      if (ctx.hasLineOfSight && pilot.targetTrackSec < AI_TARGET_REACTION_SEC) return;
+      if (ctx.hasLineOfSight && pilot.targetTrackSec < reactionThreshold) return;
 
       const dx = targetPilot.x - pilot.x;
       const dy = targetPilot.y + 1.2 - originY;
@@ -1792,14 +2027,17 @@ export class AiPilotSystem {
       const tvz = targetPilot.vz ?? 0;
       const targetSpeed = Math.hypot(tvx, tvz);
       const latSpeed = Math.abs((tvx * dz - tvz * dx) / horizDist);
+      // Higher aiDifficulty leads moving targets better, reducing effective lateral evasion error
+      const effectiveLatSpeed = latSpeed * clampScalar(1.15 - diffProfile.leadPrecision * 0.55, 0.42, 1.15);
 
-      const hitChance = computeAiHitProbability(
+      const baseHitChance = computeAiHitProbability(
         dist,
         targetSpeed,
-        latSpeed,
+        effectiveLatSpeed,
         pilot.targetTrackSec,
         pilot.activeFormId,
       );
+      const hitChance = clampScalar(baseHitChance * diffProfile.accuracyMult, 0.04, 0.94);
       const shotRoll = deterministicShotUnit(
         this.seed,
         pilot.pilotId,
@@ -1833,9 +2071,11 @@ export class AiPilotSystem {
         pilot.activeFormId,
         pilot.factionId,
       );
+      const scaledDamage = Math.max(4, Math.round(damage * diffProfile.damageMult));
+      const scaledCooldown = Math.max(0.24, cooldown * diffProfile.fireCooldownMult);
       pilot.aimYaw = Math.atan2(-dx, -dz);
       pilot.firingBeam = hitWeapon === 'beam';
-      pilot.fireCooldownSec = cooldown;
+      pilot.fireCooldownSec = scaledCooldown;
 
       events.weaponFires.push({
         pilotId: pilot.pilotId,
@@ -1852,7 +2092,7 @@ export class AiPilotSystem {
           attackerPilotId: pilot.pilotId,
           targetPilotId: targetPilot.pilotId,
           weapon: hitWeapon,
-          damage,
+          damage: scaledDamage,
           point: [targetPilot.x, targetPilot.y + 1.2, targetPilot.z],
           dir,
         });
@@ -1864,7 +2104,7 @@ export class AiPilotSystem {
     pilot.trackedTargetId = null;
     pilot.targetTrackSec = 0;
 
-    if (pilot.fireCooldownSec > 0) return;
+    if (pilot.fireCooldownSec > 0 || isCompetitive) return;
 
     // Coalition Frontline structure / Relay Gate siege fire (requires range & real LOS!)
     let structTarget: { id: string; x: number; y: number; z: number; dist: number } | null = null;

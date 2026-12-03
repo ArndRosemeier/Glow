@@ -16,6 +16,13 @@ export interface CameraRigOptions {
 const FIRST_PERSON_THRESHOLD = 0.12;
 const WHEEL_ZOOM_STEP = 0.12;
 
+/** Maximum upward mouse-look pitch offset for ground vehicles (`cycle` & `siege_monolith`, ~+66°). */
+export const GROUND_MAX_LOOK_PITCH_RAD = 1.15;
+/** Maximum total upward 1P/3P camera pitch angle for ground vehicles (~+70°). */
+export const GROUND_MAX_TOTAL_PITCH_RAD = 1.22;
+/** Maximum upward mouse-look pitch offset for flying/hovering forms (~+41°). */
+export const FLYER_MAX_LOOK_PITCH_RAD = 0.72;
+
 /**
  * Seamless 1st ↔ 3rd person mouse-wheel camera rig with form-adaptive framing,
  * speed-reactive FOV, subtle turn banking roll, mouse-look / cursor-aim support,
@@ -31,6 +38,7 @@ export class CameraRig {
   private readonly boostFov: number;
   private readonly terrainClearance: number;
 
+  private activeFormId: 'cycle' | 'hover_prism' | 'delta_wing' | 'siege_monolith' = 'cycle';
   private lookYawOffset = 0;
   private lookPitchOffset = 0;
   private orbitIdleTimer = 0;
@@ -94,6 +102,21 @@ export class CameraRig {
     return this.lookPitchOffset;
   }
 
+  /** Sets the active vehicle form so upward anti-air camera pitch limits stay form-accurate. */
+  setActiveForm(formId: 'cycle' | 'hover_prism' | 'delta_wing' | 'siege_monolith'): void {
+    this.activeFormId = formId;
+    const maxPitch = this.getMaxUpwardLookPitch();
+    if (this.lookPitchOffset > maxPitch) {
+      this.lookPitchOffset = maxPitch;
+    }
+  }
+
+  private getMaxUpwardLookPitch(): number {
+    return this.activeFormId === 'hover_prism' || this.activeFormId === 'delta_wing'
+      ? FLYER_MAX_LOOK_PITCH_RAD
+      : GROUND_MAX_LOOK_PITCH_RAD;
+  }
+
   setInvertY(invert: boolean): void {
     this.invertY = invert;
   }
@@ -136,14 +159,22 @@ export class CameraRig {
     const sensitivity = this.isFirstPerson ? 0.0022 : 0.0032;
     const ySign = this.invertY ? 1 : -1;
     this.lookYawOffset = clampScalar(this.lookYawOffset - dx * sensitivity, -1.25, 1.25);
-    this.lookPitchOffset = clampScalar(this.lookPitchOffset + dy * sensitivity * ySign, -0.68, 0.72);
+    this.lookPitchOffset = clampScalar(
+      this.lookPitchOffset + dy * sensitivity * ySign,
+      -0.68,
+      this.getMaxUpwardLookPitch(),
+    );
     this.orbitIdleTimer = 0;
   }
 
   /** Applies a signed camera pitch delta in radians (+up, -down) to keep flyer pitch & camera pitch synchronized. */
   applyPitchRadians(deltaRad: number): void {
     if (!Number.isFinite(deltaRad) || deltaRad === 0) return;
-    this.lookPitchOffset = clampScalar(this.lookPitchOffset + deltaRad, -0.68, 0.72);
+    this.lookPitchOffset = clampScalar(
+      this.lookPitchOffset + deltaRad,
+      -0.68,
+      this.getMaxUpwardLookPitch(),
+    );
     this.orbitIdleTimer = 0;
   }
 
@@ -222,6 +253,7 @@ export class CameraRig {
   ): void {
     const safeDt = clampScalar(dt, 0, 0.05);
     const formId = state.formId ?? formDef?.id ?? 'cycle';
+    this.setActiveForm(formId);
     const isDelta = formId === 'delta_wing';
     const isSiege = formId === 'siege_monolith';
     const isHover = formId === 'hover_prism';
@@ -293,7 +325,8 @@ export class CameraRig {
       this.tmpDir.subVectors(this.tmpFpLook, this.tmpFpPos).normalize();
       const lookYaw = state.yaw + this.lookYawOffset * 0.65;
       const rawFpPitch = isDelta ? effectiveDeltaPitch : -0.02 + this.lookPitchOffset;
-      const pitch = clampScalar(rawFpPitch, -0.76, 0.8);
+      const maxFpPitch = isFlyer ? 0.8 : GROUND_MAX_TOTAL_PITCH_RAD;
+      const pitch = clampScalar(rawFpPitch, -0.76, maxFpPitch);
       const cosP = Math.cos(pitch);
       this.tmpFpLook.set(
         this.tmpFpPos.x - Math.sin(lookYaw) * cosP * 22,
@@ -347,7 +380,7 @@ export class CameraRig {
     } else {
       const baseTpLookY = this.tmpTpPos.y + Math.tan(baseHorizonPitch) * tpHorizDist + slopeLookY;
       const baseTpPitch = Math.atan2(baseTpLookY - this.tmpTpPos.y, tpHorizDist);
-      pitchAngle = clampScalar(baseTpPitch + this.lookPitchOffset, -0.78, 0.88);
+      pitchAngle = clampScalar(baseTpPitch + this.lookPitchOffset, -0.78, GROUND_MAX_TOTAL_PITCH_RAD);
     }
     const lookDist = tpHorizDist / Math.max(0.25, Math.cos(pitchAngle));
     const tpLookY = this.tmpTpPos.y + Math.sin(pitchAngle) * lookDist;

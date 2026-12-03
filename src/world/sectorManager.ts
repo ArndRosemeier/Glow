@@ -2312,6 +2312,35 @@ export class SectorManager {
     return hitFound ? bestDist : -1;
   }
 
+  private activePerimeterExtent = GRID_PERIMETER_BARRIER_EXTENT;
+  private activeOverheadCeilingAgl: number | null = null;
+
+  /**
+   * Configures the active playable perimeter half-extent (`±300m / ±600m / ±1200m` in competitive
+   * arenas or `±1600m` open world) and optional overhead energy ceiling AGL (`~65m` or `null`).
+   */
+  setActiveArenaBounds(
+    halfExtent: number = GRID_PERIMETER_BARRIER_EXTENT,
+    overheadCeilingAgl: number | null = null,
+  ): void {
+    this.activePerimeterExtent =
+      Number.isFinite(halfExtent) && halfExtent > 0
+        ? Math.max(120, Math.min(GRID_PERIMETER_BARRIER_EXTENT, halfExtent))
+        : GRID_PERIMETER_BARRIER_EXTENT;
+    this.activeOverheadCeilingAgl =
+      overheadCeilingAgl !== null && Number.isFinite(overheadCeilingAgl) && overheadCeilingAgl > 0
+        ? overheadCeilingAgl
+        : null;
+  }
+
+  getActivePerimeterExtent(): number {
+    return this.activePerimeterExtent;
+  }
+
+  getOverheadCeilingAgl(): number | null {
+    return this.activeOverheadCeilingAgl;
+  }
+
   /**
    * Single canonical solid-world entity movement resolver shared by all autonomous actors,
    * AI pilots, quanta shards, debris, and world movers. Zero-allocation when `out` is reused.

@@ -128,6 +128,10 @@ export interface SolidWorldMotionHost {
   ): boolean;
   sampleSurface(x: number, z: number, referenceY?: number, maxStepUp?: number): SurfaceSample;
   raycast?(origin: THREE.Vector3, direction: THREE.Vector3, maxDistance: number): WorldHit | null;
+  /** Optional dynamic arena perimeter half-extent (defaults to `GRID_PERIMETER_BARRIER_EXTENT`). */
+  getActivePerimeterExtent?(): number;
+  /** Optional competitive arena overhead energy ceiling AGL in meters (`null` = open sky). */
+  getOverheadCeilingAgl?(): number | null;
 }
 
 /** Minimal host contract for `stepProjectile` (satisfied by both `SectorManager` and `WorldQuery`). */
@@ -157,6 +161,10 @@ export interface ProjectileWorldHost {
     targetMargin?: number,
     ignoreSourceId?: string,
   ): boolean;
+  /** Optional dynamic arena perimeter half-extent (defaults to `GRID_PERIMETER_BARRIER_EXTENT`). */
+  getActivePerimeterExtent?(): number;
+  /** Optional competitive arena overhead energy ceiling AGL in meters (`null` = open sky). */
+  getOverheadCeilingAgl?(): number | null;
 }
 
 export function createMoveEntityResult(): MoveEntityResult {
@@ -422,9 +430,15 @@ export function moveEntity(
     }
   }
 
-  // 6. Canonical world-perimeter energy barrier clamp (±GRID_PERIMETER_BARRIER_EXTENT - radius)
-  //    so no mob, AI pilot, shard, or debris ever flies or drifts past the luminous map border.
-  const perimeterLimit = Math.max(0, GRID_PERIMETER_BARRIER_EXTENT - radius);
+  // 6. Canonical world/arena perimeter energy barrier clamp (±activeExtent - radius)
+  //    and optional competitive overhead energy ceiling AGL so no mob, AI pilot, shard, or debris
+  //    ever flies or drifts past the luminous containment walls or ceiling.
+  const rawActiveExtent = world.getActivePerimeterExtent?.();
+  const activeExtent =
+    typeof rawActiveExtent === 'number' && Number.isFinite(rawActiveExtent) && rawActiveExtent > 0
+      ? Math.min(GRID_PERIMETER_BARRIER_EXTENT, rawActiveExtent)
+      : GRID_PERIMETER_BARRIER_EXTENT;
+  const perimeterLimit = Math.max(0, activeExtent - radius);
   if (curX > perimeterLimit) {
     curX = perimeterLimit;
     hasPrimaryNormal = recordHitNormal(out, -1, 0, 0, hasPrimaryNormal);
@@ -438,6 +452,22 @@ export function moveEntity(
   } else if (curZ < -perimeterLimit) {
     curZ = -perimeterLimit;
     hasPrimaryNormal = recordHitNormal(out, 0, 0, 1, hasPrimaryNormal);
+  }
+
+  const overheadCeilingAgl = world.getOverheadCeilingAgl?.();
+  if (
+    typeof overheadCeilingAgl === 'number' &&
+    Number.isFinite(overheadCeilingAgl) &&
+    overheadCeilingAgl > 0
+  ) {
+    const baseY = isChasmAt(curX, curZ, world.seed)
+      ? 0
+      : evalBaseTerrainHeight(curX, curZ, world.seed);
+    const maxArenaY = baseY + overheadCeilingAgl - headClearance;
+    if (curY > maxArenaY) {
+      curY = maxArenaY;
+      hasPrimaryNormal = recordHitNormal(out, 0, -1, 0, hasPrimaryNormal);
+    }
   }
 
   position.set(curX, curY, curZ);
@@ -545,9 +575,13 @@ export function stepProjectile(
     }
   }
 
-  // Canonical world-perimeter energy barrier plane intersection (±GRID_PERIMETER_BARRIER_EXTENT)
-  // so no projectile ever flies beyond the luminous map boundary.
-  const limit = GRID_PERIMETER_BARRIER_EXTENT;
+  // Canonical world/arena perimeter energy barrier plane intersection (±activeExtent)
+  // so no projectile ever flies beyond the luminous map or competitive arena boundary.
+  const rawLimit = world.getActivePerimeterExtent?.();
+  const limit =
+    typeof rawLimit === 'number' && Number.isFinite(rawLimit) && rawLimit > 0
+      ? Math.min(GRID_PERIMETER_BARRIER_EXTENT, rawLimit)
+      : GRID_PERIMETER_BARRIER_EXTENT;
   let perimT = Infinity;
   let perimNx = 0;
   let perimNz = 0;

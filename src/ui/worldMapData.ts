@@ -2206,6 +2206,121 @@ export function drawSovereignCoreSymbol(
   ctx.restore();
 }
 
+/** Draws a pulsing ruby-crimson perimeter wall box for shrunk competitive arenas (`±halfExtent`). */
+export function drawArenaBoundsOverlay(
+  ctx: CanvasRenderingContext2D,
+  worldToScreen: (wx: number, wz: number) => readonly [number, number],
+  halfExtent: number,
+  elapsedSec: number,
+): void {
+  const c0 = worldToScreen(-halfExtent, -halfExtent);
+  const c1 = worldToScreen(halfExtent, -halfExtent);
+  const c2 = worldToScreen(halfExtent, halfExtent);
+  const c3 = worldToScreen(-halfExtent, halfExtent);
+  const pulse = 0.65 + 0.35 * Math.sin(elapsedSec * 3.4);
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(c0[0], c0[1]);
+  ctx.lineTo(c1[0], c1[1]);
+  ctx.lineTo(c2[0], c2[1]);
+  ctx.lineTo(c3[0], c3[1]);
+  ctx.closePath();
+  ctx.strokeStyle = `rgba(255, 52, 88, ${(0.55 + 0.35 * pulse).toFixed(3)})`;
+  ctx.lineWidth = 2.0;
+  ctx.setLineDash([6, 4]);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.restore();
+}
+
+/**
+ * Shared vector renderer for Capture the Flag stands, dropped field flags, and carrier rings.
+ */
+export function drawCtfFlagSymbol(
+  ctx: CanvasRenderingContext2D,
+  standX: number,
+  standY: number,
+  flagX: number,
+  flagY: number,
+  flag: {
+    readonly team: 'harmonic_pact' | 'iron_concord';
+    readonly status: 'home' | 'carried' | 'dropped';
+  },
+  elapsedSec: number,
+  scale = 1,
+  clampBounds?: RimClampBounds,
+): void {
+  const accent = flag.team === 'harmonic_pact' ? '#2ee6ff' : '#ff6e40';
+  const pulse = 0.5 + 0.5 * Math.sin(elapsedSec * (flag.status === 'dropped' ? 7.5 : 3.2));
+
+  // 1. Flag Stand octagon base (always visible when in range)
+  const standInRange =
+    !clampBounds || Math.hypot(standX - clampBounds.cx, standY - clampBounds.cy) <= clampBounds.maxEdge + 6;
+  if (standInRange) {
+    ctx.save();
+    ctx.translate(standX, standY);
+    const sr = 6.5 * scale;
+    ctx.beginPath();
+    ctx.arc(0, 0, sr, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(4, 10, 22, 0.85)';
+    ctx.fill();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 1.6 * scale;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 2. Live flag emblem (at stand, pulsing dropped beacon, or golden-rimmed carrier halo)
+  let fx = flagX;
+  let fy = flagY;
+  if (clampBounds) {
+    const dx = fx - clampBounds.cx;
+    const dy = fy - clampBounds.cy;
+    const dist = Math.hypot(dx, dy);
+    if (dist > clampBounds.maxEdge && dist > 1e-4) {
+      fx = clampBounds.cx + (dx / dist) * clampBounds.maxEdge;
+      fy = clampBounds.cy + (dy / dist) * clampBounds.maxEdge;
+    }
+  }
+
+  ctx.save();
+  ctx.translate(fx, fy);
+
+  // Outer pulse ring for dropped or carried flag
+  if (flag.status !== 'home') {
+    ctx.beginPath();
+    ctx.arc(0, 0, (9.5 + pulse * 4.5) * scale, 0, Math.PI * 2);
+    ctx.strokeStyle = flag.status === 'carried' ? '#ffbe2e' : accent;
+    ctx.globalAlpha = 0.45 + 0.45 * (1 - pulse);
+    ctx.lineWidth = 1.8 * scale;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+
+  // Flag mast + triangular pennant
+  const h = 11 * scale;
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 1.6 * scale;
+  ctx.beginPath();
+  ctx.moveTo(-2.2 * scale, h * 0.42);
+  ctx.lineTo(-2.2 * scale, -h * 0.52);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(-2.2 * scale, -h * 0.52);
+  ctx.lineTo(6.8 * scale, -h * 0.22);
+  ctx.lineTo(-2.2 * scale, h * 0.08);
+  ctx.closePath();
+  ctx.fillStyle = accent;
+  ctx.fill();
+  ctx.strokeStyle = flag.status === 'carried' ? '#ffbe2e' : '#ffffff';
+  ctx.lineWidth = 1.0 * scale;
+  ctx.stroke();
+
+  ctx.restore();
+}
+
 /** Builds a fast lookup map from gateId -> live runtime RelayGateRuntimeState. */
 export function indexRelayGateStates(
   states: readonly RelayGateRuntimeState[],

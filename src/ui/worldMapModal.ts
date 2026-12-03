@@ -16,9 +16,11 @@ import {
   drawActiveSignalSymbol,
   drawActorSymbol,
   drawAnalyticalHighways,
+  drawArenaBoundsOverlay,
   drawBlueprintVaultSymbol,
   drawCenterpieceSymbol,
   drawCheckpointCaptureRing,
+  drawCtfFlagSymbol,
   drawElasticBumperSymbol,
   drawGrandPlanSymbol,
   drawMegastructureSymbol,
@@ -1004,9 +1006,30 @@ export class WorldMapModal extends BaseModal {
       }
     }
 
-    // 5c. Coalition War overlays: active Nexus Conduit Surge & capturing/contested Border Checkpoints
+    // 5c. Coalition War & Competitive Arena overlays: Arena bounds, CTF flags, Nexus Surge & Checkpoints
     const matchState = state.matchState;
     if (matchState?.war) {
+      const arenaHalf = matchState.war.arenaHalfExtent ?? 1600;
+      if (arenaHalf < 1599) {
+        drawArenaBoundsOverlay(
+          ctx,
+          (wx, wz) => [cx + (wx - panX) * scale, cy + (wz - panZ) * scale] as const,
+          arenaHalf,
+          state.elapsedSec,
+        );
+      }
+      if (matchState.war.ctf) {
+        for (const flag of [
+          matchState.war.ctf.flags.harmonic_pact,
+          matchState.war.ctf.flags.iron_concord,
+        ]) {
+          const stx = cx + (flag.standX - panX) * scale;
+          const sty = cy + (flag.standZ - panZ) * scale;
+          const fx = cx + (flag.x - panX) * scale;
+          const fy = cy + (flag.z - panZ) * scale;
+          drawCtfFlagSymbol(ctx, stx, sty, fx, fy, flag, state.elapsedSec, symbolScale * 1.15);
+        }
+      }
       const surge = matchState.war.nexusSurge;
       if (surge.active) {
         const sxSurge = cx + (surge.x - panX) * scale;

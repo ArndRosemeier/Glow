@@ -728,7 +728,8 @@ export class GlowNetSession {
       pose.abyssSlingshotActive !== prev.abyssSlingshotActive ||
       pose.isGameOver !== prev.isGameOver ||
       Boolean(pose.hasCrown) !== Boolean(prev.hasCrown) ||
-      Boolean(pose.isWingman) !== Boolean(prev.isWingman)
+      Boolean(pose.isWingman) !== Boolean(prev.isWingman) ||
+      Boolean(pose.carryingFlag) !== Boolean(prev.carryingFlag)
     );
   }
 

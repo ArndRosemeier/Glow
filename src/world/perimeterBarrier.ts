@@ -158,8 +158,9 @@ export function getDistanceToPerimeterSide(
   side: PerimeterBarrierSide,
   x: number,
   z: number,
+  extent: number = PERIMETER_BARRIER_EXTENT,
 ): number {
-  const e = PERIMETER_BARRIER_EXTENT;
+  const e = extent;
   switch (side) {
     case 'north':
       return Math.abs(z + e);
@@ -184,8 +185,11 @@ interface WallPlaneBasis {
   mapPoint(along: number, y: number, inwardOffset: number): [number, number, number];
 }
 
-function getWallPlaneBasis(side: PerimeterBarrierSide): WallPlaneBasis {
-  const e = PERIMETER_BARRIER_EXTENT;
+function getWallPlaneBasis(
+  side: PerimeterBarrierSide,
+  extent: number = PERIMETER_BARRIER_EXTENT,
+): WallPlaneBasis {
+  const e = extent;
   switch (side) {
     case 'north':
       return {
@@ -277,22 +281,32 @@ function finalizeRibbonGeometry(acc: RibbonBufferAccumulator): THREE.BufferGeome
 
 /**
  * Builds the 5-tier continuous translucent containment curtain geometry for one perimeter side
- * (`±1600m` exact plane, `-28m..+192m` full elevation, `mode: 'ribbon'`).
+ * (`±extent` exact plane, `-28m..+maxY` elevation, `mode: 'ribbon'`).
  */
 export function buildPerimeterSideCurtainGeometry(
   side: PerimeterBarrierSide,
+  extent: number = PERIMETER_BARRIER_EXTENT,
+  maxY: number = PERIMETER_BARRIER_MAX_Y,
 ): THREE.BufferGeometry {
-  const basis = getWallPlaneBasis(side);
+  const basis = getWallPlaneBasis(side, extent);
   const acc: RibbonBufferAccumulator = { positions: [], normals: [], uvs: [] };
-  const e = PERIMETER_BARRIER_EXTENT;
-  const bays = Math.round((e * 2) / PERIMETER_BARRIER_BAY_SPAN);
+  const e = extent;
+  const baySpan = e <= 400 ? 60 : PERIMETER_BARRIER_BAY_SPAN;
+  const bays = Math.max(4, Math.round((e * 2) / baySpan));
+  const actualSpan = (e * 2) / bays;
 
-  for (let t = 0; t < CURTAIN_TIER_BOUNDS.length - 1; t++) {
-    const yBot = CURTAIN_TIER_BOUNDS[t]!;
-    const yTop = CURTAIN_TIER_BOUNDS[t + 1]!;
+  const tierBounds =
+    maxY >= PERIMETER_BARRIER_MAX_Y - 1
+      ? CURTAIN_TIER_BOUNDS
+      : [PERIMETER_BARRIER_MIN_Y, 8, Math.min(34, maxY * 0.55), maxY];
+
+  for (let t = 0; t < tierBounds.length - 1; t++) {
+    const yBot = tierBounds[t]!;
+    const yTop = tierBounds[t + 1]!;
+    if (yTop <= yBot + 0.5) continue;
     for (let b = 0; b < bays; b++) {
-      const a0 = -e + b * PERIMETER_BARRIER_BAY_SPAN;
-      const a1 = a0 + PERIMETER_BARRIER_BAY_SPAN;
+      const a0 = -e + b * actualSpan;
+      const a1 = a0 + actualSpan;
       // U >= 1.0 eliminates tail fade dropoff while driving smooth scrolling harmonic shimmer waves
       const u0 = 1.0 + (a0 + e) / 48.0;
       const u1 = 1.0 + (a1 + e) / 48.0;
@@ -309,47 +323,60 @@ export function buildPerimeterSideCurtainGeometry(
 
 /**
  * Builds the structured high-voltage laser rails, eye-level warning chevron lattice,
- * monumental sky diamond cross-braces, and Rim Beacon vertical energy columns for one side
- * (`±1599.78m` inward offset, `mode: 'bolt'`).
+ * monumental sky diamond cross-braces, and vertical energy columns for one side
+ * (`±(extent - 0.22)` inward offset, `mode: 'bolt'`).
  */
 export function buildPerimeterSideLatticeGeometry(
   side: PerimeterBarrierSide,
+  extent: number = PERIMETER_BARRIER_EXTENT,
+  maxY: number = PERIMETER_BARRIER_MAX_Y,
 ): THREE.BufferGeometry {
-  const basis = getWallPlaneBasis(side);
+  const basis = getWallPlaneBasis(side, extent);
   const acc: RibbonBufferAccumulator = { positions: [], normals: [], uvs: [] };
-  const e = PERIMETER_BARRIER_EXTENT;
+  const e = extent;
   const inward = 0.22;
-  const baySpan = PERIMETER_BARRIER_BAY_SPAN;
-  const bays = Math.round((e * 2) / baySpan);
+  const baySpan = e <= 400 ? 60 : PERIMETER_BARRIER_BAY_SPAN;
+  const bays = Math.max(4, Math.round((e * 2) / baySpan));
+  const actualSpan = (e * 2) / bays;
+  const topY = Math.max(36, maxY);
 
-  // 1. Horizontal laser containment rails across all 8 elevation tiers
+  // 1. Horizontal laser containment rails across elevation tiers up to topY
   for (let b = 0; b < bays; b++) {
-    const a0 = -e + b * baySpan;
-    const a1 = a0 + baySpan;
+    const a0 = -e + b * actualSpan;
+    const a1 = a0 + actualSpan;
     for (let r = 0; r < HORIZONTAL_RAIL_SPECS.length; r++) {
       const rail = HORIZONTAL_RAIL_SPECS[r]!;
+      if (rail.y > topY - 1.5) continue;
       pushWallBeamQuad(acc, basis, a0, rail.y, a1, rail.y, rail.halfHeight, inward, 0, 1);
+    }
+    // Crown rail flush at the top containment edge
+    if (topY < PERIMETER_BARRIER_MAX_Y - 1) {
+      pushWallBeamQuad(acc, basis, a0, topY - 0.5, a1, topY - 0.5, 0.58, inward, 0, 1);
     }
   }
 
   // 2. Crisp eye-level diamond warning chevron lattice (`y = 2..32m`, clean 40m diamond cells)
-  const lowerStep = 40;
-  const lowerCells = Math.round((e * 2) / lowerStep);
+  const lowerStep = e <= 400 ? 30 : 40;
+  const lowerCells = Math.max(4, Math.round((e * 2) / lowerStep));
+  const actualLowerStep = (e * 2) / lowerCells;
   for (let c = 0; c < lowerCells; c++) {
-    const a0 = -e + c * lowerStep;
-    const a1 = a0 + lowerStep;
+    const a0 = -e + c * actualLowerStep;
+    const a1 = a0 + actualLowerStep;
     pushWallBeamQuad(acc, basis, a0, 2, a1, 32, 0.24, inward, 0, 1);
     pushWallBeamQuad(acc, basis, a0, 32, a1, 2, 0.24, inward, 0, 1);
   }
 
-  // 3. Sweeping monumental mid & sky diamond lattice cross-beams (`80m` bays up to `190m`)
-  const upperBands: ReadonlyArray<readonly [number, number, number]> = [
-    [32, 92, 0.34],
-    [92, 190, 0.42],
-  ];
+  // 3. Sweeping monumental mid & sky diamond lattice cross-beams
+  const upperBands: ReadonlyArray<readonly [number, number, number]> =
+    topY >= PERIMETER_BARRIER_MAX_Y - 1
+      ? [
+          [32, 92, 0.34],
+          [92, 190, 0.42],
+        ]
+      : [[32, Math.max(40, topY - 1), 0.36]];
   for (let b = 0; b < bays; b++) {
-    const a0 = -e + b * baySpan;
-    const a1 = a0 + baySpan;
+    const a0 = -e + b * actualSpan;
+    const a1 = a0 + actualSpan;
     for (let u = 0; u < upperBands.length; u++) {
       const [y0, y1, hw] = upperBands[u]!;
       pushWallBeamQuad(acc, basis, a0, y0, a1, y1, hw, inward, 0, 1);
@@ -357,15 +384,16 @@ export function buildPerimeterSideLatticeGeometry(
     }
   }
 
-  // 4. Crisp vertical emitter phase columns aligned to every Perimeter Rim Beacon (`±40, ±120, ..., ±1560`) + corners
-  for (let along = -e + 40; along <= e - 40; along += baySpan) {
+  // 4. Crisp vertical emitter phase columns aligned across bays + corners
+  for (let b = 0; b < bays; b++) {
+    const along = -e + (b + 0.5) * actualSpan;
     pushWallBeamQuad(
       acc,
       basis,
       along,
       PERIMETER_BARRIER_MIN_Y + 2,
       along,
-      PERIMETER_BARRIER_MAX_Y - 1,
+      topY - 1,
       0.44,
       inward,
       0,
@@ -378,7 +406,7 @@ export function buildPerimeterSideLatticeGeometry(
     -e + 2,
     PERIMETER_BARRIER_MIN_Y + 2,
     -e + 2,
-    PERIMETER_BARRIER_MAX_Y - 1,
+    topY - 1,
     0.72,
     inward,
     0,
@@ -390,12 +418,76 @@ export function buildPerimeterSideLatticeGeometry(
     e - 2,
     PERIMETER_BARRIER_MIN_Y + 2,
     e - 2,
-    PERIMETER_BARRIER_MAX_Y - 1,
+    topY - 1,
     0.72,
     inward,
     0,
     1,
   );
+
+  return finalizeRibbonGeometry(acc);
+}
+
+/**
+ * Builds a sleek, subtle translucent ruby-crimson overhead containment lattice grid spanning
+ * `[-extent, +extent]` on X and Z at world altitude `ceilingY` (`mode: 'bolt'` on `tronRibbonEffect`).
+ */
+export function buildOverheadArenaCeilingGeometry(
+  extent: number,
+  ceilingY: number,
+): THREE.BufferGeometry {
+  const acc: RibbonBufferAccumulator = { positions: [], normals: [], uvs: [] };
+  const e = Math.max(60, extent);
+  const y = ceilingY;
+  const downNormal: Vec3 = [0, -1, 0];
+
+  const pushHorizBeam = (
+    x0: number,
+    z0: number,
+    x1: number,
+    z1: number,
+    halfWidth: number,
+  ): void => {
+    const dx = x1 - x0;
+    const dz = z1 - z0;
+    const len = Math.hypot(dx, dz);
+    if (len < 1e-4) return;
+    const px = (-dz / len) * halfWidth;
+    const pz = (dx / len) * halfWidth;
+    pushRibbonQuad(
+      acc,
+      [x0 - px, y, z0 - pz],
+      [x1 - px, y, z1 - pz],
+      [x1 + px, y, z1 + pz],
+      [x0 + px, y, z0 + pz],
+      0,
+      0,
+      1,
+      1,
+      downNormal,
+    );
+  };
+
+  // Crisp outer perimeter frame crown beams
+  pushHorizBeam(-e, -e, e, -e, 0.9);
+  pushHorizBeam(-e, e, e, e, 0.9);
+  pushHorizBeam(-e, -e, -e, e, 0.9);
+  pushHorizBeam(e, -e, e, e, 0.9);
+
+  // Subtle geometric lattice grid lines spaced cleanly by arena scale (10–14 divisions per axis)
+  const divisions = e <= 350 ? 10 : e <= 700 ? 12 : 16;
+  const step = (e * 2) / divisions;
+  for (let i = 1; i < divisions; i++) {
+    const coord = -e + i * step;
+    const isMajor = i === divisions / 2 || i % 3 === 0;
+    const hw = isMajor ? 0.44 : 0.24;
+    pushHorizBeam(-e, coord, e, coord, hw);
+    pushHorizBeam(coord, -e, coord, e, hw);
+  }
+
+  // Subtle corner-to-corner X diagonal containment tension lines
+  pushHorizBeam(-e, -e, e, e, 0.36);
+  pushHorizBeam(-e, e, e, -e, 0.36);
 
   return finalizeRibbonGeometry(acc);
 }
@@ -624,6 +716,8 @@ export interface PerimeterBarrierState {
   extent: number;
   minY: number;
   maxY: number;
+  overheadCeilingAgl: number | null;
+  overheadCeilingVisible: boolean;
 }
 
 interface SideRenderHandles {
@@ -643,9 +737,10 @@ function countGeometryTriangles(geom: THREE.BufferGeometry): number {
 }
 
 /**
- * Unmistakable multi-layered Tron Grid World Perimeter Energy Barrier mounted along all 4 sides
- * (`±1600m`, `-28m..+192m`) using strictly canonical `tronRibbonEffect` + `tronVectorSurface`
- * shaders (0 new shaders, 0 runtime compiles, 0 per-frame heap allocations).
+ * Unmistakable multi-layered Tron Grid World & Competitive Arena Perimeter Energy Barrier mounted
+ * along all 4 sides (`±1600m` open world or dynamic `±300m / ±600m / ±1200m` competitive arenas)
+ * plus a pre-allocated translucent ruby-crimson overhead energy ceiling (`~65m` AGL) using strictly
+ * canonical `tronRibbonEffect` + `tronVectorSurface` shaders (0 new shaders, 0 runtime compiles).
  */
 export class PerimeterBarrierSystem {
   readonly group = new THREE.Group();
@@ -657,9 +752,13 @@ export class PerimeterBarrierSystem {
   private readonly proximityCoreMesh: THREE.Mesh;
   private readonly proximityLatticeMat: THREE.ShaderMaterial;
   private readonly proximityCoreMat: THREE.ShaderMaterial;
+  private readonly overheadCeilingMesh: THREE.Mesh;
+  private readonly overheadCeilingMat: THREE.ShaderMaterial;
   private readonly createdMaterials: THREE.ShaderMaterial[] = [];
-  private readonly createdGeometries: THREE.BufferGeometry[] = [];
   private seed: number;
+  private activeExtent: number = PERIMETER_BARRIER_EXTENT;
+  private activeOverheadCeilingAgl: number | null = null;
+  private activeCeilingWorldY: number = PERIMETER_BARRIER_MAX_Y;
   private totalTriangles = 0;
 
   private readonly state: PerimeterBarrierState = {
@@ -671,6 +770,8 @@ export class PerimeterBarrierSystem {
     extent: PERIMETER_BARRIER_EXTENT,
     minY: PERIMETER_BARRIER_MIN_Y,
     maxY: PERIMETER_BARRIER_MAX_Y,
+    overheadCeilingAgl: null,
+    overheadCeilingVisible: false,
   };
 
   constructor(options: PerimeterBarrierSystemOptions) {
@@ -702,7 +803,6 @@ export class PerimeterBarrierSystem {
         tailFade: 0.05,
         additive: true,
       });
-      this.createdGeometries.push(curtainGeom);
       this.createdMaterials.push(curtainMat);
       options.onMaterialCreated?.(curtainMat);
 
@@ -723,7 +823,6 @@ export class PerimeterBarrierSystem {
         tailFade: 0.1,
         additive: true,
       });
-      this.createdGeometries.push(latticeGeom);
       this.createdMaterials.push(latticeMat);
       options.onMaterialCreated?.(latticeMat);
 
@@ -758,7 +857,6 @@ export class PerimeterBarrierSystem {
       tailFade: 0.1,
       additive: true,
     });
-    this.createdGeometries.push(proxLatticeGeom);
     this.createdMaterials.push(this.proximityLatticeMat);
     options.onMaterialCreated?.(this.proximityLatticeMat);
 
@@ -779,7 +877,6 @@ export class PerimeterBarrierSystem {
       tailFade: 0.1,
       additive: true,
     });
-    this.createdGeometries.push(proxCoreGeom);
     this.createdMaterials.push(this.proximityCoreMat);
     options.onMaterialCreated?.(this.proximityCoreMat);
 
@@ -789,7 +886,29 @@ export class PerimeterBarrierSystem {
     this.proximityCoreMesh.renderOrder = 6;
     this.proximityGroup.add(this.proximityCoreMesh);
 
-    // Position proximity group on North border initially so pipeline.prewarm() compiles both shaders upfront
+    // Layer E — Pre-allocated Overhead Competitive Arena Energy Ceiling Lattice (0 runtime compiles)
+    const ceilingGeom = buildOverheadArenaCeilingGeometry(600, 71);
+    this.overheadCeilingMat = createRibbonEffectMaterial({
+      mode: 'bolt',
+      color: 0xff1e56,
+      coreColor: 0xffd6e6,
+      intensity: 1.05,
+      opacity: 0.28,
+      pulseSpeed: 1.05,
+      tailFade: 0.08,
+      additive: true,
+    });
+    this.createdMaterials.push(this.overheadCeilingMat);
+    options.onMaterialCreated?.(this.overheadCeilingMat);
+
+    this.overheadCeilingMesh = new THREE.Mesh(ceilingGeom, this.overheadCeilingMat);
+    this.overheadCeilingMesh.name = 'ArenaOverheadEnergyCeiling';
+    this.overheadCeilingMesh.frustumCulled = false;
+    this.overheadCeilingMesh.renderOrder = 4;
+    this.overheadCeilingMesh.visible = false;
+    this.group.add(this.overheadCeilingMesh);
+
+    // Position proximity group on North border initially so pipeline.prewarm() compiles all shaders upfront
     this.proximityGroup.position.set(0, 18, -PERIMETER_BARRIER_EXTENT + 0.52);
     this.group.add(this.proximityGroup);
 
@@ -797,7 +916,7 @@ export class PerimeterBarrierSystem {
   }
 
   private recomputeTriangleCount(): void {
-    let tris = countGeometryTriangles(this.hardwareMesh.geometry);
+    let tris = this.hardwareMesh.visible ? countGeometryTriangles(this.hardwareMesh.geometry) : 0;
     for (let i = 0; i < this.sides.length; i++) {
       const s = this.sides[i]!;
       tris += countGeometryTriangles(s.curtainMesh.geometry);
@@ -805,6 +924,9 @@ export class PerimeterBarrierSystem {
     }
     tris += countGeometryTriangles(this.proximityLatticeMesh.geometry);
     tris += countGeometryTriangles(this.proximityCoreMesh.geometry);
+    if (this.overheadCeilingMesh.visible) {
+      tris += countGeometryTriangles(this.overheadCeilingMesh.geometry);
+    }
     this.totalTriangles = tris;
     this.state.totalTriangles = tris;
   }
@@ -820,14 +942,79 @@ export class PerimeterBarrierSystem {
   }
 
   /**
-   * Updates per-side distance visibility, animated energy wave intensity, and localized
-   * proximity deflection surge directly abreast of `playerPos`. Strictly zero heap allocations.
+   * Dynamically resizes the 4-sided glowing Perimeter Energy Barrier (`±300m / ±600m / ±1200m` in
+   * competitive arenas, or restores `±1600m` in open-world Grid War / Citadel Assault) and toggles
+   * the visible translucent ruby-crimson Overhead Energy Ceiling lattice (`~65m` AGL).
+   * Strictly reuses pre-warmed `tronRibbonEffect` materials (`0` runtime shader compiles).
+   */
+  setActiveHalfExtent(
+    halfExtent: number = PERIMETER_BARRIER_EXTENT,
+    overheadCeilingAgl: number | null = null,
+    baselineY = 6,
+  ): void {
+    const nextExtent =
+      Number.isFinite(halfExtent) && halfExtent > 0
+        ? Math.max(120, Math.min(PERIMETER_BARRIER_EXTENT, halfExtent))
+        : PERIMETER_BARRIER_EXTENT;
+    const nextCeilingAgl =
+      overheadCeilingAgl !== null && Number.isFinite(overheadCeilingAgl) && overheadCeilingAgl > 0
+        ? overheadCeilingAgl
+        : null;
+    const nextCeilingY =
+      nextCeilingAgl !== null
+        ? Math.max(40, baselineY + nextCeilingAgl)
+        : PERIMETER_BARRIER_MAX_Y;
+
+    const changed =
+      Math.abs(nextExtent - this.activeExtent) > 0.01 ||
+      nextCeilingAgl !== this.activeOverheadCeilingAgl ||
+      Math.abs(nextCeilingY - this.activeCeilingWorldY) > 0.5;
+    if (!changed) return;
+
+    this.activeExtent = nextExtent;
+    this.activeOverheadCeilingAgl = nextCeilingAgl;
+    this.activeCeilingWorldY = nextCeilingY;
+
+    const isOpenWorld = nextExtent >= PERIMETER_BARRIER_EXTENT - 0.5 && nextCeilingAgl === null;
+    this.hardwareMesh.visible = isOpenWorld;
+
+    const wallMaxY = nextCeilingAgl !== null ? nextCeilingY : PERIMETER_BARRIER_MAX_Y;
+    for (let i = 0; i < this.sides.length; i++) {
+      const handle = this.sides[i]!;
+      const nextCurtain = buildPerimeterSideCurtainGeometry(handle.side, nextExtent, wallMaxY);
+      const nextLattice = buildPerimeterSideLatticeGeometry(handle.side, nextExtent, wallMaxY);
+      handle.curtainMesh.geometry.dispose();
+      handle.latticeMesh.geometry.dispose();
+      handle.curtainMesh.geometry = nextCurtain;
+      handle.latticeMesh.geometry = nextLattice;
+    }
+
+    if (nextCeilingAgl !== null) {
+      const nextCeiling = buildOverheadArenaCeilingGeometry(nextExtent, nextCeilingY);
+      this.overheadCeilingMesh.geometry.dispose();
+      this.overheadCeilingMesh.geometry = nextCeiling;
+      this.overheadCeilingMesh.visible = true;
+    } else {
+      this.overheadCeilingMesh.visible = false;
+    }
+
+    this.state.extent = this.activeExtent;
+    this.state.maxY = wallMaxY;
+    this.state.overheadCeilingAgl = this.activeOverheadCeilingAgl;
+    this.state.overheadCeilingVisible = this.overheadCeilingMesh.visible;
+    this.recomputeTriangleCount();
+  }
+
+  /**
+   * Updates per-side distance visibility, animated energy wave intensity, overhead ceiling clarity,
+   * and localized proximity deflection surge directly abreast of `playerPos`. Zero heap allocations.
    */
   update(playerPos: ReadonlyVec3, elapsedSec: number): void {
     const px = playerPos.x;
     const py = playerPos.y;
     const pz = playerPos.z;
-    const e = PERIMETER_BARRIER_EXTENT;
+    const e = this.activeExtent;
+    const isShrunkArena = e < PERIMETER_BARRIER_EXTENT - 1;
 
     let nearestSide: PerimeterBarrierSide = 'north';
     let nearestDist = Infinity;
@@ -837,13 +1024,14 @@ export class PerimeterBarrierSystem {
 
     for (let i = 0; i < this.sides.length; i++) {
       const handle = this.sides[i]!;
-      const dist = getDistanceToPerimeterSide(handle.side, px, pz);
+      const dist = getDistanceToPerimeterSide(handle.side, px, pz, e);
       if (dist < nearestDist) {
         nearestDist = dist;
         nearestSide = handle.side;
       }
 
-      const vis = computeBarrierDistanceVisibility(dist);
+      const rawVis = computeBarrierDistanceVisibility(dist);
+      const vis = isShrunkArena ? Math.max(0.42, rawVis) : rawVis;
       if (vis <= 0.002) {
         handle.group.visible = false;
         continue;
@@ -868,13 +1056,22 @@ export class PerimeterBarrierSystem {
       handle.latticeMat.uniforms['uPulseSpeed']!.value = latticePulse;
     }
 
+    if (this.overheadCeilingMesh.visible) {
+      const ceilDist = Math.max(0, this.activeCeilingWorldY - py);
+      const ceilProx = smoothstep01(55, 8, ceilDist);
+      this.overheadCeilingMat.uniforms['uOpacity']!.value = 0.24 + ceilProx * 0.34;
+      this.overheadCeilingMat.uniforms['uIntensity']!.value = (1.02 + ceilProx * 0.55) * breathe;
+      this.overheadCeilingMat.uniforms['uPulseSpeed']!.value = 1.0 + ceilProx * 1.6;
+    }
+
     const nearestProx = computeBarrierProximityFactor(nearestDist);
     if (nearestProx <= 0.002) {
       this.proximityGroup.visible = false;
     } else {
       this.proximityGroup.visible = true;
-      const clampedY = Math.max(14, Math.min(PERIMETER_BARRIER_MAX_Y - 32, py + 11));
-      const alongLimit = e - 68;
+      const maxProxY = Math.max(18, this.state.maxY - 16);
+      const clampedY = Math.max(14, Math.min(maxProxY, py + 11));
+      const alongLimit = Math.max(20, e - 68);
       const clampedX = Math.max(-alongLimit, Math.min(alongLimit, px));
       const clampedZ = Math.max(-alongLimit, Math.min(alongLimit, pz));
       const inward = 0.52;
@@ -915,6 +1112,9 @@ export class PerimeterBarrierSystem {
     this.state.nearestDistance = nearestDist;
     this.state.proximity = nearestProx;
     this.state.visibleSides = visibleSides;
+    this.state.extent = this.activeExtent;
+    this.state.overheadCeilingAgl = this.activeOverheadCeilingAgl;
+    this.state.overheadCeilingVisible = this.overheadCeilingMesh.visible;
     this.state.totalTriangles = this.totalTriangles;
   }
 
@@ -930,13 +1130,16 @@ export class PerimeterBarrierSystem {
 
   dispose(): void {
     this.hardwareMesh.geometry.dispose();
-    for (let i = 0; i < this.createdGeometries.length; i++) {
-      this.createdGeometries[i]!.dispose();
+    for (let i = 0; i < this.sides.length; i++) {
+      this.sides[i]!.curtainMesh.geometry.dispose();
+      this.sides[i]!.latticeMesh.geometry.dispose();
     }
+    this.proximityLatticeMesh.geometry.dispose();
+    this.proximityCoreMesh.geometry.dispose();
+    this.overheadCeilingMesh.geometry.dispose();
     for (let i = 0; i < this.createdMaterials.length; i++) {
       this.createdMaterials[i]!.dispose();
     }
-    this.createdGeometries.length = 0;
     this.createdMaterials.length = 0;
   }
 }

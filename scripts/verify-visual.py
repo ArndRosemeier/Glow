@@ -1106,6 +1106,7 @@ def main() -> int:
 
             # Shot 32: 2-Column Coalition War Room Lobby ([P]) — verify 1280x720 AND 1024x768 viewport fit + all 4 rule strips
             page.evaluate("() => window.__GLOW_DEBUG__.setMultiplayerModalOpen(true)")
+            wait_frames(page, 6)
             s32_path = OUT_DIR / "32_multiplayer_lobby_modal.png"
             capture_png(cdp, page, s32_path)
             s32_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
@@ -2092,14 +2093,53 @@ def main() -> int:
             s53_path = OUT_DIR / "53_perimeter_energy_barrier.png"
             capture_png(cdp, page, s53_path)
             s53_barrier = page.evaluate("() => window.__GLOW_DEBUG__.getPerimeterBarrierState()")
-            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            s53_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
                     "shot": "53_perimeter_energy_barrier",
                     "png": inspect_png(s53_path),
-                    "stats": final_stats,
+                    "stats": s53_stats,
                     "setup": s53_setup,
                     "barrier": s53_barrier,
+                }
+            )
+
+            # Shot 54: Glow v0.043 — Competitive Capture the Flag Arena (shrunk ±600m crimson barrier,
+            # translucent 65m AGL Overhead Energy Ceiling, glowing CTF Flag Stand & Beacon,
+            # Heavy Flag Carrier -40% speed / 30m cap banner, CTF HUD, 4 Neutral Wardens, 0 faction NPCs)
+            s54_demo = page.evaluate("() => window.__GLOW_DEBUG__.stageCompetitiveCtfDemo()")
+            wait_frames(page, 6)
+            s54_path = OUT_DIR / "54_competitive_ctf_arena.png"
+            capture_png(cdp, page, s54_path)
+            s54_layout = page.evaluate(
+                """() => {
+                    const rect = (sel) => {
+                        const el = document.querySelector(sel);
+                        if (!el) return null;
+                        const cs = getComputedStyle(el);
+                        if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) <= 0.01) {
+                            return null;
+                        }
+                        const r = el.getBoundingClientRect();
+                        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, text: (el.textContent || '').trim() };
+                    };
+                    return {
+                        vw: window.innerWidth,
+                        vh: window.innerHeight,
+                        matchHud: rect('[data-ref="matchHud"]'),
+                        carrierBanner: rect('[data-ref="matchStatusBanner"]'),
+                        onboardingGuide: rect('[data-ref="onboardingGuide"]'),
+                    };
+                }"""
+            )
+            final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            shot_reports.append(
+                {
+                    "shot": "54_competitive_ctf_arena",
+                    "png": inspect_png(s54_path),
+                    "stats": final_stats,
+                    "demo": s54_demo,
+                    "layout": s54_layout,
                 }
             )
 
@@ -2117,8 +2157,8 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.042", (
-            f"Expected version === '0.042', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.043", (
+            f"Expected version === '0.043', got {final_stats.get('version')}"
         )
         assert (
             s1_stats.get("activeMusicTrack") == "ares_pulse"
@@ -2649,16 +2689,45 @@ def main() -> int:
             and s53_barrier.get("maxY", 0) >= 160
             and s53_barrier.get("visibleSides", 0) >= 1
             and s53_barrier.get("proximity", 0) > 0.5
+            and s53_stats.get("registeredShaders") == 4
+            and s53_stats.get("runtimeCompiles") == 0
+            and s53_stats.get("budgetViolations") == 0
+        ), f"Expected Shot 53 World Perimeter Energy Barrier (north ±1600m, full vertical span, active proximity surge, 4 shaders, 0 runtime compiles, 0 budget violations): {s53_barrier} / {s53_stats}"
+        assert (
+            s54_demo is not None
+            and s54_demo.get("mode") == "capture_the_flag"
+            and s54_demo.get("arenaHalfExtent") == 600
+            and s54_demo.get("overheadCeilingAgl") == 65
+            and s54_demo.get("overheadCeilingVisible") is True
+            and s54_demo.get("carryingFlag") is True
+            and abs(s54_demo.get("flagSpeedMultiplier", 0) - 0.6) < 0.01
+            and s54_demo.get("competitiveWardenCount") == 4
+            and s54_demo.get("factionNpcCount") == 0
+            and s54_layout.get("matchHud") is not None
+            and s54_layout["matchHud"]["left"] >= 0
+            and s54_layout["matchHud"]["right"] <= s54_layout["vw"] + 1
+            and s54_layout.get("carrierBanner") is not None
+            and "CARRYING FLAG" in s54_layout["carrierBanner"].get("text", "")
+            and s54_layout["carrierBanner"]["top"] >= 0
+            and s54_layout["carrierBanner"]["bottom"] <= s54_layout["vh"]
+            and (
+                s54_layout.get("onboardingGuide") is None
+                or s54_layout["carrierBanner"]["top"] >= s54_layout["onboardingGuide"]["bottom"]
+            )
+            and final_stats.get("arenaHalfExtent") == 600
+            and final_stats.get("overheadCeilingAgl") == 65
+            and final_stats.get("carryingFlag") is True
             and final_stats.get("registeredShaders") == 4
             and final_stats.get("runtimeCompiles") == 0
             and final_stats.get("budgetViolations") == 0
-        ), f"Expected Shot 53 World Perimeter Energy Barrier (north ±1600m, full vertical span, active proximity surge, 4 shaders, 0 runtime compiles, 0 budget violations): {s53_barrier} / {final_stats}"
-        assert len(shot_reports) == 53, f"Expected 53 screenshots, got {len(shot_reports)}"
+        ), f"Expected Shot 54 Competitive CTF Arena (±600m shrunk barrier, 65m ceiling, flag carrier -40% speed, 4 Neutral Wardens, 0 faction NPCs, CTF HUD & Carrier Banner, 4 shaders, 0 compiles): {s54_demo} / {s54_layout} / {final_stats}"
+        assert len(shot_reports) == 54, f"Expected 54 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 53/53 screenshots captured, 0 errors, v0.042, 4 shaders, "
-            "0 runtime compiles, 2-Column Coalition War Room, Coalition Grid War Frontline, Citadel Assault "
-            "Nexus Conduit Surge, World Perimeter Barrier & 3D Vehicle Hangar verified."
+            "\nVISUAL VERIFICATION PASSED: 54/54 screenshots captured, 0 errors, v0.043, 4 shaders, "
+            "0 runtime compiles, 2-Column Coalition War Room, Competitive CTF Arena + Overhead Ceiling, "
+            "Coalition Grid War Frontline, Citadel Assault Nexus Conduit Surge, World Perimeter Barrier "
+            "& 3D Vehicle Hangar verified."
         )
         return 0
     finally:

@@ -38,6 +38,7 @@ export const POSE_FLAG_ABYSS_SLINGSHOT = 1 << 3;
 export const POSE_FLAG_GAME_OVER = 1 << 4;
 export const POSE_FLAG_HAS_CROWN = 1 << 5;
 export const POSE_FLAG_IS_WINGMAN = 1 << 6;
+export const POSE_FLAG_CARRYING_FLAG = 1 << 7;
 
 /** Decoded representation of the 44-byte binary pose packet. */
 export interface PosePacket {
@@ -49,6 +50,7 @@ export interface PosePacket {
   isGameOver: boolean;
   hasCrown?: boolean;
   isWingman?: boolean;
+  carryingFlag?: boolean;
   integrityPct: number;
   x: number;
   y: number;
@@ -125,6 +127,7 @@ function writePoseToView(view: DataView, byteOffset: number, pose: PosePacket): 
   if (pose.isGameOver) flags |= POSE_FLAG_GAME_OVER;
   if (pose.hasCrown) flags |= POSE_FLAG_HAS_CROWN;
   if (pose.isWingman) flags |= POSE_FLAG_IS_WINGMAN;
+  if (pose.carryingFlag) flags |= POSE_FLAG_CARRYING_FLAG;
 
   view.setUint8(byteOffset + 0, POSE_PACKET_KIND);
   view.setUint8(byteOffset + 1, formIdToIndex(pose.formId));
@@ -192,6 +195,7 @@ function readPoseFromView(view: DataView, byteOffset: number): PosePacket | null
     isGameOver: (flags & POSE_FLAG_GAME_OVER) !== 0,
     hasCrown: (flags & POSE_FLAG_HAS_CROWN) !== 0,
     isWingman: (flags & POSE_FLAG_IS_WINGMAN) !== 0,
+    carryingFlag: (flags & POSE_FLAG_CARRYING_FLAG) !== 0,
     integrityPct,
     x,
     y,
@@ -314,8 +318,12 @@ export function decodeAiPoseBatch(bytes: Uint8Array | ArrayBuffer): DecodedAiPos
   return { seq, entries };
 }
 
-/** Host-selectable campaign structures for Coalition Multiplayer & Solo Grid War. */
-export type CampaignStyleId = 'grid_war' | 'citadel_assault';
+/** Host-selectable campaign & competitive arena modes for Coalition Multiplayer & Solo War Room. */
+export type CampaignStyleId =
+  | 'grid_war'
+  | 'citadel_assault'
+  | 'capture_the_flag'
+  | 'stock_tournament';
 
 /** Canonical match mode identifier (alias of `CampaignStyleId`). */
 export type MatchModeId = CampaignStyleId;
@@ -323,9 +331,16 @@ export type MatchModeId = CampaignStyleId;
 export const ALL_CAMPAIGN_STYLE_IDS: readonly CampaignStyleId[] = [
   'grid_war',
   'citadel_assault',
+  'capture_the_flag',
+  'stock_tournament',
 ];
 
 export const ALL_MATCH_MODE_IDS: readonly MatchModeId[] = ALL_CAMPAIGN_STYLE_IDS;
+
+/** Returns true when `style` runs inside a shrunk Neutral Arena (`capture_the_flag` or `stock_tournament`). */
+export function isCompetitiveArenaMode(style: CampaignStyleId): boolean {
+  return style === 'capture_the_flag' || style === 'stock_tournament';
+}
 
 /** Host-selectable combat diplomacy rules. */
 export type CombatRuleId = 'coalition_pvp' | 'coop_alliance' | 'free_for_all';
@@ -355,25 +370,90 @@ export const ALL_AI_BACKFILL_MODES: readonly AiBackfillMode[] = [
   'humans_only',
 ];
 
-export const CITADEL_ASSAULT_DEFAULT_DURATION_SEC = 720;
+/** Host-selectable 5-tier autonomous AI commander difficulty (all 4 match modes). */
+export type AiDifficultyId = 'zen' | 'calm' | 'standard' | 'veteran' | 'apex';
 
-/** Authoritative 4-axis host-selectable Coalition War Room rules. */
+export const ALL_AI_DIFFICULTY_IDS: readonly AiDifficultyId[] = [
+  'zen',
+  'calm',
+  'standard',
+  'veteran',
+  'apex',
+];
+
+/** Host-selectable shrunk competitive arena extents (`600m`, `1200m`, `2400m` across). */
+export type ArenaSizeId = 'small' | 'medium' | 'large';
+
+export const ALL_ARENA_SIZE_IDS: readonly ArenaSizeId[] = ['small', 'medium', 'large'];
+
+export const ARENA_HALF_EXTENT_BY_SIZE: Readonly<Record<ArenaSizeId, number>> = Object.freeze({
+  small: 300,
+  medium: 600,
+  large: 1200,
+});
+
+export const ALL_CTF_SCORE_LIMITS: readonly number[] = [3, 5];
+export const ALL_TOURNAMENT_STOCK_LIVES: readonly number[] = [3, 5, 7];
+
+/** Visible overhead energy ceiling AGL in competitive arenas (`capture_the_flag` & `stock_tournament`). */
+export const COMPETITIVE_ARENA_CEILING_AGL = 65;
+
+/** Heavy CTF flag speed multiplier applied to cruise & boost (`-40%` speed = `0.60x`). */
+export const CTF_FLAG_CARRIER_SPEED_MULT = 0.6;
+
+/** Maximum AGL altitude (`30m`) for flying vehicles (`hover_prism` & `delta_wing`) carrying a CTF flag. */
+export const CTF_FLAG_CARRIER_MAX_AGL = 30;
+
+export const CITADEL_ASSAULT_DEFAULT_DURATION_SEC = 720;
+export const CTF_DEFAULT_DURATION_SEC = 600;
+export const TOURNAMENT_DEFAULT_DURATION_SEC = 600;
+
+/** Authoritative host-selectable Coalition War Room rules across all 4 modes. */
 export interface CoalitionRoomRules {
   readonly campaignStyle: CampaignStyleId;
   readonly combatRule: CombatRuleId;
   readonly unlockRule: UnlockRuleId;
   readonly aiBackfill: AiBackfillMode;
+  readonly aiDifficulty?: AiDifficultyId;
+  readonly arenaSize?: ArenaSizeId;
+  readonly scoreLimit?: number;
+  readonly stockLives?: number;
   readonly durationSec?: number;
 }
 
 export function defaultCoalitionRoomRules(
   campaignStyle: CampaignStyleId = 'grid_war',
 ): CoalitionRoomRules {
+  if (campaignStyle === 'capture_the_flag') {
+    return {
+      campaignStyle,
+      combatRule: 'coalition_pvp',
+      unlockRule: 'all_unlocked',
+      aiBackfill: 'auto_balance',
+      aiDifficulty: 'standard',
+      arenaSize: 'medium',
+      scoreLimit: 3,
+      durationSec: CTF_DEFAULT_DURATION_SEC,
+    };
+  }
+  if (campaignStyle === 'stock_tournament') {
+    return {
+      campaignStyle,
+      combatRule: 'free_for_all',
+      unlockRule: 'all_unlocked',
+      aiBackfill: 'auto_balance',
+      aiDifficulty: 'standard',
+      arenaSize: 'medium',
+      stockLives: 5,
+      durationSec: TOURNAMENT_DEFAULT_DURATION_SEC,
+    };
+  }
   return {
     campaignStyle,
     combatRule: 'coalition_pvp',
     unlockRule: campaignStyle === 'citadel_assault' ? 'fast_match' : 'all_unlocked',
     aiBackfill: 'auto_balance',
+    aiDifficulty: 'standard',
     ...(campaignStyle === 'citadel_assault'
       ? { durationSec: CITADEL_ASSAULT_DEFAULT_DURATION_SEC }
       : {}),
@@ -392,10 +472,16 @@ export function sanitizeCoalitionRoomRules(
       : fallback.campaignStyle;
 
   const combatRaw = obj['combatRule'];
-  const combatRule: CombatRuleId =
+  let combatRule: CombatRuleId =
     typeof combatRaw === 'string' && (ALL_COMBAT_RULE_IDS as readonly string[]).includes(combatRaw)
       ? (combatRaw as CombatRuleId)
       : fallback.combatRule;
+  // CTF is strictly 2-team Coalition PvP (Harmonic Pact vs Iron Concord)
+  if (campaignStyle === 'capture_the_flag') {
+    combatRule = 'coalition_pvp';
+  } else if (campaignStyle === 'stock_tournament' && combatRule === 'coop_alliance') {
+    combatRule = 'coalition_pvp';
+  }
 
   const unlockRaw = obj['unlockRule'];
   const unlockRule: UnlockRuleId =
@@ -409,12 +495,50 @@ export function sanitizeCoalitionRoomRules(
       ? (aiRaw as AiBackfillMode)
       : fallback.aiBackfill;
 
+  const diffRaw = obj['aiDifficulty'];
+  const aiDifficulty: AiDifficultyId =
+    typeof diffRaw === 'string' && (ALL_AI_DIFFICULTY_IDS as readonly string[]).includes(diffRaw)
+      ? (diffRaw as AiDifficultyId)
+      : (fallback.aiDifficulty ?? 'standard');
+
+  const competitive = isCompetitiveArenaMode(campaignStyle);
+  const arenaRaw = obj['arenaSize'];
+  const arenaSize: ArenaSizeId | undefined = competitive
+    ? typeof arenaRaw === 'string' && (ALL_ARENA_SIZE_IDS as readonly string[]).includes(arenaRaw)
+      ? (arenaRaw as ArenaSizeId)
+      : (fallback.arenaSize ?? 'medium')
+    : undefined;
+
+  const scoreRaw = obj['scoreLimit'];
+  const scoreLimit: number | undefined =
+    campaignStyle === 'capture_the_flag'
+      ? typeof scoreRaw === 'number' && (scoreRaw === 3 || scoreRaw === 5)
+        ? scoreRaw
+        : (fallback.scoreLimit === 5 ? 5 : 3)
+      : undefined;
+
+  const livesRaw = obj['stockLives'];
+  const stockLives: number | undefined =
+    campaignStyle === 'stock_tournament'
+      ? typeof livesRaw === 'number' && (livesRaw === 3 || livesRaw === 5 || livesRaw === 7)
+        ? livesRaw
+        : (fallback.stockLives === 3 || fallback.stockLives === 7 ? fallback.stockLives : 5)
+      : undefined;
+
   const durRaw = obj['durationSec'];
+  const defaultTimedDur =
+    campaignStyle === 'citadel_assault'
+      ? CITADEL_ASSAULT_DEFAULT_DURATION_SEC
+      : campaignStyle === 'capture_the_flag'
+        ? CTF_DEFAULT_DURATION_SEC
+        : campaignStyle === 'stock_tournament'
+          ? TOURNAMENT_DEFAULT_DURATION_SEC
+          : undefined;
   const durationSec =
     typeof durRaw === 'number' && Number.isFinite(durRaw) && durRaw >= 60
       ? Math.min(3600, Math.floor(durRaw))
-      : campaignStyle === 'citadel_assault'
-        ? (fallback.durationSec ?? CITADEL_ASSAULT_DEFAULT_DURATION_SEC)
+      : defaultTimedDur !== undefined
+        ? (fallback.durationSec ?? defaultTimedDur)
         : undefined;
 
   return {
@@ -422,6 +546,10 @@ export function sanitizeCoalitionRoomRules(
     combatRule,
     unlockRule,
     aiBackfill,
+    aiDifficulty,
+    ...(arenaSize !== undefined ? { arenaSize } : {}),
+    ...(scoreLimit !== undefined ? { scoreLimit } : {}),
+    ...(stockLives !== undefined ? { stockLives } : {}),
     ...(durationSec !== undefined ? { durationSec } : {}),
   };
 }
@@ -432,13 +560,22 @@ export function cloneCoalitionRoomRules(rules: CoalitionRoomRules): CoalitionRoo
     combatRule: rules.combatRule,
     unlockRule: rules.unlockRule,
     aiBackfill: rules.aiBackfill,
+    ...(rules.aiDifficulty !== undefined ? { aiDifficulty: rules.aiDifficulty } : {}),
+    ...(rules.arenaSize !== undefined ? { arenaSize: rules.arenaSize } : {}),
+    ...(rules.scoreLimit !== undefined ? { scoreLimit: rules.scoreLimit } : {}),
+    ...(rules.stockLives !== undefined ? { stockLives: rules.stockLives } : {}),
     ...(rules.durationSec !== undefined ? { durationSec: rules.durationSec } : {}),
   };
 }
 
 export type MatchPhase = 'active' | 'victory';
 export type AssaultPhaseId = 'border_clash' | 'nexus_surge' | 'citadel_siege';
-export type VictoryReasonId = 'citadels_shattered' | 'dominance_timer';
+export type VictoryReasonId =
+  | 'citadels_shattered'
+  | 'dominance_timer'
+  | 'ctf_cap_limit'
+  | 'ctf_timer'
+  | 'last_standing';
 
 export interface MatchModeConfig {
   readonly mode: MatchModeId;
@@ -457,6 +594,7 @@ export interface SerializedAiPilotMeta {
   readonly wingmanOwnerId: number | null;
   readonly wingmanRemainingSec: number;
   readonly hasCrown?: boolean;
+  readonly carryingFlag?: boolean;
 }
 
 /** Authoritative live control & capture state for each of the 16 canonical Border Checkpoints. */
@@ -497,7 +635,59 @@ export interface NexusSurgeState {
   readonly contested: boolean;
 }
 
-/** Per-pilot combat, capture, and Fast-Match War-Progress telemetry entry. */
+/** Authoritative Capture the Flag flag state (mutated ONLY via `MatchModeController`). */
+export type CtfFlagStatus = 'home' | 'carried' | 'dropped';
+
+export interface CtfFlagState {
+  readonly team: CoalitionId;
+  readonly status: CtfFlagStatus;
+  readonly standX: number;
+  readonly standY: number;
+  readonly standZ: number;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly carrierPilotId: number | null;
+  readonly carrierName: string | null;
+}
+
+export interface CtfMatchState {
+  readonly scoreLimit: number;
+  readonly captures: Record<CoalitionId, number>;
+  readonly flags: Record<CoalitionId, CtfFlagState>;
+}
+
+/** Authoritative Limited-Lives Tournament pilot stock state (mutated ONLY via `MatchModeController`). */
+export interface TournamentPilotStockState {
+  readonly pilotId: number;
+  readonly name: string;
+  readonly isAi: boolean;
+  readonly factionId: FactionId;
+  readonly coalitionId: CoalitionId;
+  readonly lives: number;
+  readonly maxLives: number;
+  readonly eliminated: boolean;
+  readonly kills: number;
+  readonly deaths: number;
+}
+
+export interface TournamentMatchState {
+  readonly stockLives: number;
+  readonly alivePilots: number;
+  readonly totalPilots: number;
+  readonly stocks: TournamentPilotStockState[];
+}
+
+/** Active Neutral Peacekeeper Warden retaliation bounty on a rampaging or provoking pilot. */
+export interface WardenBountyEntry {
+  readonly pilotId: number;
+  readonly name: string;
+  readonly reason: 'rampage' | 'provoked';
+  readonly killStreak: number;
+  readonly remainingSec: number;
+}
+
+/** Per-pilot combat, capture, stock, and Fast-Match War-Progress telemetry entry. */
 export interface PilotMatchScoreEntry {
   readonly pilotId: number;
   readonly name: string;
@@ -505,15 +695,21 @@ export interface PilotMatchScoreEntry {
   readonly factionId: FactionId;
   readonly score: number;
   readonly kills: number;
+  readonly deaths?: number;
   readonly captures: number;
   readonly warProgress: number;
+  readonly lives?: number;
+  readonly eliminated?: boolean;
+  readonly killStreak?: number;
 }
 
-/** Authoritative live strategic state of the Coalition War Engine. */
+/** Authoritative live strategic state of the Coalition War & Competitive Arena Engine. */
 export interface CoalitionWarState {
   readonly rules: CoalitionRoomRules;
   readonly campaignWave: number;
   readonly assaultPhase: AssaultPhaseId;
+  readonly arenaHalfExtent: number;
+  readonly overheadCeilingAgl: number | null;
   readonly coalitionScores: Record<CoalitionId, number>;
   readonly factionScores: Record<FactionId, number>;
   readonly checkpoints: BorderCheckpointState[];
@@ -523,6 +719,9 @@ export interface CoalitionWarState {
   readonly citadelsStandingByCoalition: Record<CoalitionId, number>;
   readonly gatesControlledByFaction: Record<FactionId, number>;
   readonly nexusSurge: NexusSurgeState;
+  readonly ctf?: CtfMatchState;
+  readonly tournament?: TournamentMatchState;
+  readonly wardenBounties?: WardenBountyEntry[];
   readonly pilotStats: PilotMatchScoreEntry[];
   readonly mvpPilotName: string | null;
   readonly mvpFactionId: FactionId | null;
@@ -909,17 +1108,17 @@ export function isWorldDeltaEmpty(delta: GlowWorldDelta): boolean {
 }
 
 function cloneAiPilotMeta(meta: SerializedAiPilotMeta): SerializedAiPilotMeta {
-  return meta.hasCrown !== undefined
-    ? { ...meta, hasCrown: meta.hasCrown }
-    : {
-        pilotId: meta.pilotId,
-        name: meta.name,
-        factionId: meta.factionId,
-        preferredFormId: meta.preferredFormId,
-        activeFormId: meta.activeFormId,
-        wingmanOwnerId: meta.wingmanOwnerId,
-        wingmanRemainingSec: meta.wingmanRemainingSec,
-      };
+  return {
+    pilotId: meta.pilotId,
+    name: meta.name,
+    factionId: meta.factionId,
+    preferredFormId: meta.preferredFormId,
+    activeFormId: meta.activeFormId,
+    wingmanOwnerId: meta.wingmanOwnerId,
+    wingmanRemainingSec: meta.wingmanRemainingSec,
+    ...(meta.hasCrown !== undefined ? { hasCrown: meta.hasCrown } : {}),
+    ...(meta.carryingFlag !== undefined ? { carryingFlag: meta.carryingFlag } : {}),
+  };
 }
 
 /** Merges `patch` into `target` in place, deduplicating identical keys for compact 10 Hz host batches. */

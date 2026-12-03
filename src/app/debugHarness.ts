@@ -280,6 +280,11 @@ export interface GlowDebugStats {
   isGameOver: boolean;
   energyDepleted: boolean;
   coreTiers: Record<string, number>;
+  arenaHalfExtent: number;
+  overheadCeilingAgl: number | null;
+  carryingFlag: boolean;
+  competitiveWardenCount: number;
+  wardenBountyCount: number;
 }
 
 export interface DebugDestructibleTarget {
@@ -582,6 +587,16 @@ export interface GlowDebugHook {
   getActorStats(): ActorSystemStats;
   getFactionStandings(): FactionStandingEntry[];
   getPerimeterBarrierState(): Readonly<PerimeterBarrierState> | null;
+  stageCompetitiveCtfDemo(): {
+    mode: MatchModeId;
+    arenaHalfExtent: number;
+    overheadCeilingAgl: number | null;
+    overheadCeilingVisible: boolean;
+    carryingFlag: boolean;
+    flagSpeedMultiplier: number;
+    competitiveWardenCount: number;
+    factionNpcCount: number;
+  };
   getStats(): GlowDebugStats;
 }
 
@@ -3052,6 +3067,115 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
     getActorStats: () => actorSystem.getStats(),
     getFactionStandings: () => factionSystem.getAllStandings(),
     getPerimeterBarrierState: () => ctx.getPerimeterBarrierState?.() ?? null,
+    stageCompetitiveCtfDemo: () => {
+      ctx.setDebugForcedSpeed(null);
+      ctx.resetInputs();
+      ctx.closeOtherModals();
+      ctx.setDemoRoomPillState(null);
+      settingsStore.update({ showTelemetry: false, touchControls: 'off' });
+      touchControls.setMode('off');
+
+      const rules = sanitizeCoalitionRoomRules({
+        ...defaultCoalitionRoomRules('capture_the_flag'),
+        arenaSize: 'medium',
+        scoreLimit: 3,
+        aiBackfill: 'skirmish',
+        aiDifficulty: 'veteran',
+      });
+      ctx.applyMatchConfig({ rules, pledgedFactionId: 'weavers' }, { notify: false });
+      matchHud.dismissBriefing();
+      onboardingGuide.setVisible(false);
+      celebrationBanner.clear();
+      celebrationFx.reset();
+
+      const snap0 = matchModeController.exportSnapshot();
+      const ctf0 = snap0.war.ctf;
+      const harmonicStandX = ctf0 ? ctf0.flags.harmonic_pact.standX : -372;
+      const harmonicStandZ = ctf0 ? ctf0.flags.harmonic_pact.standZ : 0;
+      const ironStandX = ctf0 ? ctf0.flags.iron_concord.standX : 372;
+      const ironStandZ = ctf0 ? ctf0.flags.iron_concord.standZ : 0;
+
+      // Pick up the Iron Concord enemy flag via canonical MatchModeController.update
+      const localId = ctx.getLocalPilotId();
+      matchModeController.update(0.05, {
+        pilots: [
+          {
+            pilotId: localId,
+            name: netSession.callsign,
+            isAi: false,
+            x: ironStandX,
+            y: sectorManager.sampleSurface(ironStandX, ironStandZ).height + 1.1,
+            z: ironStandZ,
+            speed: 24,
+            formId: 'cycle',
+            factionId: 'weavers',
+            alive: true,
+          },
+        ],
+        relayGates: [],
+        sovereignCores: [],
+      });
+
+      // Stage player ~36m inward from the Harmonic Pact Flag Stand facing toward the stand,
+      // the shrunk ruby-crimson Perimeter Barrier, and the translucent 65m Overhead Energy Ceiling
+      const stageX = harmonicStandX + 36;
+      const stageZ = harmonicStandZ + 18;
+      const lookYaw = Math.atan2(-(harmonicStandX - stageX), -(harmonicStandZ - stageZ));
+      sectorManager.warmupAround(stageX, stageZ, 2);
+      hook.teleportTo(stageX, stageZ, lookYaw);
+      controller.setFlagCarrierState(matchModeController.isPilotCarryingFlag(localId));
+      cameraRig.setZoomImmediate(0.66);
+      cameraRig.applyPitchRadians(0.18);
+
+      const elapsedSec = ctx.getElapsedSec();
+      const st = controller.getState();
+      matchModeController.update(0.016, {
+        pilots: [
+          {
+            pilotId: localId,
+            name: netSession.callsign,
+            isAi: false,
+            x: st.position.x,
+            y: st.position.y,
+            z: st.position.z,
+            speed: st.speed,
+            formId: controller.activeFormId,
+            factionId: 'weavers',
+            alive: true,
+          },
+        ],
+        relayGates: [],
+        sovereignCores: [],
+      });
+
+      const snap1 = matchModeController.exportSnapshot();
+      const activeVis = ctx.getActiveFormVisual();
+      activeVis.update(0.016, st, elapsedSec);
+      cameraRig.update(0.016, st, sectorManager, activeVis, ctx.getActiveFormDef());
+      matchModeVisuals.update(
+        0.016,
+        elapsedSec,
+        snap1,
+        null,
+        sectorManager.sampleSurface(0, 0).height,
+      );
+      ctx.syncBiomeAndBackdrop(st);
+      ctx.updateHudState(st, 0.016);
+      pipeline.render(16.67, elapsedSec);
+
+      const barrierState = ctx.getPerimeterBarrierState?.() ?? null;
+      const aStats = actorSystem.getStats();
+      return {
+        mode: snap1.mode,
+        arenaHalfExtent: snap1.war.arenaHalfExtent ?? sectorManager.getActivePerimeterExtent(),
+        overheadCeilingAgl: snap1.war.overheadCeilingAgl ?? sectorManager.getOverheadCeilingAgl(),
+        overheadCeilingVisible: Boolean(barrierState?.overheadCeilingVisible),
+        carryingFlag: controller.isCarryingFlag,
+        flagSpeedMultiplier: controller.getFlagSpeedMultiplier(),
+        competitiveWardenCount: actorSystem.getCompetitiveWardenCount(),
+        factionNpcCount: aStats.total - aStats.peacekeepers,
+      };
+    },
     getStats: (): GlowDebugStats => {
       const state = controller.getState();
       const m = ctx.sampleEngineMetrics(state);
@@ -3213,6 +3337,11 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
         isGameOver: controller.isGameOver,
         energyDepleted: energyPool.isDepleted,
         coreTiers: { ...upgradeStore.exportModeState(state.mode).coreTiers },
+        arenaHalfExtent: sectorManager.getActivePerimeterExtent(),
+        overheadCeilingAgl: sectorManager.getOverheadCeilingAgl(),
+        carryingFlag: controller.isCarryingFlag,
+        competitiveWardenCount: actorSystem.getCompetitiveWardenCount(),
+        wardenBountyCount: matchSnap.war.wardenBounties?.length ?? 0,
       };
     },
   };
