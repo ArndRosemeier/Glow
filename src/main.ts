@@ -29,6 +29,7 @@ import {
   FACTION_DEFINITIONS,
   FACTION_FORM_GIFTS,
   FACTION_IDENTITIES,
+  FactionDiplomacyController,
   FactionSignalSystem,
   FactionSystem,
   SyncInteractionState,
@@ -37,8 +38,6 @@ import {
   findNearestSyncCandidate,
   getFactionIdentity,
   getFactionVehicle,
-  getProtectedFactionsForAllegiance,
-  isCoalitionAlly,
   sanitizeFactionId,
   type AiWingmanCandidate,
   type FactionId,
@@ -135,7 +134,6 @@ import {
   computeMatchQuantaReward,
   defaultCoalitionRoomRules,
   getCoalitionForFaction,
-  getProtectedFactionsForRule,
   isAiPilotId,
   isCompetitiveArenaMode,
   isFormUnlockedUnderRule,
@@ -387,7 +385,6 @@ function bootstrap(): void {
   const titleCameraDirector = new TitleCameraDirector({ seed: activeWorldSeed, spawnPos });
 
   let sovereignCoreSystemRef: SovereignCoreSystem | null = null;
-  let destructionRef: DestructionSystem | null = null;
   let factionSystemRef: FactionSystem | null = null;
   let actorSystemRef: ActorSystem | null = null;
   let latestSovereignRaidHud: SovereignRaidHudSnapshot | null = null;
@@ -540,6 +537,10 @@ function bootstrap(): void {
 
   const appContainer = document.getElementById('app');
   const settingsStore = new SettingsStore();
+  const factionDiplomacy = new FactionDiplomacyController({
+    playerAllegiance: settingsStore.get().allegianceFaction,
+    combatRule: matchModeController.getRules().combatRule,
+  });
   const targetingSystem = new TargetingSystem();
   let latestTargetingHud: TargetingHudSnapshot = {
     mode: settingsStore.get().targetingMode,
@@ -1331,12 +1332,7 @@ function bootstrap(): void {
     actorSystemRef?.setDifficulty(s.difficulty);
     sovereignCoreSystemRef?.setDifficulty(s.difficulty);
     factionSystemRef?.setAllegiance(s.allegianceFaction);
-    const protectedFactions = getProtectedFactionsForRule(
-      s.allegianceFaction,
-      matchModeController.getRules().combatRule,
-    );
-    destructionRef?.setProtectedFactions(protectedFactions);
-    actorSystemRef?.setProtectedFactions(protectedFactions);
+    factionDiplomacy.setState(s.allegianceFaction, matchModeController.getRules().combatRule);
     syncActiveHomeSpawn(s.allegianceFaction);
     applyPlayerFactionVehicles(s.allegianceFaction);
     if (pledgedFactionId !== s.allegianceFaction) {
@@ -1995,6 +1991,7 @@ function bootstrap(): void {
     scene,
     sectorManager,
     surfaceMaterial: pipeline.vectorSurfaceMaterial,
+    diplomacy: factionDiplomacy,
     onStructureDestroy: (event) => {
       const byPlayer = event.source === 'player';
       const idLower = event.structureId.toLowerCase();
@@ -2119,7 +2116,6 @@ function bootstrap(): void {
       playSpatialSfx('shard_shatter', event.point, 0.35 + event.intensity * 0.5, 130, 0.15, 0.92);
     },
   });
-  destructionRef = destruction;
 
   const dataStreamSystem = new DataStreamSystem({
     scene,
@@ -2134,6 +2130,7 @@ function bootstrap(): void {
     destructionSystem: destruction,
     factionSystem,
     quantaSystem,
+    diplomacy: factionDiplomacy,
     surfaceMaterial: pipeline.vectorSurfaceMaterial,
     dataStreamSystem,
     useFactionCombatProfiles: true,
@@ -3964,10 +3961,7 @@ function bootstrap(): void {
   };
 
   const syncDiplomacyProtectionToWorld = (): void => {
-    const rules = matchModeController.getRules();
-    const protectedFactions = getProtectedFactionsForRule(pledgedFactionId, rules.combatRule);
-    destruction.setProtectedFactions(protectedFactions);
-    actorSystem.setProtectedFactions(protectedFactions);
+    factionDiplomacy.setState(pledgedFactionId, matchModeController.getRules().combatRule);
   };
 
   /**
@@ -5120,7 +5114,7 @@ function bootstrap(): void {
     const stanceTag =
       fid === allegiance
         ? 'HOME'
-        : isCoalitionAlly(fid, allegiance)
+        : factionDiplomacy.areFactionsAllied(fid, allegiance)
           ? 'COALITION ALLY'
           : 'HOSTILE';
     const singularName = ident.name.replace(/S$/, '');
@@ -5910,9 +5904,7 @@ function bootstrap(): void {
     if (snapshot) {
       factionSystem.restoreStandings(snapshot.factionStandings);
     }
-    const startProtectedPair = getProtectedFactionsForAllegiance(declaredFaction);
-    destruction.setProtectedFactions(startProtectedPair);
-    actorSystem.setProtectedFactions(startProtectedPair);
+    factionDiplomacy.setState(declaredFaction, matchModeController.getRules().combatRule);
     actorSystem.clearHostilesAround(targetPos, 180);
     actorSystem.coolHeat(100);
     lastZoneBannerKey = '';

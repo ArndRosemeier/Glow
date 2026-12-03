@@ -8,12 +8,11 @@ import type {
 import {
   ALL_FACTION_IDS,
   FACTION_DEFINITIONS,
+  FactionDiplomacyController,
   FactionSystem,
   biomeToOwnerFaction,
   getFactionNpcProfile,
-  getProtectedFactionsForAllegiance,
-  isCoalitionAlly,
-  isCoalitionEnemy,
+  type FactionDiplomacyView,
   type FactionId,
   type FactionNpcCombatSpec,
   type FactionStructureBlueprintId,
@@ -305,6 +304,8 @@ export interface ActorSystemOptions {
   destructionSystem: DestructionSystem;
   factionSystem: FactionSystem;
   quantaSystem: QuantaSystem;
+  /** Canonical diplomacy & friendly-fire protection view (mutate only via `FactionDiplomacyController`). */
+  diplomacy?: FactionDiplomacyView;
   /** Shared canonical tronVectorSurface ShaderMaterial (zero new shaders). */
   surfaceMaterial: THREE.ShaderMaterial;
   /** Optional visible 90-degree orthogonal data stream FX system. */
@@ -1029,8 +1030,8 @@ export class ActorSystem {
   private competitiveArenaHalfExtent = 600;
   private difficultyId: DifficultyId = DEFAULT_DIFFICULTY;
   private difficultyPreset: DifficultyPreset = getDifficultyPreset(DEFAULT_DIFFICULTY);
-  private playerAllegiance: FactionId | null = null;
-  private readonly protectedFactions = new Set<FactionId>();
+  /** Canonical diplomacy & friendly-fire protection view (mutate only via `FactionDiplomacyController`). */
+  private readonly diplomacy: FactionDiplomacyView;
   private readonly lastHeatSourcePos = new THREE.Vector3();
 
   private readonly tmpVecA = new THREE.Vector3();
@@ -1052,6 +1053,7 @@ export class ActorSystem {
     this.destructionSystem = options.destructionSystem;
     this.factionSystem = options.factionSystem;
     this.quantaSystem = options.quantaSystem;
+    this.diplomacy = options.diplomacy ?? new FactionDiplomacyController();
     this.surfaceMaterial = options.surfaceMaterial;
     this.dataStreamSystem = options.dataStreamSystem;
     this.onStructureBuilt = options.onStructureBuilt;
@@ -1282,46 +1284,50 @@ export class ActorSystem {
   }
 
   /**
-   * Sets the player's protected allied factions (home faction + permanent coalition ally).
-   * Blocks player friendly fire, target lock-on, and hostile aggro for all protected factions.
+   * Compatibility wrapper for standalone unit tests: updates the underlying `FactionDiplomacyController`
+   * when mutable. Production callers mutate the shared `FactionDiplomacyController` directly.
    */
   setProtectedFactions(factions: readonly FactionId[] | null): void {
-    this.protectedFactions.clear();
-    if (!factions || factions.length === 0) {
-      this.playerAllegiance = null;
-      return;
+    if (this.diplomacy instanceof FactionDiplomacyController) {
+      this.diplomacy.setProtectedFactionsOverride(factions);
     }
-    for (let i = 0; i < factions.length; i++) {
-      this.protectedFactions.add(factions[i]!);
-    }
-    this.playerAllegiance = factions[0]!;
   }
 
   /**
-   * Sets the player's declared faction allegiance, automatically protecting BOTH the home
-   * faction and its permanent 2v2 coalition ally from friendly fire and hostile aggro.
+   * Compatibility wrapper for standalone unit tests: sets the player's declared faction allegiance
+   * on the underlying `FactionDiplomacyController`.
    */
   setPlayerAllegiance(factionId: FactionId | null): void {
-    if (!factionId) {
-      this.setProtectedFactions(null);
-      return;
+    if (this.diplomacy instanceof FactionDiplomacyController) {
+      this.diplomacy.setPlayerAllegiance(factionId);
     }
-    this.setProtectedFactions(getProtectedFactionsForAllegiance(factionId));
   }
 
   /** Returns the player's declared faction allegiance, or `null` if unset. */
   getPlayerAllegiance(): FactionId | null {
-    return this.playerAllegiance;
+    return this.diplomacy.getPlayerAllegiance();
   }
 
-  /** Returns all currently protected allied factions (home + coalition ally). */
+  /** Returns all currently protected allied factions under the active combat rule. */
   getProtectedFactions(): FactionId[] {
-    return Array.from(this.protectedFactions);
+    return [...this.diplomacy.getProtectedFactionsSnapshot()];
   }
 
   /** True when the given faction is currently protected from friendly fire and hostile aggro. */
-  isFactionProtected(factionId: FactionId | null | undefined): boolean {
-    return !!factionId && this.protectedFactions.has(factionId);
+  isFactionProtected(factionId: FactionId | 'peacekeeper' | null | undefined): boolean {
+    return this.diplomacy.isPlayerProtectedFaction(factionId);
+  }
+
+  /**
+   * True when `factionId` is actively hostile to the player under either the canonical
+   * diplomacy combat rule or dynamic standing, while strictly respecting protected factions.
+   */
+  private isFactionHostileToPlayer(factionId: FactionId): boolean {
+    if (this.diplomacy.isPlayerProtectedFaction(factionId)) return false;
+    return (
+      this.diplomacy.isFactionHostileToPlayer(factionId) ||
+      this.factionSystem.getStance(factionId) === 'hostile'
+    );
   }
 
   /**
@@ -2051,7 +2057,7 @@ export class ActorSystem {
             const alliedGate = this.isFactionProtected(fid);
             const stillHostile =
               !isHostileActorRole(role) ||
-              (!alliedGate && (this.factionSystem.getStance(fid) === 'hostile' || heatTier >= 2));
+              (!alliedGate && (this.isFactionHostileToPlayer(fid) || heatTier >= 2));
             if (stillHostile) {
               const spawnVec = new THREE.Vector3(
                 gate.spawnPoint[0],
@@ -2238,7 +2244,6 @@ export class ActorSystem {
 
     // 1. Hostile Relay Gate Dispatches scaled by Grid Heat tier (0..4)
     const heatTier = computeGridHeatTier(this.gridHeat).tier;
-    const hostileSet = new Set(this.factionSystem.getHostileFactions());
     const hostileCap = this.resolveEffectiveHostileCap(heatTier);
     const playerBiomeFaction = biomeToOwnerFaction(
       this.sectorManager.getBiomeInfoAt(playerPos.x, playerPos.z).id,
@@ -2246,7 +2251,14 @@ export class ActorSystem {
     const inSafeHaven =
       (this.isFactionProtected(playerBiomeFaction) || isInsideNeutralNexus(playerPos.x, playerPos.z)) &&
       heatTier === 0;
-    if (hostileCap > 0 && !inSafeHaven && (hostileSet.size > 0 || heatTier >= 2)) {
+    let hasAnyHostileFaction = false;
+    for (let i = 0; i < ALL_FACTION_IDS.length; i++) {
+      if (this.isFactionHostileToPlayer(ALL_FACTION_IDS[i]!)) {
+        hasAnyHostileFaction = true;
+        break;
+      }
+    }
+    if (hostileCap > 0 && !inSafeHaven && (hasAnyHostileFaction || heatTier >= 2)) {
       const counts = this.countHostilesAndPending();
       let hostileSlots = hostileCap - counts.total;
       if (hostileSlots > 0) {
@@ -2254,7 +2266,7 @@ export class ActorSystem {
         for (const gate of this.relayGates.values()) {
           if (!gate.live || gate.dispatching) continue;
           if (this.isFactionProtected(gate.factionId)) continue;
-          if (!hostileSet.has(gate.factionId) && heatTier < 2) continue;
+          if (!this.isFactionHostileToPlayer(gate.factionId) && heatTier < 2) continue;
           if (gate.cooldownRemaining > 0 || gate.waveRemaining <= 0) continue;
           const dist = Math.hypot(gate.position[0] - playerPos.x, gate.position[2] - playerPos.z);
           if (dist <= GATE_AGGRO_RADIUS) {
@@ -2318,7 +2330,7 @@ export class ActorSystem {
       }
       if (claimed.has(part.spec.id)) continue;
       const owner = part.spec.factionId ?? biomeToOwnerFaction(sector.biomeId);
-      if (owner === actor.factionId || isCoalitionAlly(owner, actor.factionId)) continue;
+      if (this.diplomacy.areFactionsAllied(owner, actor.factionId)) continue;
 
       const distPlayer = part.mesh.position.distanceTo(playerPos);
       if (distPlayer > 165) continue;
@@ -2363,7 +2375,13 @@ export class ActorSystem {
       ? this.sectorManager.findDestructibleById(actor.targetStructureId)
       : null;
 
-    if (!found) {
+    const targetOwner = found
+      ? (found.part.spec.factionId ?? biomeToOwnerFaction(found.sector.biomeId))
+      : null;
+    if (
+      !found ||
+      (targetOwner !== null && this.diplomacy.areFactionsAllied(targetOwner, actor.factionId))
+    ) {
       if (actor.beamMesh) actor.beamMesh.visible = false;
       actor.targetStructureId = null;
       if (actor.demoLockTimer <= 0) {
@@ -2440,7 +2458,7 @@ export class ActorSystem {
     let bestAllyDist = Infinity;
     for (const other of this.actors) {
       if (other.role !== 'builder') continue;
-      if (!isCoalitionAlly(harvester.factionId, other.factionId)) continue;
+      if (!this.diplomacy.areFactionsAllied(harvester.factionId, other.factionId)) continue;
       const d = harvester.body.distanceTo(other.position);
       if (d <= 1.0) continue;
       if (other.factionId === harvester.factionId) {
@@ -2461,7 +2479,7 @@ export class ActorSystem {
       let bestGateAllyDist = Infinity;
       for (const gate of this.relayGates.values()) {
         if (!gate.live) continue;
-        if (!isCoalitionAlly(harvester.factionId, gate.factionId)) continue;
+        if (!this.diplomacy.areFactionsAllied(harvester.factionId, gate.factionId)) continue;
         const d = Math.hypot(
           gate.position[0] - harvester.position.x,
           gate.position[2] - harvester.position.z,
@@ -2633,12 +2651,12 @@ export class ActorSystem {
     // Stream from Builder drone down to the Grand Plan / parcel construction anchor
     this.emitActorDataStream(actor.position, actor.parcelGroundPos, colorHex, 'builder_blueprint');
 
-    // Collaborating Builder peer-to-peer blueprint handshake strictly with coalition allies (preferring exact faction)
+    // Collaborating Builder peer-to-peer blueprint handshake strictly with rule-allied builders (preferring exact faction)
     let bestPeer: ReadonlyVec3 | null = null;
     let bestScore = Infinity;
     for (const other of this.actors) {
       if (other === actor || other.role !== 'builder') continue;
-      if (!isCoalitionAlly(actor.factionId, other.factionId)) continue;
+      if (!this.diplomacy.areFactionsAllied(actor.factionId, other.factionId)) continue;
       const d = actor.body.distanceTo(other.position);
       if (d > 4 && d < 85) {
         const score = other.factionId === actor.factionId ? d : d + 100;
@@ -2967,7 +2985,7 @@ export class ActorSystem {
     let bestDist = SKIRMISH_DETECT_RADIUS;
     for (const other of this.actors) {
       if (other === actor || other.role === 'peacekeeper') continue;
-      if (!isCoalitionEnemy(actor.factionId, other.factionId)) continue;
+      if (!this.diplomacy.areFactionsHostile(actor.factionId, other.factionId)) continue;
       const d = actor.body.distanceTo(other.position);
       if (d <= bestDist) {
         bestDist = d;
@@ -3018,7 +3036,7 @@ export class ActorSystem {
     const alliedToPlayer = this.isFactionProtected(actor.factionId);
     const stillHostile =
       !alliedToPlayer &&
-      (this.factionSystem.getStance(actor.factionId) === 'hostile' ||
+      (this.isFactionHostileToPlayer(actor.factionId) ||
         heatTier >= 2 ||
         actor.homeGateId === null);
     const playerDistFromHome = playerPos.distanceTo(actor.homePos);
@@ -3052,7 +3070,7 @@ export class ActorSystem {
     // Living Inter-Faction Border Skirmishes: engage nearby rival faction actors when player is out of aggro or further away
     const playerAggro =
       !alliedToPlayer &&
-      (this.factionSystem.getStance(actor.factionId) === 'hostile' ||
+      (this.isFactionHostileToPlayer(actor.factionId) ||
         heatTier >= 1 ||
         (actor.homeGateId === null && playerDistFromSelf <= 95));
     if (
@@ -3430,7 +3448,7 @@ export class ActorSystem {
         ? 'enforcer'
         : actor.role;
       const hostile =
-        targetKind === 'enforcer' || this.factionSystem.getStance(actor.factionId) === 'hostile';
+        targetKind === 'enforcer' || this.isFactionHostileToPlayer(actor.factionId);
       const roleLabel = formatActorRoleLabel(actor.role);
       const accentColor =
         actor.role === 'null_reaper'
@@ -3460,7 +3478,7 @@ export class ActorSystem {
       if (!gate.live) continue;
       if (this.isFactionProtected(gate.factionId)) continue;
       const def = FACTION_DEFINITIONS[gate.factionId];
-      const hostile = this.factionSystem.getStance(gate.factionId) === 'hostile';
+      const hostile = this.isFactionHostileToPlayer(gate.factionId);
       const remainingHp = this.destructionSystem.getRemainingHp(gate.gateId, 110);
       out.push({
         id: gate.gateId,
@@ -3479,7 +3497,7 @@ export class ActorSystem {
     for (const vault of this.sectorManager.getBlueprintVaultsInActiveSectors()) {
       if (!vault.live) continue;
       const def = FACTION_DEFINITIONS[vault.factionId];
-      const hostile = this.factionSystem.getStance(vault.factionId) === 'hostile';
+      const hostile = this.isFactionHostileToPlayer(vault.factionId);
       const remainingHp = this.destructionSystem.getRemainingHp(vault.vaultId, vault.maxHp);
       out.push({
         id: vault.vaultId,
@@ -3506,8 +3524,7 @@ export class ActorSystem {
         actor.role === 'peacekeeper'
           ? this.nexusViolationTimer > 0
           : !alliedToPlayer &&
-            (isHostileActorRole(actor.role) ||
-              this.factionSystem.getStance(actor.factionId) === 'hostile');
+            (isHostileActorRole(actor.role) || this.isFactionHostileToPlayer(actor.factionId));
       const headingRad =
         actor.velocity.x * actor.velocity.x + actor.velocity.z * actor.velocity.z > 0.25
           ? Math.atan2(-actor.velocity.x, -actor.velocity.z)
@@ -3707,7 +3724,13 @@ export class ActorSystem {
         let hitIdx = -1;
         for (let i = 0; i < this.actors.length; i++) {
           const candidate = this.actors[i]!;
-          if (candidate.id === bolt.sourceActorId || isCoalitionAlly(candidate.factionId, bolt.factionId)) continue;
+          if (
+            candidate.id === bolt.sourceActorId ||
+            candidate.role === 'peacekeeper' ||
+            !this.diplomacy.areFactionsHostile(bolt.factionId, candidate.factionId)
+          ) {
+            continue;
+          }
           if (
             testProjectileSegmentTarget(
               this.sectorManager,

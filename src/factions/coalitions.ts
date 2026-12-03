@@ -138,24 +138,31 @@ export function getCoalitionEnemies(id: FactionId): readonly [FactionId, Faction
   return FACTION_IDENTITIES[id].enemyFactionIds;
 }
 
-/** True when both factions are identical or belong to the same 2v2 coalition. */
+/**
+ * Static 2v2 coalition membership check.
+ * Runtime rule-aware systems (`ActorSystem`, `DestructionSystem`, HUD) MUST query `FactionDiplomacyView`
+ * (`src/factions/diplomacy.ts`) rather than calling this directly so `free_for_all` rules are respected.
+ */
 export function isCoalitionAlly(a: FactionId, b: FactionId): boolean {
   return a === b || FACTION_IDENTITIES[a].coalitionId === FACTION_IDENTITIES[b].coalitionId;
 }
 
-/** True when the two factions belong to opposing 2v2 coalitions. */
+/**
+ * Static 2v2 opposing coalition check.
+ * Runtime rule-aware systems MUST query `FactionDiplomacyView.areFactionsHostile` (`src/factions/diplomacy.ts`).
+ */
 export function isCoalitionEnemy(a: FactionId, b: FactionId): boolean {
   return FACTION_IDENTITIES[a].coalitionId !== FACTION_IDENTITIES[b].coalitionId;
 }
 
-/** Returns `[homeFaction, coalitionAlly]` — both protected from friendly fire. */
+/** Returns `[homeFaction, coalitionAlly]` for 2v2 coalition rules (see `getProtectedFactionsForRule` for rule-aware protection). */
 export function getProtectedFactionsForAllegiance(
   allegiance: FactionId,
 ): readonly [FactionId, FactionId] {
   return [allegiance, FACTION_IDENTITIES[allegiance].allyFactionId];
 }
 
-/** True when `targetFaction` is protected from friendly fire under the player's allegiance. */
+/** True when `targetFaction` is protected from friendly fire under the player's 2v2 coalition allegiance. */
 export function isFactionProtectedByAllegiance(
   targetFaction: FactionId | null | undefined,
   allegiance: FactionId | null | undefined,

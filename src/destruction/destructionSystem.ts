@@ -1,5 +1,9 @@
 import * as THREE from 'three';
-import type { FactionId } from '../factions/index.ts';
+import {
+  FactionDiplomacyController,
+  type FactionDiplomacyView,
+  type FactionId,
+} from '../factions/index.ts';
 import { PALETTE_BASE, PALETTE_GLOW, SeededRandom, type RgbTuple } from '../geometry/index.ts';
 import type { WorldQuery } from '../player/types.ts';
 import {
@@ -79,6 +83,8 @@ export interface DestructionSystemOptions {
   sectorManager: SectorManager;
   /** Shared canonical tronVectorSurface ShaderMaterial (zero new shaders). */
   surfaceMaterial: THREE.ShaderMaterial;
+  /** Canonical diplomacy & friendly-fire protection view (mutate only via `FactionDiplomacyController`). */
+  diplomacy?: FactionDiplomacyView;
   /** Hard cap on simultaneous pooled fracture shards (default: 140). */
   maxActiveShards?: number;
   onStructureHit?: (event: StructureHitEvent) => void;
@@ -197,7 +203,8 @@ export class DestructionSystem {
 
   private readonly rng = new SeededRandom(0x9e3779b9);
   private shardCursor = 0;
-  private readonly protectedFactions = new Set<FactionId>();
+  /** Canonical diplomacy & friendly-fire protection view (mutate only via `FactionDiplomacyController`). */
+  private readonly diplomacy: FactionDiplomacyView;
 
   private readonly tmpDir = new THREE.Vector3();
   private readonly tmpAxis = new THREE.Vector3();
@@ -221,6 +228,7 @@ export class DestructionSystem {
   constructor(options: DestructionSystemOptions) {
     this.scene = options.scene;
     this.sectorManager = options.sectorManager;
+    this.diplomacy = options.diplomacy ?? new FactionDiplomacyController();
     this.onStructureHit = options.onStructureHit;
     this.onStructureDestroy = options.onStructureDestroy;
     this.onStructureCollapse = options.onStructureCollapse;
@@ -256,12 +264,13 @@ export class DestructionSystem {
     }
   }
 
-  /** Sets the player's allied factions (home + coalition ally) protected from player friendly fire. */
+  /**
+   * Compatibility wrapper for standalone unit tests: updates the underlying `FactionDiplomacyController`
+   * when mutable. Production callers mutate the shared `FactionDiplomacyController` directly.
+   */
   setProtectedFactions(factions: readonly FactionId[] | null): void {
-    this.protectedFactions.clear();
-    if (!factions) return;
-    for (let i = 0; i < factions.length; i++) {
-      this.protectedFactions.add(factions[i]!);
+    if (this.diplomacy instanceof FactionDiplomacyController) {
+      this.diplomacy.setProtectedFactionsOverride(factions);
     }
   }
 
@@ -272,20 +281,17 @@ export class DestructionSystem {
 
   /** Returns the primary protected allied faction, or `null` if friendly-fire protection is unset. */
   getProtectedFaction(): FactionId | null {
-    for (const id of this.protectedFactions) {
-      return id;
-    }
-    return null;
+    return this.diplomacy.getProtectedFactionsSnapshot()[0] ?? null;
   }
 
   /** Returns all currently protected allied factions. */
   getProtectedFactions(): FactionId[] {
-    return Array.from(this.protectedFactions);
+    return [...this.diplomacy.getProtectedFactionsSnapshot()];
   }
 
   /** True when the given faction is currently protected from player friendly fire. */
-  isFactionProtected(factionId: FactionId | null | undefined): boolean {
-    return !!factionId && this.protectedFactions.has(factionId);
+  isFactionProtected(factionId: FactionId | 'peacekeeper' | null | undefined): boolean {
+    return this.diplomacy.isPlayerProtectedFaction(factionId);
   }
 
   /** Returns remaining HP for a live destructible node, falling back to maxHp when undamaged. */
@@ -322,7 +328,7 @@ export class DestructionSystem {
     if (foundPart) {
       if (
         source === 'player' &&
-        this.protectedFactions.size > 0 &&
+        this.diplomacy.hasAnyProtectedFaction() &&
         foundPart.part.spec.kind !== 'blueprint_vault'
       ) {
         const ownerFaction = this.sectorManager.getStructureOwnerFaction(foundPart.part.spec.id);
@@ -343,7 +349,7 @@ export class DestructionSystem {
     const foundLandmark = this.sectorManager.findLandmarkByNodeId(structureId);
     if (foundLandmark) {
       const landmarkNodeId = foundLandmark.item.landmark.nodeId ?? foundLandmark.item.landmark.id;
-      if (source === 'player' && this.protectedFactions.size > 0) {
+      if (source === 'player' && this.diplomacy.hasAnyProtectedFaction()) {
         const ownerFaction = this.sectorManager.getStructureOwnerFaction(landmarkNodeId);
         if (this.isFactionProtected(ownerFaction)) {
           return {

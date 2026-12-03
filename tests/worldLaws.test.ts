@@ -13,6 +13,12 @@ const PLAYER_SOURCES = import.meta.glob<string>('../src/player/**/*.ts', {
   eager: true,
 });
 
+const DESTRUCTION_SOURCES = import.meta.glob<string>('../src/destruction/**/*.ts', {
+  query: '?raw',
+  import: 'default',
+  eager: true,
+});
+
 describe('Glow World Laws — Canonical Seam Architectural Guards', () => {
   it('forbids direct meshWallCollider imports in src/actors/ and src/player/', () => {
     const entries = [...Object.entries(ACTOR_SOURCES), ...Object.entries(PLAYER_SOURCES)];
@@ -88,6 +94,37 @@ describe('Glow World Laws — Canonical Seam Architectural Guards', () => {
     );
   });
 
+  it('enforces Single Canonical Diplomacy & Friendly-Fire Protection Seam (forbids duplicate protectedFactions Set mirrors)', () => {
+    const actorSrc = ACTOR_SOURCES['../src/actors/actorSystem.ts']!;
+    const destructionSrc = DESTRUCTION_SOURCES['../src/destruction/destructionSystem.ts']!;
+    const duplicateMirrorRe = /\bprotectedFactions\s*[:=]\s*(?:new\s+Set\b|Set<)/;
+    const rawCoalitionPredicateRe = /\b(isCoalitionAlly|isCoalitionEnemy)\s*\(/;
+
+    for (const [label, src] of [
+      ['src/actors/actorSystem.ts', actorSrc],
+      ['src/destruction/destructionSystem.ts', destructionSrc],
+    ] as const) {
+      expect(src, `Expected source file ${label}`).toBeDefined();
+      expect(
+        duplicateMirrorRe.test(src),
+        `${label} must NOT declare a duplicate mutable protectedFactions Set mirror; delegate to FactionDiplomacyView`,
+      ).toBe(false);
+      expect(src, `${label} must accept and hold canonical FactionDiplomacyView`).toContain(
+        'FactionDiplomacyView',
+      );
+      expect(src, `${label} must delegate protection checks to this.diplomacy.isPlayerProtectedFaction`).toContain(
+        'this.diplomacy.isPlayerProtectedFaction(',
+      );
+    }
+
+    expect(
+      rawCoalitionPredicateRe.test(actorSrc),
+      'src/actors/actorSystem.ts must route NPC alliance/hostility decisions through this.diplomacy (not raw static isCoalitionAlly/isCoalitionEnemy)',
+    ).toBe(false);
+    expect(actorSrc).toContain('this.diplomacy.areFactionsAllied(');
+    expect(actorSrc).toContain('this.diplomacy.areFactionsHostile(');
+  });
+
   it('maintains AGENTS.md documenting every canonical World Law entrypoint', () => {
     for (const token of [
       'moveEntity',
@@ -96,6 +133,9 @@ describe('Glow World Laws — Canonical Seam Architectural Guards', () => {
       'WorldBody',
       'ProjectileBody',
       'factionVehicles.ts',
+      'FactionDiplomacyController',
+      'FactionDiplomacyView',
+      'diplomacy.ts',
       'beginGateDispatch',
       'VehicleAbilitySystem',
       'shaderRegistry.ts',

@@ -3,7 +3,7 @@ import type {
   GraftedAdditionRecord,
   SectorDeltaLog,
 } from '../destruction/sectorDelta.ts';
-import type { CoalitionId, FactionId } from '../factions/index.ts';
+import type { CoalitionCombatRule, CoalitionId, FactionId } from '../factions/index.ts';
 import { ALL_PLAYER_FORM_IDS, type GameMode, type PlayerFormId } from '../player/types.ts';
 import { sectorKey } from '../world/sectorTypes.ts';
 import type { SovereignCoreId } from '../world/sovereignCoreSystem.ts';
@@ -342,8 +342,8 @@ export function isCompetitiveArenaMode(style: CampaignStyleId): boolean {
   return style === 'capture_the_flag' || style === 'stock_tournament';
 }
 
-/** Host-selectable combat diplomacy rules. */
-export type CombatRuleId = 'coalition_pvp' | 'coop_alliance' | 'free_for_all';
+/** Host-selectable combat diplomacy rules (aliased to canonical `CoalitionCombatRule`). */
+export type CombatRuleId = CoalitionCombatRule;
 
 export const ALL_COMBAT_RULE_IDS: readonly CombatRuleId[] = [
   'coalition_pvp',

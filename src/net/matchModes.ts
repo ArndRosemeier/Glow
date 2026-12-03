@@ -2,8 +2,9 @@ import {
   ALL_FACTION_IDS,
   FACTION_DEFINITIONS,
   FACTION_IDENTITIES,
-  getProtectedFactionsForAllegiance,
-  isCoalitionEnemy,
+  areFactionsAlliedUnderRule,
+  areFactionsHostileUnderRule,
+  getProtectedFactionsForRule,
   type CoalitionId,
   type FactionId,
 } from '../factions/index.ts';
@@ -231,21 +232,11 @@ export interface CombatantIdentity {
   readonly factionId: FactionId;
 }
 
-/**
- * Single canonical faction hostility predicate across all 3 host-selectable diplomacy rules:
- * - `coalition_pvp`: opposing 2v2 coalitions are hostile; allies protected.
- * - `coop_alliance`: opposing 2v2 coalitions are hostile; human/allied co-op forces protected.
- * - `free_for_all`: all 4 factions fight independently (every other faction is hostile).
- */
-export function areFactionsHostileUnderRule(
-  a: FactionId,
-  b: FactionId,
-  combatRule: CombatRuleId,
-): boolean {
-  if (a === b) return false;
-  if (combatRule === 'free_for_all') return true;
-  return isCoalitionEnemy(a, b);
-}
+export {
+  areFactionsAlliedUnderRule,
+  areFactionsHostileUnderRule,
+  getProtectedFactionsForRule,
+};
 
 /**
  * Single canonical PvP / AI pilot friendly-fire gate enforced across player weapons,
@@ -257,22 +248,10 @@ export function canPilotDamagePilot(
   combatRule: CombatRuleId,
 ): boolean {
   if (attacker.pilotId === target.pilotId) return false;
-  if (combatRule === 'coop_alliance') {
-    if (!attacker.isAi && !target.isAi) return false;
-    return isCoalitionEnemy(attacker.factionId, target.factionId);
+  if (combatRule === 'coop_alliance' && !attacker.isAi && !target.isAi) {
+    return false;
   }
   return areFactionsHostileUnderRule(attacker.factionId, target.factionId, combatRule);
-}
-
-/** Returns factions protected from friendly fire for NPCs & destructibles under the active rule. */
-export function getProtectedFactionsForRule(
-  allegiance: FactionId,
-  combatRule: CombatRuleId,
-): readonly FactionId[] {
-  if (combatRule === 'free_for_all') {
-    return [allegiance];
-  }
-  return getProtectedFactionsForAllegiance(allegiance);
 }
 
 /** Returns unlocked vehicle forms earned via `fast_match` War-Progress points. */
@@ -2279,8 +2258,7 @@ export class MatchModeController {
   }
 
   private isSameTeam(a: FactionId, b: FactionId): boolean {
-    if (this.rules.combatRule === 'free_for_all') return a === b;
-    return FACTION_IDENTITIES[a].coalitionId === FACTION_IDENTITIES[b].coalitionId;
+    return areFactionsAlliedUnderRule(a, b, this.rules.combatRule);
   }
 
   private updateBorderCheckpoints(

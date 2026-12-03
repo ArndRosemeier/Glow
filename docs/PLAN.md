@@ -425,5 +425,22 @@ Healthy StarCraft-style asymmetric rock-paper-scissors triangle without any auto
   - `python3 scripts/verify-visual.py`: exit `0` — `54/54` screenshots captured, `0` console/page errors, `v0.045`, `4` canonical shaders, `0` runtime compiles, `0` budget violations.
   - `python3 scripts/playtest-session.py`: exit `0` — `8/8` scenarios verified, `11/11` screenshots captured, `0` console/page errors, `4` canonical shaders, `0` runtime compiles, `v0.045`.
 
+---
 
+## 20. Glow v0.046 — Single Canonical Diplomacy & Friendly-Fire Protection Seam (Rule-Aware NPCs & Zero Duplicate Mirrors)
 
+- [x] **Single Canonical Diplomacy & Friendly-Fire Protection Seam (`src/factions/diplomacy.ts`, `src/factions/index.ts`, `src/factions/coalitions.ts`, `src/net/matchModes.ts`, `src/net/protocol.ts`, `AGENTS.md`)**:
+  - Introduced `FactionDiplomacyController` / `FactionDiplomacyView` (`CoalitionCombatRule = 'coalition_pvp' | 'coop_alliance' | 'free_for_all'`) exposing zero-allocation queries (`isPlayerProtectedFaction`, `areFactionsAllied`, `areFactionsHostile`, `isFactionHostileToPlayer`, `hasAnyProtectedFaction`, `getProtectedFactionsSnapshot`).
+  - Unified `areFactionsAlliedUnderRule`, `areFactionsHostileUnderRule`, and `getProtectedFactionsForRule` into `src/factions/diplomacy.ts` (re-exported via `src/factions/index.ts` and `src/net/matchModes.ts`), simplified `canPilotDamagePilot` to route all faction hostility checks through `areFactionsHostileUnderRule`, guaranteed neutral `'peacekeeper'` is never protected under any rule or test override, added canonical-seam pointer comments, and documented the World Law in `AGENTS.md`.
+- [x] **Eliminated Duplicate Mutable `protectedFactions` Mirrors (`src/actors/actorSystem.ts`, `src/destruction/destructionSystem.ts`, `src/main.ts`)**:
+  - Removed `private readonly protectedFactions = new Set<FactionId>()` from both `ActorSystem` and `DestructionSystem` (along with `ActorSystem.playerAllegiance` and obsolete `destructionRef` in `src/main.ts`).
+  - Injected the single canonical `factionDiplomacy` instance into both `DestructionSystem` and `ActorSystem` (defaulting to a local `new FactionDiplomacyController()` for standalone unit tests with legacy `setProtectedFactions` wrappers delegating cleanly into `this.diplomacy`).
+  - Replaced all dual-syncing in `src/main.ts` (`applySettings`, `syncDiplomacyProtectionToWorld`, `startMode`) with a single `factionDiplomacy.setState(...)` update and routed `resolveDiegeticZoneBanner` through `factionDiplomacy.areFactionsAllied`.
+- [x] **Rule-Aware NPC Diplomacy & Architectural Guards (`src/actors/actorSystem.ts`, `tests/worldLaws.test.ts`, `tests/diplomacySeam.test.ts`)**:
+  - Routed all NPC alliance/hostility/protection decisions in `ActorSystem` through `this.diplomacy`: `isFactionProtected`, `pickHarvesterTarget` (plus live target drop in `updateHarvester` on mid-match rule switches), `emitHarvesterHandoffStream`, `emitBuilderBlueprintStreams`, `findRivalSkirmishTarget`, `updateHostileBolts` skirmish hits, and hostile Relay Gate dispatches / player aggro / targeting / map snapshots.
+  - Added a static World-Law guard in `tests/worldLaws.test.ts` forbidding duplicate `protectedFactions` `Set` mirrors in `actorSystem.ts` and `destructionSystem.ts` and forbidding raw `isCoalitionAlly` / `isCoalitionEnemy` calls in `actorSystem.ts`; added 4 focused regression tests in `tests/diplomacySeam.test.ts`.
+- [x] **4-Gate Release Verification (`v0.046`)**:
+  - `npm run check`: exit `0` (`tsc --noEmit`, Vitest `60/60` files / `446/446` tests, `test:tools` `50/50` tests, `dup:candidates`, `repeated:code`, `vite build`).
+  - `npm run balance:sim`: exit `0` (all 4 balance gates passing across `3,640` deterministic battles: `2,880` 1v1 + `600` 4v4 + `160` 2v2).
+  - `python3 scripts/verify-visual.py`: exit `0` — `54/54` screenshots captured, `0` console/page errors, `v0.046`, `4` canonical shaders, `0` runtime compiles, `0` budget violations.
+  - `python3 scripts/playtest-session.py`: exit `0` — `8/8` scenarios verified, `11/11` screenshots captured, `0` console/page errors, `4` canonical shaders, `0` runtime compiles, `v0.046`.

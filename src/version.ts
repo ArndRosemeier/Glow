@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.045';
+export const APP_VERSION = '0.046';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,16 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.046',
+    title: 'Single Canonical Diplomacy & Friendly-Fire Protection Seam (Rule-Aware NPCs & Zero Duplicate Mirrors)',
+    date: '2026-12-03',
+    highlights: [
+      'Single Canonical Diplomacy & Protection Controller (`src/factions/diplomacy.ts`, `src/factions/index.ts`, `src/net/matchModes.ts`, `src/net/protocol.ts`, `AGENTS.md`): introduced `FactionDiplomacyController` / `FactionDiplomacyView` as the sole zero-allocation runtime owner for player allegiance, `combatRule` (`coalition_pvp` | `coop_alliance` | `free_for_all`), `isPlayerProtectedFaction` (never protecting neutral `peacekeeper`), `areFactionsAllied`, `areFactionsHostile`, and `getProtectedFactionsSnapshot`, unifying `areFactionsHostileUnderRule` and `getProtectedFactionsForRule` across multiplayer and world subsystems.',
+      'Eliminated Duplicate Mutable `protectedFactions` Mirrors (`src/actors/actorSystem.ts`, `src/destruction/destructionSystem.ts`, `src/main.ts`): removed `private readonly protectedFactions = new Set<FactionId>()` from both `ActorSystem` and `DestructionSystem` (plus `ActorSystem.playerAllegiance`), injected the shared `factionDiplomacy` instance into both systems from `src/main.ts`, and eliminated all dual-syncing across `applySettings`, `syncDiplomacyProtectionToWorld`, `startMode`, and diegetic zone banners.',
+      'Rule-Aware NPC Diplomacy & Architectural Guards (`src/actors/actorSystem.ts`, `tests/worldLaws.test.ts`, `tests/diplomacySeam.test.ts`): routed Harvester targeting (including live target drop on mid-match rule switch), Harvester handoff & Builder blueprint streams, inter-faction skirmish targeting/bolts, and Relay Gate hostile dispatches through `this.diplomacy`, backed by a static World-Law guard forbidding duplicate `protectedFactions` `Set` mirrors and full unit regression coverage.',
+    ],
+  },
   {
     version: '0.045',
     title: 'Relay Gate Faction Ownership by Construction & Coalition Purity Across Harvesters, Builders & Data Streams',
