@@ -19,8 +19,8 @@ import {
   VAULT_STYLE_LABELS,
   centerpieceAccentCss,
   evaluateDistrictZone,
-  evaluateEWHighway,
-  evaluateNSHighway,
+  evaluateHighwayHeight,
+  evaluateHighwayLateral,
   formatMegastructureLabel,
   getDominantBiome,
   sectorKey,
@@ -314,6 +314,32 @@ function scanSectorRiftCells(sx: number, sz: number, seed: number): Array<readon
   return out;
 }
 
+function areMarkersEqual(
+  a: readonly WorldMapMarker[],
+  b: readonly WorldMapMarker[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const ma = a[i]!;
+    const mb = b[i]!;
+    if (
+      ma.id !== mb.id ||
+      ma.kind !== mb.kind ||
+      ma.live !== mb.live ||
+      ma.claimed !== mb.claimed ||
+      ma.stage !== mb.stage ||
+      ma.label !== mb.label ||
+      ma.factionId !== mb.factionId ||
+      ma.grandPlanStatus !== mb.grandPlanStatus ||
+      ma.x !== mb.x ||
+      ma.z !== mb.z
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * In-memory exploration atlas persisting visited sector snapshots (biome, faction,
  * cached 9x9 topographic elevation grids & iso-contours, compact rift cells, Relay Gates,
@@ -323,9 +349,16 @@ export class WorldMapStore {
   private readonly sectors = new Map<string, ExploredSectorSnapshot>();
   private readonly riftCache = new Map<string, readonly (readonly [number, number])[]>();
   private readonly topoCache = new Map<string, SectorTopographyCache>();
+  private cachedExploredSectors: readonly ExploredSectorSnapshot[] | null = null;
+  private _version = 0;
   private cachedSeed: number | null = null;
   private activeSignalWaypoint: ActiveSignalWaypoint | null = null;
   private pingHighlight: MapPingHighlight | null = null;
+
+  /** Monotonic revision counter bumped only when explored sectors or static POIs actually mutate. */
+  get version(): number {
+    return this._version;
+  }
 
   get exploredCount(): number {
     return this.sectors.size;
@@ -356,8 +389,11 @@ export class WorldMapStore {
     return this.sectors.get(sectorKey(sx, sz));
   }
 
-  getExploredSectors(): ExploredSectorSnapshot[] {
-    return Array.from(this.sectors.values());
+  getExploredSectors(): readonly ExploredSectorSnapshot[] {
+    if (!this.cachedExploredSectors) {
+      this.cachedExploredSectors = Array.from(this.sectors.values());
+    }
+    return this.cachedExploredSectors;
   }
 
   /** Syncs all currently active streamed sectors into the explored map store. */
@@ -365,9 +401,11 @@ export class WorldMapStore {
     sectorManager: SectorManager,
     isSiteClaimed?: (siteId: string) => boolean,
   ): void {
+    let changed = false;
     if (this.cachedSeed !== null && this.cachedSeed !== sectorManager.seed) {
       this.riftCache.clear();
       this.topoCache.clear();
+      changed = true;
     }
     this.cachedSeed = sectorManager.seed;
 
@@ -539,6 +577,18 @@ export class WorldMapStore {
         });
       }
 
+      const prev = this.sectors.get(key);
+      if (
+        prev &&
+        prev.biomeId === sector.biomeId &&
+        prev.zoneKind === sector.zoneKind &&
+        prev.riftCells === riftCells &&
+        prev.elevationGrid === topo.elevationGrid &&
+        areMarkersEqual(prev.markers, markers)
+      ) {
+        continue;
+      }
+
       this.sectors.set(key, {
         key,
         sx: sector.sx,
@@ -553,6 +603,12 @@ export class WorldMapStore {
         peakElevation: topo.peakElevation,
         markers,
       });
+      changed = true;
+    }
+
+    if (changed) {
+      this.cachedExploredSectors = null;
+      this._version++;
     }
   }
 
@@ -564,6 +620,8 @@ export class WorldMapStore {
     const filtered = existing.markers.filter((m) => m.id !== marker.id);
     filtered.push(marker);
     this.sectors.set(key, { ...existing, markers: filtered });
+    this.cachedExploredSectors = null;
+    this._version++;
     return true;
   }
 
@@ -612,12 +670,16 @@ export class WorldMapStore {
         markers: [],
       });
     }
+    this.cachedExploredSectors = null;
+    this._version++;
   }
 
   clear(): void {
     this.sectors.clear();
     this.riftCache.clear();
     this.topoCache.clear();
+    this.cachedExploredSectors = null;
+    this._version++;
     this.cachedSeed = null;
     this.activeSignalWaypoint = null;
     this.pingHighlight = null;
@@ -626,9 +688,42 @@ export class WorldMapStore {
 
 export type WorldToScreenFn = (wx: number, wz: number) => readonly [number, number];
 
+const TOPO_BUCKETS = 5;
+const TOPO_BUCKET_CELLS: readonly Uint8Array[] = [
+  new Uint8Array(64),
+  new Uint8Array(64),
+  new Uint8Array(64),
+  new Uint8Array(64),
+  new Uint8Array(64),
+];
+const TOPO_BUCKET_COUNTS = new Int32Array(TOPO_BUCKETS);
+const TOPO_SCR_X = new Float32Array(TOPO_GRID_N * TOPO_GRID_N);
+const TOPO_SCR_Y = new Float32Array(TOPO_GRID_N * TOPO_GRID_N);
+const TOPO_PALETTE_CACHE = new Map<number, readonly string[]>();
+
+function getTopographyBucketFills(shadeAlpha: number): readonly string[] {
+  const key = Math.round(shadeAlpha * 1000);
+  const cached = TOPO_PALETTE_CACHE.get(key);
+  if (cached) return cached;
+  const fills: readonly string[] = [
+    `rgba(4, 14, 34, ${(0.32 * shadeAlpha * 1.35).toFixed(3)})`,
+    `rgba(4, 14, 34, ${(0.8 * shadeAlpha * 1.35).toFixed(3)})`,
+    `rgba(170, 240, 255, ${(0.22 * shadeAlpha * 0.85).toFixed(3)})`,
+    `rgba(170, 240, 255, ${(0.54 * shadeAlpha * 0.85).toFixed(3)})`,
+    `rgba(170, 240, 255, ${(0.86 * shadeAlpha * 0.85).toFixed(3)})`,
+  ];
+  if (TOPO_PALETTE_CACHE.size >= 32) {
+    TOPO_PALETTE_CACHE.clear();
+  }
+  TOPO_PALETTE_CACHE.set(key, fills);
+  return fills;
+}
+
 /**
  * Shared topographic shading + crisp 20m iso-contour hairline renderer for both
  * the Corner Minimap and Tactical World Map. Highlights index contours at 40m and 80m.
+ * Quantizes valley/alpine shading into 5 precomputed opacity buckets (<=5 fills & 0 string
+ * allocations per sector).
  */
 export function drawSectorTopography(
   ctx: CanvasRenderingContext2D,
@@ -647,42 +742,72 @@ export function drawSectorTopography(
 
   ctx.save();
 
-  // 1. Subtle valley / alpine elevation shading per 20m cell
-  if (sector.elevationGrid.length === TOPO_GRID_N * TOPO_GRID_N) {
+  // 1. Quantized valley / alpine elevation shading batched into <=5 fills per sector
+  const grid = sector.elevationGrid;
+  if (
+    grid.length === TOPO_GRID_N * TOPO_GRID_N &&
+    (sector.minElevation < -4.0 || sector.peakElevation > 28.0)
+  ) {
+    TOPO_BUCKET_COUNTS.fill(0);
+    let totalShaded = 0;
     for (let iz = 0; iz < cells; iz++) {
-      const z0 = minZ + iz * step;
-      const z1 = z0 + step;
       const row0 = iz * TOPO_GRID_N;
       const row1 = (iz + 1) * TOPO_GRID_N;
       for (let ix = 0; ix < cells; ix++) {
         const avg =
-          (sector.elevationGrid[row0 + ix]! +
-            sector.elevationGrid[row0 + ix + 1]! +
-            sector.elevationGrid[row1 + ix]! +
-            sector.elevationGrid[row1 + ix + 1]!) *
+          (grid[row0 + ix]! +
+            grid[row0 + ix + 1]! +
+            grid[row1 + ix]! +
+            grid[row1 + ix + 1]!) *
           0.25;
-        let fill: string | null = null;
+        let bucket = -1;
         if (avg < -4.0) {
-          const t = Math.min(1, (-4.0 - avg) / 20.0);
-          fill = `rgba(4, 14, 34, ${(t * shadeAlpha * 1.35).toFixed(3)})`;
+          bucket = avg < -14.0 ? 1 : 0;
         } else if (avg > 28.0) {
-          const t = Math.min(1, (avg - 28.0) / 88.0);
-          fill = `rgba(170, 240, 255, ${(t * shadeAlpha * 0.85).toFixed(3)})`;
+          const t = (avg - 28.0) / 88.0;
+          bucket = t >= 0.66 ? 4 : t >= 0.33 ? 3 : 2;
         }
-        if (!fill) continue;
-        const x0 = minX + ix * step;
-        const x1 = x0 + step;
-        const c0 = worldToScreen(x0, z0);
-        const c1 = worldToScreen(x1, z0);
-        const c2 = worldToScreen(x1, z1);
-        const c3 = worldToScreen(x0, z1);
+        if (bucket >= 0) {
+          const idx = TOPO_BUCKET_COUNTS[bucket]!;
+          TOPO_BUCKET_CELLS[bucket]![idx] = (iz << 3) | ix;
+          TOPO_BUCKET_COUNTS[bucket] = idx + 1;
+          totalShaded++;
+        }
+      }
+    }
+
+    if (totalShaded > 0) {
+      for (let iz = 0; iz < TOPO_GRID_N; iz++) {
+        const wz = minZ + iz * step;
+        const row = iz * TOPO_GRID_N;
+        for (let ix = 0; ix < TOPO_GRID_N; ix++) {
+          const pt = worldToScreen(minX + ix * step, wz);
+          TOPO_SCR_X[row + ix] = pt[0];
+          TOPO_SCR_Y[row + ix] = pt[1];
+        }
+      }
+
+      const fills = getTopographyBucketFills(shadeAlpha);
+      for (let b = 0; b < TOPO_BUCKETS; b++) {
+        const count = TOPO_BUCKET_COUNTS[b]!;
+        if (count === 0) continue;
+        const bucketCells = TOPO_BUCKET_CELLS[b]!;
         ctx.beginPath();
-        ctx.moveTo(c0[0], c0[1]);
-        ctx.lineTo(c1[0], c1[1]);
-        ctx.lineTo(c2[0], c2[1]);
-        ctx.lineTo(c3[0], c3[1]);
-        ctx.closePath();
-        ctx.fillStyle = fill;
+        for (let k = 0; k < count; k++) {
+          const packed = bucketCells[k]!;
+          const iz = packed >> 3;
+          const ix = packed & 7;
+          const i00 = iz * TOPO_GRID_N + ix;
+          const i10 = i00 + 1;
+          const i01 = i00 + TOPO_GRID_N;
+          const i11 = i01 + 1;
+          ctx.moveTo(TOPO_SCR_X[i00]!, TOPO_SCR_Y[i00]!);
+          ctx.lineTo(TOPO_SCR_X[i10]!, TOPO_SCR_Y[i10]!);
+          ctx.lineTo(TOPO_SCR_X[i11]!, TOPO_SCR_Y[i11]!);
+          ctx.lineTo(TOPO_SCR_X[i01]!, TOPO_SCR_Y[i01]!);
+          ctx.closePath();
+        }
+        ctx.fillStyle = fills[b]!;
         ctx.fill();
       }
     }
@@ -699,10 +824,12 @@ export function drawSectorTopography(
     for (let i = 0; i < sector.contourSegments.length; i++) {
       const seg = sector.contourSegments[i]!;
       if (seg.level === 40 || seg.level === 80) continue;
-      const [sx1, sy1] = worldToScreen(seg.x1, seg.z1);
-      const [sx2, sy2] = worldToScreen(seg.x2, seg.z2);
+      const p1 = worldToScreen(seg.x1, seg.z1);
+      const sx1 = p1[0];
+      const sy1 = p1[1];
+      const p2 = worldToScreen(seg.x2, seg.z2);
       ctx.moveTo(sx1, sy1);
-      ctx.lineTo(sx2, sy2);
+      ctx.lineTo(p2[0], p2[1]);
       hasMinor = true;
     }
     if (hasMinor) {
@@ -717,10 +844,12 @@ export function drawSectorTopography(
     for (let i = 0; i < sector.contourSegments.length; i++) {
       const seg = sector.contourSegments[i]!;
       if (seg.level !== 40 && seg.level !== 80) continue;
-      const [sx1, sy1] = worldToScreen(seg.x1, seg.z1);
-      const [sx2, sy2] = worldToScreen(seg.x2, seg.z2);
+      const p1 = worldToScreen(seg.x1, seg.z1);
+      const sx1 = p1[0];
+      const sy1 = p1[1];
+      const p2 = worldToScreen(seg.x2, seg.z2);
       ctx.moveTo(sx1, sy1);
-      ctx.lineTo(sx2, sy2);
+      ctx.lineTo(p2[0], p2[1]);
       hasIndex = true;
     }
     if (hasIndex) {
@@ -735,9 +864,164 @@ export function drawSectorTopography(
   ctx.restore();
 }
 
+const HIGHWAY_CACHE_STEP_M = 24;
+const HIGHWAY_CHUNK_STEPS = 40; // 960m span per cached corridor chunk
+const HIGHWAY_CHUNK_SPAN_M = HIGHWAY_CACHE_STEP_M * HIGHWAY_CHUNK_STEPS;
+const MAX_HIGHWAY_CACHE_ENTRIES = 1024;
+
+interface CachedHighwayChunk {
+  /** Interleaved world [wx0, wz0, wx1, wz1, ...] for (HIGHWAY_CHUNK_STEPS + 1) samples. */
+  readonly points: Float32Array;
+  /** Per-segment viaduct flag (length HIGHWAY_CHUNK_STEPS): 1 when deck clearance > 6m. */
+  readonly viaductFlags: Uint8Array;
+  readonly hasViaduct: boolean;
+}
+
+const highwayChunkCache = new Map<string, CachedHighwayChunk>();
+let highwayCacheHits = 0;
+let highwayCacheMisses = 0;
+const viaductScratch: number[] = [];
+
+const HUB_OCTAGON_COS = new Float64Array(8);
+const HUB_OCTAGON_SIN = new Float64Array(8);
+for (let i = 0; i < 8; i++) {
+  const ang = (i / 8) * Math.PI * 2 + Math.PI / 8;
+  HUB_OCTAGON_COS[i] = Math.cos(ang);
+  HUB_OCTAGON_SIN[i] = Math.sin(ang);
+}
+
+/** Clears the cached analytical highway spline & viaduct chunks (used by tests & benchmarks). */
+export function clearAnalyticalHighwayCache(): void {
+  highwayChunkCache.clear();
+  highwayCacheHits = 0;
+  highwayCacheMisses = 0;
+}
+
+/** Returns telemetry for the lazy analytical highway spline cache. */
+export function getAnalyticalHighwayCacheStats(): {
+  readonly entries: number;
+  readonly hits: number;
+  readonly misses: number;
+} {
+  return {
+    entries: highwayChunkCache.size,
+    hits: highwayCacheHits,
+    misses: highwayCacheMisses,
+  };
+}
+
+function getOrBuildHighwayChunk(
+  seed: number,
+  isNS: boolean,
+  gridIndex: number,
+  chunkIndex: number,
+): CachedHighwayChunk {
+  const key = `${seed}:${isNS ? 1 : 0}:${gridIndex}:${chunkIndex}`;
+  const cached = highwayChunkCache.get(key);
+  if (cached) {
+    highwayCacheHits++;
+    return cached;
+  }
+  highwayCacheMisses++;
+
+  const chunkStart = chunkIndex * HIGHWAY_CHUNK_SPAN_M;
+  const pointCount = HIGHWAY_CHUNK_STEPS + 1;
+  const points = new Float32Array(pointCount * 2);
+  const viaductFlags = new Uint8Array(HIGHWAY_CHUNK_STEPS);
+  let hasViaduct = false;
+  let prevWx = 0;
+  let prevWz = 0;
+  let prevH = 0;
+
+  for (let i = 0; i < pointCount; i++) {
+    const along = chunkStart + i * HIGHWAY_CACHE_STEP_M;
+    const lat = evaluateHighwayLateral(along, gridIndex, isNS, seed).offset;
+    const h = evaluateHighwayHeight(along, gridIndex, isNS, seed);
+    const wx = isNS ? lat : along;
+    const wz = isNS ? along : lat;
+    points[i * 2] = wx;
+    points[i * 2 + 1] = wz;
+    if (i > 0) {
+      const midX = (prevWx + wx) * 0.5;
+      const midZ = (prevWz + wz) * 0.5;
+      const midH = (prevH + h) * 0.5;
+      if (midH - evalBaseTerrainHeight(midX, midZ, seed) > 6.0) {
+        viaductFlags[i - 1] = 1;
+        hasViaduct = true;
+      }
+    }
+    prevWx = wx;
+    prevWz = wz;
+    prevH = h;
+  }
+
+  if (highwayChunkCache.size >= MAX_HIGHWAY_CACHE_ENTRIES) {
+    const oldestKey = highwayChunkCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      highwayChunkCache.delete(oldestKey);
+    }
+  }
+  const entry: CachedHighwayChunk = { points, viaductFlags, hasViaduct };
+  highwayChunkCache.set(key, entry);
+  return entry;
+}
+
+function traceCachedCorridor(
+  ctx: CanvasRenderingContext2D,
+  worldToScreen: WorldToScreenFn,
+  seed: number,
+  isNS: boolean,
+  gridIndex: number,
+  rangeMin: number,
+  rangeMax: number,
+): void {
+  if (rangeMax < rangeMin) return;
+  const cMin = Math.floor(rangeMin / HIGHWAY_CHUNK_SPAN_M);
+  const cMax = Math.floor(rangeMax / HIGHWAY_CHUNK_SPAN_M);
+  let started = false;
+  let prevSx = 0;
+  let prevSy = 0;
+
+  for (let c = cMin; c <= cMax; c++) {
+    const chunk = getOrBuildHighwayChunk(seed, isNS, gridIndex, c);
+    const chunkStart = c * HIGHWAY_CHUNK_SPAN_M;
+    const startI = Math.max(0, Math.floor((rangeMin - chunkStart) / HIGHWAY_CACHE_STEP_M));
+    const endI = Math.min(
+      HIGHWAY_CHUNK_STEPS,
+      Math.ceil((rangeMax - chunkStart) / HIGHWAY_CACHE_STEP_M),
+    );
+    if (startI > endI) continue;
+
+    const pts = chunk.points;
+    const flags = chunk.viaductFlags;
+    const hasViaduct = chunk.hasViaduct;
+
+    for (let i = startI; i <= endI; i++) {
+      // Skip shared boundary point between chunk c-1 (i=HIGHWAY_CHUNK_STEPS) and chunk c (i=0)
+      if (started && c > cMin && i === 0) continue;
+      const scr = worldToScreen(pts[i * 2]!, pts[i * 2 + 1]!);
+      const sx = scr[0];
+      const sy = scr[1];
+      if (!started) {
+        ctx.moveTo(sx, sy);
+        started = true;
+      } else {
+        ctx.lineTo(sx, sy);
+        if (hasViaduct && i > 0 && flags[i - 1] === 1) {
+          viaductScratch.push(prevSx, prevSy, sx, sy);
+        }
+      }
+      prevSx = sx;
+      prevSy = sy;
+    }
+  }
+}
+
 /**
  * Draws the analytical arterial spline highway network, glowing sky-viaduct bridge spans
  * (where `hw.height - terrain > 6m`), and octagonal interchange hubs across `[minX..maxX] x [minZ..maxZ]`.
+ * Lazily caches corridor polylines and viaduct flags per `(seed, isNS, gridIndex, chunkIndex)` at
+ * canonical 24m resolution so steady-state draws perform zero terrain noise evaluations.
  */
 export function drawAnalyticalHighways(
   ctx: CanvasRenderingContext2D,
@@ -751,14 +1035,14 @@ export function drawAnalyticalHighways(
 ): void {
   const lineWidth = options.lineWidth ?? 1.6;
   const hubRadiusPx = options.hubRadiusPx ?? 5.5;
-  const stepMeters = Math.max(12, options.stepMeters ?? 28);
+  void options.stepMeters;
 
   const kxMin = Math.floor(minX / HIGHWAY_SPACING) - 1;
   const kxMax = Math.ceil(maxX / HIGHWAY_SPACING) + 1;
   const kzMin = Math.floor(minZ / HIGHWAY_SPACING) - 1;
   const kzMax = Math.ceil(maxZ / HIGHWAY_SPACING) + 1;
 
-  const viaductSegments: Array<readonly [number, number, number, number]> = [];
+  viaductScratch.length = 0;
 
   ctx.save();
   ctx.strokeStyle = 'rgba(44, 246, 255, 0.44)';
@@ -766,75 +1050,22 @@ export function drawAnalyticalHighways(
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  // N-S arterial splines
+  // Batched N-S and E-W arterial splines in a single stroke pass
+  ctx.beginPath();
   for (let kx = kxMin; kx <= kxMax; kx++) {
-    ctx.beginPath();
-    let prevScreen: readonly [number, number] | null = null;
-    let prevWx = 0;
-    let prevWz = 0;
-    let prevH = 0;
-    for (let z = minZ; z <= maxZ + stepMeters; z += stepMeters) {
-      const clampedZ = Math.min(z, maxZ);
-      const ns = evaluateNSHighway(clampedZ, kx, seed);
-      const scr = worldToScreen(ns.offset, clampedZ);
-      if (!prevScreen) {
-        ctx.moveTo(scr[0], scr[1]);
-      } else {
-        ctx.lineTo(scr[0], scr[1]);
-        const midX = (prevWx + ns.offset) * 0.5;
-        const midZ = (prevWz + clampedZ) * 0.5;
-        const midH = (prevH + ns.height) * 0.5;
-        if (midH - evalBaseTerrainHeight(midX, midZ, seed) > 6.0) {
-          viaductSegments.push([prevScreen[0], prevScreen[1], scr[0], scr[1]]);
-        }
-      }
-      prevScreen = scr;
-      prevWx = ns.offset;
-      prevWz = clampedZ;
-      prevH = ns.height;
-      if (clampedZ >= maxZ) break;
-    }
-    ctx.stroke();
+    traceCachedCorridor(ctx, worldToScreen, seed, true, kx, minZ, maxZ);
   }
-
-  // E-W arterial splines
   for (let kz = kzMin; kz <= kzMax; kz++) {
-    ctx.beginPath();
-    let prevScreen: readonly [number, number] | null = null;
-    let prevWx = 0;
-    let prevWz = 0;
-    let prevH = 0;
-    for (let x = minX; x <= maxX + stepMeters; x += stepMeters) {
-      const clampedX = Math.min(x, maxX);
-      const ew = evaluateEWHighway(clampedX, kz, seed);
-      const scr = worldToScreen(clampedX, ew.offset);
-      if (!prevScreen) {
-        ctx.moveTo(scr[0], scr[1]);
-      } else {
-        ctx.lineTo(scr[0], scr[1]);
-        const midX = (prevWx + clampedX) * 0.5;
-        const midZ = (prevWz + ew.offset) * 0.5;
-        const midH = (prevH + ew.height) * 0.5;
-        if (midH - evalBaseTerrainHeight(midX, midZ, seed) > 6.0) {
-          viaductSegments.push([prevScreen[0], prevScreen[1], scr[0], scr[1]]);
-        }
-      }
-      prevScreen = scr;
-      prevWx = clampedX;
-      prevWz = ew.offset;
-      prevH = ew.height;
-      if (clampedX >= maxX) break;
-    }
-    ctx.stroke();
+    traceCachedCorridor(ctx, worldToScreen, seed, false, kz, minX, maxX);
   }
+  ctx.stroke();
 
   // Highlight elevated valley-spanning sky-viaduct bridge spans (>6m clearance)
-  if (viaductSegments.length > 0) {
+  if (viaductScratch.length > 0) {
     ctx.beginPath();
-    for (let i = 0; i < viaductSegments.length; i++) {
-      const s = viaductSegments[i]!;
-      ctx.moveTo(s[0], s[1]);
-      ctx.lineTo(s[2], s[3]);
+    for (let i = 0; i < viaductScratch.length; i += 4) {
+      ctx.moveTo(viaductScratch[i]!, viaductScratch[i + 1]!);
+      ctx.lineTo(viaductScratch[i + 2]!, viaductScratch[i + 3]!);
     }
     ctx.strokeStyle = 'rgba(220, 253, 255, 0.92)';
     ctx.lineWidth = Math.max(lineWidth * 1.45, 2.2);
@@ -851,12 +1082,13 @@ export function drawAnalyticalHighways(
     for (let kz = kzMin; kz <= kzMax; kz++) {
       const hz = kz * HIGHWAY_SPACING;
       if (hz < minZ - 24 || hz > maxZ + 24) continue;
-      const [sx, sy] = worldToScreen(hx, hz);
+      const scr = worldToScreen(hx, hz);
+      const sx = scr[0];
+      const sy = scr[1];
       ctx.beginPath();
       for (let i = 0; i < 8; i++) {
-        const ang = (i / 8) * Math.PI * 2 + Math.PI / 8;
-        const px = sx + Math.cos(ang) * hubRadiusPx;
-        const py = sy + Math.sin(ang) * hubRadiusPx;
+        const px = sx + HUB_OCTAGON_COS[i]! * hubRadiusPx;
+        const py = sy + HUB_OCTAGON_SIN[i]! * hubRadiusPx;
         if (i === 0) ctx.moveTo(px, py);
         else ctx.lineTo(px, py);
       }
@@ -1498,6 +1730,31 @@ export function drawPingHighlightRing(
   ctx.restore();
 }
 
+const playerFovGradientCache = new WeakMap<CanvasRenderingContext2D, Map<number, CanvasGradient>>();
+
+function getCachedPlayerFovGradient(
+  ctx: CanvasRenderingContext2D,
+  fovLengthPx: number,
+): CanvasGradient {
+  const roundedLen = Math.max(4, Math.round(fovLengthPx));
+  let byRadius = playerFovGradientCache.get(ctx);
+  if (!byRadius) {
+    byRadius = new Map<number, CanvasGradient>();
+    playerFovGradientCache.set(ctx, byRadius);
+  }
+  let grad = byRadius.get(roundedLen);
+  if (!grad) {
+    grad = ctx.createRadialGradient(0, 0, 2, 0, 0, roundedLen);
+    grad.addColorStop(0, 'rgba(44, 246, 255, 0.28)');
+    grad.addColorStop(1, 'rgba(44, 246, 255, 0.0)');
+    if (byRadius.size >= 64) {
+      byRadius.clear();
+    }
+    byRadius.set(roundedLen, grad);
+  }
+  return grad;
+}
+
 /** Shared vector player chevron + translucent cyan forward FOV cone. */
 export function drawPlayerArrow(
   ctx: CanvasRenderingContext2D,
@@ -1513,10 +1770,7 @@ export function drawPlayerArrow(
 
   // Translucent cyan forward FOV cone (pointing up = -Y in local rotated frame)
   const coneHalfAngle = 0.44;
-  const grad = ctx.createRadialGradient(0, 0, 2, 0, 0, fovLengthPx);
-  grad.addColorStop(0, 'rgba(44, 246, 255, 0.28)');
-  grad.addColorStop(1, 'rgba(44, 246, 255, 0.0)');
-  ctx.fillStyle = grad;
+  ctx.fillStyle = getCachedPlayerFovGradient(ctx, fovLengthPx);
   ctx.beginPath();
   ctx.moveTo(0, 0);
   ctx.arc(0, 0, fovLengthPx, -Math.PI * 0.5 - coneHalfAngle, -Math.PI * 0.5 + coneHalfAngle);

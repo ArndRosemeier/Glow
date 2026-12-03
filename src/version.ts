@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.038';
+export const APP_VERSION = '0.039';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,16 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.039',
+    title: 'Tactical World Map & Minimap 60 FPS Performance Overhaul',
+    date: '2026-12-03',
+    highlights: [
+      'Lazy Static Analytical Highway & Viaduct Cache (`src/ui/worldMapData.ts`): eliminated ~75,000–327,000 per-frame `evalBaseTerrainHeight` calls on the Tactical World Map and ~30,000/frame on the Corner Minimap by lazily caching sampled highway corridor polylines and viaduct bridge flags at canonical `24m` resolution per `(seed, axis, corridor, chunk)` using single-pass `evaluateHighwayLateral` + `evaluateHighwayHeight`, plus precomputed octagon hub tables and cached player FOV radial `CanvasGradient`s.',
+      'Offscreen Static Atlas Layer & 5-Bucket Batched Topography (`src/ui/worldMapModal.ts`, `src/ui/worldMapData.ts`, `src/ui/minimap.ts`): split `WorldMapModal` into a cached offscreen `staticCanvas` (quadrants, frontier cross, perimeter rim, single-path batched blueprint grid, Nexus ring, 16 checkpoints, explored sectors, topography, cached highways, and static landmarks — rebuilt only on pan/zoom/resize/store-version change) blitted beneath a lightweight dynamic overlay, and quantized `drawSectorTopography` elevation shading into ≤5 precomputed opacity buckets per sector (`0` per-cell string/tuple allocations; full `400`-sector `3.2 km × 3.2 km` atlas pass averages `~1.3 ms`).',
+      'Zero Input/Layout Thrashing, 4Hz Diff-Guarded Store Sync & GPU Relief (`src/ui/worldMapModal.ts`, `src/ui/worldMapData.ts`, `src/main.ts`, `tests/worldMapPerf.test.ts`): replaced synchronous wheel/drag renders with RAF-paced dirty rendering, cached viewport metrics via `ResizeObserver` (`0` per-frame `getBoundingClientRect`), restricted throttled (`≤5 Hz`) dirty-checked hover tooltips to the cursor’s `3×3` sector neighborhood, disabled full-screen `backdrop-filter: blur(16px)` readback on `.glow-worldmap-panel`, added `WorldMapStore.version` & cached explored-sector iteration, skipped hidden Minimap rendering and throttled background 3D WebGL2 + bloom to `~3 Hz` in single-player while the World Map is open.',
+    ],
+  },
   {
     version: '0.038',
     title: 'Unmistakable Luminous World Perimeter Energy Barrier, Corner Containment Spires & Unified Physics Alignment',

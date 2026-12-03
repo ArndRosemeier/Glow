@@ -800,10 +800,19 @@ function bootstrap(): void {
     },
   });
 
+  let worldMapSyncDirty = true;
+  let lastWorldMapSyncAt = -Infinity;
+  let lastSyncedSectorCount = -1;
+  let lastSyncedPlayerSector = '';
+  let lastWorldMapBgRenderAt = -Infinity;
+
   const syncWorldMapFromSectors = (mode: GameMode = controller.mode): void => {
     worldMapStore.syncFromSectorManager(sectorManager, (siteId) =>
       formUnlockStore.isSiteClaimed(siteId, mode),
     );
+    worldMapSyncDirty = false;
+    lastWorldMapSyncAt = elapsedSec;
+    lastSyncedSectorCount = sectorManager.getActiveSectorCount();
   };
 
   const saveController = new SaveController({
@@ -1728,6 +1737,7 @@ function bootstrap(): void {
         'blueprint_vault',
         event.vaultId,
       );
+      worldMapSyncDirty = true;
       const def = formRegistry.get(event.formId);
       morphEffect.trigger(event.position, FORM_ACCENT_HEX[event.formId]);
       audio.playSfx('form_morph', { volume: 0.92 });
@@ -1871,6 +1881,7 @@ function bootstrap(): void {
       handleSignalCompletion(
         factionSignalSystem.notifyStructureDestroyed(event.structureId, worldMapStore, byPlayer),
       );
+      worldMapSyncDirty = true;
       if (!isApplyingRemoteDelta && netSessionRef?.isHost()) {
         const sx = event.sx ?? worldToSectorCoord(event.point.x);
         const sz = event.sz ?? worldToSectorCoord(event.point.z);
@@ -4318,8 +4329,18 @@ function bootstrap(): void {
   };
 
   const renderTacticalMaps = (state: CycleMotionState): void => {
-    syncWorldMapFromSectors();
-    factionSignalSystem.syncToWorldMap(worldMapStore);
+    const curSecKey = `${worldToSectorCoord(state.position.x)},${worldToSectorCoord(state.position.z)}`;
+    const activeSecCount = sectorManager.getActiveSectorCount();
+    if (
+      worldMapSyncDirty ||
+      curSecKey !== lastSyncedPlayerSector ||
+      activeSecCount !== lastSyncedSectorCount ||
+      elapsedSec - lastWorldMapSyncAt >= 0.25
+    ) {
+      lastSyncedPlayerSector = curSecKey;
+      syncWorldMapFromSectors();
+      factionSignalSystem.syncToWorldMap(worldMapStore);
+    }
     const matchSnap = matchModeController.exportSnapshot();
     const mapPayload = {
       playerX: state.position.x,
@@ -4336,9 +4357,10 @@ function bootstrap(): void {
       localPilotId: getLocalPilotId(),
       sovereignCores: sovereignCoreSystem.getCoreSnapshots(),
     };
-    minimap.update(mapPayload);
     if (worldMapModal.isOpen) {
       worldMapModal.render(mapPayload);
+    } else {
+      minimap.update(mapPayload);
     }
   };
 
@@ -5696,6 +5718,7 @@ function bootstrap(): void {
             'relic_shrine',
             shrine.spec.shrineId,
           );
+          worldMapSyncDirty = true;
           const formDef = formRegistry.get(shrine.spec.formId);
           const shrineOrigin = new THREE.Vector3(sp[0], sp[1] + 4.0, sp[2]);
           morphEffect.trigger(shrineOrigin, shrine.spec.accentHex);
@@ -6256,10 +6279,15 @@ function bootstrap(): void {
       activePlay,
     );
 
-    if ((window as { __GLOW_SKIP_RENDER__?: boolean }).__GLOW_SKIP_RENDER__) {
+    const worldMapThrottled3d =
+      worldMapModal.isOpen &&
+      !netSession.isInRoom() &&
+      elapsedSec - lastWorldMapBgRenderAt < 0.34;
+    if ((window as { __GLOW_SKIP_RENDER__?: boolean }).__GLOW_SKIP_RENDER__ || worldMapThrottled3d) {
       camera.updateMatrixWorld();
     } else {
       pipeline.render(rawDtMs, elapsedSec);
+      lastWorldMapBgRenderAt = worldMapModal.isOpen ? elapsedSec : -Infinity;
     }
     updateHudState(state, dt);
 

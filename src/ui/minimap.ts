@@ -149,6 +149,7 @@ export class VectorMinimap {
   private visible = true;
   private orientation: MinimapOrientation = 'headingUp';
   private dpr = 1;
+  private lastCoordText = '';
 
   constructor(container: HTMLElement | null, callbacks: MinimapCallbacks = {}) {
     if (typeof document === 'undefined' || !container) return;
@@ -207,7 +208,11 @@ export class VectorMinimap {
     const sxCoord = worldToSectorCoord(state.playerX);
     const szCoord = worldToSectorCoord(state.playerZ);
     if (this.coordEl) {
-      this.coordEl.textContent = `[${sxCoord}, ${szCoord}]`;
+      const coordText = `[${sxCoord}, ${szCoord}]`;
+      if (coordText !== this.lastCoordText) {
+        this.coordEl.textContent = coordText;
+        this.lastCoordText = coordText;
+      }
     }
 
     const ctx = this.ctx;
@@ -218,6 +223,17 @@ export class VectorMinimap {
     const headingUp = this.orientation === 'headingUp';
     const cosY = headingUp ? Math.cos(state.playerYaw) : 1;
     const sinY = headingUp ? Math.sin(state.playerYaw) : 0;
+
+    const scratchPt: [number, number] = [0, 0];
+    const fastWorldToScreen = (wx: number, wz: number): readonly [number, number] => {
+      const dx = wx - state.playerX;
+      const dz = wz - state.playerZ;
+      const rx = dx * cosY - dz * sinY;
+      const rz = dx * sinY + dz * cosY;
+      scratchPt[0] = cx + rx * pxPerMeter;
+      scratchPt[1] = cy + rz * pxPerMeter;
+      return scratchPt;
+    };
 
     const worldToScreen = (wx: number, wz: number): readonly [number, number] => {
       const dx = wx - state.playerX;
@@ -241,7 +257,9 @@ export class VectorMinimap {
 
     // 0. Central Neutral Nexus ring (200m radius) & Neutral Frontier edge markers
     if (Math.hypot(state.playerX, state.playerZ) <= 200 + RADAR_RADIUS_METERS + 40) {
-      const [nx, ny] = worldToScreen(0, 0);
+      const pN = fastWorldToScreen(0, 0);
+      const nx = pN[0];
+      const ny = pN[1];
       ctx.save();
       ctx.beginPath();
       ctx.arc(nx, ny, 200 * pxPerMeter, 0, Math.PI * 2);
@@ -254,9 +272,13 @@ export class VectorMinimap {
     }
 
     // 1. Explored sector biome tiles & subtle grid + rare fault rifts
+    const explored = state.store.getExploredSectors();
     const halfSec = SECTOR_SIZE * 0.5;
     const cullRange = RADAR_RADIUS_METERS * 1.45 + SECTOR_SIZE;
-    for (const sec of state.store.getExploredSectors()) {
+    const cellPx = Math.max(2.6, TERRAIN_CELL_SIZE * pxPerMeter);
+    const halfCell = cellPx * 0.5;
+    for (let i = 0; i < explored.length; i++) {
+      const sec = explored[i]!;
       const secCenterX = sec.sx * SECTOR_SIZE;
       const secCenterZ = sec.sz * SECTOR_SIZE;
       if (
@@ -267,21 +289,27 @@ export class VectorMinimap {
       }
 
       const pal = BIOME_MAP_PALETTE[sec.biomeId];
-      const corners: ReadonlyArray<readonly [number, number]> = [
-        worldToScreen(secCenterX - halfSec, secCenterZ - halfSec),
-        worldToScreen(secCenterX + halfSec, secCenterZ - halfSec),
-        worldToScreen(secCenterX + halfSec, secCenterZ + halfSec),
-        worldToScreen(secCenterX - halfSec, secCenterZ + halfSec),
-      ];
+      const p0 = fastWorldToScreen(secCenterX - halfSec, secCenterZ - halfSec);
+      const x0 = p0[0];
+      const y0 = p0[1];
+      const p1 = fastWorldToScreen(secCenterX + halfSec, secCenterZ - halfSec);
+      const x1 = p1[0];
+      const y1 = p1[1];
+      const p2 = fastWorldToScreen(secCenterX + halfSec, secCenterZ + halfSec);
+      const x2 = p2[0];
+      const y2 = p2[1];
+      const p3 = fastWorldToScreen(secCenterX - halfSec, secCenterZ + halfSec);
+      const x3 = p3[0];
+      const y3 = p3[1];
       ctx.beginPath();
-      ctx.moveTo(corners[0]![0], corners[0]![1]);
-      ctx.lineTo(corners[1]![0], corners[1]![1]);
-      ctx.lineTo(corners[2]![0], corners[2]![1]);
-      ctx.lineTo(corners[3]![0], corners[3]![1]);
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.lineTo(x3, y3);
       ctx.closePath();
       ctx.fillStyle = pal.fill;
       ctx.fill();
-      drawSectorTopography(ctx, sec, worldToScreen, {
+      drawSectorTopography(ctx, sec, fastWorldToScreen, {
         shadeAlpha: 0.24,
         contourLineWidth: 0.65,
         indexLineWidth: 1.05,
@@ -291,26 +319,26 @@ export class VectorMinimap {
       ctx.stroke();
 
       if (sec.riftCells.length > 0) {
-        const cellPx = Math.max(2.6, TERRAIN_CELL_SIZE * pxPerMeter);
         ctx.fillStyle = 'rgba(255, 42, 118, 0.36)';
-        for (const [rx, rz] of sec.riftCells) {
-          const [px, py] = worldToScreen(rx, rz);
-          ctx.fillRect(px - cellPx * 0.5, py - cellPx * 0.5, cellPx, cellPx);
+        for (let r = 0; r < sec.riftCells.length; r++) {
+          const cell = sec.riftCells[r]!;
+          const pt = fastWorldToScreen(cell[0], cell[1]);
+          ctx.fillRect(pt[0] - halfCell, pt[1] - halfCell, cellPx, cellPx);
         }
       }
     }
 
-    // 2. Analytical spline highway network & interchange hubs
+    // 2. Cached analytical spline highway network & interchange hubs
     const hwExtent = RADAR_RADIUS_METERS * 1.45;
     drawAnalyticalHighways(
       ctx,
-      worldToScreen,
+      fastWorldToScreen,
       state.playerX - hwExtent,
       state.playerX + hwExtent,
       state.playerZ - hwExtent,
       state.playerZ + hwExtent,
       state.seed,
-      { lineWidth: 1.4, hubRadiusPx: 4.2, stepMeters: 24 },
+      { lineWidth: 1.4, hubRadiusPx: 4.2 },
     );
 
     // 3. Subtle concentric radar range rings
@@ -325,9 +353,20 @@ export class VectorMinimap {
     // 4. High-signal tactical POIs only (Relic Shrines, Blueprint Vaults, active/locked Relay Gates).
     // Low-priority scenery (bumpers, megastructures, tunnels, landmarks) stays on the full [M] World Map.
     const liveGateMap = indexRelayGateStates(state.gateStates);
-    for (const sec of state.store.getExploredSectors()) {
+    for (let i = 0; i < explored.length; i++) {
+      const sec = explored[i]!;
+      const secCenterX = sec.sx * SECTOR_SIZE;
+      const secCenterZ = sec.sz * SECTOR_SIZE;
+      if (
+        Math.abs(secCenterX - state.playerX) > cullRange ||
+        Math.abs(secCenterZ - state.playerZ) > cullRange
+      ) {
+        continue;
+      }
       for (const marker of sec.markers) {
-        const [mx, my] = worldToScreen(marker.x, marker.z);
+        const pm = fastWorldToScreen(marker.x, marker.z);
+        const mx = pm[0];
+        const my = pm[1];
         if (mx < -14 || mx > size + 14 || my < -14 || my > size + 14) continue;
 
         const isLocked = state.lockedTargetId === marker.id;

@@ -70,6 +70,9 @@ const WORLD_MAP_CSS = /* css */ `
   display: flex;
   flex-direction: column;
   gap: 10px;
+  background: rgba(3, 7, 15, 0.96);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 .glow-worldmap-head {
   display: flex;
@@ -171,6 +174,17 @@ export class WorldMapModal extends BaseModal {
   private readonly statsEl: HTMLSpanElement | null = null;
   private readonly callbacks: WorldMapModalCallbacks;
 
+  private staticCanvas: HTMLCanvasElement | null = null;
+  private staticCtx: CanvasRenderingContext2D | null = null;
+  private staticCacheKey = '';
+
+  private vpWidth = 936;
+  private vpHeight = 560;
+  private vpLeft = 0;
+  private vpTop = 0;
+  private vpMetricsValid = false;
+  private resizeObserver: ResizeObserver | null = null;
+
   private panX = 0;
   private panZ = 0;
   private zoomPxPerMeter = DEFAULT_ZOOM_PX_PER_M;
@@ -181,7 +195,27 @@ export class WorldMapModal extends BaseModal {
   private dragPanZ = 0;
   private hoverCanvasX: number | null = null;
   private hoverCanvasY: number | null = null;
+  private renderDirty = true;
   private lastState: WorldMapRenderState | null = null;
+
+  // Cached static POI summary counts keyed by store.version
+  private cachedStatsVersion = -1;
+  private cachedMegaCount = 0;
+  private cachedGrandPlanCount = 0;
+  private cachedRelicCount = 0;
+  private cachedVaultCount = 0;
+  private cachedGateMarkers: Array<{ readonly id: string; readonly live: boolean }> = [];
+  private lastStatsText = '';
+
+  // Throttled & dirty-checked hover tooltip state
+  private lastTooltipKey = '';
+  private lastTooltipEvalSec = -Infinity;
+  private lastTooltipHtml = '';
+  private lastTooltipVisible = false;
+  private lastTooltipLeft = -1;
+  private lastTooltipTop = -1;
+  private lastElevKey = '';
+  private lastElevLabel = '+0M';
 
   constructor(container: HTMLElement | null, callbacks: WorldMapModalCallbacks = {}) {
     super();
@@ -195,7 +229,7 @@ export class WorldMapModal extends BaseModal {
       onBeforeClose: () => {
         this.dragging = false;
         this.viewportEl?.classList.remove('dragging');
-        this.tooltipEl?.classList.remove('visible');
+        this.hideTooltip();
       },
       onClose: callbacks.onClose,
       markup: /* html */ `
@@ -258,7 +292,35 @@ export class WorldMapModal extends BaseModal {
     this.tooltipEl = backdrop.querySelector('[data-ref="tooltip"]');
     this.statsEl = backdrop.querySelector('[data-ref="mapStats"]');
 
+    if (typeof document !== 'undefined') {
+      const offscreen = document.createElement('canvas');
+      const offCtx = offscreen.getContext('2d');
+      if (offCtx) {
+        this.staticCanvas = offscreen;
+        this.staticCtx = offCtx;
+      }
+    }
+
     this.bindEvents();
+  }
+
+  private refreshViewportMetrics(): void {
+    if (!this.viewportEl) return;
+    const rect = this.viewportEl.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      this.vpWidth = Math.max(320, Math.round(rect.width));
+      this.vpHeight = Math.max(240, Math.round(rect.height));
+      this.vpLeft = rect.left;
+      this.vpTop = rect.top;
+      this.vpMetricsValid = true;
+    }
+  }
+
+  private hideTooltip(): void {
+    if (this.lastTooltipVisible && this.tooltipEl) {
+      this.tooltipEl.classList.remove('visible');
+    }
+    this.lastTooltipVisible = false;
   }
 
   override open(centerX?: number, centerZ?: number): void {
@@ -270,6 +332,8 @@ export class WorldMapModal extends BaseModal {
       this.panZ = this.lastState.playerZ;
     }
     super.open();
+    this.refreshViewportMetrics();
+    this.renderDirty = true;
     if (this.lastState) {
       this.render(this.lastState);
     }
@@ -284,13 +348,15 @@ export class WorldMapModal extends BaseModal {
   centerOn(x: number, z: number): void {
     this.panX = x;
     this.panZ = z;
-    if (this.isOpen && this.lastState) {
-      this.render(this.lastState);
-    }
+    this.renderDirty = true;
   }
 
   setZoom(pxPerMeter: number): void {
-    this.zoomPxPerMeter = Math.max(MIN_ZOOM_PX_PER_M, Math.min(MAX_ZOOM_PX_PER_M, pxPerMeter));
+    const clamped = Math.max(MIN_ZOOM_PX_PER_M, Math.min(MAX_ZOOM_PX_PER_M, pxPerMeter));
+    if (clamped !== this.zoomPxPerMeter) {
+      this.zoomPxPerMeter = clamped;
+      this.renderDirty = true;
+    }
   }
 
   getZoom(): number {
@@ -310,7 +376,6 @@ export class WorldMapModal extends BaseModal {
         if (!this.isOpen) return;
         const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
         this.setZoom(this.zoomPxPerMeter * factor);
-        if (this.lastState) this.render(this.lastState);
       },
       { passive: false },
     );
@@ -324,16 +389,35 @@ export class WorldMapModal extends BaseModal {
     root.querySelector('[data-action="zoomIn"]')?.addEventListener('click', () => {
       this.callbacks.onUiInteract?.();
       this.setZoom(this.zoomPxPerMeter * 1.22);
-      if (this.lastState) this.render(this.lastState);
     });
     root.querySelector('[data-action="zoomOut"]')?.addEventListener('click', () => {
       this.callbacks.onUiInteract?.();
       this.setZoom(this.zoomPxPerMeter / 1.22);
-      if (this.lastState) this.render(this.lastState);
     });
 
     const vp = this.viewportEl;
     if (!vp) return;
+
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => {
+        if (this.isOpen) {
+          this.refreshViewportMetrics();
+          this.renderDirty = true;
+        } else {
+          this.vpMetricsValid = false;
+        }
+      });
+      this.resizeObserver.observe(vp);
+    }
+
+    window.addEventListener('resize', () => {
+      if (this.isOpen) {
+        this.refreshViewportMetrics();
+        this.renderDirty = true;
+      } else {
+        this.vpMetricsValid = false;
+      }
+    });
 
     vp.addEventListener('mousedown', (e) => {
       if (e.button !== 0) return;
@@ -352,21 +436,20 @@ export class WorldMapModal extends BaseModal {
         const dyPx = e.clientY - this.dragStartY;
         this.panX = this.dragPanX - dxPx / this.zoomPxPerMeter;
         this.panZ = this.dragPanZ - dyPx / this.zoomPxPerMeter;
-        if (this.lastState) this.render(this.lastState);
+        this.renderDirty = true;
       }
-      const rect = vp.getBoundingClientRect();
-      if (
-        e.clientX >= rect.left &&
-        e.clientX <= rect.right &&
-        e.clientY >= rect.top &&
-        e.clientY <= rect.bottom
-      ) {
-        this.hoverCanvasX = e.clientX - rect.left;
-        this.hoverCanvasY = e.clientY - rect.top;
+      if (!this.vpMetricsValid) {
+        this.refreshViewportMetrics();
+      }
+      const relX = e.clientX - this.vpLeft;
+      const relY = e.clientY - this.vpTop;
+      if (relX >= 0 && relX <= this.vpWidth && relY >= 0 && relY <= this.vpHeight) {
+        this.hoverCanvasX = relX;
+        this.hoverCanvasY = relY;
       } else {
         this.hoverCanvasX = null;
         this.hoverCanvasY = null;
-        if (this.tooltipEl) this.tooltipEl.classList.remove('visible');
+        this.hideTooltip();
       }
     });
 
@@ -377,81 +460,64 @@ export class WorldMapModal extends BaseModal {
     });
   }
 
-  render(state: WorldMapRenderState): void {
-    this.lastState = state;
-    if (!this.isOpen || !this.canvas || !this.ctx || !this.viewportEl) return;
-
-    const rect = this.viewportEl.getBoundingClientRect();
-    const cssW = Math.max(320, Math.round(rect.width));
-    const cssH = Math.max(240, Math.round(rect.height));
-    const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
-    const targetW = Math.round(cssW * dpr);
-    const targetH = Math.round(cssH * dpr);
-    if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
-      this.canvas.width = targetW;
-      this.canvas.height = targetH;
-    }
-
-    const explored = state.store.getExploredSectors();
-    let liveGates = 0;
-    let silencedGates = 0;
+  private refreshCachedPoiSummary(
+    storeVersion: number,
+    explored: readonly ExploredSectorSnapshot[],
+  ): void {
+    if (this.cachedStatsVersion === storeVersion) return;
+    this.cachedStatsVersion = storeVersion;
     let megaCount = 0;
     let grandPlanCount = 0;
     let relicCount = 0;
     let vaultCount = 0;
-    const liveGateMap = indexRelayGateStates(state.gateStates);
-    for (const sec of explored) {
-      for (const m of sec.markers) {
+    const gateMarkers: Array<{ readonly id: string; readonly live: boolean }> = [];
+    for (let i = 0; i < explored.length; i++) {
+      const markers = explored[i]!.markers;
+      for (let j = 0; j < markers.length; j++) {
+        const m = markers[j]!;
         if (m.kind === 'megastructure_interior') {
           megaCount++;
-          continue;
-        }
-        if (m.kind === 'grand_plan_site') {
+        } else if (m.kind === 'grand_plan_site') {
           grandPlanCount++;
-          continue;
-        }
-        if (m.kind === 'relic_shrine') {
+        } else if (m.kind === 'relic_shrine') {
           relicCount++;
-          continue;
-        }
-        if (m.kind === 'blueprint_vault') {
+        } else if (m.kind === 'blueprint_vault') {
           vaultCount++;
-          continue;
+        } else if (m.kind === 'relay_gate') {
+          gateMarkers.push({ id: m.id, live: m.live });
         }
-        if (m.kind !== 'relay_gate') continue;
-        const rt = liveGateMap.get(m.id);
-        if (rt ? rt.live : m.live) liveGates++;
-        else silencedGates++;
       }
     }
-    if (this.statsEl) {
-      const coresTotal = state.sovereignCores?.length ?? 0;
-      const coresLib = state.sovereignCores
-        ? state.sovereignCores.filter((c) => c.liberated).length
-        : 0;
-      const coresText = coresTotal > 0 ? ` · CORES ${coresLib}/${coresTotal}` : '';
-      this.statsEl.textContent =
-        `${explored.length} SECTORS · ${megaCount} HALLS · ${relicCount} RELICS · ${vaultCount} VAULTS · ${grandPlanCount} GRAND PLANS · ${liveGates} GATES · ${silencedGates} SILENCED${coresText} · ${Math.round(this.zoomPxPerMeter * 100)}%`;
-    }
+    this.cachedMegaCount = megaCount;
+    this.cachedGrandPlanCount = grandPlanCount;
+    this.cachedRelicCount = relicCount;
+    this.cachedVaultCount = vaultCount;
+    this.cachedGateMarkers = gateMarkers;
+  }
 
-    const ctx = this.ctx;
-    const cx = cssW * 0.5;
-    const cy = cssH * 0.5;
-    const scale = this.zoomPxPerMeter;
-
-    const worldToScreen = (wx: number, wz: number): readonly [number, number] => [
-      cx + (wx - this.panX) * scale,
-      cy + (wz - this.panZ) * scale,
-    ];
-    const screenToWorld = (sx: number, sy: number): readonly [number, number] => [
-      this.panX + (sx - cx) / scale,
-      this.panZ + (sy - cy) / scale,
-    ];
-
-    const minWorldX = this.panX - (cx + 40) / scale;
-    const maxWorldX = this.panX + (cx + 40) / scale;
-    const minWorldZ = this.panZ - (cy + 40) / scale;
-    const maxWorldZ = this.panZ + (cy + 40) / scale;
+  private renderStaticLayer(
+    ctx: CanvasRenderingContext2D,
+    cssW: number,
+    cssH: number,
+    dpr: number,
+    state: WorldMapRenderState,
+    explored: readonly ExploredSectorSnapshot[],
+    cx: number,
+    cy: number,
+    scale: number,
+    minWorldX: number,
+    maxWorldX: number,
+    minWorldZ: number,
+    maxWorldZ: number,
+  ): void {
+    const panX = this.panX;
+    const panZ = this.panZ;
+    const scratchPt: [number, number] = [0, 0];
+    const fastWorldToScreen = (wx: number, wz: number): readonly [number, number] => {
+      scratchPt[0] = cx + (wx - panX) * scale;
+      scratchPt[1] = cy + (wz - panZ) * scale;
+      return scratchPt;
+    };
 
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -461,11 +527,16 @@ export class WorldMapModal extends BaseModal {
     ctx.fillRect(0, 0, cssW, cssH);
 
     // 1b. Bounded 3.2 km × 3.2 km Checkerboard Quadrants, Neutral Frontier & Central Neutral Nexus
-    const [rimL, rimT] = worldToScreen(-1600, -1600);
-    const [rimR, rimB] = worldToScreen(1600, 1600);
-    const [frNegX, frNegZ] = worldToScreen(-95, -95);
-    const [frPosX, frPosZ] = worldToScreen(95, 95);
-    const [nxX, nxY] = worldToScreen(0, 0);
+    const rimL = cx + (-1600 - panX) * scale;
+    const rimT = cy + (-1600 - panZ) * scale;
+    const rimR = cx + (1600 - panX) * scale;
+    const rimB = cy + (1600 - panZ) * scale;
+    const frNegX = cx + (-95 - panX) * scale;
+    const frNegZ = cy + (-95 - panZ) * scale;
+    const frPosX = cx + (95 - panX) * scale;
+    const frPosZ = cy + (95 - panZ) * scale;
+    const nxX = cx - panX * scale;
+    const nxY = cy - panZ * scale;
 
     // Subtle 4-quadrant checkerboard faction washes (NW ◇ WVR, NE ▣ ARC, SW ▲ REC, SE ◎ ARV)
     const quadRects: ReadonlyArray<{
@@ -484,15 +555,17 @@ export class WorldMapModal extends BaseModal {
       { x: rimL, y: frPosZ, w: frNegX - rimL, h: rimB - frPosZ, fill: 'rgba(255, 90, 42, 0.065)', accent: 'rgba(255, 90, 42, 0.44)', label: '▲ RECLAIMERS · SW', cx: -860, cz: 860 },
       { x: frPosX, y: frPosZ, w: rimR - frPosX, h: rimB - frPosZ, fill: 'rgba(245, 208, 97, 0.065)', accent: 'rgba(245, 208, 97, 0.44)', label: '◎ ARCHIVISTS · SE', cx: 860, cz: 860 },
     ];
-    for (const q of quadRects) {
+    ctx.font = '700 10px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (let i = 0; i < quadRects.length; i++) {
+      const q = quadRects[i]!;
       ctx.fillStyle = q.fill;
       ctx.fillRect(q.x, q.y, q.w, q.h);
-      const [lx, ly] = worldToScreen(q.cx, q.cz);
+      const lx = cx + (q.cx - panX) * scale;
+      const ly = cy + (q.cz - panZ) * scale;
       if (lx > -120 && lx < cssW + 120 && ly > -40 && ly < cssH + 40) {
         ctx.fillStyle = q.accent;
-        ctx.font = '700 10px monospace';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
         ctx.fillText(q.label, lx, ly);
       }
     }
@@ -513,27 +586,25 @@ export class WorldMapModal extends BaseModal {
     ctx.lineWidth = 2.0;
     ctx.strokeRect(rimL, rimT, rimR - rimL, rimB - rimT);
 
-    // Subtle unexplored sector blueprint grid
+    // Subtle unexplored sector blueprint grid — batched into 1 single beginPath()/stroke()
     const sxMin = worldToSectorCoord(minWorldX) - 1;
     const sxMax = worldToSectorCoord(maxWorldX) + 1;
     const szMin = worldToSectorCoord(minWorldZ) - 1;
     const szMax = worldToSectorCoord(maxWorldZ) + 1;
-    ctx.strokeStyle = 'rgba(46, 230, 255, 0.06)';
-    ctx.lineWidth = 1;
+    ctx.beginPath();
     for (let sx = sxMin; sx <= sxMax + 1; sx++) {
-      const [px] = worldToScreen((sx - 0.5) * SECTOR_SIZE, this.panZ);
-      ctx.beginPath();
+      const px = cx + ((sx - 0.5) * SECTOR_SIZE - panX) * scale;
       ctx.moveTo(px, 0);
       ctx.lineTo(px, cssH);
-      ctx.stroke();
     }
     for (let sz = szMin; sz <= szMax + 1; sz++) {
-      const [, py] = worldToScreen(this.panX, (sz - 0.5) * SECTOR_SIZE);
-      ctx.beginPath();
+      const py = cy + ((sz - 0.5) * SECTOR_SIZE - panZ) * scale;
       ctx.moveTo(0, py);
       ctx.lineTo(cssW, py);
-      ctx.stroke();
     }
+    ctx.strokeStyle = 'rgba(46, 230, 255, 0.06)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
 
     // White-silver Central Neutral Nexus sanctuary ring (200m radius) & 16 Fortified Border Checkpoints
     const nexusPx = 200 * scale;
@@ -555,34 +626,35 @@ export class WorldMapModal extends BaseModal {
     ctx.restore();
 
     const checkpoints = getBorderCheckpoints();
+    ctx.strokeStyle = '#040a14';
+    ctx.lineWidth = 1;
     for (let i = 0; i < checkpoints.length; i++) {
       const cp = checkpoints[i]!;
-      const [cpx, cpy] = worldToScreen(cp.x, cp.z);
+      const cpx = cx + (cp.x - panX) * scale;
+      const cpy = cy + (cp.z - panZ) * scale;
       if (cpx < -12 || cpx > cssW + 12 || cpy < -12 || cpy > cssH + 12) continue;
-      const col = FACTION_DEFINITIONS[cp.factionId].cssColor;
-      ctx.save();
-      ctx.translate(cpx, cpy);
-      ctx.fillStyle = col;
-      ctx.strokeStyle = '#040a14';
-      ctx.lineWidth = 1;
+      ctx.fillStyle = FACTION_DEFINITIONS[cp.factionId].cssColor;
       const w = cp.axis === 'x' ? 4 : 7;
       const h = cp.axis === 'x' ? 7 : 4;
-      ctx.fillRect(-w * 0.5, -h * 0.5, w, h);
-      ctx.strokeRect(-w * 0.5, -h * 0.5, w, h);
-      ctx.restore();
+      ctx.fillRect(cpx - w * 0.5, cpy - h * 0.5, w, h);
+      ctx.strokeRect(cpx - w * 0.5, cpy - h * 0.5, w, h);
     }
 
-    // 2. Explored sectors (biome tint, border, coordinate label, rare fault rifts)
+    // 2. Explored sectors (biome tint, batched topography, border, coordinate label, rare fault rifts)
     const secPx = SECTOR_SIZE * scale;
     const halfSec = SECTOR_SIZE * 0.5;
-    for (const sec of explored) {
-      const [x0, y0] = worldToScreen(sec.sx * SECTOR_SIZE - halfSec, sec.sz * SECTOR_SIZE - halfSec);
+    const cellPx = Math.max(3.2, TERRAIN_CELL_SIZE * scale);
+    const drawLabels = secPx >= 56;
+    for (let i = 0; i < explored.length; i++) {
+      const sec = explored[i]!;
+      const x0 = cx + (sec.sx * SECTOR_SIZE - halfSec - panX) * scale;
+      const y0 = cy + (sec.sz * SECTOR_SIZE - halfSec - panZ) * scale;
       if (x0 + secPx < -10 || x0 > cssW + 10 || y0 + secPx < -10 || y0 > cssH + 10) continue;
 
       const pal = BIOME_MAP_PALETTE[sec.biomeId];
       ctx.fillStyle = pal.fill;
       ctx.fillRect(x0, y0, secPx, secPx);
-      drawSectorTopography(ctx, sec, worldToScreen, {
+      drawSectorTopography(ctx, sec, fastWorldToScreen, {
         shadeAlpha: 0.28,
         contourLineWidth: 0.75,
         indexLineWidth: 1.25,
@@ -592,15 +664,17 @@ export class WorldMapModal extends BaseModal {
       ctx.strokeRect(x0, y0, secPx, secPx);
 
       if (sec.riftCells.length > 0) {
-        const cellPx = Math.max(3.2, TERRAIN_CELL_SIZE * scale);
         ctx.fillStyle = 'rgba(255, 42, 118, 0.42)';
-        for (const [rx, rz] of sec.riftCells) {
-          const [px, py] = worldToScreen(rx, rz);
-          ctx.fillRect(px - cellPx * 0.5, py - cellPx * 0.5, cellPx, cellPx);
+        const halfCell = cellPx * 0.5;
+        for (let r = 0; r < sec.riftCells.length; r++) {
+          const cell = sec.riftCells[r]!;
+          const px = cx + (cell[0] - panX) * scale;
+          const py = cy + (cell[1] - panZ) * scale;
+          ctx.fillRect(px - halfCell, py - halfCell, cellPx, cellPx);
         }
       }
 
-      if (secPx >= 56) {
+      if (drawLabels) {
         ctx.fillStyle = 'rgba(196, 232, 250, 0.34)';
         ctx.font = '600 9px monospace';
         ctx.textAlign = 'left';
@@ -609,10 +683,10 @@ export class WorldMapModal extends BaseModal {
       }
     }
 
-    // 3. Analytical highway network & octagonal hubs across the full viewport
+    // 3. Cached analytical highway network & octagonal hubs across the full viewport
     drawAnalyticalHighways(
       ctx,
-      worldToScreen,
+      fastWorldToScreen,
       minWorldX,
       maxWorldX,
       minWorldZ,
@@ -621,15 +695,197 @@ export class WorldMapModal extends BaseModal {
       {
         lineWidth: Math.max(1.2, Math.min(2.6, 2.2 * scale)),
         hubRadiusPx: Math.max(4.5, Math.min(9.5, 11 * scale)),
-        stepMeters: 26,
       },
     );
 
-    // 4. Relay Gates, Relic Shrines, Blueprint Vaults, Grand Plans & landmarks
+    // 3b. Static non-animated POIs (Megastructures, Elastic Bumpers, Bore Tunnels, Landmarks)
     const symbolScale = Math.max(0.85, Math.min(1.35, scale * 1.85));
-    for (const sec of explored) {
-      for (const m of sec.markers) {
-        const [mx, my] = worldToScreen(m.x, m.z);
+    for (let i = 0; i < explored.length; i++) {
+      const sec = explored[i]!;
+      const x0 = cx + (sec.sx * SECTOR_SIZE - halfSec - panX) * scale;
+      const y0 = cy + (sec.sz * SECTOR_SIZE - halfSec - panZ) * scale;
+      if (x0 + secPx < -24 || x0 > cssW + 24 || y0 + secPx < -24 || y0 > cssH + 24) continue;
+
+      const markers = sec.markers;
+      for (let j = 0; j < markers.length; j++) {
+        const m = markers[j]!;
+        if (
+          m.kind !== 'megastructure_interior' &&
+          m.kind !== 'elastic_bumper' &&
+          m.kind !== 'mountain_tunnel' &&
+          m.kind !== 'landmark'
+        ) {
+          continue;
+        }
+        const mx = cx + (m.x - panX) * scale;
+        const my = cy + (m.z - panZ) * scale;
+        if (mx < -20 || mx > cssW + 20 || my < -20 || my > cssH + 20) continue;
+        if (m.kind === 'megastructure_interior') {
+          drawMegastructureSymbol(ctx, mx, my, BIOME_MAP_PALETTE[sec.biomeId].accent, symbolScale);
+        } else if (m.kind === 'elastic_bumper') {
+          drawElasticBumperSymbol(ctx, mx, my, -(m.yaw ?? 0), symbolScale);
+        } else if (m.kind === 'mountain_tunnel') {
+          drawMountainTunnelSymbol(ctx, mx, my, -(m.yaw ?? 0), symbolScale);
+        } else {
+          ctx.save();
+          ctx.translate(mx, my);
+          ctx.beginPath();
+          ctx.moveTo(0, -4.2 * symbolScale);
+          ctx.lineTo(3.8 * symbolScale, 3.2 * symbolScale);
+          ctx.lineTo(-3.8 * symbolScale, 3.2 * symbolScale);
+          ctx.closePath();
+          ctx.strokeStyle = 'rgba(210, 245, 255, 0.72)';
+          ctx.lineWidth = 1.1;
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
+
+    ctx.restore();
+  }
+
+  render(state: WorldMapRenderState): void {
+    this.lastState = state;
+    if (!this.isOpen || !this.canvas || !this.ctx || !this.viewportEl) return;
+
+    if (!this.vpMetricsValid) {
+      this.refreshViewportMetrics();
+    }
+    const cssW = this.vpWidth;
+    const cssH = this.vpHeight;
+    const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+    const targetW = Math.round(cssW * dpr);
+    const targetH = Math.round(cssH * dpr);
+    if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
+      this.canvas.width = targetW;
+      this.canvas.height = targetH;
+    }
+
+    const explored = state.store.getExploredSectors();
+    const liveGateMap = indexRelayGateStates(state.gateStates);
+    this.refreshCachedPoiSummary(state.store.version, explored);
+
+    if (this.statsEl) {
+      let liveGates = 0;
+      let silencedGates = 0;
+      for (let i = 0; i < this.cachedGateMarkers.length; i++) {
+        const gm = this.cachedGateMarkers[i]!;
+        const rt = liveGateMap.get(gm.id);
+        if (rt ? rt.live : gm.live) liveGates++;
+        else silencedGates++;
+      }
+      const coresTotal = state.sovereignCores?.length ?? 0;
+      let coresLib = 0;
+      if (state.sovereignCores) {
+        for (let i = 0; i < state.sovereignCores.length; i++) {
+          if (state.sovereignCores[i]!.liberated) coresLib++;
+        }
+      }
+      const coresText = coresTotal > 0 ? ` · CORES ${coresLib}/${coresTotal}` : '';
+      const nextStatsText =
+        `${explored.length} SECTORS · ${this.cachedMegaCount} HALLS · ${this.cachedRelicCount} RELICS · ${this.cachedVaultCount} VAULTS · ${this.cachedGrandPlanCount} GRAND PLANS · ${liveGates} GATES · ${silencedGates} SILENCED${coresText} · ${Math.round(this.zoomPxPerMeter * 100)}%`;
+      if (nextStatsText !== this.lastStatsText) {
+        this.statsEl.textContent = nextStatsText;
+        this.lastStatsText = nextStatsText;
+      }
+    }
+
+    const ctx = this.ctx;
+    const cx = cssW * 0.5;
+    const cy = cssH * 0.5;
+    const scale = this.zoomPxPerMeter;
+    const panX = this.panX;
+    const panZ = this.panZ;
+
+    const worldToScreen = (wx: number, wz: number): readonly [number, number] => [
+      cx + (wx - panX) * scale,
+      cy + (wz - panZ) * scale,
+    ];
+    const screenToWorld = (sx: number, sy: number): readonly [number, number] => [
+      panX + (sx - cx) / scale,
+      panZ + (sy - cy) / scale,
+    ];
+
+    const minWorldX = panX - (cx + 40) / scale;
+    const maxWorldX = panX + (cx + 40) / scale;
+    const minWorldZ = panZ - (cy + 40) / scale;
+    const maxWorldZ = panZ + (cy + 40) / scale;
+
+    // 1..3. Static atlas layer (offscreen cached; rebuilt ONLY on pan/zoom/resize/seed/store.version change)
+    const nextStaticKey =
+      `${panX.toFixed(3)}|${panZ.toFixed(3)}|${scale.toFixed(5)}|${cssW}|${cssH}|${dpr}|${state.seed}|${state.store.version}`;
+    if (this.staticCanvas && this.staticCtx) {
+      if (this.staticCanvas.width !== targetW || this.staticCanvas.height !== targetH) {
+        this.staticCanvas.width = targetW;
+        this.staticCanvas.height = targetH;
+        this.staticCacheKey = '';
+      }
+      if (this.staticCacheKey !== nextStaticKey) {
+        this.renderStaticLayer(
+          this.staticCtx,
+          cssW,
+          cssH,
+          dpr,
+          state,
+          explored,
+          cx,
+          cy,
+          scale,
+          minWorldX,
+          maxWorldX,
+          minWorldZ,
+          maxWorldZ,
+        );
+        this.staticCacheKey = nextStaticKey;
+      }
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(this.staticCanvas, 0, 0);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    } else {
+      ctx.save();
+      this.renderStaticLayer(
+        ctx,
+        cssW,
+        cssH,
+        dpr,
+        state,
+        explored,
+        cx,
+        cy,
+        scale,
+        minWorldX,
+        maxWorldX,
+        minWorldZ,
+        maxWorldZ,
+      );
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    // 4. Dynamic & pulsing POIs (Relay Gates, Relic Shrines, Blueprint Vaults, Grand Plans, Centerpieces)
+    const symbolScale = Math.max(0.85, Math.min(1.35, scale * 1.85));
+    const secPx = SECTOR_SIZE * scale;
+    const halfSec = SECTOR_SIZE * 0.5;
+    for (let i = 0; i < explored.length; i++) {
+      const sec = explored[i]!;
+      const x0 = cx + (sec.sx * SECTOR_SIZE - halfSec - panX) * scale;
+      const y0 = cy + (sec.sz * SECTOR_SIZE - halfSec - panZ) * scale;
+      if (x0 + secPx < -24 || x0 > cssW + 24 || y0 + secPx < -24 || y0 > cssH + 24) continue;
+
+      const markers = sec.markers;
+      for (let j = 0; j < markers.length; j++) {
+        const m = markers[j]!;
+        if (
+          m.kind === 'megastructure_interior' ||
+          m.kind === 'elastic_bumper' ||
+          m.kind === 'mountain_tunnel' ||
+          m.kind === 'landmark'
+        ) {
+          continue;
+        }
+        const mx = cx + (m.x - panX) * scale;
+        const my = cy + (m.z - panZ) * scale;
         if (mx < -20 || mx > cssW + 20 || my < -20 || my > cssH + 20) continue;
         if (m.kind === 'relay_gate' && m.factionId) {
           const rt = liveGateMap.get(m.id);
@@ -646,8 +902,6 @@ export class WorldMapModal extends BaseModal {
             symbolScale,
             state.lockedTargetId === m.id,
           );
-        } else if (m.kind === 'megastructure_interior') {
-          drawMegastructureSymbol(ctx, mx, my, BIOME_MAP_PALETTE[sec.biomeId].accent, symbolScale);
         } else if (m.kind === 'grand_plan_site') {
           const gpColor = m.factionId ? FACTION_DEFINITIONS[m.factionId].cssColor : '#ffbe2e';
           drawGrandPlanSymbol(
@@ -681,10 +935,6 @@ export class WorldMapModal extends BaseModal {
             symbolScale,
             state.lockedTargetId === m.id,
           );
-        } else if (m.kind === 'elastic_bumper') {
-          drawElasticBumperSymbol(ctx, mx, my, -(m.yaw ?? 0), symbolScale);
-        } else if (m.kind === 'mountain_tunnel') {
-          drawMountainTunnelSymbol(ctx, mx, my, -(m.yaw ?? 0), symbolScale);
         } else if (m.kind === 'regional_centerpiece') {
           drawCenterpieceSymbol(
             ctx,
@@ -694,34 +944,26 @@ export class WorldMapModal extends BaseModal {
             state.elapsedSec,
             symbolScale * 1.12,
           );
-        } else if (m.kind === 'landmark') {
-          ctx.save();
-          ctx.translate(mx, my);
-          ctx.beginPath();
-          ctx.moveTo(0, -4.2 * symbolScale);
-          ctx.lineTo(3.8 * symbolScale, 3.2 * symbolScale);
-          ctx.lineTo(-3.8 * symbolScale, 3.2 * symbolScale);
-          ctx.closePath();
-          ctx.strokeStyle = 'rgba(210, 245, 255, 0.72)';
-          ctx.lineWidth = 1.1;
-          ctx.stroke();
-          ctx.restore();
         }
       }
     }
 
     // 4b. Grid Convergence Sovereign Cores (always visible across the atlas as campaign anchors)
     if (state.sovereignCores && state.sovereignCores.length > 0) {
-      for (const core of state.sovereignCores) {
-        const [cxCore, cyCore] = worldToScreen(core.x, core.z);
+      for (let i = 0; i < state.sovereignCores.length; i++) {
+        const core = state.sovereignCores[i]!;
+        const cxCore = cx + (core.x - panX) * scale;
+        const cyCore = cy + (core.z - panZ) * scale;
         if (cxCore < -26 || cxCore > cssW + 26 || cyCore < -26 || cyCore > cssH + 26) continue;
         drawSovereignCoreSymbol(ctx, cxCore, cyCore, core, state.elapsedSec, symbolScale * 1.15);
       }
     }
 
     // 5. Live autonomous actors
-    for (const actor of state.actors) {
-      const [ax, ay] = worldToScreen(actor.x, actor.z);
+    for (let i = 0; i < state.actors.length; i++) {
+      const actor = state.actors[i]!;
+      const ax = cx + (actor.x - panX) * scale;
+      const ay = cy + (actor.z - panZ) * scale;
       if (ax < -16 || ax > cssW + 16 || ay < -16 || ay > cssH + 16) continue;
       drawActorSymbol(ctx, ax, ay, actor, symbolScale, state.lockedTargetId === actor.id);
     }
@@ -729,16 +971,19 @@ export class WorldMapModal extends BaseModal {
     // 5b. Handshake POI ping highlight & Active Faction Signal waypoint + dashed vector line
     const ping = state.store.getPingHighlight(state.elapsedSec);
     if (ping) {
-      const [pxPing, pyPing] = worldToScreen(ping.x, ping.z);
+      const pxPing = cx + (ping.x - panX) * scale;
+      const pyPing = cy + (ping.z - panZ) * scale;
       if (pxPing >= -24 && pxPing <= cssW + 24 && pyPing >= -24 && pyPing <= cssH + 24) {
         drawPingHighlightRing(ctx, pxPing, pyPing, ping.accentCss, state.elapsedSec, symbolScale * 1.15);
       }
     }
 
-    const [px, py] = worldToScreen(state.playerX, state.playerZ);
+    const px = cx + (state.playerX - panX) * scale;
+    const py = cy + (state.playerZ - panZ) * scale;
     const activeSignal = state.store.getActiveSignalWaypoint();
     if (activeSignal) {
-      const [sigX, sigY] = worldToScreen(activeSignal.x, activeSignal.z);
+      const sigX = cx + (activeSignal.x - panX) * scale;
+      const sigY = cy + (activeSignal.z - panZ) * scale;
       ctx.save();
       ctx.setLineDash([6, 4]);
       ctx.strokeStyle = 'rgba(255, 190, 46, 0.56)';
@@ -768,7 +1013,8 @@ export class WorldMapModal extends BaseModal {
         { scale: symbolScale * 1.15 },
       );
     } else if (matchState?.mode === 'prism_crown' && matchState.prismCrown) {
-      const [crownX, crownY] = worldToScreen(matchState.prismCrown.x, matchState.prismCrown.z);
+      const crownX = cx + (matchState.prismCrown.x - panX) * scale;
+      const crownY = cy + (matchState.prismCrown.z - panZ) * scale;
       if (crownX >= -28 && crownX <= cssW + 28 && crownY >= -28 && crownY <= cssH + 28) {
         drawPrismCrownSymbol(
           ctx,
@@ -783,8 +1029,10 @@ export class WorldMapModal extends BaseModal {
 
     // 5d. Remote human & autonomous AI pilots (directional winged chevrons + [AI]/wingman/crown halos)
     if (state.remotePilots && state.remotePilots.length > 0) {
-      for (const pilot of state.remotePilots) {
-        const [rx, ry] = worldToScreen(pilot.x, pilot.z);
+      for (let i = 0; i < state.remotePilots.length; i++) {
+        const pilot = state.remotePilots[i]!;
+        const rx = cx + (pilot.x - panX) * scale;
+        const ry = cy + (pilot.z - panZ) * scale;
         if (rx < -24 || rx > cssW + 24 || ry < -24 || ry > cssH + 24) continue;
         drawRemotePilotSymbol(ctx, rx, ry, pilot.yaw, pilot.formId, pilot.name, pilot.isHost, symbolScale, {
           isAi: pilot.isAi,
@@ -817,38 +1065,65 @@ export class WorldMapModal extends BaseModal {
     ctx.restore();
 
     ctx.restore();
+    this.renderDirty = false;
 
-    // 8. Hover tooltip for Remote/AI Pilots, Match Objectives, Active Signal, Relic Shrines, Blueprint Vaults, Relay Gates, Grand Plans, Bumpers & Megastructures
-    this.updateHoverTooltip(cssW, cssH, screenToWorld, worldToScreen, state, liveGateMap);
+    // 8. Throttled, 3x3-culled & dirty-checked hover tooltip
+    this.updateHoverTooltip(cssW, cssH, screenToWorld, cx, cy, scale, state, liveGateMap);
+  }
+
+  /** True when pan, zoom, or viewport resize invalidated the current frame. */
+  get isRenderDirty(): boolean {
+    return this.renderDirty;
   }
 
   private updateHoverTooltip(
     cssW: number,
     cssH: number,
     screenToWorld: (sx: number, sy: number) => readonly [number, number],
-    worldToScreen: (wx: number, wz: number) => readonly [number, number],
+    cx: number,
+    cy: number,
+    scale: number,
     state: WorldMapRenderState,
     liveGateMap: Map<string, RelayGateRuntimeState>,
   ): void {
     if (!this.tooltipEl || this.hoverCanvasX === null || this.hoverCanvasY === null) {
-      this.tooltipEl?.classList.remove('visible');
+      this.hideTooltip();
       return;
     }
 
     const hx = this.hoverCanvasX;
     const hy = this.hoverCanvasY;
+    const panX = this.panX;
+    const panZ = this.panZ;
+    const tooltipKey = `${Math.round(hx)}|${Math.round(hy)}|${panX.toFixed(2)}|${panZ.toFixed(2)}|${scale.toFixed(4)}|${state.store.version}`;
+    const shouldRecompute =
+      tooltipKey !== this.lastTooltipKey || state.elapsedSec - this.lastTooltipEvalSec >= 0.2;
+    if (!shouldRecompute) {
+      return;
+    }
+    this.lastTooltipKey = tooltipKey;
+    this.lastTooltipEvalSec = state.elapsedSec;
+
     const [wx, wz] = screenToWorld(hx, hy);
     const sx = worldToSectorCoord(wx);
     const sz = worldToSectorCoord(wz);
     const sec: ExploredSectorSnapshot | undefined = state.store.getSector(sx, sz);
-    const cursorElev = Math.round(evalBaseTerrainHeight(wx, wz, state.seed));
-    const elevLabel = cursorElev >= 0 ? `+${cursorElev}M` : `${cursorElev}M`;
+
+    const elevKey = `${Math.round(wx)}|${Math.round(wz)}|${state.seed}`;
+    let elevLabel = this.lastElevLabel;
+    if (elevKey !== this.lastElevKey) {
+      const cursorElev = Math.round(evalBaseTerrainHeight(wx, wz, state.seed));
+      elevLabel = cursorElev >= 0 ? `+${cursorElev}M` : `${cursorElev}M`;
+      this.lastElevKey = elevKey;
+      this.lastElevLabel = elevLabel;
+    }
 
     // Check remote / AI pilots first
     let html = '';
     if (state.remotePilots && state.remotePilots.length > 0) {
       for (const pilot of state.remotePilots) {
-        const [rx, ry] = worldToScreen(pilot.x, pilot.z);
+        const rx = cx + (pilot.x - panX) * scale;
+        const ry = cy + (pilot.z - panZ) * scale;
         if (Math.hypot(rx - hx, ry - hy) <= 16) {
           const roleTag = pilot.isAi ? ' [AI]' : pilot.isHost ? ' [HOST]' : ' [CO-OP]';
           const statusTags = [
@@ -872,7 +1147,8 @@ export class WorldMapModal extends BaseModal {
     const matchState = state.matchState;
     if (!html && matchState?.mode === 'prism_crown' && matchState.prismCrown) {
       const pc = matchState.prismCrown;
-      const [cxPos, cyPos] = worldToScreen(pc.x, pc.z);
+      const cxPos = cx + (pc.x - panX) * scale;
+      const cyPos = cy + (pc.z - panZ) * scale;
       if (Math.hypot(cxPos - hx, cyPos - hy) <= 18) {
         const holder = pc.carrierId !== null ? `CARRIED BY ${pc.carrierName ?? `PILOT-${pc.carrierId}`}` : 'UNCLAIMED · 140M SKY-BEACON';
         html =
@@ -883,7 +1159,8 @@ export class WorldMapModal extends BaseModal {
     }
     if (!html && matchState?.mode === 'light_run' && matchState.lightRun) {
       for (const cp of matchState.lightRun.checkpoints) {
-        const [cpx, cpy] = worldToScreen(cp.x, cp.z);
+        const cpx = cx + (cp.x - panX) * scale;
+        const cpy = cy + (cp.z - panZ) * scale;
         if (Math.hypot(cpx - hx, cpy - hy) <= 16) {
           const recForm = cp.recommendedForm.replace(/_/g, ' ').toUpperCase();
           html =
@@ -898,7 +1175,8 @@ export class WorldMapModal extends BaseModal {
     // Check active Faction Signal waypoint next
     const activeSig = state.store.getActiveSignalWaypoint();
     if (!html && activeSig) {
-      const [sgx, sgy] = worldToScreen(activeSig.x, activeSig.z);
+      const sgx = cx + (activeSig.x - panX) * scale;
+      const sgy = cy + (activeSig.z - panZ) * scale;
       if (Math.hypot(sgx - hx, sgy - hy) <= 17) {
         const def = FACTION_DEFINITIONS[activeSig.factionId];
         html =
@@ -911,7 +1189,8 @@ export class WorldMapModal extends BaseModal {
     // Check Grid Convergence Sovereign Cores next
     if (!html && state.sovereignCores && state.sovereignCores.length > 0) {
       for (const core of state.sovereignCores) {
-        const [gx, gy] = worldToScreen(core.x, core.z);
+        const gx = cx + (core.x - panX) * scale;
+        const gy = cy + (core.z - panZ) * scale;
         if (Math.hypot(gx - hx, gy - hy) <= 18) {
           const status = core.liberated
             ? 'LIBERATED BEACON'
@@ -932,115 +1211,111 @@ export class WorldMapModal extends BaseModal {
       }
     }
 
-    // Check proximity to Relic Shrines, Blueprint Vaults, Grand Plans, Relay Gates, Bumpers, and Megastructures first
-    for (const s of state.store.getExploredSectors()) {
-      if (html) break;
-      for (const m of s.markers) {
-        if (m.kind === 'relic_shrine') {
-          const [gx, gy] = worldToScreen(m.x, m.z);
-          if (Math.hypot(gx - hx, gy - hy) <= 15) {
-            const accent = m.rewardAccentCss ?? '#ff3ea5';
-            const status = m.live ? 'UNCLAIMED · APPROACH TO ABSORB' : 'ABSORBED';
-            const statusColor = m.live ? accent : '#9bb2c4';
-            html =
-              `<div style="color:${accent};font-weight:700;">RELIC SHRINE &middot; ${m.rewardFormLabel ?? 'FORM BLUEPRINT'}</div>` +
-              `<div>STATUS: <span style="color:${statusColor};font-weight:700;">${status}</span></div>` +
-              `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)} &middot; ELEV: ${elevLabel}</div>`;
-            break;
-          }
-        } else if (m.kind === 'blueprint_vault') {
-          const [gx, gy] = worldToScreen(m.x, m.z);
-          if (Math.hypot(gx - hx, gy - hy) <= 15) {
-            const def = m.factionId ? FACTION_DEFINITIONS[m.factionId] : undefined;
-            const accent = m.rewardAccentCss ?? '#ffbe2e';
-            const status = m.live ? 'ARMORED · GUARDED BY RELAY GATE' : 'BREACHED';
-            const statusColor = m.live ? '#ffbe2e' : '#9bb2c4';
-            html =
-              `<div style="color:${def?.cssColor ?? accent};font-weight:700;">${m.label} &middot; ${m.rewardFormLabel ?? 'FORM'}</div>` +
-              `<div>STATUS: <span style="color:${statusColor};font-weight:700;">${status}</span></div>` +
-              `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)} &middot; ELEV: ${elevLabel}</div>`;
-            break;
-          }
-        } else if (m.kind === 'grand_plan_site') {
-          const [gx, gy] = worldToScreen(m.x, m.z);
-          if (Math.hypot(gx - hx, gy - hy) <= 15) {
-            const def = m.factionId ? FACTION_DEFINITIONS[m.factionId] : undefined;
-            const accent = def?.cssColor ?? '#ffbe2e';
-            const detail =
-              m.grandPlanStatus === 'grafted'
-                ? `${m.graftKindLabel ?? 'CROSS-FACTION GRAFT'} · ${def?.displayName.toUpperCase() ?? 'FACTION'}`
-                : `${m.topologyLabel ?? 'MEGASTRUCTURE'} · ACTIVE CONSTRUCTION`;
-            html =
-              `<div style="color:${accent};font-weight:700;">${m.label}</div>` +
-              `<div>${detail}</div>` +
-              `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)} &middot; ELEV: ${elevLabel}</div>`;
-            break;
-          }
-        } else if (m.kind === 'relay_gate' && m.factionId) {
-          const [gx, gy] = worldToScreen(m.x, m.z);
-          if (Math.hypot(gx - hx, gy - hy) <= 14) {
-            const def = FACTION_DEFINITIONS[m.factionId];
-            const rt = liveGateMap.get(m.id);
-            const live = rt ? rt.live : m.live;
-            const status = !live
-              ? 'SILENCED'
-              : rt?.dispatching
-                ? 'DISPATCHING ENFORCER'
-                : (rt?.cooldownRemaining ?? 0) > 0
-                  ? `SUPPRESSED (${Math.ceil(rt!.cooldownRemaining)}S)`
-                  : 'ACTIVE';
-            const statusColor = !live ? '#9bb2c4' : rt?.dispatching ? '#ff3a5c' : def.cssColor;
-            html =
-              `<div style="color:${def.cssColor};font-weight:700;">${def.displayName.toUpperCase()} RELAY GATE</div>` +
-              `<div>STATUS: <span style="color:${statusColor};font-weight:700;">${status}</span></div>` +
-              `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)} &middot; ELEV: ${elevLabel}</div>`;
-            break;
-          }
-        } else if (m.kind === 'elastic_bumper') {
-          const [gx, gy] = worldToScreen(m.x, m.z);
-          if (Math.hypot(gx - hx, gy - hy) <= 14) {
-            html =
-              `<div style="color:#24ff9e;font-weight:700;">KINETIC ELASTIC REPULSE BUMPER</div>` +
-              `<div>IMPACT SLINGSHOT &middot; ZERO-ENERGY OVERSPEED</div>` +
-              `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)} &middot; ELEV: ${elevLabel}</div>`;
-            break;
-          }
-        } else if (m.kind === 'mountain_tunnel') {
-          const [gx, gy] = worldToScreen(m.x, m.z);
-          if (Math.hypot(gx - hx, gy - hy) <= 15) {
-            const lenTxt = m.tunnelLength ? `${m.tunnelLength}M BORE PASSAGE` : 'MOUNTAIN BORE PASSAGE';
-            html =
-              `<div style="color:#6cf8ff;font-weight:700;">${m.label}</div>` +
-              `<div>${lenTxt} &middot; 24M &times; 15M CLEAR VAULT</div>` +
-              `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)} &middot; ELEV: ${elevLabel}</div>`;
-            break;
-          }
-        } else if (m.kind === 'regional_centerpiece') {
-          const [gx, gy] = worldToScreen(m.x, m.z);
-          if (Math.hypot(gx - hx, gy - hy) <= 17) {
-            const accent = m.rewardAccentCss ?? '#ff3ea5';
-            const peakTxt = m.centerpiecePeakM ? `PEAK +${m.centerpiecePeakM}M` : 'COLOSSAL MONUMENT';
-            html =
-              `<div style="color:${accent};font-weight:700;">${m.label}</div>` +
-              `<div>${m.centerpieceKindLabel ?? 'REGIONAL CENTERPIECE'} &middot; ${peakTxt}</div>` +
-              `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)} &middot; ELEV: ${elevLabel}</div>`;
-            break;
-          }
-        } else if (m.kind === 'megastructure_interior') {
-          const [gx, gy] = worldToScreen(m.x, m.z);
-          if (Math.hypot(gx - hx, gy - hy) <= 15) {
-            const pal = BIOME_MAP_PALETTE[s.biomeId];
-            const vaultTxt = m.vaultLabel ? `VAULT: ${m.vaultLabel}` : 'ENTERABLE INTERIOR';
-            const circTxt = m.circulationLabel ? ` &middot; ${m.circulationLabel}` : '';
-            html =
-              `<div style="color:${pal.accent};font-weight:700;">${m.label}</div>` +
-              `<div>${vaultTxt}${circTxt}</div>` +
-              `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)} &middot; ELEV: ${elevLabel}</div>`;
-            break;
+    // Restrict sector marker proximity scan to the hovered sector and its 3x3 immediate neighbors
+    for (let dsx = -1; dsx <= 1 && !html; dsx++) {
+      for (let dsz = -1; dsz <= 1 && !html; dsz++) {
+        const s = state.store.getSector(sx + dsx, sz + dsz);
+        if (!s) continue;
+        for (const m of s.markers) {
+          const gx = cx + (m.x - panX) * scale;
+          const gy = cy + (m.z - panZ) * scale;
+          if (m.kind === 'relic_shrine') {
+            if (Math.hypot(gx - hx, gy - hy) <= 15) {
+              const accent = m.rewardAccentCss ?? '#ff3ea5';
+              const status = m.live ? 'UNCLAIMED · APPROACH TO ABSORB' : 'ABSORBED';
+              const statusColor = m.live ? accent : '#9bb2c4';
+              html =
+                `<div style="color:${accent};font-weight:700;">RELIC SHRINE &middot; ${m.rewardFormLabel ?? 'FORM BLUEPRINT'}</div>` +
+                `<div>STATUS: <span style="color:${statusColor};font-weight:700;">${status}</span></div>` +
+                `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)} &middot; ELEV: ${elevLabel}</div>`;
+              break;
+            }
+          } else if (m.kind === 'blueprint_vault') {
+            if (Math.hypot(gx - hx, gy - hy) <= 15) {
+              const def = m.factionId ? FACTION_DEFINITIONS[m.factionId] : undefined;
+              const accent = m.rewardAccentCss ?? '#ffbe2e';
+              const status = m.live ? 'ARMORED · GUARDED BY RELAY GATE' : 'BREACHED';
+              const statusColor = m.live ? '#ffbe2e' : '#9bb2c4';
+              html =
+                `<div style="color:${def?.cssColor ?? accent};font-weight:700;">${m.label} &middot; ${m.rewardFormLabel ?? 'FORM'}</div>` +
+                `<div>STATUS: <span style="color:${statusColor};font-weight:700;">${status}</span></div>` +
+                `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)} &middot; ELEV: ${elevLabel}</div>`;
+              break;
+            }
+          } else if (m.kind === 'grand_plan_site') {
+            if (Math.hypot(gx - hx, gy - hy) <= 15) {
+              const def = m.factionId ? FACTION_DEFINITIONS[m.factionId] : undefined;
+              const accent = def?.cssColor ?? '#ffbe2e';
+              const detail =
+                m.grandPlanStatus === 'grafted'
+                  ? `${m.graftKindLabel ?? 'CROSS-FACTION GRAFT'} · ${def?.displayName.toUpperCase() ?? 'FACTION'}`
+                  : `${m.topologyLabel ?? 'MEGASTRUCTURE'} · ACTIVE CONSTRUCTION`;
+              html =
+                `<div style="color:${accent};font-weight:700;">${m.label}</div>` +
+                `<div>${detail}</div>` +
+                `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)} &middot; ELEV: ${elevLabel}</div>`;
+              break;
+            }
+          } else if (m.kind === 'relay_gate' && m.factionId) {
+            if (Math.hypot(gx - hx, gy - hy) <= 14) {
+              const def = FACTION_DEFINITIONS[m.factionId];
+              const rt = liveGateMap.get(m.id);
+              const live = rt ? rt.live : m.live;
+              const status = !live
+                ? 'SILENCED'
+                : rt?.dispatching
+                  ? 'DISPATCHING ENFORCER'
+                  : (rt?.cooldownRemaining ?? 0) > 0
+                    ? `SUPPRESSED (${Math.ceil(rt!.cooldownRemaining)}S)`
+                    : 'ACTIVE';
+              const statusColor = !live ? '#9bb2c4' : rt?.dispatching ? '#ff3a5c' : def.cssColor;
+              html =
+                `<div style="color:${def.cssColor};font-weight:700;">${def.displayName.toUpperCase()} RELAY GATE</div>` +
+                `<div>STATUS: <span style="color:${statusColor};font-weight:700;">${status}</span></div>` +
+                `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)} &middot; ELEV: ${elevLabel}</div>`;
+              break;
+            }
+          } else if (m.kind === 'elastic_bumper') {
+            if (Math.hypot(gx - hx, gy - hy) <= 14) {
+              html =
+                `<div style="color:#24ff9e;font-weight:700;">KINETIC ELASTIC REPULSE BUMPER</div>` +
+                `<div>IMPACT SLINGSHOT &middot; ZERO-ENERGY OVERSPEED</div>` +
+                `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)} &middot; ELEV: ${elevLabel}</div>`;
+              break;
+            }
+          } else if (m.kind === 'mountain_tunnel') {
+            if (Math.hypot(gx - hx, gy - hy) <= 15) {
+              const lenTxt = m.tunnelLength ? `${m.tunnelLength}M BORE PASSAGE` : 'MOUNTAIN BORE PASSAGE';
+              html =
+                `<div style="color:#6cf8ff;font-weight:700;">${m.label}</div>` +
+                `<div>${lenTxt} &middot; 24M &times; 15M CLEAR VAULT</div>` +
+                `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)} &middot; ELEV: ${elevLabel}</div>`;
+              break;
+            }
+          } else if (m.kind === 'regional_centerpiece') {
+            if (Math.hypot(gx - hx, gy - hy) <= 17) {
+              const accent = m.rewardAccentCss ?? '#ff3ea5';
+              const peakTxt = m.centerpiecePeakM ? `PEAK +${m.centerpiecePeakM}M` : 'COLOSSAL MONUMENT';
+              html =
+                `<div style="color:${accent};font-weight:700;">${m.label}</div>` +
+                `<div>${m.centerpieceKindLabel ?? 'REGIONAL CENTERPIECE'} &middot; ${peakTxt}</div>` +
+                `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)} &middot; ELEV: ${elevLabel}</div>`;
+              break;
+            }
+          } else if (m.kind === 'megastructure_interior') {
+            if (Math.hypot(gx - hx, gy - hy) <= 15) {
+              const pal = BIOME_MAP_PALETTE[s.biomeId];
+              const vaultTxt = m.vaultLabel ? `VAULT: ${m.vaultLabel}` : 'ENTERABLE INTERIOR';
+              const circTxt = m.circulationLabel ? ` &middot; ${m.circulationLabel}` : '';
+              html =
+                `<div style="color:${pal.accent};font-weight:700;">${m.label}</div>` +
+                `<div>${vaultTxt}${circTxt}</div>` +
+                `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)} &middot; ELEV: ${elevLabel}</div>`;
+              break;
+            }
           }
         }
       }
-      if (html) break;
     }
 
     if (!html && sec) {
@@ -1054,15 +1329,33 @@ export class WorldMapModal extends BaseModal {
     }
 
     if (!html) {
-      this.tooltipEl.classList.remove('visible');
+      this.hideTooltip();
       return;
     }
 
-    this.tooltipEl.innerHTML = html;
-    this.tooltipEl.classList.add('visible');
-    const left = Math.min(cssW - 220, Math.max(8, hx + 14));
-    const top = Math.min(cssH - 68, Math.max(8, hy + 14));
-    this.tooltipEl.style.left = `${left}px`;
-    this.tooltipEl.style.top = `${top}px`;
+    if (html !== this.lastTooltipHtml) {
+      this.tooltipEl.innerHTML = html;
+      this.lastTooltipHtml = html;
+    }
+    if (!this.lastTooltipVisible) {
+      this.tooltipEl.classList.add('visible');
+      this.lastTooltipVisible = true;
+    }
+    const left = Math.round(Math.min(cssW - 220, Math.max(8, hx + 14)));
+    const top = Math.round(Math.min(cssH - 68, Math.max(8, hy + 14)));
+    if (left !== this.lastTooltipLeft) {
+      this.tooltipEl.style.left = `${left}px`;
+      this.lastTooltipLeft = left;
+    }
+    if (top !== this.lastTooltipTop) {
+      this.tooltipEl.style.top = `${top}px`;
+      this.lastTooltipTop = top;
+    }
+  }
+
+  override dispose(): void {
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
+    super.dispose();
   }
 }
