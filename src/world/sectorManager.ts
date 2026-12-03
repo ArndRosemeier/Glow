@@ -2314,14 +2314,17 @@ export class SectorManager {
 
   private activePerimeterExtent = GRID_PERIMETER_BARRIER_EXTENT;
   private activeOverheadCeilingAgl: number | null = null;
+  private activeOverheadCeilingWorldY: number | null = null;
 
   /**
    * Configures the active playable perimeter half-extent (`±300m / ±600m / ±1200m` in competitive
-   * arenas or `±1600m` open world) and optional overhead energy ceiling AGL (`~65m` or `null`).
+   * arenas or `±1600m` open world), optional overhead energy ceiling AGL (`~65m` or `null`), and
+   * optional unified world ceiling elevation (`overheadCeilingWorldY`) synced 1:1 with the visual ceiling.
    */
   setActiveArenaBounds(
     halfExtent: number = GRID_PERIMETER_BARRIER_EXTENT,
     overheadCeilingAgl: number | null = null,
+    overheadCeilingWorldY: number | null = null,
   ): void {
     this.activePerimeterExtent =
       Number.isFinite(halfExtent) && halfExtent > 0
@@ -2331,6 +2334,12 @@ export class SectorManager {
       overheadCeilingAgl !== null && Number.isFinite(overheadCeilingAgl) && overheadCeilingAgl > 0
         ? overheadCeilingAgl
         : null;
+    this.activeOverheadCeilingWorldY =
+      overheadCeilingWorldY !== null &&
+      Number.isFinite(overheadCeilingWorldY) &&
+      overheadCeilingWorldY > 0
+        ? overheadCeilingWorldY
+        : null;
   }
 
   getActivePerimeterExtent(): number {
@@ -2339,6 +2348,10 @@ export class SectorManager {
 
   getOverheadCeilingAgl(): number | null {
     return this.activeOverheadCeilingAgl;
+  }
+
+  getOverheadCeilingWorldY(): number | null {
+    return this.activeOverheadCeilingWorldY;
   }
 
   /**

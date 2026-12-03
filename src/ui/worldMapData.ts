@@ -1627,6 +1627,20 @@ export function drawActorSymbol(
     ctx.strokeStyle = '#ffe9c2';
     ctx.lineWidth = 0.8 * scale;
     ctx.strokeRect(-s, -s, s * 2, s * 2);
+  } else if (actor.role === 'peacekeeper') {
+    // Neutral Peacekeeper Warden: crisp white-silver sentinel diamond
+    const r = 4.5 * scale;
+    ctx.beginPath();
+    ctx.moveTo(0, -r);
+    ctx.lineTo(r, 0);
+    ctx.lineTo(0, r);
+    ctx.lineTo(-r, 0);
+    ctx.closePath();
+    ctx.fillStyle = actor.hostile ? '#ff4270' : '#dceeff';
+    ctx.fill();
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.25 * scale;
+    ctx.stroke();
   } else {
     // Builder: sleek faction-colored diamond
     const r = 3.8 * scale;

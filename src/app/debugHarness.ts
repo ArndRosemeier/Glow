@@ -46,6 +46,7 @@ import {
   type MatchModeConfig,
   type MatchModeController,
   type MatchModeId,
+  type MatchModeSnapshot,
   type MatchModeVisuals,
   type NetConnectionStatus,
   type PilotHitWeaponKind,
@@ -125,6 +126,7 @@ import {
   evaluateEWHighway,
   evaluateNSHighway,
   isChasmAt,
+  isPointInsideTunnelBore,
   type PerimeterBarrierState,
   type SectorManager,
   type SovereignCampaignProgress,
@@ -282,9 +284,13 @@ export interface GlowDebugStats {
   coreTiers: Record<string, number>;
   arenaHalfExtent: number;
   overheadCeilingAgl: number | null;
+  overheadCeilingWorldY: number | null;
   carryingFlag: boolean;
+  localEliminated: boolean;
+  inMountainTunnel: boolean;
   competitiveWardenCount: number;
   wardenBountyCount: number;
+  peacekeeperIds: string[];
 }
 
 export interface DebugDestructibleTarget {
@@ -569,6 +575,7 @@ export interface GlowDebugHook {
     amount: number,
     source?: 'combat' | 'fall',
   ): { integrity: number; isGameOver: boolean; reassembling: boolean };
+  completeReassemblyNow(): { integrity: number; reassembling: boolean };
   unlockAllForms(): PlayerFormId[];
   setDifficulty(id: DifficultyId): DifficultyId;
   getDifficulty(): DifficultyId;
@@ -597,6 +604,7 @@ export interface GlowDebugHook {
     competitiveWardenCount: number;
     factionNpcCount: number;
   };
+  getMatchState(): MatchModeSnapshot;
   getStats(): GlowDebugStats;
 }
 
@@ -3034,6 +3042,16 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
         reassembling: controller.isReassembling,
       };
     },
+    completeReassemblyNow: () => {
+      for (let i = 0; i < 120 && controller.isReassembling; i++) {
+        controller.update(0.05, ctx.input, ctx.combatWorldQuery);
+      }
+      ctx.updateHudState(controller.getState());
+      return {
+        integrity: controller.integrity,
+        reassembling: controller.isReassembling,
+      };
+    },
     unlockAllForms: () => {
       const mode = controller.mode;
       formUnlockStore.unlock('hover_prism', mode, 'relic_shrine', 'playtest_shrine_prism');
@@ -3060,7 +3078,10 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
     hasHostilesNear: (radius = 120) =>
       actorSystem.hasHostilesNear(controller.getState().position, radius),
     damageActor: (actorId: string, amount: number) => {
-      const res = actorSystem.damageActor(actorId, amount, { source: 'player' });
+      const res = actorSystem.damageActor(actorId, amount, {
+        source: 'player',
+        attackerPilotId: ctx.getLocalPilotId(),
+      });
       ctx.updateHudState(controller.getState());
       return res;
     },
@@ -3176,6 +3197,7 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
         factionNpcCount: aStats.total - aStats.peacekeepers,
       };
     },
+    getMatchState: () => matchModeController.exportSnapshot(),
     getStats: (): GlowDebugStats => {
       const state = controller.getState();
       const m = ctx.sampleEngineMetrics(state);
@@ -3339,9 +3361,23 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
         coreTiers: { ...upgradeStore.exportModeState(state.mode).coreTiers },
         arenaHalfExtent: sectorManager.getActivePerimeterExtent(),
         overheadCeilingAgl: sectorManager.getOverheadCeilingAgl(),
+        overheadCeilingWorldY: sectorManager.getOverheadCeilingWorldY(),
         carryingFlag: controller.isCarryingFlag,
+        localEliminated: matchModeController.isPilotEliminated(ctx.getLocalPilotId()),
+        inMountainTunnel:
+          isPointInsideTunnelBore(
+            state.position.x,
+            state.position.y + 1.0,
+            state.position.z,
+            sectorManager.getTunnelsInActiveSectors(),
+            ctx.getActiveWorldSeed(),
+          ) !== null,
         competitiveWardenCount: actorSystem.getCompetitiveWardenCount(),
         wardenBountyCount: matchSnap.war.wardenBounties?.length ?? 0,
+        peacekeeperIds: actorSystem
+          .getMapActors()
+          .filter((a) => a.role === 'peacekeeper')
+          .map((a) => a.id),
       };
     },
   };

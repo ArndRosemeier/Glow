@@ -949,6 +949,11 @@ export class SovereignCoreSystem {
     return this._worldSeed;
   }
 
+  /** Toggles visibility of all 3D Sovereign Core shrines/beams (suppressed inside competitive arenas). */
+  setVisible(visible: boolean): void {
+    this.root.visible = visible;
+  }
+
   /** Returns the active 5-tier difficulty ID applied to Sovereign Core raid encounters. */
   getDifficulty(): DifficultyId {
     return this.difficultyId;

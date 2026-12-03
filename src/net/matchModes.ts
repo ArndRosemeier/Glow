@@ -13,6 +13,9 @@ import {
   evalBaseTerrainHeight,
   getBorderCheckpoints,
   isChasmAt,
+  isPointInMountainTunnel,
+  isPointInsideTunnelBore,
+  type MountainTunnelSpec,
   type RelayGateSnapshot,
   type SovereignCoreId,
 } from '../world/index.ts';
@@ -532,6 +535,8 @@ export interface ResolveFurthestSafeArenaSpawnParams {
   readonly avoidPoints?: ReadonlyArray<ArenaRespawnPoint>;
   readonly sampleGroundY?: (x: number, z: number) => number;
   readonly isPointSafe?: (x: number, z: number) => boolean;
+  /** Active mountain tunnels to explicitly exclude from spawn points so pilots never spawn inside a bore. */
+  readonly tunnels?: ReadonlyArray<MountainTunnelSpec>;
   readonly sampleCount?: number;
   readonly margin?: number;
 }
@@ -539,8 +544,9 @@ export interface ResolveFurthestSafeArenaSpawnParams {
 /**
  * Deterministic Max-Min Furthest-Safe Respawn solver for competitive arenas (`CTF` & `Tournament`).
  * Samples `24–32` interior grounded points well inside `±(arenaHalfExtent - margin)` (default `36m`),
- * rejects chasms and obstructed/unsafe points, and returns the candidate maximizing the **minimum
- * distance** (`argmax min dist`) to every active opposing pilot (with tie-break away from `avoidPoints`).
+ * rejects chasms, mountain tunnel bores, and obstructed/unsafe points, and returns the candidate
+ * maximizing the **minimum distance** (`argmax min dist`) to every active opposing pilot (with
+ * tie-break away from `avoidPoints`).
  */
 export function resolveFurthestSafeArenaSpawn(
   params: ResolveFurthestSafeArenaSpawnParams,
@@ -550,6 +556,7 @@ export function resolveFurthestSafeArenaSpawn(
   const usable = Math.max(24, safeHalf - margin);
   const count = Math.max(24, Math.min(32, Math.floor(params.sampleCount ?? 28)));
   const goldenAngle = 2.399963229728653;
+  const tunnels = params.tunnels;
 
   const sampleY = (x: number, z: number): number => {
     if (params.sampleGroundY) {
@@ -557,6 +564,14 @@ export function resolveFurthestSafeArenaSpawn(
       if (Number.isFinite(h)) return h;
     }
     return evalBaseTerrainHeight(x, z, params.seed);
+  };
+
+  const isInsideAnyTunnel = (x: number, gy: number, z: number): boolean => {
+    if (!tunnels || tunnels.length === 0) return false;
+    return (
+      isPointInsideTunnelBore(x, gy + 1.0, z, tunnels, params.seed) !== null ||
+      isPointInMountainTunnel(x, z, tunnels, params.seed, 6)
+    );
   };
 
   let best: ArenaRespawnCandidate | null = null;
@@ -570,6 +585,8 @@ export function resolveFurthestSafeArenaSpawn(
     const cz = Math.max(-usable, Math.min(usable, Math.sin(angle) * ringRadius));
 
     if (isChasmAt(cx, cz, params.seed)) continue;
+    const gy = sampleY(cx, cz);
+    if (isInsideAnyTunnel(cx, gy, cz)) continue;
     if (params.isPointSafe && !params.isPointSafe(cx, cz)) continue;
 
     let minEnemyDist = Infinity;
@@ -598,7 +615,6 @@ export function resolveFurthestSafeArenaSpawn(
     const score = minEnemyDist - avoidPenalty;
     if (score > bestScore) {
       bestScore = score;
-      const gy = sampleY(cx, cz);
       // Face cleanly inward toward arena center (0, 0) using Glow yaw convention (-sin(yaw), -cos(yaw))
       const yaw = Math.atan2(cx, cz);
       best = {
@@ -613,7 +629,22 @@ export function resolveFurthestSafeArenaSpawn(
 
   if (best) return best;
 
-  // Deterministic fallback inside arena bounds
+  // Deterministic open-air fallback inside arena bounds (still skipping chasms & tunnel bores)
+  for (let step = 0; step < 12; step++) {
+    const ang = step * (Math.PI / 6);
+    const fx = Math.cos(ang) * usable * 0.5;
+    const fz = Math.sin(ang) * usable * 0.5;
+    if (isChasmAt(fx, fz, params.seed)) continue;
+    const fgy = sampleY(fx, fz);
+    if (isInsideAnyTunnel(fx, fgy, fz)) continue;
+    return {
+      x: Math.round(fx * 100) / 100,
+      y: fgy + 0.6,
+      z: Math.round(fz * 100) / 100,
+      yaw: Math.atan2(fx, fz),
+      minEnemyDist: usable * 0.5,
+    };
+  }
   const gy = sampleY(0, usable * 0.5);
   return {
     x: 0,
@@ -671,6 +702,7 @@ export interface SovereignCoreStatusInput {
 export interface MatchStartContext {
   readonly liberatedCoreIds?: ReadonlyArray<SovereignCoreId>;
   readonly sampleGroundY?: (x: number, z: number) => number;
+  readonly tunnels?: ReadonlyArray<MountainTunnelSpec>;
   readonly initialPilots?: ReadonlyArray<{
     readonly pilotId: number;
     readonly name: string;
@@ -890,26 +922,43 @@ function resolveSafeStandCoords(
   baseZ: number,
   seed: number,
   sampleGroundY?: (x: number, z: number) => number,
+  tunnels?: ReadonlyArray<MountainTunnelSpec>,
 ): { x: number; y: number; z: number } {
+  const sampleAt = (x: number, z: number): number => {
+    const sampled = sampleGroundY?.(x, z);
+    return typeof sampled === 'number' && Number.isFinite(sampled)
+      ? sampled
+      : evalBaseTerrainHeight(x, z, seed);
+  };
+  const isBlocked = (x: number, z: number): boolean => {
+    if (isChasmAt(x, z, seed)) return true;
+    if (tunnels && tunnels.length > 0) {
+      const gy = sampleAt(x, z);
+      if (
+        isPointInsideTunnelBore(x, gy + 1.0, z, tunnels, seed) !== null ||
+        isPointInMountainTunnel(x, z, tunnels, seed, 8)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   let sx = baseX;
   let sz = baseZ;
-  if (isChasmAt(sx, sz, seed)) {
-    for (let offset = 20; offset <= 120; offset += 20) {
-      if (!isChasmAt(baseX, baseZ + offset, seed)) {
+  if (isBlocked(sx, sz)) {
+    for (let offset = 24; offset <= 168; offset += 24) {
+      if (!isBlocked(baseX, baseZ + offset)) {
         sz = baseZ + offset;
         break;
       }
-      if (!isChasmAt(baseX, baseZ - offset, seed)) {
+      if (!isBlocked(baseX, baseZ - offset)) {
         sz = baseZ - offset;
         break;
       }
     }
   }
-  const sampled = sampleGroundY?.(sx, sz);
-  const sy =
-    typeof sampled === 'number' && Number.isFinite(sampled)
-      ? sampled
-      : evalBaseTerrainHeight(sx, sz, seed);
+  const sy = sampleAt(sx, sz);
   return { x: sx, y: sy, z: sz };
 }
 
@@ -917,10 +966,11 @@ function createInitialCtfFlags(
   arenaHalfExtent: number,
   seed: number,
   sampleGroundY?: (x: number, z: number) => number,
+  tunnels?: ReadonlyArray<MountainTunnelSpec>,
 ): Record<CoalitionId, MutableCtfFlag> {
   const standDist = Math.round(arenaHalfExtent * CTF_STAND_EXTENT_FRACTION);
-  const hpPos = resolveSafeStandCoords(-standDist, 0, seed, sampleGroundY);
-  const icPos = resolveSafeStandCoords(standDist, 0, seed, sampleGroundY);
+  const hpPos = resolveSafeStandCoords(-standDist, 0, seed, sampleGroundY, tunnels);
+  const icPos = resolveSafeStandCoords(standDist, 0, seed, sampleGroundY, tunnels);
   return {
     harmonic_pact: {
       team: 'harmonic_pact',
@@ -1255,6 +1305,7 @@ export class MatchModeController {
             this.arenaHalfExtent,
             config.seed ?? this.seed,
             context.sampleGroundY ?? this.lastGroundSampler,
+            context.tunnels,
           )
         : null;
 

@@ -486,3 +486,111 @@ export class CameraRig {
     }
   }
 }
+
+export interface SpectatorCandidatePilot {
+  readonly playerId: number;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+}
+
+export interface SpectatorOrbitCameraInput {
+  readonly pilots: readonly SpectatorCandidatePilot[];
+  readonly isPilotEliminated: (pilotId: number) => boolean;
+  readonly elapsedSec: number;
+  readonly sampleGroundY: (x: number, z: number) => number;
+  readonly raycastSolidInto: (
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxDist: number,
+    out: { distance: number; nx: number; ny: number; nz: number },
+    includeCeilings?: boolean,
+    includeSurfaces?: boolean,
+  ) => boolean;
+  readonly orbitRadius?: number;
+  readonly orbitHeight?: number;
+  readonly safetyCushion?: number;
+}
+
+export interface SpectatorOrbitCameraOut {
+  readonly focus: THREE.Vector3;
+  readonly cameraPos: THREE.Vector3;
+  targetPilotId: number | null;
+  clampedBySolid: boolean;
+}
+
+const spectatorDesiredOffset = new THREE.Vector3();
+const spectatorOrbitDir = new THREE.Vector3();
+const spectatorHitScratch = { distance: 0, nx: 0, ny: 1, nz: 0 };
+
+/**
+ * Zero-allocation spectator orbit camera solver for eliminated Stock Tournament pilots:
+ * - Strictly selects only non-eliminated pilots (`!isPilotEliminated(p.playerId)`), falling back
+ *   to arena center `(0, groundY + 14, 0)` when no live contenders remain.
+ * - Raycasts from `focus` toward the desired orbit position via `raycastSolidInto` and pulls the
+ *   camera inward with a `2.5m` safety cushion so it never clips into pillars, walls, or tunnels.
+ */
+export function resolveSpectatorOrbitCameraPose(
+  input: SpectatorOrbitCameraInput,
+  out: SpectatorOrbitCameraOut,
+): SpectatorOrbitCameraOut {
+  let aliveTarget: SpectatorCandidatePilot | null = null;
+  for (let i = 0; i < input.pilots.length; i++) {
+    const candidate = input.pilots[i]!;
+    if (!input.isPilotEliminated(candidate.playerId)) {
+      aliveTarget = candidate;
+      break;
+    }
+  }
+
+  if (aliveTarget) {
+    out.focus.set(aliveTarget.x, aliveTarget.y + 4, aliveTarget.z);
+    out.targetPilotId = aliveTarget.playerId;
+  } else {
+    const centerGroundY = input.sampleGroundY(0, 0);
+    out.focus.set(0, centerGroundY + 14, 0);
+    out.targetPilotId = null;
+  }
+
+  const orbitYaw = input.elapsedSec * 0.28;
+  const horizRadius = input.orbitRadius ?? 44;
+  const heightOffset = (input.orbitHeight ?? 24) + Math.sin(input.elapsedSec * 0.6) * 2.5;
+  spectatorDesiredOffset.set(
+    Math.sin(orbitYaw) * horizRadius,
+    heightOffset,
+    Math.cos(orbitYaw) * horizRadius,
+  );
+  const desiredDist = spectatorDesiredOffset.length();
+  if (desiredDist > 1e-4) {
+    spectatorOrbitDir.copy(spectatorDesiredOffset).divideScalar(desiredDist);
+    const cushion = input.safetyCushion ?? 2.5;
+    if (
+      input.raycastSolidInto(
+        out.focus,
+        spectatorOrbitDir,
+        desiredDist,
+        spectatorHitScratch,
+        true,
+        true,
+      ) &&
+      spectatorHitScratch.distance < desiredDist
+    ) {
+      const safeDist = Math.max(4.0, spectatorHitScratch.distance - cushion);
+      out.cameraPos.copy(out.focus).addScaledVector(spectatorOrbitDir, safeDist);
+      out.clampedBySolid = true;
+    } else {
+      out.cameraPos.copy(out.focus).add(spectatorDesiredOffset);
+      out.clampedBySolid = false;
+    }
+  } else {
+    out.cameraPos.copy(out.focus).add(spectatorDesiredOffset);
+    out.clampedBySolid = false;
+  }
+
+  const camGroundY = input.sampleGroundY(out.cameraPos.x, out.cameraPos.z);
+  if (Number.isFinite(camGroundY) && out.cameraPos.y < camGroundY + 3.0) {
+    out.cameraPos.y = camGroundY + 3.0;
+  }
+  return out;
+}
+

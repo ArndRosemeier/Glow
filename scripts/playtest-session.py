@@ -1524,8 +1524,330 @@ def main() -> int:
                 page.evaluate("() => window.__GLOW_DEBUG__.returnToTitle()")
                 run_live_sim(page, 0.15)
 
-            # Restore default Weavers allegiance cleanly before final cleanup
+            # Restore default Weavers allegiance cleanly before Scenario 8
             page.evaluate("() => window.__GLOW_DEBUG__.setAllegiance('weavers')")
+
+            # =====================================================================
+            # SCENARIO 8 — Live Competitive CTF & Stock Tournament End-to-End Playtest
+            # =====================================================================
+            print("[Scenario 8] Live Competitive CTF (600M) & Stock Tournament (3 Lives) playtest...", flush=True)
+            page.click('[data-ref="normalBtn"]')
+            run_live_sim(page, 0.25)
+
+            # 8a. Launch CAPTURE THE FLAG (SMALL 600M) via real [P] War Room UI clicks!
+            page.keyboard.press("KeyP")
+            run_live_sim(page, 0.15)
+            page.click('.gvec-seg-group[data-seg="campaignStyle"] button[data-val="capture_the_flag"]')
+            page.click('.gvec-seg-group[data-seg="arenaSize"] button[data-val="small"]')
+            page.click('[data-ref="launchBtn"]')
+            run_live_sim(page, 0.35)
+
+            ctf_start = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    const s = d.getStats();
+                    const coresEl = document.querySelector('[data-ref="campaignCoresPill"]');
+                    const guideEl = document.querySelector('[data-ref="onboardingGuide"]');
+                    return {
+                        matchMode: s.matchMode,
+                        arenaHalfExtent: s.arenaHalfExtent,
+                        overheadCeilingWorldY: s.overheadCeilingWorldY,
+                        inMountainTunnel: s.inMountainTunnel,
+                        visiblePoiHudMarkers: s.visiblePoiHudMarkers,
+                        competitiveWardenCount: s.competitiveWardenCount,
+                        coresHidden: !coresEl || getComputedStyle(coresEl).display === 'none',
+                        guideHidden: !guideEl || guideEl.classList.contains('hidden') || getComputedStyle(guideEl).display === 'none',
+                        barrier: d.getPerimeterBarrierState(),
+                    };
+                }"""
+            )
+            assert ctf_start["matchMode"] == "capture_the_flag", f"CTF did not launch: {ctf_start}"
+            assert abs(ctf_start["arenaHalfExtent"] - 300) < 1, f"Expected SMALL 600M (±300m) arena: {ctf_start}"
+            assert ctf_start["inMountainTunnel"] is False, f"Small-600M CTF spawned inside a tunnel bore! {ctf_start}"
+            assert ctf_start["visiblePoiHudMarkers"] == 0, f"Open-world POI markers leaked into CTF: {ctf_start}"
+            assert ctf_start["coresHidden"] is True, f"CORES pill leaked into CTF: {ctf_start}"
+            assert ctf_start["guideHidden"] is True, f"Open-world GUIDE leaked into CTF: {ctf_start}"
+            assert ctf_start["barrier"] and ctf_start["barrier"]["overheadCeilingVisible"] is True, (
+                f"Overhead ceiling not visible in CTF: {ctf_start}"
+            )
+
+            # 8b. Drive full-boost into the shrunk ±300m East perimeter barrier (0 clip!)
+            print("  [S8b] Testing shrunk ±300m perimeter barrier clamp...", flush=True)
+            page.evaluate("() => window.__GLOW_DEBUG__.teleportTo(286, 0, -Math.PI / 2)")
+            page.keyboard.down("KeyW")
+            page.keyboard.down("ShiftLeft")
+            ctf_barrier_samples = run_live_sim(page, 0.65)
+            page.keyboard.up("ShiftLeft")
+            page.keyboard.up("KeyW")
+            assert_no_nan_or_fallthrough(ctf_barrier_samples, "Scenario8_CtfBarrier")
+            max_abs_coord = max(max(abs(s["pos"]["x"]), abs(s["pos"]["z"])) for s in ctf_barrier_samples)
+            assert max_abs_coord <= 300.05, f"Player clipped past shrunk ±300m barrier! max={max_abs_coord}"
+
+            # 8c. Morph to Delta Wing and climb aggressively into the overhead energy ceiling
+            print("  [S8c] Climbing Delta Wing into overhead energy ceiling...", flush=True)
+            page.evaluate("() => window.__GLOW_DEBUG__.teleportTo(0, 40, 0)")
+            page.keyboard.press("Digit3")
+            run_live_sim(page, 0.1)
+            page.keyboard.down("KeyW")
+            page.keyboard.down("Space")
+            ctf_ceil_samples = run_live_sim(page, 1.5, 0.25)
+            page.keyboard.up("Space")
+            page.keyboard.up("KeyW")
+            assert_no_nan_or_fallthrough(ctf_ceil_samples, "Scenario8_CtfCeiling")
+            ctf_ceil_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            ceil_world_y = ctf_ceil_stats["overheadCeilingWorldY"]
+            peak_flyer_y = max(s["pos"]["y"] for s in ctf_ceil_samples)
+            assert ceil_world_y is not None and peak_flyer_y <= ceil_world_y + 0.35, (
+                f"Flyer rose above visual overhead ceiling! peakY={peak_flyer_y:.2f} > ceilingY={ceil_world_y}"
+            )
+
+            # Capture live CTF airborne screenshot with daylight-readable overhead ceiling & clean HUD
+            pt09_path = OUT_DIR / "pt09_ctf_live.png"
+            capture_png(cdp, page, pt09_path)
+
+            # 8d. Pick up enemy Iron Concord flag -> verify -40% speed + 30m AGL cap, then deliver for 1-0 capture!
+            print("  [S8d] Picking up & delivering enemy flag (1-0)...", flush=True)
+            ctf_stands = page.evaluate(
+                """() => {
+                    const snap = window.__GLOW_DEBUG__.getMatchState();
+                    return {
+                        hp: snap.war.ctf.flags.harmonic_pact,
+                        ic: snap.war.ctf.flags.iron_concord,
+                    };
+                }"""
+            )
+            page.evaluate(
+                f"() => window.__GLOW_DEBUG__.teleportTo({ctf_stands['ic']['standX']}, {ctf_stands['ic']['standZ']}, Math.PI / 2)"
+            )
+            run_live_sim(page, 0.2)
+            page.keyboard.down("KeyW")
+            page.keyboard.down("Space")
+            carrier_samples = run_live_sim(page, 0.65, 0.2)
+            page.keyboard.up("Space")
+            page.keyboard.up("KeyW")
+            ctf_carrying = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            assert ctf_carrying["carryingFlag"] is True, f"Failed to pick up enemy flag: {ctf_carrying}"
+            carrier_agl = ctf_carrying["playerPos"]["y"] - ctf_carrying["groundHeight"]
+            assert carrier_agl <= 31.5, f"Flag carrier exceeded 30m AGL cap! agl={carrier_agl:.2f}"
+            carrier_peak_speed = max(s["speed"] for s in carrier_samples)
+            assert carrier_peak_speed <= 65.0, (
+                f"Flag carrier -40% speed penalty not enforced! peak_speed={carrier_peak_speed:.2f}"
+            )
+
+            # Deliver enemy flag to own Harmonic Pact stand -> verify 1-0 capture!
+            page.evaluate(
+                f"() => window.__GLOW_DEBUG__.teleportTo({ctf_stands['hp']['standX']}, {ctf_stands['hp']['standZ']}, 0)"
+            )
+            run_live_sim(page, 0.2)
+            ctf_after_cap = page.evaluate(
+                """() => {
+                    const snap = window.__GLOW_DEBUG__.getMatchState();
+                    return {
+                        captures: snap.war.ctf.captures,
+                        carryingFlag: window.__GLOW_DEBUG__.getStats().carryingFlag,
+                    };
+                }"""
+            )
+            assert ctf_after_cap["captures"]["harmonic_pact"] >= 1, (
+                f"CTF flag delivery did not score 1-0! {ctf_after_cap}"
+            )
+            assert ctf_after_cap["carryingFlag"] is False, f"Still carrying flag after delivery: {ctf_after_cap}"
+
+            # 8e. Open Tactical Arena Map [M] in CTF -> verify un-truncated competitive header & legend!
+            print("  [S8e] Verifying Tactical Arena Map header & competitive legend...", flush=True)
+            page.keyboard.press("KeyM")
+            run_live_sim(page, 0.15)
+            ctf_map_check = page.evaluate(
+                """() => {
+                    const titleEl = document.querySelector('[data-ref="mapTitle"]');
+                    const statsEl = document.querySelector('[data-ref="mapStats"]');
+                    const statsRow = statsEl ? statsEl.parentElement : null;
+                    const legendEl = document.querySelector('[data-ref="legendItems"]');
+                    return {
+                        title: titleEl?.textContent?.trim() || '',
+                        stats: statsEl?.textContent?.trim() || '',
+                        statsTruncated: statsRow ? statsRow.scrollWidth > statsRow.clientWidth + 2 : false,
+                        legendText: legendEl?.textContent?.trim() || '',
+                    };
+                }"""
+            )
+            assert "CAPTURE THE FLAG" in ctf_map_check["stats"] and "600M ARENA" in ctf_map_check["stats"], (
+                f"CTF map header missing competitive summary: {ctf_map_check}"
+            )
+            assert ctf_map_check["statsTruncated"] is False, f"CTF map header truncated: {ctf_map_check}"
+            assert "Arena Border" in ctf_map_check["legendText"], f"Missing Arena Border in CTF legend: {ctf_map_check}"
+            assert "Flag Stand / Carrier" in ctf_map_check["legendText"], f"Missing Flag Stand in CTF legend: {ctf_map_check}"
+            assert "Neutral Warden" in ctf_map_check["legendText"], f"Missing Neutral Warden in CTF legend: {ctf_map_check}"
+            assert "Harvester" not in ctf_map_check["legendText"] and "Builder" not in ctf_map_check["legendText"], (
+                f"Open-world legend entries leaked into CTF map: {ctf_map_check}"
+            )
+            pt10_path = OUT_DIR / "pt10_ctf_worldmap.png"
+            capture_png(cdp, page, pt10_path)
+            page.keyboard.press("KeyM")
+            run_live_sim(page, 0.1)
+
+            # 8f. Launch STOCK TOURNAMENT (SMALL 600M, 3 LIVES) via real [P] War Room UI clicks!
+            print("  [S8f] Launching Stock Tournament (600M, 3 Lives), provoking Neutral Warden & testing 0-lives spectator...", flush=True)
+            page.keyboard.press("KeyP")
+            run_live_sim(page, 0.15)
+            page.click('.gvec-seg-group[data-seg="campaignStyle"] button[data-val="stock_tournament"]')
+            page.click('.gvec-seg-group[data-seg="arenaSize"] button[data-val="small"]')
+            page.click('.gvec-seg-group[data-seg="stockLives"] button[data-val="3"]')
+            page.click('[data-ref="launchBtn"]')
+            run_live_sim(page, 0.25)
+
+            # Provoke a Neutral Warden as a Weaver (Harmonic Pact) -> MUST hit cleanly & trigger Warden Bounty!
+            warden_provoke = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    const s0 = d.getStats();
+                    const wardenId = s0.peacekeeperIds[0] || null;
+                    const hitRes = wardenId ? d.damageActor(wardenId, 35) : null;
+                    const s1 = d.getStats();
+                    return {
+                        allegiance: s0.allegianceFaction,
+                        inMountainTunnel: s0.inMountainTunnel,
+                        wardenId,
+                        hitRes,
+                        wardenBountyCount: s1.wardenBountyCount,
+                    };
+                }"""
+            )
+            assert warden_provoke["allegiance"] == "weavers", f"Expected Weaver allegiance: {warden_provoke}"
+            assert warden_provoke["inMountainTunnel"] is False, f"Tournament spawned in tunnel: {warden_provoke}"
+            assert warden_provoke["wardenId"] is not None, f"No Neutral Warden found: {warden_provoke}"
+            assert warden_provoke["hitRes"]["handled"] is True, f"Warden hit did not register: {warden_provoke}"
+            assert warden_provoke["hitRes"]["friendlyFireBlocked"] is False, (
+                f"Harmonic Pact shot on Neutral Warden triggered friendlyFireBlocked! {warden_provoke}"
+            )
+            assert warden_provoke["wardenBountyCount"] >= 1, (
+                f"Warden provocation did not activate Warden Bounty Lock: {warden_provoke}"
+            )
+
+            # Lose all 3 stock lives down to 0 -> verify reassembly lockout on life 1 & ELIMINATED spectator orbit at 0 lives!
+            reass_fire_blocked = None
+            for _life_idx in range(3):
+                death_res = page.evaluate("() => window.__GLOW_DEBUG__.damagePlayer(999)")
+                run_live_sim(page, 0.1, 0.1)
+                if _life_idx == 0:
+                    assert death_res["reassembling"] is True, f"Expected reassembling after life 1 loss: {death_res}"
+                    # Verify real LMB + Q inputs while REASSEMBLING also spawn 0 bolts/abilities!
+                    reass_before = page.evaluate(
+                        """() => {
+                            const s = window.__GLOW_DEBUG__.getStats();
+                            const rb = document.querySelector('[data-ref="reassemblyBox"]');
+                            return {
+                                reassembling: s.reassembling,
+                                reassBoxVisible: Boolean(rb && rb.classList.contains('visible')),
+                                energy: s.energy,
+                            };
+                        }"""
+                    )
+                    assert reass_before["reassembling"] is True and reass_before["reassBoxVisible"] is True, (
+                        f"Expected RECOMPILING box visible during normal reassembly: {reass_before}"
+                    )
+                    page.mouse.move(640, 360)
+                    page.mouse.down(button="left")
+                    page.keyboard.press("KeyQ")
+                    run_live_sim(page, 0.15, 0.15)
+                    page.mouse.up(button="left")
+                    reass_fire_blocked = page.evaluate(
+                        """() => {
+                            const s = window.__GLOW_DEBUG__.getStats();
+                            return {
+                                activeBolts: s.activeBolts,
+                                activeShockwaves: s.activeShockwaves,
+                                beamActive: s.beamActive,
+                                energy: s.energy,
+                            };
+                        }"""
+                    )
+                    assert reass_fire_blocked["activeBolts"] == 0 and reass_fire_blocked["beamActive"] is False, (
+                        f"CRITICAL #2 REGRESSION: Reassembling pilot fired weapon! {reass_fire_blocked}"
+                    )
+                    assert reass_fire_blocked["energy"] >= reass_before["energy"] - 0.1, (
+                        f"CRITICAL #2 REGRESSION: Reassembling pilot triggered [Q] ability! {reass_fire_blocked}"
+                    )
+                if _life_idx < 2:
+                    # Complete real CycleController reassembly countdown deterministically before next lethal hit
+                    done_re = page.evaluate("() => window.__GLOW_DEBUG__.completeReassemblyNow()")
+                    assert done_re["reassembling"] is False and done_re["integrity"] > 0, (
+                        f"Reassembly did not complete cleanly: {done_re}"
+                    )
+                    run_live_sim(page, 0.1, 0.1)
+
+            run_live_sim(page, 0.4)
+            elim_before_fire = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    const s = d.getStats();
+                    const statusBanner = document.querySelector('[data-ref="matchStatusBanner"]');
+                    const matchPanel = document.querySelector('[data-ref="matchHud"]');
+                    const reassBox = document.querySelector('[data-ref="reassemblyBox"]');
+                    return {
+                        localEliminated: s.localEliminated,
+                        reassembling: s.reassembling,
+                        activeBolts: s.activeBolts,
+                        activeShockwaves: s.activeShockwaves,
+                        beamActive: s.beamActive,
+                        energy: s.energy,
+                        statusBannerVisible: Boolean(statusBanner && !statusBanner.classList.contains('hidden')),
+                        statusBannerText: statusBanner?.textContent?.trim() || '',
+                        matchPanelVisible: Boolean(matchPanel && !matchPanel.classList.contains('hidden')),
+                        reassBoxVisible: Boolean(reassBox && reassBox.classList.contains('visible')),
+                    };
+                }"""
+            )
+            assert elim_before_fire["localEliminated"] is True, f"Pilot not eliminated at 0 lives: {elim_before_fire}"
+            assert elim_before_fire["reassembling"] is False, (
+                f"CRITICAL #1 REGRESSION: Eliminated pilot stuck in reassembling! {elim_before_fire}"
+            )
+            assert elim_before_fire["reassBoxVisible"] is False, (
+                f"CRITICAL #1 REGRESSION: RECOMPILING box visible while eliminated! {elim_before_fire}"
+            )
+            assert elim_before_fire["matchPanelVisible"] is True, (
+                f"CRITICAL #1 REGRESSION: Match HUD hidden while eliminated! {elim_before_fire}"
+            )
+            assert elim_before_fire["statusBannerVisible"] is True and "ELIMINATED" in elim_before_fire["statusBannerText"], (
+                f"CRITICAL #1 REGRESSION: ELIMINATED spectator banner missing! {elim_before_fire}"
+            )
+
+            # Real LMB + Q inputs while eliminated MUST spawn 0 bolts/abilities!
+            page.mouse.move(640, 360)
+            page.mouse.down(button="left")
+            page.keyboard.press("KeyQ")
+            run_live_sim(page, 0.25)
+            page.mouse.up(button="left")
+            elim_after_fire = page.evaluate(
+                """() => {
+                    const s = window.__GLOW_DEBUG__.getStats();
+                    return {
+                        activeBolts: s.activeBolts,
+                        activeShockwaves: s.activeShockwaves,
+                        beamActive: s.beamActive,
+                        energy: s.energy,
+                    };
+                }"""
+            )
+            assert elim_after_fire["activeBolts"] == 0, (
+                f"CRITICAL #2 REGRESSION: Eliminated pilot fired bolts! {elim_after_fire}"
+            )
+            assert elim_after_fire["activeShockwaves"] == 0, (
+                f"CRITICAL #2 REGRESSION: Eliminated pilot fired seismic shells! {elim_after_fire}"
+            )
+            assert elim_after_fire["beamActive"] is False, (
+                f"CRITICAL #2 REGRESSION: Eliminated pilot fired beam! {elim_after_fire}"
+            )
+            assert elim_after_fire["energy"] >= elim_before_fire["energy"] - 0.1, (
+                f"CRITICAL #2 REGRESSION: Eliminated pilot triggered [Q] ability energy drain! before={elim_before_fire}, after={elim_after_fire}"
+            )
+
+            pt11_path = OUT_DIR / "pt11_tournament_spectator.png"
+            capture_png(cdp, page, pt11_path)
+
+            # Return cleanly to Title & verify clean state
+            page.evaluate("() => window.__GLOW_DEBUG__.returnToTitle()")
+            run_live_sim(page, 0.15)
 
             # Final engine budget & cleanup
             final_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
@@ -1557,7 +1879,38 @@ def main() -> int:
                 "factionHomeSpawnChecks": faction_spawn_checks,
                 "uiFactionStartChecks": ui_faction_start_checks,
             }
+            report["scenarios"]["scenario8_competitive_ctf_and_tournament"] = {
+                "ctfStart": {
+                    "arenaHalfExtent": ctf_start["arenaHalfExtent"],
+                    "inMountainTunnel": ctf_start["inMountainTunnel"],
+                    "visiblePoiHudMarkers": ctf_start["visiblePoiHudMarkers"],
+                    "coresHidden": ctf_start["coresHidden"],
+                    "guideHidden": ctf_start["guideHidden"],
+                },
+                "ctfMaxBarrierAbsCoord": round(max_abs_coord, 2),
+                "ctfPeakFlyerY": round(peak_flyer_y, 2),
+                "ctfOverheadCeilingWorldY": ceil_world_y,
+                "ctfCarrierAgl": round(carrier_agl, 2),
+                "ctfCapturesAfterDelivery": ctf_after_cap["captures"],
+                "ctfMapCheck": ctf_map_check,
+                "tournamentWardenProvoke": {
+                    "handled": warden_provoke["hitRes"]["handled"],
+                    "friendlyFireBlocked": warden_provoke["hitRes"]["friendlyFireBlocked"],
+                    "wardenBountyCount": warden_provoke["wardenBountyCount"],
+                },
+                "tournamentEliminatedCheck": {
+                    "localEliminated": elim_before_fire["localEliminated"],
+                    "reassembling": elim_before_fire["reassembling"],
+                    "statusBannerVisible": elim_before_fire["statusBannerVisible"],
+                    "matchPanelVisible": elim_before_fire["matchPanelVisible"],
+                    "boltsAfterFire": elim_after_fire["activeBolts"],
+                    "beamAfterFire": elim_after_fire["beamActive"],
+                },
+            }
             report["screenshots"].append({"name": "pt08_live_match_playtest", "png": inspect_png(pt08_path)})
+            report["screenshots"].append({"name": "pt09_ctf_live", "png": inspect_png(pt09_path)})
+            report["screenshots"].append({"name": "pt10_ctf_worldmap", "png": inspect_png(pt10_path)})
+            report["screenshots"].append({"name": "pt11_tournament_spectator", "png": inspect_png(pt11_path)})
             report["consoleErrors"] = console_errors
             report["pageErrors"] = page_errors
             report["finalTelemetry"] = {
@@ -1588,7 +1941,7 @@ def main() -> int:
         )
 
         print(
-            f"\nLIVE PLAYTEST PASSED: 7/7 scenarios verified, 8/8 screenshots captured in {OUT_DIR}, "
+            f"\nLIVE PLAYTEST PASSED: 8/8 scenarios verified, 11/11 screenshots captured in {OUT_DIR}, "
             f"0 console/page errors, {final_stats['registeredShaders']} canonical shaders, "
             f"{final_stats['runtimeCompiles']} runtime compiles, v{final_stats['version']}."
         )

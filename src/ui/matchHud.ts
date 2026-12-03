@@ -63,6 +63,13 @@ export interface ActiveMatchBriefingState {
   readonly durationSec: number;
 }
 
+export interface WaypointAvoidRect {
+  readonly x: number;
+  readonly y: number;
+  readonly halfW: number;
+  readonly halfH: number;
+}
+
 export interface MatchHudUpdateState {
   readonly visible: boolean;
   readonly telemetryOpen: boolean;
@@ -73,6 +80,7 @@ export interface MatchHudUpdateState {
   readonly activeWingmen?: readonly MatchHudWingmanInfo[];
   readonly showFrontlinePanel?: boolean;
   readonly objectiveWaypoint?: MatchObjectiveWaypointInput | null;
+  readonly avoidRects?: readonly WaypointAvoidRect[];
   readonly camera?: THREE.Camera;
   readonly viewportW?: number;
   readonly viewportH?: number;
@@ -605,6 +613,7 @@ export function projectMatchObjectiveWaypoint(
   camera: THREE.Camera,
   viewportW: number,
   viewportH: number,
+  avoidRects?: readonly WaypointAvoidRect[],
 ): ProjectedObjectiveWaypoint {
   const safeW = Math.max(1, viewportW);
   const safeH = Math.max(1, viewportH);
@@ -659,6 +668,34 @@ export function projectMatchObjectiveWaypoint(
   const scoreboardBottom = 228;
   if (screenX > scoreboardLeft && screenY < scoreboardBottom && safeH > scoreboardBottom + padBottom) {
     screenY = scoreboardBottom;
+  }
+
+  // Offset on-screen objective markers vertically away from locked target brackets & pilot labels
+  if (!offScreen && avoidRects && avoidRects.length > 0) {
+    const wpHalfW = 72;
+    const wpHalfH = 26;
+    const gap = 8;
+    for (let pass = 0; pass < 3; pass++) {
+      let shifted = false;
+      for (let i = 0; i < avoidRects.length; i++) {
+        const rect = avoidRects[i]!;
+        const dx = Math.abs(screenX - rect.x);
+        const dy = Math.abs(screenY - rect.y);
+        if (dx < wpHalfW + rect.halfW && dy < wpHalfH + rect.halfH) {
+          const aboveY = rect.y - rect.halfH - wpHalfH - gap;
+          const belowY = rect.y + rect.halfH + wpHalfH + gap;
+          if (aboveY >= padTop) {
+            screenY = aboveY;
+          } else if (belowY <= safeH - padBottom) {
+            screenY = belowY;
+          } else {
+            screenY = Math.max(padTop, Math.min(safeH - padBottom, aboveY));
+          }
+          shifted = true;
+        }
+      }
+      if (!shifted) break;
+    }
   }
 
   return {
@@ -1028,6 +1065,7 @@ export class MatchHud {
         state.camera,
         state.viewportW,
         state.viewportH,
+        state.avoidRects,
       );
       this.lastWaypoint = projected;
       if (this.waypointEl) {

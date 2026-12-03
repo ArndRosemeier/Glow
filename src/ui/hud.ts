@@ -4138,14 +4138,19 @@ export class GlowHud {
       this.statusQuantaEl.classList.toggle('standby', standby);
     }
 
-    if (this.campaignCoresPillEl && state.sovereignCampaign) {
-      const lib = state.sovereignCampaign.liberatedCount;
-      const tot = state.sovereignCampaign.totalCores;
-      const sig = `${lib}/${tot}`;
-      if (sig !== this.lastCampaignCoresSig) {
-        this.lastCampaignCoresSig = sig;
-        this.campaignCoresPillEl.textContent = `CORES ${lib}/${tot}`;
-        this.campaignCoresPillEl.classList.toggle('all-liberated', state.sovereignCampaign.allLiberated);
+    if (this.campaignCoresPillEl) {
+      if (state.sovereignCampaign) {
+        this.campaignCoresPillEl.style.display = '';
+        const lib = state.sovereignCampaign.liberatedCount;
+        const tot = state.sovereignCampaign.totalCores;
+        const sig = `${lib}/${tot}`;
+        if (sig !== this.lastCampaignCoresSig) {
+          this.lastCampaignCoresSig = sig;
+          this.campaignCoresPillEl.textContent = `CORES ${lib}/${tot}`;
+          this.campaignCoresPillEl.classList.toggle('all-liberated', state.sovereignCampaign.allLiberated);
+        }
+      } else {
+        this.campaignCoresPillEl.style.display = 'none';
       }
     }
 

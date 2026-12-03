@@ -4049,17 +4049,9 @@ export class ActorSystem {
       } else if (byPlayer) {
         this.notifyPlayerWeaponFiredInNexus(actor.position);
       }
-      return {
-        handled: false,
-        friendlyFireBlocked: true,
-        destroyed: false,
-        remainingHp: actor.hp,
-        appliedDamage: 0,
-        factionId: actor.factionId,
-        role: actor.role,
-      };
-    }
-    if (byPlayer && this.isFactionProtected(actor.factionId)) {
+      // Neutral Peacekeepers & Competitive Wardens are strictly neutral to ALL 4 factions
+      // (never rejected as Harmonic Pact friendly fire — fall through to clean hit registration).
+    } else if (byPlayer && this.isFactionProtected(actor.factionId)) {
       return {
         handled: false,
         friendlyFireBlocked: true,
@@ -4110,23 +4102,41 @@ export class ActorSystem {
       actor.hp = Math.max(0, actor.hp - hullDamage);
     }
     const def = FACTION_DEFINITIONS[actor.factionId];
+    const isPeacekeeper = actor.role === 'peacekeeper';
+    const burstBase = isPeacekeeper ? PALETTE_BASE.slate : def.baseColor;
+    const burstGlow = isPeacekeeper
+      ? PALETTE_GLOW.iceWhite
+      : shieldDeflected
+        ? PALETTE_GLOW.cyan
+        : def.glowColor;
 
     if (actor.hp > 0) {
       this.destructionSystem.spawnActorShatterBurst(
         resolvedHitPoint,
         resolvedHitDir,
-        def.baseColor,
-        shieldDeflected ? PALETTE_GLOW.cyan : def.glowColor,
+        burstBase,
+        burstGlow,
       );
-      return {
-        handled: true,
-        destroyed: false,
-        remainingHp: actor.hp,
-        appliedDamage,
-        shieldDeflected,
-        factionId: actor.factionId,
-        role: actor.role,
-      };
+      return isPeacekeeper
+        ? {
+            handled: true,
+            friendlyFireBlocked: false,
+            destroyed: false,
+            remainingHp: actor.hp,
+            appliedDamage,
+            shieldDeflected,
+            factionId: actor.factionId,
+            role: actor.role,
+          }
+        : {
+            handled: true,
+            destroyed: false,
+            remainingHp: actor.hp,
+            appliedDamage,
+            shieldDeflected,
+            factionId: actor.factionId,
+            role: actor.role,
+          };
     }
 
     // Actor shattered!
@@ -4134,29 +4144,42 @@ export class ActorSystem {
     const role = actor.role;
     const factionId = actor.factionId;
 
-    this.destructionSystem.spawnActorShatterBurst(pos, resolvedHitDir, def.baseColor, def.glowColor);
+    this.destructionSystem.spawnActorShatterBurst(pos, resolvedHitDir, burstBase, burstGlow);
     if (byPlayer) {
       if (role === 'aegis_bastion' || role === 'null_reaper') {
         this.quantaSystem.spawnShards(pos, 3, 3.0, this.sectorManager, 2);
       } else if (role === 'enforcer' || role === 'interceptor') {
         this.quantaSystem.spawnShards(pos, 2, 2.8, this.sectorManager, 2);
-      } else {
+      } else if (role !== 'peacekeeper') {
         this.quantaSystem.spawnShards(pos, 3, 2.8, this.sectorManager, 1);
       }
-      this.factionSystem.recordActorDestroyed(factionId);
+      if (role !== 'peacekeeper') {
+        this.factionSystem.recordActorDestroyed(factionId);
+      }
     }
     this.removeActorAt(idx);
 
     this.onActorDestroyed?.({ actorId, role, factionId, position: pos, source, byPlayer });
-    return {
-      handled: true,
-      destroyed: true,
-      remainingHp: 0,
-      appliedDamage,
-      shieldDeflected,
-      factionId,
-      role,
-    };
+    return isPeacekeeper
+      ? {
+          handled: true,
+          friendlyFireBlocked: false,
+          destroyed: true,
+          remainingHp: 0,
+          appliedDamage,
+          shieldDeflected,
+          factionId,
+          role,
+        }
+      : {
+          handled: true,
+          destroyed: true,
+          remainingHp: 0,
+          appliedDamage,
+          shieldDeflected,
+          factionId,
+          role,
+        };
   }
 
   /**
@@ -4173,10 +4196,16 @@ export class ActorSystem {
     if (!actor) {
       return { handled: false, stunned: false, destroyed: false, remainingHp: 0, stunRemaining: 0 };
     }
-    if (actor.role === 'peacekeeper' || (source === 'player' && this.isFactionProtected(actor.factionId))) {
-      if (actor.role === 'peacekeeper' && source === 'player') {
+    const isPeacekeeper = actor.role === 'peacekeeper';
+    if (isPeacekeeper) {
+      if (this.competitiveArenaEnabled) {
+        if (source === 'player' || source === 'ai') {
+          this.onWardenProvoked?.(null, source);
+        }
+      } else if (source === 'player') {
         this.notifyPlayerWeaponFiredInNexus(actor.position);
       }
+    } else if (source === 'player' && this.isFactionProtected(actor.factionId)) {
       return {
         handled: false,
         friendlyFireBlocked: true,
@@ -4205,26 +4234,48 @@ export class ActorSystem {
         hitDir: new THREE.Vector3(0, 1, 0),
         source,
       });
-      return {
-        handled: true,
-        stunned: safeDuration > 0,
-        destroyed: dmgRes.destroyed,
-        remainingHp: dmgRes.remainingHp,
-        stunRemaining: dmgRes.destroyed ? 0 : actor.stunTimer,
-        factionId,
-        role,
-      };
+      return isPeacekeeper
+        ? {
+            handled: true,
+            friendlyFireBlocked: false,
+            stunned: safeDuration > 0,
+            destroyed: dmgRes.destroyed,
+            remainingHp: dmgRes.remainingHp,
+            stunRemaining: dmgRes.destroyed ? 0 : actor.stunTimer,
+            factionId,
+            role,
+          }
+        : {
+            handled: true,
+            stunned: safeDuration > 0,
+            destroyed: dmgRes.destroyed,
+            remainingHp: dmgRes.remainingHp,
+            stunRemaining: dmgRes.destroyed ? 0 : actor.stunTimer,
+            factionId,
+            role,
+          };
     }
 
-    return {
-      handled: true,
-      stunned: safeDuration > 0,
-      destroyed: false,
-      remainingHp: actor.hp,
-      stunRemaining: actor.stunTimer,
-      factionId,
-      role,
-    };
+    return isPeacekeeper
+      ? {
+          handled: true,
+          friendlyFireBlocked: false,
+          stunned: safeDuration > 0,
+          destroyed: false,
+          remainingHp: actor.hp,
+          stunRemaining: actor.stunTimer,
+          factionId,
+          role,
+        }
+      : {
+          handled: true,
+          stunned: safeDuration > 0,
+          destroyed: false,
+          remainingHp: actor.hp,
+          stunRemaining: actor.stunTimer,
+          factionId,
+          role,
+        };
   }
 
   /** Applies a kinetic knockback impulse (e.g. Siege Repulsor Nova) to a live autonomous actor. */

@@ -2,7 +2,11 @@ import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { ActorSystem, AiPilotSystem, QuantaSystem } from '../src/actors/index.ts';
 import { DestructionSystem } from '../src/destruction/index.ts';
-import { FactionSystem } from '../src/factions/index.ts';
+import {
+  ALL_FACTION_IDS,
+  FactionSystem,
+  getProtectedFactionsForAllegiance,
+} from '../src/factions/index.ts';
 import { auditGeometry } from '../src/geometry/index.ts';
 import {
   AI_DIFFICULTY_PROFILES,
@@ -24,9 +28,13 @@ import {
   type PosePacket,
 } from '../src/net/index.ts';
 import {
+  BeamCutterSystem,
   CameraRig,
   CycleController,
+  EnergyPool,
+  resolveSpectatorOrbitCameraPose,
   type PlayerInputState,
+  type SpectatorOrbitCameraOut,
   type WorldQuery,
 } from '../src/player/index.ts';
 import {
@@ -39,9 +47,12 @@ import {
   PerimeterBarrierSystem,
   SectorManager,
   buildOverheadArenaCeilingGeometry,
+  computeArenaCeilingWorldY,
   createMoveEntityResult,
   createStepProjectileResult,
   evalBaseTerrainHeight,
+  isPointInMountainTunnel,
+  isPointInsideTunnelBore,
   moveEntity,
   stepProjectile,
   type ProjectileWorldHost,
@@ -687,3 +698,247 @@ describe('Glow v0.043 — Pure Neutral Ground, Warden Retaliation & AI-Replaceab
     surfaceMat.dispose();
   });
 });
+
+describe('Glow v0.044 — Live Playtest Competitive Regression Guards', () => {
+  it('clears reassembly immediately on Stock Tournament elimination, blocks Beam Cutter when combatBlocked, and aligns visual/physical overhead ceiling over hills', () => {
+    const energy = new EnergyPool();
+    const ctrl = new CycleController({
+      energyPool: energy,
+      mode: 'normal',
+      allegianceFaction: 'weavers',
+      spawnPosition: new THREE.Vector3(0, 2, 0),
+    });
+
+    // Lethal damage enters reassembly in normal mode -> cancelReassemblyForSpectator clears it immediately!
+    ctrl.applyDamage(999);
+    expect(ctrl.isReassembling).toBe(true);
+    expect(ctrl.getState().reassembling).toBe(true);
+
+    ctrl.cancelReassemblyForSpectator();
+    expect(ctrl.isReassembling).toBe(false);
+    expect(ctrl.getState().reassembling).toBe(false);
+    expect(ctrl.getState().speed).toBe(0);
+
+    // BeamCutterSystem.setCombatBlocked(true) guarantees 0 firing and 0 energy drain while eliminated/reassembling
+    const beam = new BeamCutterSystem({ energyPool: energy });
+    beam.setCombatBlocked(true);
+    const beforeEnergy = energy.energy;
+    const beamRes = beam.update(
+      0.03,
+      true,
+      new THREE.Vector3(0, 4, 0),
+      new THREE.Vector3(0, 4, 0),
+      new THREE.Vector3(0, 0, -1),
+      flatWorldQuery(),
+      new THREE.Vector3(0, 6, 8),
+      1.0,
+    );
+    expect(beamRes.active).toBe(false);
+    expect(beamRes.damageApplied).toBe(0);
+    expect(energy.energy).toBe(beforeEnergy);
+    beam.dispose();
+
+    // Unified visual & physical overhead ceiling world Y prevents flyers rising above the visual plane over hills
+    const ceilingY = computeArenaCeilingWorldY(300, COMPETITIVE_ARENA_CEILING_AGL, 42019, () => 25);
+    expect(ceilingY).toBeGreaterThanOrEqual(25 + COMPETITIVE_ARENA_CEILING_AGL);
+
+    const flyer = new CycleController({
+      energyPool: new EnergyPool(),
+      mode: 'normal',
+      allegianceFaction: 'weavers',
+      spawnPosition: new THREE.Vector3(0, 28, 0),
+    });
+    const baseFlat = flatWorldQuery();
+    const hillyWorld: WorldQuery = {
+      ...baseFlat,
+      sampleSurface: (x, z, referenceY, maxStepUp) => ({
+        ...baseFlat.sampleSurface(x, z, referenceY, maxStepUp),
+        height: 28,
+      }),
+    };
+    flyer.tryMorph('delta_wing', hillyWorld, { free: true });
+    flyer.setArenaOverheadCeilingAgl(COMPETITIVE_ARENA_CEILING_AGL);
+    flyer.setArenaOverheadCeilingWorldY(ceilingY);
+    for (let i = 0; i < 240; i++) {
+      flyer.update(0.05, makeInput({ forward: true, jump: true }), hillyWorld);
+    }
+    expect(flyer.position.y).toBeLessThanOrEqual(ceilingY + 0.05);
+  });
+
+  it('allows ALL 4 factions (including Harmonic Pact weavers & archivists) to damage Neutral Peacekeeper Wardens with friendlyFireBlocked === false and trigger onWardenProvoked', () => {
+    const scene = new THREE.Scene();
+    const mat = createVectorSurfaceMaterial({
+      registry: defaultShaderRegistry,
+      side: THREE.DoubleSide,
+    });
+    const sectorManager = new SectorManager({
+      scene,
+      surfaceMaterial: mat,
+      seed: 42019,
+      streamRadius: 1,
+      moteCount: 0,
+    });
+    sectorManager.warmupAround(0, 0, 1);
+
+    const destruction = new DestructionSystem({ scene, sectorManager, surfaceMaterial: mat });
+    const factionSystem = new FactionSystem();
+    const quanta = new QuantaSystem({ scene, surfaceMaterial: mat });
+    const provokedCalls: Array<{ pilotId: number | null; source: string }> = [];
+    const actorSystem = new ActorSystem({
+      scene,
+      sectorManager,
+      destructionSystem: destruction,
+      factionSystem,
+      quantaSystem: quanta,
+      surfaceMaterial: mat,
+      onWardenProvoked: (pilotId, source) => {
+        provokedCalls.push({ pilotId, source });
+      },
+    });
+    actorSystem.setCompetitiveArenaMode(true, ARENA_HALF_EXTENT_BY_SIZE.small);
+    actorSystem.update(0.05, 0.1, new THREE.Vector3(0, 6, 30), true);
+
+    const warden = actorSystem.getMapActors().find((a) => a.role === 'peacekeeper');
+    expect(warden).toBeDefined();
+
+    for (let i = 0; i < ALL_FACTION_IDS.length; i++) {
+      const fid = ALL_FACTION_IDS[i]!;
+      factionSystem.setAllegiance(fid);
+      actorSystem.setProtectedFactions(getProtectedFactionsForAllegiance(fid));
+
+      const beforeCount = provokedCalls.length;
+      const beforeHp = actorSystem.getActorSnapshot(warden!.id)?.hp ?? 999;
+      const res = actorSystem.damageActor(warden!.id, 25, {
+        source: 'player',
+        attackerPilotId: 100 + i,
+      });
+      expect(res.handled, `${fid} shot on Neutral Warden must register`).toBe(true);
+      expect(res.friendlyFireBlocked, `${fid} must NEVER trigger friendlyFireBlocked on Warden`).toBe(false);
+      expect(res.remainingHp).toBeLessThan(beforeHp);
+      expect(provokedCalls.length).toBe(beforeCount + 1);
+      expect(provokedCalls[provokedCalls.length - 1]!.pilotId).toBe(100 + i);
+    }
+
+    actorSystem.dispose();
+    quanta.dispose();
+    destruction.dispose();
+    sectorManager.dispose();
+    mat.dispose();
+  });
+
+  it('skips eliminated pilots in spectator orbit camera, falls back to arena center, and raycast-clamps away from walls with 2.5m cushion', () => {
+    const out: SpectatorOrbitCameraOut = {
+      focus: new THREE.Vector3(),
+      cameraPos: new THREE.Vector3(),
+      targetPilotId: null,
+      clampedBySolid: false,
+    };
+
+    const eliminatedSet = new Set<number>([101]);
+    // Pilot 101 is eliminated, Pilot 102 is alive -> must pick 102 and clamp against wall at 18m!
+    resolveSpectatorOrbitCameraPose(
+      {
+        pilots: [
+          { playerId: 101, x: -90, y: 8, z: -90 },
+          { playerId: 102, x: 45, y: 10, z: 30 },
+        ],
+        isPilotEliminated: (pid) => eliminatedSet.has(pid),
+        elapsedSec: 2.0,
+        sampleGroundY: () => 4,
+        raycastSolidInto: (_origin, _dir, _maxDist, hitOut) => {
+          hitOut.distance = 18.0;
+          hitOut.nx = 0;
+          hitOut.ny = 0;
+          hitOut.nz = 1;
+          return true;
+        },
+        orbitRadius: 44,
+        orbitHeight: 24,
+        safetyCushion: 2.5,
+      },
+      out,
+    );
+    expect(out.targetPilotId).toBe(102);
+    expect(out.focus.x).toBe(45);
+    expect(out.focus.z).toBe(30);
+    expect(out.clampedBySolid).toBe(true);
+    const clampedDist = out.cameraPos.distanceTo(out.focus);
+    expect(clampedDist).toBeCloseTo(15.5, 1);
+
+    // When ALL pilots are eliminated -> falls back to arena center (0, groundY + 14, 0)
+    eliminatedSet.add(102);
+    resolveSpectatorOrbitCameraPose(
+      {
+        pilots: [
+          { playerId: 101, x: -90, y: 8, z: -90 },
+          { playerId: 102, x: 45, y: 10, z: 30 },
+        ],
+        isPilotEliminated: (pid) => eliminatedSet.has(pid),
+        elapsedSec: 2.0,
+        sampleGroundY: () => 6,
+        raycastSolidInto: () => false,
+      },
+      out,
+    );
+    expect(out.targetPilotId).toBeNull();
+    expect(out.focus.x).toBe(0);
+    expect(out.focus.y).toBe(20);
+    expect(out.focus.z).toBe(0);
+    expect(out.clampedBySolid).toBe(false);
+  });
+
+  it('rejects mountain tunnel bore points in resolveFurthestSafeArenaSpawn and Small-600M CTF stands', () => {
+    const scene = new THREE.Scene();
+    const mat = createVectorSurfaceMaterial({
+      registry: defaultShaderRegistry,
+      side: THREE.DoubleSide,
+    });
+    const sectorManager = new SectorManager({
+      scene,
+      surfaceMaterial: mat,
+      seed: 42019,
+      streamRadius: 2,
+      moteCount: 0,
+    });
+    sectorManager.warmupAround(0, 0, 2);
+    const tunnels = sectorManager.getTunnelsInActiveSectors();
+    expect(tunnels.length).toBeGreaterThan(0);
+
+    for (let salt = 0; salt < 8; salt++) {
+      const spawn = resolveFurthestSafeArenaSpawn({
+        arenaHalfExtent: ARENA_HALF_EXTENT_BY_SIZE.small,
+        seed: 42019 ^ (salt * 131),
+        enemies: [{ x: 160, z: 40 }],
+        tunnels,
+        sampleGroundY: (x, z) => sectorManager.sampleSurface(x, z).height,
+      });
+      expect(
+        isPointInsideTunnelBore(spawn.x, spawn.y + 0.5, spawn.z, tunnels, 42019 ^ (salt * 131)),
+      ).toBeNull();
+      expect(
+        isPointInMountainTunnel(spawn.x, spawn.z, tunnels, 42019 ^ (salt * 131), 5),
+      ).toBe(false);
+    }
+
+    // Small-600M CTF stands placed with active tunnels must also stay strictly outside tunnel bores
+    const ctfCtrl = new MatchModeController(42019);
+    const snap = ctfCtrl.startMode(
+      { mode: 'capture_the_flag', rules: { arenaSize: 'small' } },
+      {
+        sampleGroundY: (x, z) => sectorManager.sampleSurface(x, z).height,
+        tunnels,
+      },
+    );
+    const ctf = snap.war.ctf!;
+    for (const flag of [ctf.flags.harmonic_pact, ctf.flags.iron_concord]) {
+      expect(
+        isPointInsideTunnelBore(flag.standX, flag.standY + 1.0, flag.standZ, tunnels, 42019),
+      ).toBeNull();
+      expect(isPointInMountainTunnel(flag.standX, flag.standZ, tunnels, 42019, 6)).toBe(false);
+    }
+
+    sectorManager.dispose();
+    mat.dispose();
+  });
+});
+

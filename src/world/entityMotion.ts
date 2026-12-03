@@ -132,6 +132,8 @@ export interface SolidWorldMotionHost {
   getActivePerimeterExtent?(): number;
   /** Optional competitive arena overhead energy ceiling AGL in meters (`null` = open sky). */
   getOverheadCeilingAgl?(): number | null;
+  /** Optional unified competitive arena overhead energy ceiling world Y in meters (`null` = open sky). */
+  getOverheadCeilingWorldY?(): number | null;
 }
 
 /** Minimal host contract for `stepProjectile` (satisfied by both `SectorManager` and `WorldQuery`). */
@@ -165,6 +167,8 @@ export interface ProjectileWorldHost {
   getActivePerimeterExtent?(): number;
   /** Optional competitive arena overhead energy ceiling AGL in meters (`null` = open sky). */
   getOverheadCeilingAgl?(): number | null;
+  /** Optional unified competitive arena overhead energy ceiling world Y in meters (`null` = open sky). */
+  getOverheadCeilingWorldY?(): number | null;
 }
 
 export function createMoveEntityResult(): MoveEntityResult {
@@ -454,8 +458,19 @@ export function moveEntity(
     hasPrimaryNormal = recordHitNormal(out, 0, 0, 1, hasPrimaryNormal);
   }
 
+  const overheadCeilingWorldY = world.getOverheadCeilingWorldY?.();
   const overheadCeilingAgl = world.getOverheadCeilingAgl?.();
   if (
+    typeof overheadCeilingWorldY === 'number' &&
+    Number.isFinite(overheadCeilingWorldY) &&
+    overheadCeilingWorldY > 0
+  ) {
+    const maxArenaY = overheadCeilingWorldY - headClearance;
+    if (curY > maxArenaY) {
+      curY = maxArenaY;
+      hasPrimaryNormal = recordHitNormal(out, 0, -1, 0, hasPrimaryNormal);
+    }
+  } else if (
     typeof overheadCeilingAgl === 'number' &&
     Number.isFinite(overheadCeilingAgl) &&
     overheadCeilingAgl > 0

@@ -90,6 +90,7 @@ import {
   createFactionVehicleVisual,
   getDifficultyPreset,
   prewarmFactionVehicleCache,
+  resolveSpectatorOrbitCameraPose,
   sanitizeDifficultyId,
   scaleDifficultyInt,
   type BeamDamageMeta,
@@ -104,6 +105,7 @@ import {
   type PlayerFormId,
   type PlayerFormVisual,
   type PlayerInputState,
+  type SpectatorOrbitCameraOut,
   type SurfaceSample,
   type TargetableEntity,
   type TargetingHudSnapshot,
@@ -193,6 +195,7 @@ import {
   type PoiHudCandidate,
   type PoiHudSettings,
   type ScreenMarkerRect,
+  type WaypointAvoidRect,
 } from './ui/index.ts';
 import {
   FORM_REWARD_META,
@@ -203,8 +206,12 @@ import {
   SovereignCoreSystem,
   clampToPlayableGrid,
   classifyGridZone,
+  computeArenaCeilingWorldY,
   evalBaseTerrainHeight,
   evaluateNSHighway,
+  isChasmAt,
+  isPointInMountainTunnel,
+  isPointInsideTunnelBore,
   resolveFactionHomeSpawn,
   stepProjectile,
   worldToSectorCoord,
@@ -1424,16 +1431,15 @@ function bootstrap(): void {
       }
     }
 
+    const activeTunnels = sectorManager.getTunnelsInActiveSectors();
     const chosen = resolveFurthestSafeArenaSpawn({
       arenaHalfExtent: arenaHalf,
       enemies,
       avoidPoints,
       seed: activeWorldSeed ^ seedSalt,
+      tunnels: activeTunnels,
       sampleGroundY: (x, z) => sectorManager.sampleSurface(x, z).height,
-      isPointSafe: (x, z) => {
-        const gy = sectorManager.sampleSurface(x, z).height;
-        return sectorManager.resolveHorizontalCollision(x, gy + 1.1, z, 3.4, 0.8, 2.6, 0.55) === null;
-      },
+      isPointSafe: (x, z) => isOpenAirArenaPoint(x, z),
     });
     sectorManager.warmupAround(chosen.x, chosen.z, 1);
     const pad = resolveSafeSurfacePose(sectorManager, chosen.x, chosen.z, activeWorldSeed, chosen.y);
@@ -1442,6 +1448,21 @@ function bootstrap(): void {
       yaw: chosen.yaw,
       baseName: 'NEUTRAL ARENA SPAWN',
     };
+  };
+
+  const isOpenAirArenaPoint = (x: number, z: number): boolean => {
+    if (isChasmAt(x, z, activeWorldSeed)) return false;
+    const gy = sectorManager.sampleSurface(x, z).height;
+    const tunnels = sectorManager.getTunnelsInActiveSectors();
+    if (tunnels.length > 0) {
+      if (
+        isPointInsideTunnelBore(x, gy + 1.0, z, tunnels, activeWorldSeed) !== null ||
+        isPointInMountainTunnel(x, z, tunnels, activeWorldSeed, 6)
+      ) {
+        return false;
+      }
+    }
+    return sectorManager.resolveHorizontalCollision(x, gy + 1.1, z, 3.4, 0.8, 2.6, 0.55) === null;
   };
 
   const resolveSafeRespawnPose = (
@@ -1617,6 +1638,7 @@ function bootstrap(): void {
       resolveBaseReassemblyPose: (fallPos) => resolveSafeRespawnPose(fallPos),
       onDerezz: (event) => {
         const isComp = isCompetitiveArenaMode(matchModeController.getRules().campaignStyle);
+        let eliminatedNow = matchModeController.isPilotEliminated(getLocalPilotId());
         if (!localDerezzHandledByPilotHit && isMatchAuthority() && isComp) {
           const deathPos = controller.getState().position;
           const deathRes = matchModeController.recordPilotDeath(getLocalPilotId(), {
@@ -1629,6 +1651,7 @@ function bootstrap(): void {
             hud.notifyWorldEvent('FLAG DROPPED ON FIELD!', '#ffbe2e');
           }
           if (deathRes.elimination) {
+            eliminatedNow = true;
             hud.notifyWorldEvent('ELIMINATED · ENTERING SPECTATOR ORBIT', '#ff4270');
           }
         }
@@ -1644,8 +1667,15 @@ function bootstrap(): void {
           debugForcedSpeed = null;
           getActiveFormVisual().resetTrail();
           beamCutterSystem.reset();
+          targetingSystem.clearLock();
           cameraRig.reset();
           reassemblyScanTimer = 0;
+          if (eliminatedNow || matchModeController.isPilotEliminated(getLocalPilotId())) {
+            controller.cancelReassemblyForSpectator();
+            hud.triggerRespawnFlash();
+            audio.playSfx('bolt_impact', { volume: 0.72, playbackRate: 0.78 });
+            return;
+          }
           applySafeRespawnSanctuary(event.respawnPosition);
           syncRingFx.triggerReassemblyScan(event.respawnPosition, 0);
           hud.triggerRespawnFlash();
@@ -2713,6 +2743,10 @@ function bootstrap(): void {
             hud.notifyWorldEvent('⚠ WARDEN BOUNTY LOCK — RAMPAGE DETECTED!', '#dceeff');
           }
           if (deathRes.elimination) {
+            controller.cancelReassemblyForSpectator();
+            beamCutterSystem.reset();
+            resetInputs();
+            targetingSystem.clearLock();
             hud.notifyWorldEvent('ELIMINATED · ENTERING SPECTATOR ORBIT', '#ff4270');
           }
         }
@@ -2827,6 +2861,7 @@ function bootstrap(): void {
     findNearestSolidRim: (x, z) => sectorManager.findNearestSolidRim(x, z),
     getActivePerimeterExtent: () => sectorManager.getActivePerimeterExtent(),
     getOverheadCeilingAgl: () => sectorManager.getOverheadCeilingAgl(),
+    getOverheadCeilingWorldY: () => sectorManager.getOverheadCeilingWorldY(),
     moveEntity: (pos, delta, opts, out) => sectorManager.moveEntity(pos, delta, opts, out),
     stepProjectile: (prevPos, nextPos, opts, out) =>
       stepProjectile(combatWorldQuery, prevPos, nextPos, opts, out),
@@ -2943,6 +2978,7 @@ function bootstrap(): void {
         hitFromPos: controller.getState().position,
         shieldPiercing,
         source: 'player',
+        attackerPilotId: getLocalPilotId(),
       });
       if (actorRes.friendlyFireBlocked) {
         notifyFriendlyFireBlocked();
@@ -3087,6 +3123,7 @@ function bootstrap(): void {
         hitFromPos: playerPos,
         shieldPiercing: Boolean(opts.shieldPiercing),
         source: 'player',
+        attackerPilotId: getLocalPilotId(),
       });
       if (actorRes.friendlyFireBlocked) {
         notifyFriendlyFireBlocked();
@@ -3759,6 +3796,7 @@ function bootstrap(): void {
       let bestDistSq = Infinity;
       for (const remote of remotePlayerManager.getRemoteMapPilots()) {
         if (!isPilotHostileToLocal(remote)) continue;
+        if (matchModeController.isPilotEliminated(remote.playerId)) continue;
         const dx = remote.x - state.position.x;
         const dz = remote.z - state.position.z;
         const d2 = dx * dx + dz * dz;
@@ -3858,6 +3896,7 @@ function bootstrap(): void {
   const buildMatchStartContext = () => ({
     liberatedCoreIds: sovereignCoreSystem.exportLiberatedCoreIds(),
     sampleGroundY: (x: number, z: number) => sectorManager.sampleSurface(x, z).height,
+    tunnels: sectorManager.getTunnelsInActiveSectors(),
   });
 
   const getAiWingmanCandidates = (): AiWingmanCandidate[] => {
@@ -3942,9 +3981,20 @@ function bootstrap(): void {
       : GRID_PERIMETER_BARRIER_EXTENT;
     const ceilingAgl = isComp ? COMPETITIVE_ARENA_CEILING_AGL : null;
     const baseY = sectorManager.sampleSurface(0, 0).height;
-    sectorManager.setActiveArenaBounds(halfExtent, ceilingAgl);
-    perimeterBarrier.setActiveHalfExtent(halfExtent, ceilingAgl, baseY);
+    const ceilingWorldY =
+      isComp && ceilingAgl !== null
+        ? computeArenaCeilingWorldY(
+            halfExtent,
+            ceilingAgl,
+            activeWorldSeed,
+            (x, z) => sectorManager.sampleSurface(x, z).height,
+          )
+        : null;
+    sectorManager.setActiveArenaBounds(halfExtent, ceilingAgl, ceilingWorldY);
+    perimeterBarrier.setActiveHalfExtent(halfExtent, ceilingAgl, baseY, ceilingWorldY);
     controller.setArenaOverheadCeilingAgl(ceilingAgl);
+    controller.setArenaOverheadCeilingWorldY(ceilingWorldY);
+    sovereignCoreSystem.setVisible(!isComp);
     if (!isComp) {
       controller.setFlagCarrierState(false);
     }
@@ -4059,6 +4109,11 @@ function bootstrap(): void {
       sovereignCoreSystem.reset();
     }
 
+    if (isCompetitive) {
+      // Warm up arena sectors upfront so active mountain tunnels are registered before placing stands/spawns
+      sectorManager.warmupAround(0, 0, 2);
+    }
+
     syncActiveArenaState(cfg.rules);
     matchModeController.startMode(currentMatchConfig, buildMatchStartContext());
     syncDiplomacyProtectionToWorld();
@@ -4074,6 +4129,32 @@ function bootstrap(): void {
     if (isCompetitive) {
       const snap0 = matchModeController.exportSnapshot();
       const arenaHalf = snap0.war.arenaHalfExtent ?? ARENA_HALF_EXTENT_BY_SIZE[cfg.rules.arenaSize ?? 'medium'];
+      const activeTunnels = sectorManager.getTunnelsInActiveSectors();
+      const safeBound = Math.max(48, arenaHalf - 44);
+      const findOpenAirNear = (
+        baseX: number,
+        baseZ: number,
+        seedSalt: number,
+      ): { x: number; z: number } => {
+        const offsets = [0, 28, -28, 56, -56, 84, -84, 112, -112];
+        for (let oi = 0; oi < offsets.length; oi++) {
+          const cx = Math.max(-safeBound, Math.min(safeBound, baseX));
+          const cz = Math.max(-safeBound, Math.min(safeBound, baseZ + offsets[oi]!));
+          if (isOpenAirArenaPoint(cx, cz)) {
+            return { x: cx, z: cz };
+          }
+        }
+        const fallback = resolveFurthestSafeArenaSpawn({
+          arenaHalfExtent: arenaHalf,
+          enemies: [],
+          seed: activeWorldSeed ^ seedSalt,
+          tunnels: activeTunnels,
+          sampleGroundY: (x, z) => sectorManager.sampleSurface(x, z).height,
+          isPointSafe: (x, z) => isOpenAirArenaPoint(x, z),
+        });
+        return { x: fallback.x, z: fallback.z };
+      };
+
       let stageX = 0;
       let stageZ = 0;
       let stageYaw = 0;
@@ -4081,15 +4162,18 @@ function bootstrap(): void {
         const myCoal = getCoalitionForFaction(pledgedFactionId);
         const myStand = snap0.war.ctf.flags[myCoal];
         const inwardSign = myStand.standX < 0 ? 1 : -1;
-        stageX = myStand.standX + inwardSign * 26;
-        stageZ = myStand.standZ;
-        stageYaw = Math.atan2(-(-stageX), -(-stageZ));
+        const picked = findOpenAirNear(myStand.standX + inwardSign * 26, myStand.standZ, 881);
+        stageX = picked.x;
+        stageZ = picked.z;
+        stageYaw = Math.atan2(stageX, stageZ);
       } else {
         const spawn = resolveFurthestSafeArenaSpawn({
           arenaHalfExtent: arenaHalf,
           enemies: [],
           seed: activeWorldSeed ^ 901,
+          tunnels: activeTunnels,
           sampleGroundY: (x, z) => sectorManager.sampleSurface(x, z).height,
+          isPointSafe: (x, z) => isOpenAirArenaPoint(x, z),
         });
         stageX = spawn.x;
         stageZ = spawn.z;
@@ -4105,27 +4189,27 @@ function bootstrap(): void {
       controller.teleport(stagedPos, stageYaw, stagedSurf);
       getActiveFormVisual().resetTrail();
       aiPilotSystem.applyCoalitionBackfill(plan, { x: 0, z: 0 }, activeWorldSeed);
-      // Place AI pilots cleanly inside the active competitive arena bounds
+      // Place AI pilots cleanly inside the active competitive arena bounds (never inside tunnel bores)
       const placedAi = aiPilotSystem.getActivePilots();
       for (let i = 0; i < placedAi.length; i++) {
         const ai = placedAi[i]!;
-        let ax = 0;
-        let az = 0;
+        let rawX = 0;
+        let rawZ = 0;
         if (cfg.rules.campaignStyle === 'capture_the_flag' && snap0.war.ctf) {
           const coal = getCoalitionForFaction(ai.factionId);
           const stand = snap0.war.ctf.flags[coal];
           const inSign = stand.standX < 0 ? 1 : -1;
-          ax = stand.standX + inSign * (24 + (i % 3) * 14);
-          az = stand.standZ + ((i % 2 === 0 ? 1 : -1) * (18 + Math.floor(i / 2) * 14));
+          rawX = stand.standX + inSign * (24 + (i % 3) * 14);
+          rawZ = stand.standZ + ((i % 2 === 0 ? 1 : -1) * (18 + Math.floor(i / 2) * 14));
         } else {
           const ang = (i / Math.max(1, placedAi.length)) * Math.PI * 2 + 0.5;
           const r = Math.max(60, arenaHalf * 0.55);
-          ax = Math.cos(ang) * r;
-          az = Math.sin(ang) * r;
+          rawX = Math.cos(ang) * r;
+          rawZ = Math.sin(ang) * r;
         }
-        const safeBound = Math.max(48, arenaHalf - 44);
-        ax = Math.max(-safeBound, Math.min(safeBound, ax));
-        az = Math.max(-safeBound, Math.min(safeBound, az));
+        const safeAi = findOpenAirNear(rawX, rawZ, 940 + i * 17);
+        const ax = safeAi.x;
+        const az = safeAi.z;
         const gy = sectorManager.sampleSurface(ax, az).height;
         ai.x = ax;
         ai.y = gy + (ai.activeFormId === 'delta_wing' ? 12 : 1.1);
@@ -4666,11 +4750,21 @@ function bootstrap(): void {
   };
   syncMultiplayerModalRef();
 
+  const isLocalCombatActionAllowed = (): boolean =>
+    playing &&
+    !isAnyModalOpen() &&
+    !controller.isGameOver &&
+    !controller.isReassembling &&
+    !matchModeController.isPilotEliminated(getLocalPilotId());
+
   const requestFormMorph = (
     targetFormId: PlayerFormId,
     options?: { free?: boolean },
   ): MorphResult => {
     const prev = controller.activeFormId;
+    if (!options?.free && !isLocalCombatActionAllowed()) {
+      return { ok: false, previousForm: prev, currentForm: prev };
+    }
     if (!options?.free && !canMorphTo(targetFormId)) {
       const def = formRegistry.get(targetFormId);
       audio.playSfx('ui_chime', { volume: 0.42, playbackRate: 0.72 });
@@ -4697,6 +4791,7 @@ function bootstrap(): void {
   const tmpSalvoMuzzles: THREE.Vector3[] = [];
 
   const tryFireEnergyBolt = (): boolean => {
+    if (!isLocalCombatActionAllowed()) return false;
     const activeForm = getActiveFormVisual();
     activeForm.getMuzzleWorldPosition(tmpMuzzle);
     cameraRig.getAimRay(tmpAimOrigin, tmpAimDir);
@@ -4738,6 +4833,7 @@ function bootstrap(): void {
   const BEAM_LOCK_MIN_COS = Math.cos((36 * Math.PI) / 180);
 
   const tryFireShatterSalvo = (): boolean => {
+    if (!isLocalCombatActionAllowed()) return false;
     const activeForm = getActiveFormVisual();
     if (activeForm.getSecondaryMuzzles) {
       activeForm.getSecondaryMuzzles(tmpSalvoMuzzles);
@@ -4790,6 +4886,7 @@ function bootstrap(): void {
   };
 
   const tryFireSeismicCannon = (): boolean => {
+    if (!isLocalCombatActionAllowed()) return false;
     getActiveFormVisual().getMuzzleWorldPosition(tmpMuzzle);
     cameraRig.getAimRay(tmpAimOrigin, tmpAimDir);
     const lockedEntity = targetingSystem.getLockedEntity();
@@ -4816,7 +4913,7 @@ function bootstrap(): void {
   };
 
   const triggerActiveVehicleAbility = (): boolean => {
-    if (!playing || isAnyModalOpen() || controller.isReassembling || controller.isGameOver) {
+    if (!isLocalCombatActionAllowed()) {
       return false;
     }
     const st = controller.getState();
@@ -4948,6 +5045,7 @@ function bootstrap(): void {
   triggerActiveVehicleAbilityRef = triggerActiveVehicleAbility;
 
   const tryFireActiveWeapon = (): boolean => {
+    if (!isLocalCombatActionAllowed()) return false;
     switch (controller.activeFormId) {
       case 'hover_prism':
         // Continuous Beam Cutter is driven per-frame while fire is held
@@ -4984,6 +5082,16 @@ function bootstrap(): void {
     x: number,
     z: number,
   ): { readonly key: string; readonly label: string; readonly accent: string } => {
+    const activeRules = matchModeController.getRules();
+    if (isCompetitiveArenaMode(activeRules.campaignStyle)) {
+      const modeTag =
+        activeRules.campaignStyle === 'capture_the_flag' ? 'CAPTURE THE FLAG' : 'STOCK TOURNAMENT';
+      return {
+        key: `comp:${activeRules.campaignStyle}`,
+        label: `◈ ${modeTag} · PURE NEUTRAL ARENA`,
+        accent: activeRules.campaignStyle === 'capture_the_flag' ? '#ff4270' : '#24ff9e',
+      };
+    }
     const zone = classifyGridZone(x, z);
     if (zone.kind === 'nexus') {
       return {
@@ -5278,7 +5386,8 @@ function bootstrap(): void {
     state: CycleMotionState,
     avoidRects: readonly ScreenMarkerRect[] = latestPoiAvoidRects,
   ): void => {
-    if (!playing || controller.isGameOver || isAnyModalOpen() || state.reassembling) {
+    const isCompMode = isCompetitiveArenaMode(matchModeController.getRules().campaignStyle);
+    if (!playing || controller.isGameOver || isAnyModalOpen() || state.reassembling || isCompMode) {
       poiHudOverlay.setVisible(false);
       return;
     }
@@ -5313,29 +5422,78 @@ function bootstrap(): void {
     const viewportW = window.innerWidth;
     const viewportH = window.innerHeight;
     const matchSnap = matchModeController.exportSnapshot();
-    const { waypoint: objectiveWaypoint } = resolveActiveMatchObjective(matchSnap, state);
+    const isCompMode = isCompetitiveArenaMode(matchSnap.mode);
+    const localPid = getLocalPilotId();
+    const localEliminated = matchModeController.isPilotEliminated(localPid);
+    const effectiveReassembling = Boolean(state.reassembling) && !localEliminated;
+    let { waypoint: objectiveWaypoint } = resolveActiveMatchObjective(matchSnap, state);
     const dockVisible =
-      playing && !controller.isGameOver && !isAnyModalOpen() && !state.reassembling;
+      playing && !controller.isGameOver && !isAnyModalOpen() && !effectiveReassembling;
+
+    const rawRemoteLabels =
+      playing && !isAnyModalOpen()
+        ? remotePlayerManager
+            .getProjectedLabels(camera, viewportW, viewportH)
+            .filter((lbl) => !matchModeController.isPilotEliminated(lbl.playerId))
+        : [];
+
+    // Suppress redundant Stock Tournament CONTENDER waypoint when that pilot's own nameplate is already on-screen
+    if (objectiveWaypoint && objectiveWaypoint.id.startsWith('tourn_target_')) {
+      const targetPid = Number(objectiveWaypoint.id.slice('tourn_target_'.length));
+      if (
+        Number.isFinite(targetPid) &&
+        rawRemoteLabels.some((lbl) => lbl.visible && lbl.playerId === targetPid)
+      ) {
+        objectiveWaypoint = null;
+      }
+    }
+
+    // Build avoid rects so on-screen objective markers (e.g. ENEMY FLAG) never sit on top of locked target brackets
+    const waypointAvoidRects: WaypointAvoidRect[] = [];
+    const locked = latestTargetingHud.locked;
+    if (locked && locked.onScreen) {
+      waypointAvoidRects.push({
+        x: locked.screenX * viewportW,
+        y: locked.screenY * viewportH - 10,
+        halfW: 70,
+        halfH: 56,
+      });
+    }
+    for (const secLock of latestTargetingHud.secondaryLocks ?? []) {
+      waypointAvoidRects.push({
+        x: secLock.screenX * viewportW,
+        y: secLock.screenY * viewportH,
+        halfW: 24,
+        halfH: 24,
+      });
+    }
+    for (let i = 0; i < rawRemoteLabels.length; i++) {
+      const lbl = rawRemoteLabels[i]!;
+      if (!lbl.visible) continue;
+      waypointAvoidRects.push({
+        x: lbl.screenX,
+        y: lbl.screenY - 13,
+        halfW: 64,
+        halfH: 15,
+      });
+    }
 
     matchHud.update({
       visible: dockVisible,
       telemetryOpen: hud.isTelemetryVisible,
       snapshot: matchSnap,
-      localPilotId: getLocalPilotId(),
+      localPilotId: localPid,
       dt: hudDt,
       pledgedFactionId,
       activeWingmen: getActiveLocalWingmen(),
       showFrontlinePanel: coalitionHudActive,
       objectiveWaypoint,
+      avoidRects: waypointAvoidRects,
       camera,
       viewportW,
       viewportH,
     });
 
-    const rawRemoteLabels =
-      playing && !isAnyModalOpen()
-        ? remotePlayerManager.getProjectedLabels(camera, viewportW, viewportH)
-        : [];
     const { labels: remoteLabels, avoidRects } = resolvePilotLabelsAndAvoidRects(
       rawRemoteLabels,
       viewportW,
@@ -5374,9 +5532,9 @@ function bootstrap(): void {
       reactorDrainPerSec: reactorLoad.drainPerSec,
       overdriveActive: odState.active,
       respawnProtectionSec: respawnProtectionRemainingSec,
-      sovereignRaid: dockVisible ? latestSovereignRaidHud : null,
-      sovereignCampaign: sovereignCoreSystem.getCampaignProgress(),
-      reassembly: state.reassembling
+      sovereignRaid: dockVisible && !isCompMode ? latestSovereignRaidHud : null,
+      sovereignCampaign: isCompMode ? null : sovereignCoreSystem.getCampaignProgress(),
+      reassembly: effectiveReassembling
         ? {
             active: true,
             progress: state.reassemblyProgress ?? 0,
@@ -5389,8 +5547,11 @@ function bootstrap(): void {
       gridHeat: actorSystem.getGridHeat(),
       alliedPerkLabels: factionSystem.getAlliedPerks().perkLabels,
       targeting: latestTargetingHud,
-      syncCandidate: playing && !isAnyModalOpen() && !state.reassembling ? latestSyncCandidate : null,
-      signalHud: factionSignalSystem.getHudSnapshot(state.position),
+      syncCandidate:
+        playing && !isAnyModalOpen() && !effectiveReassembling && !localEliminated && !isCompMode
+          ? latestSyncCandidate
+          : null,
+      signalHud: isCompMode ? undefined : factionSignalSystem.getHudSnapshot(state.position),
       multiplayerRoom: getActiveRoomPillState(),
       remotePilotLabels: remoteLabels,
       mode: state.mode,
@@ -5966,28 +6127,36 @@ function bootstrap(): void {
     onToggleTelemetry: () => {
       settingsStore.update({ showTelemetry: !settingsStore.get().showTelemetry });
     },
-    onCycleTabLock: cycleTabLockTarget,
+    onCycleTabLock: () => {
+      if (!isLocalCombatActionAllowed()) return;
+      cycleTabLockTarget();
+    },
     onClearTargetLock: () => targetingSystem.clearLock(),
     onTriggerVehicleAbility: () => {
       triggerActiveVehicleAbility();
     },
     onExecuteSync: () => {
+      if (!isLocalCombatActionAllowed()) return;
       tryExecuteSync();
     },
     onToggleOverclockSlot: (slotIndex) => {
+      if (!isLocalCombatActionAllowed()) return;
       const slot = getActiveFormOverclockSlots(controller.activeFormId)[slotIndex];
       if (slot) toggleDockOverclock(slot.id);
     },
     onTriggerOverdrive: () => {
+      if (!isLocalCombatActionAllowed()) return;
       triggerOverdrive();
     },
     onTriggerFieldRepair: () => {
+      if (!isLocalCombatActionAllowed()) return;
       triggerFieldRepair();
     },
     onMorphForm: (formId) => {
       requestFormMorph(formId);
     },
     onRecompileSafeAnchor: () => {
+      if (!isLocalCombatActionAllowed()) return;
       triggerSafeRespawn();
     },
     onFireWeapon: () => {
@@ -6010,6 +6179,13 @@ function bootstrap(): void {
       pipeline.resize(window.innerWidth, window.innerHeight);
     },
   });
+
+  const spectatorOrbitOut: SpectatorOrbitCameraOut = {
+    focus: new THREE.Vector3(),
+    cameraPos: new THREE.Vector3(),
+    targetPilotId: null,
+    clampedBySolid: false,
+  };
 
   function triggerSafeRespawn(): {
     ok: boolean;
@@ -6292,6 +6468,9 @@ function bootstrap(): void {
       const cameraAlignedForward = !freeLookActive && Math.abs(cameraRig.yawOffset) < 0.35;
       mergedInput.cameraPitch = cameraAlignedForward ? cameraRig.pitchOffset : undefined;
       const localEliminatedNow = matchModeController.isPilotEliminated(getLocalPilotId());
+      if (localEliminatedNow && controller.isReassembling) {
+        controller.cancelReassemblyForSpectator();
+      }
       controller.setFlagCarrierState(matchModeController.isPilotCarryingFlag(getLocalPilotId()));
       if (debugForcedSpeed !== null) {
         controller.setForwardSpeed(debugForcedSpeed);
@@ -6525,17 +6704,29 @@ function bootstrap(): void {
 
     const localEliminatedCam = playing && matchModeController.isPilotEliminated(getLocalPilotId());
     if (localEliminatedCam) {
-      const orbitYaw = elapsedSec * 0.28;
-      const aliveRemote = remotePlayerManager.getRemoteMapPilots()[0];
-      const focusX = aliveRemote ? aliveRemote.x : 0;
-      const focusY = aliveRemote ? aliveRemote.y + 4 : sectorManager.sampleSurface(0, 0).height + 8;
-      const focusZ = aliveRemote ? aliveRemote.z : 0;
-      camera.position.set(
-        focusX + Math.sin(orbitYaw) * 44,
-        focusY + 24 + Math.sin(elapsedSec * 0.6) * 2.5,
-        focusZ + Math.cos(orbitYaw) * 44,
+      resolveSpectatorOrbitCameraPose(
+        {
+          pilots: remotePlayerManager.getRemoteMapPilots(),
+          isPilotEliminated: (pid) => matchModeController.isPilotEliminated(pid),
+          elapsedSec,
+          sampleGroundY: (x, z) => sectorManager.sampleSurface(x, z).height,
+          raycastSolidInto: (origin, dir, maxDist, out, includeCeilings, includeSurfaces) =>
+            sectorManager.raycastSolidInto(
+              origin,
+              dir,
+              maxDist,
+              out,
+              includeCeilings,
+              includeSurfaces,
+            ),
+          orbitRadius: 44,
+          orbitHeight: 24,
+          safetyCushion: 2.5,
+        },
+        spectatorOrbitOut,
       );
-      camera.lookAt(focusX, focusY, focusZ);
+      camera.position.copy(spectatorOrbitOut.cameraPos);
+      camera.lookAt(spectatorOrbitOut.focus);
     } else if (playing && controller.isReassembling) {
       const orbitYaw = state.yaw + elapsedSec * 0.65;
       camera.position.set(
@@ -6564,9 +6755,10 @@ function bootstrap(): void {
     }
 
     // Form 2 (Hover Prism) continuous mirror-reflecting Beam Cutter
+    const combatAllowedNow = isLocalCombatActionAllowed();
+    beamCutterSystem.setCombatBlocked(!combatAllowedNow);
     const firingBeam =
-      activePlay &&
-      !controller.isReassembling &&
+      combatAllowedNow &&
       controller.activeFormId === 'hover_prism' &&
       (mouseFireHeld || mergedInput.fire);
     if (firingBeam) {
@@ -7116,14 +7308,17 @@ function bootstrap(): void {
           : undefined,
       wardenBountyTargets,
     });
-    latestSovereignRaidHud = sovereignCoreSystem.update(
-      dt,
-      elapsedSec,
-      state.position,
-      allowCombatFire,
-    );
+    const isCompArenaNow = isCompetitiveArenaMode(frameMatchSnap.mode);
+    latestSovereignRaidHud = isCompArenaNow
+      ? null
+      : sovereignCoreSystem.update(
+          dt,
+          elapsedSec,
+          state.position,
+          allowCombatFire,
+        );
 
-    if (activePlay) {
+    if (activePlay && !isCompArenaNow) {
       handleSignalCompletion(
         factionSignalSystem.update(dt, {
           playerPos: state.position,
@@ -7135,7 +7330,7 @@ function bootstrap(): void {
       );
     }
 
-    const activeSig = factionSignalSystem.activeSignal;
+    const activeSig = isCompArenaNow ? null : factionSignalSystem.activeSignal;
     const isCourierActive = activePlay && activeSig?.kind === 'data_courier';
     const courierUrgency =
       isCourierActive && activeSig.remainingSec !== null && activeSig.timeLimitSec
@@ -7151,18 +7346,19 @@ function bootstrap(): void {
       sectorManager,
     );
 
-    latestSyncCandidate = activePlay
-      ? findNearestSyncCandidate(
-          state.position,
-          actorSystem,
-          sectorManager,
-          factionSystem,
-          factionSignalSystem.activeSignal,
-          getAiWingmanCandidates(),
-        )
-      : null;
+    latestSyncCandidate =
+      activePlay && !isCompArenaNow && !localEliminatedCam
+        ? findNearestSyncCandidate(
+            state.position,
+            actorSystem,
+            sectorManager,
+            factionSystem,
+            factionSignalSystem.activeSignal,
+            getAiWingmanCandidates(),
+          )
+        : null;
 
-    if (playing && latestSovereignRaidHud === null) {
+    if (playing && latestSovereignRaidHud === null && !isCompArenaNow) {
       onboardingGuide.setVisible(true);
       const px = state.position.x;
       const pz = state.position.z;
@@ -7199,7 +7395,7 @@ function bootstrap(): void {
       onboardingGuide.setVisible(false);
     }
 
-    const activeFocusPos = titleFocusPos ?? state.position;
+    const activeFocusPos = titleFocusPos ?? (localEliminatedCam ? spectatorOrbitOut.focus : state.position);
     const frameAtmo = sectorManager.getBlendedAtmosphere(activeFocusPos.x, activeFocusPos.z);
     dataStreamSystem.update(dt, elapsedSec, activeFocusPos, frameAtmo.auroraColor);
     perimeterBarrier.update(activeFocusPos, elapsedSec);

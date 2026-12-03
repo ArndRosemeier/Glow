@@ -334,6 +334,7 @@ export class CycleController {
   private _abilityDamageTakenMultiplier = 1.0;
   private _carryingFlag = false;
   private _arenaOverheadCeilingAgl: number | null = null;
+  private _arenaOverheadCeilingWorldY: number | null = null;
   private _deltaClimbExhausted = false;
   private _reassemblyRemainingSec = 0;
   private _reassemblyTotalSec = NORMAL_REASSEMBLY_DURATION_SEC;
@@ -496,6 +497,32 @@ export class CycleController {
     return this._arenaOverheadCeilingAgl;
   }
 
+  /**
+   * Sets the unified absolute world elevation (`Y`, meters) of the competitive arena overhead
+   * energy ceiling so the physical flyer cap aligns 1:1 with the visible glowing ceiling plane.
+   */
+  setArenaOverheadCeilingWorldY(worldY: number | null): void {
+    this._arenaOverheadCeilingWorldY =
+      worldY !== null && Number.isFinite(worldY) && worldY > 0 ? worldY : null;
+  }
+
+  get arenaOverheadCeilingWorldY(): number | null {
+    return this._arenaOverheadCeilingWorldY;
+  }
+
+  /**
+   * Immediately clears active reassembly state when a Stock Tournament pilot is eliminated
+   * (`0` lives remaining) so the player transitions cleanly into Spectator Orbit without getting
+   * stuck on `RECOMPILING PROGRAM · 0%`.
+   */
+  cancelReassemblyForSpectator(): void {
+    this._reassemblyRemainingSec = 0;
+    this._reassemblyBaseName = 'SPECTATOR ORBIT';
+    this._forwardSpeed = 0;
+    this.velocity.set(0, 0, 0);
+    this._boosting = false;
+  }
+
   getFlagSpeedMultiplier(): number {
     return this._carryingFlag ? CTF_FLAG_CARRIER_SPEED_MULT : 1.0;
   }
@@ -509,6 +536,24 @@ export class CycleController {
         : CTF_FLAG_CARRIER_MAX_AGL;
     }
     return this._arenaOverheadCeilingAgl;
+  }
+
+  /**
+   * Resolves the effective hard world-Y altitude ceiling for the current flyer above `groundRefY`:
+   * - Respects the unified visual/physical `arenaOverheadCeilingWorldY` (never above the glowing ceiling plane)
+   * - Respects the `30m` AGL CTF flag carrier cap whenever carrying a flag (takes the stricter bound)
+   * - Falls back to `groundRefY + effectiveMaxAgl` when only AGL ceiling is configured.
+   */
+  resolveEffectiveCeilingWorldY(groundRefY: number): number | null {
+    const effectiveMaxAgl = this.getEffectiveMaxAgl();
+    let maxY: number | null = this._arenaOverheadCeilingWorldY;
+    if (this._carryingFlag && effectiveMaxAgl !== null) {
+      const carrierCapY = groundRefY + effectiveMaxAgl;
+      maxY = maxY !== null ? Math.min(maxY, carrierCapY) : carrierCapY;
+    } else if (maxY === null && effectiveMaxAgl !== null) {
+      maxY = groundRefY + effectiveMaxAgl;
+    }
+    return maxY;
   }
 
   get maxCruiseSpeed(): number {
@@ -2248,14 +2293,11 @@ export class CycleController {
     this._surfaceType = surface.surfaceType;
     this.trackBiome(surface.biomeId);
 
-    const maxAgl = this.getEffectiveMaxAgl();
-    if (maxAgl !== null) {
-      const groundRefY = surface.surfaceType !== 'abyss' ? surface.height : 0;
-      const maxAllowedY = groundRefY + maxAgl;
-      if (this.position.y > maxAllowedY) {
-        this.position.y = maxAllowedY;
-        if (this.velocity.y > 0) this.velocity.y = 0;
-      }
+    const groundRefY = surface.surfaceType !== 'abyss' ? surface.height : 0;
+    const maxAllowedY = this.resolveEffectiveCeilingWorldY(groundRefY);
+    if (maxAllowedY !== null && this.position.y > maxAllowedY) {
+      this.position.y = maxAllowedY;
+      if (this.velocity.y > 0) this.velocity.y = 0;
     }
 
     if (surface.surfaceType !== 'abyss') {
@@ -2430,16 +2472,16 @@ export class CycleController {
       this.energyPool.restore(DELTA_DIVE_ENERGY_BONUS_RATE * diveFactor * safeDt);
     }
 
-    // Soft atmospheric ceiling drag above 150m (or below active competitive/flag-carrier AGL cap)
-    const effectiveMaxAgl = this.getEffectiveMaxAgl();
+    // Soft atmospheric ceiling drag above 150m (or below active competitive/flag-carrier ceiling)
     const preSurf = world.sampleSurface(this.position.x, this.position.z, this.position.y, 1.5);
     const preGroundY = preSurf.surfaceType !== 'abyss' ? preSurf.height : 0;
+    const preHardCeilingY = this.resolveEffectiveCeilingWorldY(preGroundY);
     const softCeilingY =
-      effectiveMaxAgl !== null
-        ? preGroundY + Math.max(4, effectiveMaxAgl - 6)
+      preHardCeilingY !== null
+        ? Math.max(preGroundY + 4, preHardCeilingY - 6)
         : DELTA_SOFT_CEILING_Y;
     const ceilingExcess = Math.max(0, this.position.y - softCeilingY);
-    const ceilingBand = effectiveMaxAgl !== null ? 6.0 : 30.0;
+    const ceilingBand = preHardCeilingY !== null ? 6.0 : 30.0;
     const ceilingDrag = clampScalar(ceilingExcess / ceilingBand, 0, 1);
     const effectiveClimbAuth = climbAuthority * (1 - ceilingDrag);
 
@@ -2469,7 +2511,7 @@ export class CycleController {
       this._pitchAngle += (0 - this._pitchAngle) * expDampFactor(4.5, safeDt);
     }
     if (ceilingExcess > 0) {
-      const ceilingTargetPitch = ceilingExcess > (effectiveMaxAgl !== null ? 3 : 24) ? -0.05 : 0;
+      const ceilingTargetPitch = ceilingExcess > (preHardCeilingY !== null ? 3 : 24) ? -0.05 : 0;
       if (this._pitchAngle > ceilingTargetPitch) {
         const ceilingPull = 2.4 + ceilingDrag * 7.6;
         this._pitchAngle +=
@@ -2585,15 +2627,13 @@ export class CycleController {
       }
     }
 
-    // Firm competitive overhead energy ceiling (65m AGL) & heavy CTF flag carrier ceiling (30m AGL)
-    if (effectiveMaxAgl !== null) {
-      const groundRefY = latestSurface.surfaceType !== 'abyss' ? latestSurface.height : 0;
-      const maxAllowedY = groundRefY + effectiveMaxAgl;
-      if (this.position.y > maxAllowedY) {
-        this.position.y = maxAllowedY;
-        if (this.velocity.y > 0) this.velocity.y = 0;
-        if (this._pitchAngle > 0) this._pitchAngle = 0;
-      }
+    // Firm competitive overhead energy ceiling (aligned 1:1 with visual ceiling) & heavy CTF carrier cap (30m AGL)
+    const groundRefY = latestSurface.surfaceType !== 'abyss' ? latestSurface.height : 0;
+    const maxAllowedY = this.resolveEffectiveCeilingWorldY(groundRefY);
+    if (maxAllowedY !== null && this.position.y > maxAllowedY) {
+      this.position.y = maxAllowedY;
+      if (this.velocity.y > 0) this.velocity.y = 0;
+      if (this._pitchAngle > 0) this._pitchAngle = 0;
     }
 
     this._surfaceType = latestSurface.surfaceType;

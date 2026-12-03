@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.043';
+export const APP_VERSION = '0.044';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,16 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.044',
+    title: 'Competitive Arena Polish — Spectator Orbit, Neutral Warden Hits, Unified Overhead Ceiling & Live CTF/Tournament Gate',
+    date: '2026-12-03',
+    highlights: [
+      'Stock Tournament Elimination & Combat Lockout Fixes (`src/player/cycleController.ts`, `src/player/beamCutterSystem.ts`, `src/player/cameraRig.ts`, `src/main.ts`): added `cancelReassemblyForSpectator()` so eliminated (`0`-lives) pilots never get stuck on `RECOMPILING PROGRAM · 0%` while keeping the `MatchHud` scoreboard, `✕ ELIMINATED · SPECTATOR ORBIT` banner, and Victory Card 100% visible; gated all weapons (`tryFireActiveWeapon`, continuous `BeamCutterSystem`), `[Q]` abilities, morphs, and utility inputs behind `isLocalCombatActionAllowed()`; and upgraded spectator orbit via `resolveSpectatorOrbitCameraPose()` to skip eliminated contenders and raycast-clamp (`raycastSolidInto`) with a `2.5m` safety cushion so the camera never clips into pillars or walls.',
+      'Neutral Peacekeeper Warden Neutrality, Unified Overhead Energy Ceiling & Tunnel-Free Spawns (`src/actors/actorSystem.ts`, `src/world/perimeterBarrier.ts`, `src/world/sectorManager.ts`, `src/world/entityMotion.ts`, `src/net/matchModes.ts`): ensured Neutral Peacekeepers & Competitive Wardens are strictly neutral to all 4 factions (never rejected as Harmonic Pact friendly fire, cleanly registering hits + `onWardenProvoked` Warden Bounty Lock); unified visual & physical competitive arena overhead ceiling altitude (`computeArenaCeilingWorldY`) with high-contrast `NormalBlending` crimson-magenta + white-hot diamond intersection rails readable against bright daylight skies (`4` canonical shaders, `0` runtime compiles); and rejected mountain tunnel bores in `resolveFurthestSafeArenaSpawn`, CTF stands, and initial player/AI arena staging.',
+      'Razor-Clean Competitive HUD, Non-Overlapping Markers, Tactical Arena Map & Permanent Scenario 8 (`src/ui/hud.ts`, `src/ui/matchHud.ts`, `src/ui/worldMapModal.ts`, `src/ui/worldMapData.ts`, `scripts/playtest-session.py`): suppressed open-world Sovereign/Vault/POI markers, `GUIDE` prompts, and `CORES 0/4` inside CTF & Stock Tournament (restoring cleanly in open world); suppressed redundant on-screen `CONTENDER` waypoints and vertically offset objective tags away from locked target brackets; upgraded Tactical Arena Map with un-truncated competitive headers and `Arena Border / Flag Stand / Neutral Warden` legends; and permanently added live real-input Scenario 8 (CTF + Stock Tournament) to Gate 4.',
+    ],
+  },
   {
     version: '0.043',
     title: 'Competitive Arena Modes (Capture the Flag & Limited-Lives Tournament), Dynamic Arena Barrier & Neutral Warden Retaliation',

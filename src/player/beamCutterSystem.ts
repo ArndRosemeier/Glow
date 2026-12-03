@@ -103,6 +103,7 @@ export class BeamCutterSystem {
   private beamSplashRadius = 0;
   private sustainedHoldSec = 0;
   private forceMaxRampTimer = 0;
+  private combatBlocked = false;
   private readonly tickIntervalSec: number;
   private bankBonusMultiplier: number;
   private energyDiscount = 0;
@@ -307,6 +308,14 @@ export class BeamCutterSystem {
     this._lastBounceCount = 0;
   }
 
+  /** Suppresses continuous Beam Cutter activation while the local pilot is eliminated or reassembling. */
+  setCombatBlocked(blocked: boolean): void {
+    this.combatBlocked = Boolean(blocked);
+    if (this.combatBlocked && this._active) {
+      this.reset();
+    }
+  }
+
   /**
    * Updates continuous Beam Cutter raycasting, mirror reflections, beam geometry,
    * throttled Mirror Resonance AoE pulses, shield-piercing flags (`2.2x` on bounce),
@@ -334,7 +343,7 @@ export class BeamCutterSystem {
       this.forceMaxRampTimer = Math.max(0, this.forceMaxRampTimer - safeDt);
     }
 
-    if (!firing || safeDt <= 0) {
+    if (!firing || this.combatBlocked || safeDt <= 0) {
       this.damageTickAccum = 0;
       if (this.forceMaxRampTimer <= 0) {
         this.sustainedHoldSec = 0;

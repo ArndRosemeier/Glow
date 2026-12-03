@@ -429,8 +429,46 @@ export function buildPerimeterSideLatticeGeometry(
 }
 
 /**
- * Builds a sleek, subtle translucent ruby-crimson overhead containment lattice grid spanning
- * `[-extent, +extent]` on X and Z at world altitude `ceilingY` (`mode: 'bolt'` on `tronRibbonEffect`).
+ * Computes the single canonical world elevation (`Y`, meters) for a competitive arena's overhead
+ * energy ceiling so that BOTH visual ceiling plane and physical flyer cap align 1:1 across hilly
+ * terrain (never letting a flyer rise above the visible glowing ceiling plane).
+ */
+export function computeArenaCeilingWorldY(
+  halfExtent: number,
+  ceilingAgl: number,
+  seed: number,
+  sampleGroundY?: (x: number, z: number) => number,
+): number {
+  const safeHalf = Math.max(80, Math.min(PERIMETER_BARRIER_EXTENT, halfExtent));
+  const safeAgl = Math.max(30, ceilingAgl);
+  const sampleAt = (x: number, z: number): number => {
+    if (sampleGroundY) {
+      const h = sampleGroundY(x, z);
+      if (Number.isFinite(h)) return h;
+    }
+    return evalBaseTerrainHeight(x, z, seed);
+  };
+  const centerY = sampleAt(0, 0);
+  const span = Math.max(40, safeHalf - 20);
+  const steps = 6;
+  let maxGroundY = centerY;
+  for (let ix = 0; ix <= steps; ix++) {
+    const x = -span + (ix / steps) * span * 2;
+    for (let iz = 0; iz <= steps; iz++) {
+      const z = -span + (iz / steps) * span * 2;
+      const gy = sampleAt(x, z);
+      if (gy > maxGroundY) maxGroundY = gy;
+    }
+  }
+  const minCeiling = centerY + safeAgl;
+  const terrainCleared = Math.min(maxGroundY + 50, minCeiling + 42);
+  return Math.max(40, Math.round(Math.max(minCeiling, terrainCleared) * 10) / 10);
+}
+
+/**
+ * Builds a crisp, high-contrast ruby-crimson & white-hot overhead containment lattice grid spanning
+ * `[-extent, +extent]` on X and Z at world altitude `ceilingY` (`mode: 'bolt'` on `tronRibbonEffect`),
+ * engineered to stay unmistakably legible against both dark night AND bright daylight skies.
  */
 export function buildOverheadArenaCeilingGeometry(
   extent: number,
@@ -468,26 +506,41 @@ export function buildOverheadArenaCeilingGeometry(
     );
   };
 
-  // Crisp outer perimeter frame crown beams
-  pushHorizBeam(-e, -e, e, -e, 0.9);
-  pushHorizBeam(-e, e, e, e, 0.9);
-  pushHorizBeam(-e, -e, -e, e, 0.9);
-  pushHorizBeam(e, -e, e, e, 0.9);
+  // Bold outer perimeter frame crown beams
+  pushHorizBeam(-e, -e, e, -e, 1.45);
+  pushHorizBeam(-e, e, e, e, 1.45);
+  pushHorizBeam(-e, -e, -e, e, 1.45);
+  pushHorizBeam(e, -e, e, e, 1.45);
 
-  // Subtle geometric lattice grid lines spaced cleanly by arena scale (10–14 divisions per axis)
+  // Crisp geometric lattice grid lines spaced cleanly by arena scale + diamond intersection nodes
   const divisions = e <= 350 ? 10 : e <= 700 ? 12 : 16;
   const step = (e * 2) / divisions;
+  const majorCoords: number[] = [];
   for (let i = 1; i < divisions; i++) {
     const coord = -e + i * step;
-    const isMajor = i === divisions / 2 || i % 3 === 0;
-    const hw = isMajor ? 0.44 : 0.24;
+    const isMajor = i === divisions / 2 || i % 2 === 0;
+    const hw = isMajor ? 0.68 : 0.36;
     pushHorizBeam(-e, coord, e, coord, hw);
     pushHorizBeam(coord, -e, coord, e, hw);
+    if (isMajor) majorCoords.push(coord);
   }
 
-  // Subtle corner-to-corner X diagonal containment tension lines
-  pushHorizBeam(-e, -e, e, e, 0.36);
-  pushHorizBeam(-e, e, e, -e, 0.36);
+  // Crisp white-hot intersection diamond nodes at major grid crossings for high daylight readability
+  const nodeR = Math.min(7.5, step * 0.11);
+  for (let ix = 0; ix < majorCoords.length; ix++) {
+    const nx = majorCoords[ix]!;
+    for (let iz = 0; iz < majorCoords.length; iz++) {
+      const nz = majorCoords[iz]!;
+      pushHorizBeam(nx - nodeR, nz, nx, nz - nodeR, 0.36);
+      pushHorizBeam(nx, nz - nodeR, nx + nodeR, nz, 0.36);
+      pushHorizBeam(nx + nodeR, nz, nx, nz + nodeR, 0.36);
+      pushHorizBeam(nx, nz + nodeR, nx - nodeR, nz, 0.36);
+    }
+  }
+
+  // Sweeping corner-to-corner X diagonal containment tension ribs
+  pushHorizBeam(-e, -e, e, e, 0.54);
+  pushHorizBeam(-e, e, e, -e, 0.54);
 
   return finalizeRibbonGeometry(acc);
 }
@@ -717,6 +770,7 @@ export interface PerimeterBarrierState {
   minY: number;
   maxY: number;
   overheadCeilingAgl: number | null;
+  overheadCeilingWorldY: number | null;
   overheadCeilingVisible: boolean;
 }
 
@@ -739,7 +793,7 @@ function countGeometryTriangles(geom: THREE.BufferGeometry): number {
 /**
  * Unmistakable multi-layered Tron Grid World & Competitive Arena Perimeter Energy Barrier mounted
  * along all 4 sides (`±1600m` open world or dynamic `±300m / ±600m / ±1200m` competitive arenas)
- * plus a pre-allocated translucent ruby-crimson overhead energy ceiling (`~65m` AGL) using strictly
+ * plus a pre-allocated high-contrast ruby-crimson Overhead Energy Ceiling (`~65m` AGL) using strictly
  * canonical `tronRibbonEffect` + `tronVectorSurface` shaders (0 new shaders, 0 runtime compiles).
  */
 export class PerimeterBarrierSystem {
@@ -771,6 +825,7 @@ export class PerimeterBarrierSystem {
     minY: PERIMETER_BARRIER_MIN_Y,
     maxY: PERIMETER_BARRIER_MAX_Y,
     overheadCeilingAgl: null,
+    overheadCeilingWorldY: null,
     overheadCeilingVisible: false,
   };
 
@@ -887,16 +942,18 @@ export class PerimeterBarrierSystem {
     this.proximityGroup.add(this.proximityCoreMesh);
 
     // Layer E — Pre-allocated Overhead Competitive Arena Energy Ceiling Lattice (0 runtime compiles)
+    // Uses NormalBlending (additive: false) so crimson-magenta borders & white-hot cores stay
+    // unmistakably legible against BOTH dark night AND bright daytime skies without bloom glare.
     const ceilingGeom = buildOverheadArenaCeilingGeometry(600, 71);
     this.overheadCeilingMat = createRibbonEffectMaterial({
       mode: 'bolt',
-      color: 0xff1e56,
-      coreColor: 0xffd6e6,
-      intensity: 1.05,
-      opacity: 0.28,
-      pulseSpeed: 1.05,
-      tailFade: 0.08,
-      additive: true,
+      color: 0xe6124e,
+      coreColor: 0xffffff,
+      intensity: 1.42,
+      opacity: 0.56,
+      pulseSpeed: 1.15,
+      tailFade: 0.06,
+      additive: false,
     });
     this.createdMaterials.push(this.overheadCeilingMat);
     options.onMaterialCreated?.(this.overheadCeilingMat);
@@ -944,13 +1001,14 @@ export class PerimeterBarrierSystem {
   /**
    * Dynamically resizes the 4-sided glowing Perimeter Energy Barrier (`±300m / ±600m / ±1200m` in
    * competitive arenas, or restores `±1600m` in open-world Grid War / Citadel Assault) and toggles
-   * the visible translucent ruby-crimson Overhead Energy Ceiling lattice (`~65m` AGL).
+   * the visible high-contrast Overhead Energy Ceiling lattice synced 1:1 with `explicitCeilingWorldY`.
    * Strictly reuses pre-warmed `tronRibbonEffect` materials (`0` runtime shader compiles).
    */
   setActiveHalfExtent(
     halfExtent: number = PERIMETER_BARRIER_EXTENT,
     overheadCeilingAgl: number | null = null,
     baselineY = 6,
+    explicitCeilingWorldY: number | null = null,
   ): void {
     const nextExtent =
       Number.isFinite(halfExtent) && halfExtent > 0
@@ -962,7 +1020,11 @@ export class PerimeterBarrierSystem {
         : null;
     const nextCeilingY =
       nextCeilingAgl !== null
-        ? Math.max(40, baselineY + nextCeilingAgl)
+        ? explicitCeilingWorldY !== null &&
+          Number.isFinite(explicitCeilingWorldY) &&
+          explicitCeilingWorldY > 0
+          ? Math.max(40, explicitCeilingWorldY)
+          : Math.max(40, baselineY + nextCeilingAgl)
         : PERIMETER_BARRIER_MAX_Y;
 
     const changed =
@@ -1001,6 +1063,8 @@ export class PerimeterBarrierSystem {
     this.state.extent = this.activeExtent;
     this.state.maxY = wallMaxY;
     this.state.overheadCeilingAgl = this.activeOverheadCeilingAgl;
+    this.state.overheadCeilingWorldY =
+      this.activeOverheadCeilingAgl !== null ? this.activeCeilingWorldY : null;
     this.state.overheadCeilingVisible = this.overheadCeilingMesh.visible;
     this.recomputeTriangleCount();
   }
@@ -1058,10 +1122,10 @@ export class PerimeterBarrierSystem {
 
     if (this.overheadCeilingMesh.visible) {
       const ceilDist = Math.max(0, this.activeCeilingWorldY - py);
-      const ceilProx = smoothstep01(55, 8, ceilDist);
-      this.overheadCeilingMat.uniforms['uOpacity']!.value = 0.24 + ceilProx * 0.34;
-      this.overheadCeilingMat.uniforms['uIntensity']!.value = (1.02 + ceilProx * 0.55) * breathe;
-      this.overheadCeilingMat.uniforms['uPulseSpeed']!.value = 1.0 + ceilProx * 1.6;
+      const ceilProx = smoothstep01(60, 6, ceilDist);
+      this.overheadCeilingMat.uniforms['uOpacity']!.value = 0.48 + ceilProx * 0.38;
+      this.overheadCeilingMat.uniforms['uIntensity']!.value = (1.36 + ceilProx * 0.58) * breathe;
+      this.overheadCeilingMat.uniforms['uPulseSpeed']!.value = 1.1 + ceilProx * 1.75;
     }
 
     const nearestProx = computeBarrierProximityFactor(nearestDist);
@@ -1114,6 +1178,8 @@ export class PerimeterBarrierSystem {
     this.state.visibleSides = visibleSides;
     this.state.extent = this.activeExtent;
     this.state.overheadCeilingAgl = this.activeOverheadCeilingAgl;
+    this.state.overheadCeilingWorldY =
+      this.activeOverheadCeilingAgl !== null ? this.activeCeilingWorldY : null;
     this.state.overheadCeilingVisible = this.overheadCeilingMesh.visible;
     this.state.totalTriangles = this.totalTriangles;
   }
