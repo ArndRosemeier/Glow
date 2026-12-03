@@ -37,15 +37,19 @@ import type {
   LightRibbonTrap,
   SyncRingFx,
 } from '../fx/index.ts';
-import type {
-  GlowNetSession,
-  MatchModeConfig,
-  MatchModeController,
-  MatchModeId,
-  MatchModeVisuals,
-  NetConnectionStatus,
-  PilotHitWeaponKind,
-  RemotePlayerManager,
+import {
+  computeFastMatchUnlockedForms,
+  defaultCoalitionRoomRules,
+  sanitizeCoalitionRoomRules,
+  type CoalitionRoomRules,
+  type GlowNetSession,
+  type MatchModeConfig,
+  type MatchModeController,
+  type MatchModeId,
+  type MatchModeVisuals,
+  type NetConnectionStatus,
+  type PilotHitWeaponKind,
+  type RemotePlayerManager,
 } from '../net/index.ts';
 import type {
   SaveSlotSummary,
@@ -235,10 +239,12 @@ export interface GlowDebugStats {
   activeCenterpieces: number;
   touchControlsActive: boolean;
   matchMode: MatchModeId;
+  coalitionRules: CoalitionRoomRules;
   aiPilotCount: number;
   aiWingmanCount: number;
-  lightRunCheckpoint: number | null;
-  prismCrownCarrierId: number | null;
+  checkpointsHeldByCoalition: { harmonic_pact: number; iron_concord: number };
+  nexusSurgeActive: boolean;
+  warWave: number;
   upgradeModalOpen: boolean;
   quantaBalance: number;
   reactorDrainPerSec: number;
@@ -342,10 +348,9 @@ export interface GlowDebugHook {
   setMatchMode(
     mode: MatchModeId,
     opts?: {
-      laps?: 1 | 2 | 3;
-      pvpSparring?: boolean;
-      aiPilotCount?: number;
+      rules?: Partial<CoalitionRoomRules>;
       pledgedFactionId?: FactionId;
+      resetSolo?: boolean;
     },
   ): void;
   setAiPilotCount(count: number): number;
@@ -361,22 +366,20 @@ export interface GlowDebugHook {
     visibleLabels: number;
     syncOk: boolean;
   };
-  stageLightRunDemo(): {
-    matchMode: MatchModeId;
-    checkpoints: number;
-    activeCheckpoint: number;
-    aiPilotCount: number;
-  };
-  stageFactionWarDemo(): {
+  stageCoalitionGridWarDemo(): {
     matchMode: MatchModeId;
     pledgedFaction: FactionId;
-    scores: Record<FactionId, number>;
-  };
-  stagePrismCrownDemo(): {
-    matchMode: MatchModeId;
-    crownPos: { x: number; y: number; z: number };
-    carrierId: number | null;
+    harmonicCheckpoints: number;
+    ironCheckpoints: number;
+    flippedCheckpoints: number;
     aiPilotCount: number;
+  };
+  stageCitadelAssaultDemo(): {
+    matchMode: MatchModeId;
+    surgePos: { x: number; y: number; z: number };
+    surgeActive: boolean;
+    aiPilotCount: number;
+    unlockedForms: PlayerFormId[];
   };
   setTargetingMode(mode: TargetingMode): void;
   setTouchControlsMode(mode: TouchControlsMode): void;
@@ -694,6 +697,7 @@ export interface GlowDebugContext {
   getPledgedFactionId: () => FactionId;
   getCurrentMatchConfig: () => MatchModeConfig;
   setCurrentMatchConfig: (v: MatchModeConfig) => void;
+  setCoalitionHudActive: (v: boolean) => void;
 
   // Engine helper callbacks
   startMode: (mode: GameMode, opts?: { fresh?: boolean; seed?: number; rollSeed?: boolean }) => void;
@@ -2102,14 +2106,23 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
       };
     },
     setMatchMode: (mode, opts) => {
-      const curCfg = ctx.getCurrentMatchConfig();
-      ctx.applyMatchConfig({
-        matchMode: mode,
-        aiPilotCount: opts?.aiPilotCount ?? ctx.getDesiredAiPilotCount(),
-        pvpSparring: opts?.pvpSparring ?? Boolean(curCfg.pvpSparring),
-        laps: opts?.laps ?? curCfg.laps ?? 2,
-        pledgedFactionId: opts?.pledgedFactionId ?? ctx.getPledgedFactionId(),
+      const baseRules = defaultCoalitionRoomRules(mode);
+      const nextRules = sanitizeCoalitionRoomRules({
+        ...baseRules,
+        ...opts?.rules,
+        campaignStyle: mode,
       });
+      ctx.applyMatchConfig(
+        {
+          rules: nextRules,
+          pledgedFactionId: opts?.pledgedFactionId ?? ctx.getPledgedFactionId(),
+        },
+        { notify: !opts?.resetSolo },
+      );
+      if (opts?.resetSolo) {
+        ctx.setCoalitionHudActive(false);
+        matchHud.dismissBriefing();
+      }
       ctx.updateHudState(controller.getState());
     },
     setAiPilotCount: (count: number) => {
@@ -2139,14 +2152,20 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
       // Clear autonomous AI pilots during the pure 3-human Co-Op remote pilot shot
       ctx.setDesiredAiPilotCount(0);
       aiPilotSystem.setPilotCount(0);
+      const nextRules = sanitizeCoalitionRoomRules({
+        campaignStyle: 'grid_war',
+        combatRule: 'coop_alliance',
+        unlockRule: 'all_unlocked',
+        aiBackfill: 'humans_only',
+      });
       const nextCfg: MatchModeConfig = {
-        mode: 'free_roam',
-        laps: 2,
-        pvpSparring: false,
-        aiPilotCount: 0,
+        mode: 'grid_war',
+        rules: nextRules,
+        durationSec: 0,
         seed: activeWorldSeed,
       };
       ctx.setCurrentMatchConfig(nextCfg);
+      ctx.setCoalitionHudActive(false);
       matchModeController.startMode(nextCfg, ctx.buildMatchStartContext());
 
       ctx.requestFormMorph('cycle', { free: true });
@@ -2333,16 +2352,19 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
 
       ctx.applyMatchConfig(
         {
-          matchMode: 'free_roam',
-          aiPilotCount: 4,
-          pvpSparring: false,
-          laps: 2,
+          rules: sanitizeCoalitionRoomRules({
+            campaignStyle: 'grid_war',
+            combatRule: 'coop_alliance',
+            unlockRule: 'all_unlocked',
+            aiBackfill: 'skirmish',
+          }),
           pledgedFactionId: 'weavers',
         },
         { notify: false },
       );
+      ctx.setCoalitionHudActive(false);
 
-      // Arrange all 4 autonomous AI forms cleanly across the spawn vista & link AI-VEX via real [E] Handshake
+      // Arrange all 4 autonomous AI forms cleanly across the spawn vista & link first AI via real [E] Handshake
       const pilots = aiPilotSystem.getActivePilots();
       const placements: ReadonlyArray<{
         dx: number;
@@ -2377,7 +2399,7 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
       }
       ctx.syncAiSlotsToRemoteManager();
 
-      // Trigger real [E] AI Wingman Handshake on AI-VEX (<= 34m) so escort ring & DataStream fire
+      // Trigger real [E] AI Wingman Handshake on nearest AI pilot (<= 34m) so escort ring & DataStream fire
       const syncRes = ctx.tryExecuteSync();
       const syncOk = Boolean(syncRes?.ok && syncRes.kind === 'ai_pilot_handshake');
       if (!syncOk && pilots[0]) {
@@ -2427,11 +2449,16 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
         syncOk,
       };
     },
-    stageLightRunDemo: () => {
+    stageCoalitionGridWarDemo: () => {
       ctx.setDebugForcedSpeed(null);
       ctx.resetInputs();
       ctx.closeOtherModals();
-      ctx.setDemoRoomPillState(null);
+      ctx.setDemoRoomPillState({
+        roomCode: 'WAR4V4',
+        isHost: true,
+        playerCount: 1,
+        maxPlayers: 8,
+      });
       settingsStore.update({ showTelemetry: false, touchControls: 'off' });
       touchControls.setMode('off');
       hud.hideModeSelect();
@@ -2439,227 +2466,79 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
       ctx.setPlaying(true);
 
       ctx.requestFormMorph('cycle', { free: true });
-      sectorManager.warmupAround(0, 12, 2);
       remotePlayerManager.clearAll();
       ctx.applyMatchConfig(
         {
-          matchMode: 'light_run',
-          aiPilotCount: 4,
-          pvpSparring: false,
-          laps: 2,
+          rules: sanitizeCoalitionRoomRules({
+            campaignStyle: 'grid_war',
+            combatRule: 'coalition_pvp',
+            unlockRule: 'all_unlocked',
+            aiBackfill: 'auto_balance',
+          }),
           pledgedFactionId: 'weavers',
         },
         { notify: false },
       );
 
-      const cps = matchModeController.getLightRunCheckpoints();
-      const cp0 = cps[0]!;
-      const startX = cp0.x;
-      const startZ = cp0.z + 36;
-      const aimYaw = Math.atan2(-(cp0.x - startX), -(cp0.z - startZ));
+      // Flip 2 Iron Concord Border Checkpoints to Weavers so the frontline & Tactical Map shift live
+      const cps = matchModeController.getCheckpoints();
+      const enemyCps = cps.filter((cp) => cp.ownerCoalitionId === 'iron_concord');
+      const localPilotId = ctx.getLocalPilotId();
+      let flippedCheckpoints = 0;
+      for (let i = 0; i < Math.min(2, enemyCps.length); i++) {
+        const cp = enemyCps[i]!;
+        for (let step = 0; step < 28; step++) {
+          matchModeController.update(0.25, {
+            pilots: [
+              {
+                pilotId: localPilotId,
+                name: netSession.callsign,
+                isAi: false,
+                x: cp.x,
+                y: 0,
+                z: cp.z,
+                speed: 22,
+                formId: 'cycle',
+                factionId: 'weavers',
+              },
+            ],
+          });
+        }
+        flippedCheckpoints += 1;
+      }
+      matchModeController.recordGateSilenced('weavers', localPilotId);
+      matchModeController.recordCombatKill('architects');
+      worldMapStore.syncCheckpointOwnership(matchModeController.getCheckpoints());
+
+      // Position player facing the next enemy Iron Concord checkpoint with allied & enemy AI commanders
+      const targetCp =
+        matchModeController.getCheckpoints().find((cp) => cp.ownerCoalitionId === 'iron_concord') ??
+        cps[0]!;
+      const startX = targetCp.x;
+      const startZ = targetCp.z + 42;
+      sectorManager.warmupAround(startX, startZ, 2);
       const { pos: localPos, surface: localSurf } = ctx.resolveSafeSurfacePose(
         sectorManager,
         startX,
         startZ,
         ctx.getActiveWorldSeed(),
-        cp0.y,
       );
+      const aimYaw = Math.atan2(-(targetCp.x - localPos.x), -(targetCp.z - localPos.z));
       controller.teleport(localPos, aimYaw, localSurf);
-      ctx.getActiveFormVisual().resetTrail();
-      cameraRig.reset();
-      cameraRig.setZoomImmediate(0.8);
-
-      // Position AI racers ahead threading toward Checkpoint #1 & #2
-      const racers = aiPilotSystem.getActivePilots();
-      const offsets: ReadonlyArray<[number, number, number, PlayerFormId]> = [
-        [-4.5, 0, -14, 'cycle'],
-        [4.8, 0, -21, 'cycle'],
-        [-2.2, 4.2, -28, 'hover_prism'],
-        [5.5, 9.5, -34, 'delta_wing'],
-      ];
-      for (let i = 0; i < racers.length && i < offsets.length; i++) {
-        const p = racers[i]!;
-        const [dx, dy, dz, form] = offsets[i]!;
-        const px = localPos.x + dx;
-        const pz = localPos.z + dz;
-        p.activeFormId = form;
-        p.x = px;
-        p.y = sectorManager.sampleSurface(px, pz).height + dy + 0.3;
-        p.z = pz;
-        p.vx = 0;
-        p.vy = 0;
-        p.vz = -42;
-        p.yaw = aimYaw;
-        p.boosting = true;
-        p.grounded = form === 'cycle';
-      }
-      remotePlayerManager.resetAllTrails();
-      ctx.syncAiSlotsToRemoteManager();
-
-      // Register local + AI racers in Light-Run scoreboard immediately
-      const st = controller.getState();
-      const localPilotId = ctx.getLocalPilotId();
-      matchModeController.update(0.05, {
-        pilots: [
-          {
-            pilotId: localPilotId,
-            name: netSession.callsign,
-            isAi: false,
-            x: st.position.x,
-            y: st.position.y,
-            z: st.position.z,
-            speed: 44,
-            formId: controller.activeFormId,
-            factionId: ctx.getPledgedFactionId(),
-          },
-          ...aiPilotSystem.getMatchPilotInputs(),
-        ],
-      });
-
-      const elapsedSec = ctx.getElapsedSec();
-      const snap = matchModeController.exportSnapshot();
-      matchModeVisuals.update(0.05, elapsedSec, snap, localPilotId);
-      for (let i = 1; i <= 4; i++) {
-        remotePlayerManager.update(0.025, elapsedSec + i * 0.025, performance.now() + i * 16);
-      }
-
-      const activeVis = ctx.getActiveFormVisual();
-      activeVis.update(0, st, elapsedSec);
-      cameraRig.update(0, st, sectorManager, activeVis, ctx.getActiveFormDef());
-      camera.updateMatrixWorld(true);
-      ctx.syncBiomeAndBackdrop(st);
-      ctx.updateHudState(st);
-
-      return {
-        matchMode: snap.mode,
-        checkpoints: cps.length,
-        activeCheckpoint: matchModeController.getLightRunNextCheckpoint(localPilotId)?.index ?? 0,
-        aiPilotCount: aiPilotSystem.getPilotCount(),
-      };
-    },
-    stageFactionWarDemo: () => {
-      ctx.setDebugForcedSpeed(null);
-      ctx.resetInputs();
-      ctx.closeOtherModals();
-      ctx.setDemoRoomPillState(null);
-      settingsStore.update({ showTelemetry: false, touchControls: 'off' });
-      touchControls.setMode('off');
-      hud.hideModeSelect();
-      hud.hideGameOver();
-      ctx.setPlaying(true);
-
-      remotePlayerManager.clearAll();
-      ctx.applyMatchConfig(
-        {
-          matchMode: 'faction_war',
-          aiPilotCount: 4,
-          pvpSparring: false,
-          laps: 2,
-          pledgedFactionId: 'weavers',
-        },
-        { notify: false },
-      );
-      matchModeController.recordGateSilenced('weavers');
-      matchModeController.recordGrandPlanStage('architects');
-      matchModeController.recordCombatKill('reclaimers');
-      matchModeController.recordBuilderOvercharge('archivists');
-      const snap = matchModeController.exportSnapshot();
-      ctx.updateHudState(controller.getState());
-      return {
-        matchMode: snap.mode,
-        pledgedFaction: ctx.getPledgedFactionId(),
-        scores: snap.factionWar?.scores ?? {
-          architects: 0,
-          reclaimers: 0,
-          weavers: 0,
-          archivists: 0,
-        },
-      };
-    },
-    stagePrismCrownDemo: () => {
-      ctx.setDebugForcedSpeed(null);
-      ctx.resetInputs();
-      ctx.closeOtherModals();
-      ctx.setDemoRoomPillState(null);
-      settingsStore.update({ showTelemetry: false, touchControls: 'off' });
-      touchControls.setMode('off');
-      hud.hideModeSelect();
-      hud.hideGameOver();
-      ctx.setPlaying(true);
-
-      ctx.requestFormMorph('cycle', { free: true });
-      remotePlayerManager.clearAll();
-      ctx.applyMatchConfig(
-        {
-          matchMode: 'prism_crown',
-          aiPilotCount: 4,
-          pvpSparring: false,
-          laps: 2,
-          pledgedFactionId: 'weavers',
-        },
-        { notify: false },
-      );
-
-      const spawnPos = ctx.getSpawnPos();
-      const spawnYaw = ctx.getSpawnYaw();
-      sectorManager.warmupAround(spawnPos.x, spawnPos.z, 2);
-      const { pos: localPos, surface: localSurf } = ctx.resolveSafeSurfacePose(
-        sectorManager,
-        spawnPos.x,
-        spawnPos.z,
-        ctx.getActiveWorldSeed(),
-        spawnPos.y,
-      );
-      controller.teleport(localPos, spawnYaw, localSurf);
       ctx.getActiveFormVisual().resetTrail();
       cameraRig.reset();
       cameraRig.setZoomImmediate(0.82);
 
-      // Stage the blazing golden Prism Crown + 140m vertical sky-beacon 24m ahead of the player
-      // with rival AI hunters converging from left & right in varied forms!
-      const crownX = localPos.x;
-      const crownZ = localPos.z - 24;
-      const crownY = sectorManager.sampleSurface(crownX, crownZ).height + 4.5;
-      const baseSnap = matchModeController.exportSnapshot();
       const pilots = aiPilotSystem.getActivePilots();
-      const localPilotId = ctx.getLocalPilotId();
-      const stagedSnap = {
-        ...baseSnap,
-        elapsedSec: 42,
-        prismCrown: {
-          x: crownX,
-          y: crownY,
-          z: crownZ,
-          carrierId: null,
-          carrierName: null,
-          carrierIsAi: false,
-          droppedLockoutSec: 0,
-          lastDropperId: null,
-          scores: {
-            [localPilotId]: 68,
-            ...(pilots[0] ? { [pilots[0].pilotId]: 84 } : {}),
-            ...(pilots[1] ? { [pilots[1].pilotId]: 42 } : {}),
-            ...(pilots[2] ? { [pilots[2].pilotId]: 26 } : {}),
-          },
-          holderNames: {
-            [localPilotId]: netSession.callsign,
-            ...(pilots[0] ? { [pilots[0].pilotId]: pilots[0].name } : {}),
-            ...(pilots[1] ? { [pilots[1].pilotId]: pilots[1].name } : {}),
-            ...(pilots[2] ? { [pilots[2].pilotId]: pilots[2].name } : {}),
-          },
-        },
-      };
-      matchModeController.applySnapshot(stagedSnap);
-
-      const hunterPlacements: ReadonlyArray<[number, number, number, PlayerFormId, number]> = [
-        [-11.5, 0.3, -18, 'cycle', -0.45],
-        [11.8, 0.4, -19, 'siege_monolith', 0.48],
-        [-7.5, 9.0, -30, 'delta_wing', -0.32],
-        [8.5, 4.2, -31, 'hover_prism', 0.35],
+      const formations: ReadonlyArray<[number, number, number, PlayerFormId, number]> = [
+        [-8.5, 0.3, -18, 'cycle', -0.2],
+        [9.2, 0.4, -22, 'siege_monolith', 0.25],
+        [-4.5, 8.8, -28, 'delta_wing', -0.15],
+        [5.5, 3.8, -26, 'hover_prism', 0.18],
       ];
-      for (let i = 0; i < pilots.length && i < hunterPlacements.length; i++) {
+      for (let i = 0; i < pilots.length && i < formations.length; i++) {
         const p = pilots[i]!;
-        const [dx, dy, dz, form, yaw] = hunterPlacements[i]!;
+        const [dx, dy, dz, form, yawOff] = formations[i]!;
         const px = localPos.x + dx;
         const pz = localPos.z + dz;
         p.activeFormId = form;
@@ -2669,7 +2548,8 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
         p.vx = 0;
         p.vy = 0;
         p.vz = -28;
-        p.yaw = yaw;
+        p.yaw = aimYaw + yawOff;
+        p.aimYaw = aimYaw + yawOff;
         p.boosting = form === 'cycle' || form === 'delta_wing';
         p.grounded = form === 'cycle' || form === 'siege_monolith';
       }
@@ -2678,7 +2558,20 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
 
       const elapsedSec = ctx.getElapsedSec();
       const snap = matchModeController.exportSnapshot();
-      matchModeVisuals.update(0.05, elapsedSec, snap, localPilotId);
+      const targetY = sectorManager.sampleSurface(targetCp.x, targetCp.z).height;
+      matchModeVisuals.update(
+        0.05,
+        elapsedSec,
+        snap,
+        {
+          x: targetCp.x,
+          y: targetY,
+          z: targetCp.z,
+          ringRadius: 36,
+          colorHex: 0xff6238,
+        },
+        sectorManager.sampleSurface(0, 0).height,
+      );
       for (let i = 1; i <= 4; i++) {
         remotePlayerManager.update(0.025, elapsedSec + i * 0.025, performance.now() + i * 16);
       }
@@ -2693,9 +2586,118 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
 
       return {
         matchMode: snap.mode,
-        crownPos: { x: crownX, y: crownY, z: crownZ },
-        carrierId: matchModeController.getCrownCarrierId(),
+        pledgedFaction: ctx.getPledgedFactionId(),
+        harmonicCheckpoints: snap.war.checkpointsHeldByCoalition.harmonic_pact,
+        ironCheckpoints: snap.war.checkpointsHeldByCoalition.iron_concord,
+        flippedCheckpoints,
         aiPilotCount: aiPilotSystem.getPilotCount(),
+      };
+    },
+    stageCitadelAssaultDemo: () => {
+      ctx.setDebugForcedSpeed(null);
+      ctx.resetInputs();
+      ctx.closeOtherModals();
+      ctx.setDemoRoomPillState({
+        roomCode: 'SURGE9',
+        isHost: true,
+        playerCount: 1,
+        maxPlayers: 8,
+      });
+      settingsStore.update({ showTelemetry: false, touchControls: 'off' });
+      touchControls.setMode('off');
+      hud.hideModeSelect();
+      hud.hideGameOver();
+      ctx.setPlaying(true);
+
+      ctx.requestFormMorph('cycle', { free: true });
+      remotePlayerManager.clearAll();
+      ctx.applyMatchConfig(
+        {
+          rules: sanitizeCoalitionRoomRules({
+            campaignStyle: 'citadel_assault',
+            combatRule: 'coalition_pvp',
+            unlockRule: 'fast_match',
+            aiBackfill: 'full_war',
+            durationSec: 720,
+          }),
+          pledgedFactionId: 'weavers',
+        },
+        { notify: false },
+      );
+
+      // Position player 46m south of the Central Nexus facing straight into the blazing Nexus Conduit Surge!
+      const startX = 0;
+      const startZ = 46;
+      sectorManager.warmupAround(0, 0, 2);
+      const { pos: localPos, surface: localSurf } = ctx.resolveSafeSurfacePose(
+        sectorManager,
+        startX,
+        startZ,
+        ctx.getActiveWorldSeed(),
+      );
+      controller.teleport(localPos, 0, localSurf);
+      ctx.getActiveFormVisual().resetTrail();
+      cameraRig.reset();
+      cameraRig.setZoomImmediate(0.84);
+
+      // Activate Nexus Conduit Surge & award early Fast-Match war progress so Slot [2] is unlocked & [3] charging
+      const localPilotId = ctx.getLocalPilotId();
+      matchModeController.recordGateSilenced('weavers', localPilotId);
+      matchModeController.recordCombatKill('weavers', localPilotId);
+      matchModeController.recordCombatKill('architects');
+      matchModeController.triggerNexusSurgeNow();
+
+      const pilots = aiPilotSystem.getActivePilots();
+      const assaultPlacements: ReadonlyArray<[number, number, number, PlayerFormId, number]> = [
+        [-12.0, 0.3, 18, 'cycle', -0.42],
+        [12.4, 0.4, 17, 'siege_monolith', 0.46],
+        [-8.5, 9.2, 6, 'delta_wing', -0.28],
+        [9.0, 4.0, 8, 'hover_prism', 0.32],
+        [-17.0, 0.3, -6, 'cycle', -0.65],
+        [16.5, 0.4, -5, 'siege_monolith', 0.62],
+      ];
+      for (let i = 0; i < pilots.length && i < assaultPlacements.length; i++) {
+        const p = pilots[i]!;
+        const [px, dy, pz, form, yaw] = assaultPlacements[i]!;
+        p.activeFormId = form;
+        p.x = px;
+        p.y = sectorManager.sampleSurface(px, pz).height + dy;
+        p.z = pz;
+        p.vx = 0;
+        p.vy = 0;
+        p.vz = -26;
+        p.yaw = yaw;
+        p.aimYaw = yaw;
+        p.boosting = form === 'cycle' || form === 'delta_wing';
+        p.grounded = form === 'cycle' || form === 'siege_monolith';
+      }
+      remotePlayerManager.resetAllTrails();
+      ctx.syncAiSlotsToRemoteManager();
+
+      const elapsedSec = ctx.getElapsedSec();
+      const snap = matchModeController.exportSnapshot();
+      const nexusGroundY = sectorManager.sampleSurface(0, 0).height;
+      matchModeVisuals.update(0.05, elapsedSec, snap, null, nexusGroundY);
+      for (let i = 1; i <= 4; i++) {
+        remotePlayerManager.update(0.025, elapsedSec + i * 0.025, performance.now() + i * 16);
+      }
+
+      const st = controller.getState();
+      const activeVis = ctx.getActiveFormVisual();
+      activeVis.update(0, st, elapsedSec);
+      cameraRig.update(0, st, sectorManager, activeVis, ctx.getActiveFormDef());
+      camera.updateMatrixWorld(true);
+      ctx.syncBiomeAndBackdrop(st);
+      ctx.updateHudState(st);
+
+      return {
+        matchMode: snap.mode,
+        surgePos: { x: 0, y: nexusGroundY + 4.5, z: 0 },
+        surgeActive: snap.war.nexusSurge.active,
+        aiPilotCount: aiPilotSystem.getPilotCount(),
+        unlockedForms: computeFastMatchUnlockedForms(
+          matchModeController.getPilotWarProgress(localPilotId),
+        ),
       };
     },
     triggerCelebrationDemo: (formId: PlayerFormId = 'delta_wing') => {
@@ -3057,7 +3059,7 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
       const activeGrandPlans = sectorManager
         .getMegastructuresInActiveSectors()
         .filter((mg) => mg.currentStage < 4).length;
-      const nextCp = matchModeController.getLightRunNextCheckpoint(ctx.getLocalPilotId());
+      const matchSnap = matchModeController.exportSnapshot();
       const reactorLoad = upgradeStore.getReactorLoad(state.mode);
       const overdriveState = upgradeStore.getOverdriveState(state.mode);
       const sovereignProgress = sovereignCoreSystem.getCampaignProgress();
@@ -3163,13 +3165,15 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
         activeTunnels: sectorManager.getTunnelsInActiveSectors().length,
         activeCenterpieces: sectorManager.getCenterpiecesInActiveSectors().length,
         touchControlsActive: touchControls.isActive(),
-        matchMode: matchModeController.getMode(),
+        matchMode: matchSnap.mode,
+        coalitionRules: { ...matchSnap.rules },
         aiPilotCount: ctx.isMatchAuthority()
           ? aiPilotSystem.getPilotCount()
           : remotePlayerManager.getRemoteMapPilots().filter((p) => p.isAi).length,
         aiWingmanCount: ctx.getActiveLocalWingmen().length,
-        lightRunCheckpoint: nextCp ? nextCp.index : null,
-        prismCrownCarrierId: matchModeController.getCrownCarrierId(),
+        checkpointsHeldByCoalition: { ...matchSnap.war.checkpointsHeldByCoalition },
+        nexusSurgeActive: matchSnap.war.nexusSurge.active,
+        warWave: matchSnap.war.campaignWave,
         upgradeModalOpen: upgradeModal.isOpen,
         quantaBalance: upgradeStore.getQuanta(state.mode),
         reactorDrainPerSec: reactorLoad.drainPerSec,

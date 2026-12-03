@@ -1,7 +1,18 @@
 import * as THREE from 'three';
-import { ALL_FACTION_IDS, FACTION_DEFINITIONS, type FactionId } from '../factions/index.ts';
-import type { MatchModeId, MatchModeSnapshot } from '../net/protocol.ts';
-import { FORM_ACCENT_CSS } from '../player/formShared.ts';
+import {
+  ALL_FACTION_IDS,
+  FACTION_DEFINITIONS,
+  type FactionId,
+} from '../factions/index.ts';
+import {
+  COALITION_ACCENT_CSS,
+  getNextFastMatchUnlockTier,
+} from '../net/matchModes.ts';
+import type {
+  CoalitionRoomRules,
+  MatchModeId,
+  MatchModeSnapshot,
+} from '../net/protocol.ts';
 import type { PlayerFormId } from '../player/types.ts';
 import {
   GLOW_DESIGN_SYSTEM_CSS,
@@ -60,8 +71,7 @@ export interface MatchHudUpdateState {
   readonly dt?: number;
   readonly pledgedFactionId?: FactionId | null;
   readonly activeWingmen?: readonly MatchHudWingmanInfo[];
-  readonly playerPos?: { readonly x: number; readonly y: number; readonly z: number };
-  readonly crownDistanceM?: number;
+  readonly showFrontlinePanel?: boolean;
   readonly objectiveWaypoint?: MatchObjectiveWaypointInput | null;
   readonly camera?: THREE.Camera;
   readonly viewportW?: number;
@@ -70,20 +80,20 @@ export interface MatchHudUpdateState {
 
 export interface MatchHudCallbacks {
   onRematch?: () => void;
-  onReturnFreeRoam?: () => void;
+  onOpenWarRoom?: () => void;
   onUiInteract?: () => void;
 }
 
 const MATCH_HUD_STYLE_ID = 'glow-match-hud-styles';
-const BRIEFING_COMPETITIVE_DURATION_SEC = 4.2;
-const BRIEFING_FREE_ROAM_DURATION_SEC = 2.8;
+const BRIEFING_ASSAULT_DURATION_SEC = 4.0;
+const BRIEFING_GRID_WAR_DURATION_SEC = 2.8;
 
 const MATCH_HUD_CSS = /* css */ `
 .glow-match-hud {
   position: fixed;
   top: 58px;
   right: 18px;
-  width: 226px;
+  width: 256px;
   padding: 8px 10px;
   background: var(--gvec-bg-deep, rgba(3, 7, 15, 0.90));
   border: 1px solid var(--gvec-border, rgba(44, 246, 255, 0.34));
@@ -107,10 +117,6 @@ const MATCH_HUD_CSS = /* css */ `
 .glow-match-hud.hidden {
   display: none;
 }
-.glow-match-hud.compact {
-  padding: 6px 9px;
-  gap: 4px;
-}
 .glow-match-head {
   display: flex;
   align-items: center;
@@ -122,30 +128,87 @@ const MATCH_HUD_CSS = /* css */ `
 .glow-match-title {
   font-size: 9.5px;
   font-weight: 700;
-  letter-spacing: 0.16em;
+  letter-spacing: 0.15em;
   text-transform: uppercase;
   color: var(--match-accent, #2cf6ff);
 }
 .glow-match-meta {
   font-size: 9px;
   font-weight: 700;
-  letter-spacing: 0.11em;
-  color: rgba(218, 240, 255, 0.88);
+  letter-spacing: 0.1em;
+  color: rgba(218, 240, 255, 0.9);
   text-transform: uppercase;
   white-space: nowrap;
 }
-.glow-match-subrow {
+.glow-match-tags {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.glow-match-tag {
+  padding: 1px 5px;
+  background: rgba(6, 16, 32, 0.85);
+  border: 1px solid rgba(148, 200, 232, 0.26);
+  font-size: 7.5px;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  color: rgba(196, 230, 252, 0.86);
+  text-transform: uppercase;
+}
+.glow-match-tug {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.glow-match-tug-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  font-size: 9.5px;
-  letter-spacing: 0.11em;
-  color: var(--gvec-text-dim);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
 }
-.glow-match-subrow strong {
+.glow-match-tug-bar {
+  display: flex;
+  width: 100%;
+  height: 6px;
+  background: rgba(10, 20, 36, 0.9);
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+.glow-match-tug-hp {
+  height: 100%;
+  background: linear-gradient(90deg, #1bb6e6, #2ee6ff);
+  transition: width 0.15s linear;
+}
+.glow-match-tug-ic {
+  height: 100%;
+  background: linear-gradient(90deg, #ff5a2a, #ff914d);
+  transition: width 0.15s linear;
+}
+.glow-match-stat-grid {
+  display: grid;
+  grid-template-columns: 0.82fr 1.18fr;
+  gap: 4px;
+}
+.glow-match-stat-cell {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 3px 6px;
+  background: rgba(5, 13, 25, 0.78);
+  border: 1px solid rgba(44, 246, 255, 0.16);
+  font-size: 8px;
+  letter-spacing: 0.06em;
+  color: var(--gvec-text-dim);
+  white-space: nowrap;
+}
+.glow-match-stat-cell strong {
   color: #f4fdff;
   font-weight: 700;
+  white-space: nowrap;
 }
 .glow-match-chip {
   display: flex;
@@ -156,64 +219,11 @@ const MATCH_HUD_CSS = /* css */ `
   background: rgba(6, 16, 30, 0.86);
   border: 1px solid var(--chip-accent, rgba(44, 246, 255, 0.45));
   clip-path: var(--gvec-chamfer-sm);
-  font-size: 9px;
+  font-size: 8.5px;
   font-weight: 700;
-  letter-spacing: 0.12em;
+  letter-spacing: 0.11em;
   text-transform: uppercase;
   color: var(--chip-accent, #2cf6ff);
-}
-.glow-match-pill {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  font-size: 9.5px;
-  font-weight: 700;
-  letter-spacing: 0.13em;
-  text-transform: uppercase;
-  color: var(--pill-color, #2cf6ff);
-}
-.glow-match-rows {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-.glow-match-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 5px;
-  font-size: 9px;
-  letter-spacing: 0.08em;
-  padding: 2px 5px;
-  background: rgba(5, 13, 24, 0.68);
-  border-left: 2px solid rgba(148, 200, 232, 0.22);
-}
-.glow-match-row.is-you {
-  background: rgba(44, 246, 255, 0.13);
-  border-left-color: #2cf6ff;
-  color: #ffffff;
-}
-.glow-match-row.is-leader {
-  border-left-color: #ffbe2e;
-}
-.glow-match-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  flex: 1;
-}
-.glow-match-ai-tag {
-  color: #7eeeff;
-  font-size: 8px;
-  margin-left: 3px;
-  opacity: 0.88;
-}
-.glow-match-val {
-  font-weight: 700;
-  color: #dff8ff;
-  white-space: nowrap;
 }
 .glow-match-fbar-row {
   display: flex;
@@ -224,9 +234,9 @@ const MATCH_HUD_CSS = /* css */ `
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 9px;
+  font-size: 8.5px;
   font-weight: 700;
-  letter-spacing: 0.11em;
+  letter-spacing: 0.1em;
 }
 .glow-match-fbar-track {
   width: 100%;
@@ -243,7 +253,7 @@ const MATCH_HUD_CSS = /* css */ `
   top: 108px;
   left: 50%;
   transform: translateX(-50%);
-  width: min(512px, 84vw);
+  width: min(520px, 84vw);
   padding: 11px 16px;
   background:
     linear-gradient(110deg, rgba(6, 15, 30, 0.94) 0%, rgba(3, 8, 18, 0.92) 72%),
@@ -379,7 +389,7 @@ const MATCH_HUD_CSS = /* css */ `
   background: rgba(3, 8, 18, 0.88);
   border: 1px solid var(--wp-accent, #ffbe2e);
   clip-path: var(--gvec-chamfer-sm);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.56), 0 0 12px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.56);
   font-family: var(--font-mono);
   font-size: 9.5px;
   font-weight: 700;
@@ -401,14 +411,14 @@ const MATCH_HUD_CSS = /* css */ `
 }
 .glow-match-victory {
   position: fixed;
-  top: 86px;
+  top: 84px;
   left: 50%;
   transform: translateX(-50%);
-  min-width: 312px;
-  max-width: min(440px, 90vw);
-  padding: 12px 18px;
+  min-width: 340px;
+  max-width: min(470px, 90vw);
+  padding: 13px 18px;
   background:
-    linear-gradient(180deg, rgba(255, 190, 46, 0.14) 0%, rgba(4, 10, 22, 0.94) 55%),
+    linear-gradient(180deg, rgba(255, 190, 46, 0.14) 0%, rgba(4, 10, 22, 0.95) 55%),
     var(--gvec-bg-deep);
   border: 1px solid rgba(255, 190, 46, 0.72);
   clip-path: var(--gvec-chamfer-md);
@@ -420,7 +430,7 @@ const MATCH_HUD_CSS = /* css */ `
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   text-align: center;
   pointer-events: auto;
   z-index: 26;
@@ -432,7 +442,7 @@ const MATCH_HUD_CSS = /* css */ `
   font-family: var(--font-mono);
   font-size: 9px;
   font-weight: 700;
-  letter-spacing: 0.24em;
+  letter-spacing: 0.22em;
   text-transform: uppercase;
   color: #ffd978;
 }
@@ -445,6 +455,13 @@ const MATCH_HUD_CSS = /* css */ `
   color: #ffffff;
   text-shadow: 0 0 16px rgba(255, 190, 46, 0.65);
 }
+.glow-match-victory-breakdown {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.09em;
+  color: rgba(214, 240, 255, 0.88);
+  line-height: 1.45;
+}
 .glow-match-victory-actions {
   display: flex;
   align-items: center;
@@ -455,28 +472,16 @@ const MATCH_HUD_CSS = /* css */ `
   .glow-match-hud {
     right: 12px;
     top: 54px;
-    width: 214px;
-  }
-  .glow-match-briefing {
-    top: 104px;
-    width: min(468px, 78vw);
-    padding: 9px 13px;
-  }
-  .glow-match-briefing-title {
-    font-size: 12px;
-  }
-  .glow-match-briefing-count {
-    min-width: 56px;
-    font-size: 19px;
+    width: 222px;
   }
 }
 `;
 
-const FORM_DISPLAY_NAMES: Readonly<Record<PlayerFormId, string>> = {
-  cycle: 'VECTOR CYCLE',
-  hover_prism: 'HOVER-PRISM',
-  delta_wing: 'DELTA WING',
-  siege_monolith: 'SIEGE TANK',
+const FORM_SLOT_SHORT: Readonly<Record<PlayerFormId, string>> = {
+  cycle: '[1] CYCLE',
+  hover_prism: '[2] HOVER',
+  delta_wing: '[3] DELTA',
+  siege_monolith: '[4] SIEGE',
 };
 
 const tmpWorldPos = new THREE.Vector3();
@@ -497,71 +502,36 @@ function formatClockMmSs(seconds: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-function formatSplitClock(seconds: number): string {
-  const clamped = Math.max(0, seconds);
-  const mins = Math.floor(clamped / 60);
-  const secs = Math.floor(clamped % 60);
-  const tenths = Math.floor((clamped - Math.floor(clamped)) * 10);
-  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${tenths}`;
+function ruleCombatTag(rules: CoalitionRoomRules): string {
+  if (rules.combatRule === 'coop_alliance') return 'CO-OP';
+  if (rules.combatRule === 'free_for_all') return '4-WAY FFA';
+  return '2V2 PVP';
 }
 
-function formatOrdinal(rank: number): string {
-  if (rank === 1) return '1ST';
-  if (rank === 2) return '2ND';
-  if (rank === 3) return '3RD';
-  return `${rank}TH`;
-}
-
-function modeDisplayLabel(mode: MatchModeSnapshot['mode']): string {
-  switch (mode) {
-    case 'light_run':
-      return 'LIGHT RUN';
-    case 'faction_war':
-      return 'FACTION WAR';
-    case 'prism_crown':
-      return 'PRISM CROWN';
-    default:
-      return 'FREE ROAM';
-  }
+function ruleUnlockTag(rules: CoalitionRoomRules): string {
+  if (rules.unlockRule === 'fast_match') return 'FAST UNLOCK';
+  if (rules.unlockRule === 'keep_save') return 'SAVE UNLOCKS';
+  return 'ALL 4 SLOTS';
 }
 
 function buildBriefingCopy(
   mode: MatchModeId,
   pledgedFactionId?: FactionId | null,
 ): { title: string; subtitle: string; accent: string; showCountdown: boolean } {
-  if (mode === 'light_run') {
+  const def = pledgedFactionId ? FACTION_DEFINITIONS[pledgedFactionId] : null;
+  const facName = def ? def.displayName.toUpperCase() : 'THE WEAVERS';
+  if (mode === 'citadel_assault') {
     return {
-      title: 'LIGHT RUN · 3D MORPH CIRCUIT',
-      subtitle:
-        'Race 9 glowing rings through Bore Tunnels, Sky-Viaducts & the 208m Halo Ring. Morph freely [1–4] — [3] Delta Wing for high gates!',
-      accent: '#2cf6ff',
-      showCountdown: true,
-    };
-  }
-  if (mode === 'prism_crown') {
-    return {
-      title: 'PRISM CROWN · ARENA CHASE',
-      subtitle:
-        'Grab the Golden Prism Crown ahead (+6 PTS/S at high speed, first to 180). Shoot carriers — Mirror Bank-Shots knock it loose in 1 hit!',
+      title: 'CITADEL ASSAULT · 3-PHASE COALITION MATCH',
+      subtitle: `${facName} · Border Clash → Nexus Conduit Surge → Citadel Siege. Capture Checkpoints, claim Nexus Surges, and shatter both enemy Sovereign Citadels!`,
       accent: '#ffbe2e',
       showCountdown: true,
     };
   }
-  if (mode === 'faction_war') {
-    const def = pledgedFactionId ? FACTION_DEFINITIONS[pledgedFactionId] : null;
-    const factionName = def ? def.displayName.toUpperCase() : 'THE WEAVERS';
-    return {
-      title: 'FACTION WAR · TERRITORY TUG-OF-WAR',
-      subtitle: `Pledged to ${factionName} · First to 500 PTS. Silence Rival Relay Gates (+60), Overcharge Allied Builders (+20), Shatter Rival Structures (+10)!`,
-      accent: def ? def.cssColor : '#ff3ea5',
-      showCountdown: true,
-    };
-  }
   return {
-    title: 'FREE ROAM · OPEN VECTOR FRONTIER',
-    subtitle:
-      'Roam freely across all 4 biomes, harvest Quanta, sync [E] Escort Wingmen, or switch arena modes anytime via [P].',
-    accent: '#24ff9e',
+    title: 'COALITION GRID WAR · PERSISTENT FRONTIER',
+    subtitle: `${facName} · Capture the 16 Border Checkpoints, silence enemy Relay Gates, and shatter both enemy Sovereign Citadels. Neutral Nexus stays a sanctuary!`,
+    accent: def ? def.cssColor : '#2ee6ff',
     showCountdown: false,
   };
 }
@@ -600,8 +570,8 @@ export function projectMatchObjectiveWaypoint(
   const isBehind = tmpViewPos.z > -0.15;
 
   tmpNdcPos.copy(tmpWorldPos).project(camera);
-  let rawX = (tmpNdcPos.x * 0.5 + 0.5) * safeW;
-  let rawY = (-tmpNdcPos.y * 0.5 + 0.5) * safeH;
+  const rawX = (tmpNdcPos.x * 0.5 + 0.5) * safeW;
+  const rawY = (-tmpNdcPos.y * 0.5 + 0.5) * safeH;
 
   const cx = safeW * 0.5;
   const cy = safeH * 0.5;
@@ -638,9 +608,8 @@ export function projectMatchObjectiveWaypoint(
     screenY = cy + dirY * t;
   }
 
-  // Keep projected/clamped waypoint badges cleanly outside the top-right Match Scoreboard box
-  const scoreboardLeft = safeW - 280;
-  const scoreboardBottom = 212;
+  const scoreboardLeft = safeW - 284;
+  const scoreboardBottom = 228;
   if (screenX > scoreboardLeft && screenY < scoreboardBottom && safeH > scoreboardBottom + padBottom) {
     screenY = scoreboardBottom;
   }
@@ -661,11 +630,10 @@ export function projectMatchObjectiveWaypoint(
 }
 
 /**
- * Top-right Vector UI Live Match Scoreboard, centered Mode Intro Briefing + `3·2·1·GO!`
- * Countdown Banner, live 3D Projected Objective Waypoint Diamond, and non-blocking Victory Banner.
- * Cleanly hides when F3 Telemetry is open or during default Free-Roam without sparring/wingmen,
- * sitting above the bottom-right Minimap with zero overlap at 1280x720 and 1024x768.
- * Fully functional for headless Node verification tests (DOM writes guarded).
+ * Top-right Vector UI **Coalition Frontline HUD**, centered Mode Intro Briefing,
+ * live 3D Projected Objective Waypoint Diamond, and non-blocking Coalition Victory Banner.
+ * Cleanly hides when F3 Telemetry is open; sits cleanly above the bottom-right Minimap
+ * at both `1280×720` and `1024×768`. Safe no-op in headless Node tests.
  */
 export class MatchHud {
   private readonly panelEl: HTMLDivElement | null = null;
@@ -681,6 +649,8 @@ export class MatchHud {
   private readonly victoryEl: HTMLDivElement | null = null;
   private readonly victoryKickerEl: HTMLDivElement | null = null;
   private readonly victoryWinnerEl: HTMLDivElement | null = null;
+  private readonly victoryBreakdownEl: HTMLDivElement | null = null;
+  private readonly rematchBtnEl: HTMLButtonElement | null = null;
   private readonly callbacks: MatchHudCallbacks;
 
   private lastPanelHtml = '';
@@ -693,7 +663,7 @@ export class MatchHud {
   private briefingSubtitle = '';
   private briefingAccent = '#2cf6ff';
   private briefingShowCountdown = false;
-  private briefingDurationSec = BRIEFING_COMPETITIVE_DURATION_SEC;
+  private briefingDurationSec = BRIEFING_ASSAULT_DURATION_SEC;
   private briefingRemainingSec = 0;
 
   constructor(container: HTMLElement | null, callbacks: MatchHudCallbacks = {}) {
@@ -750,11 +720,12 @@ export class MatchHud {
     victory.className = 'glow-match-victory hidden';
     victory.dataset['ref'] = 'matchVictoryBanner';
     victory.innerHTML = /* html */ `
-      <div class="glow-match-victory-kicker" data-ref="victoryKicker">MATCH COMPLETE</div>
-      <div class="glow-match-victory-winner" data-ref="victoryWinner">VICTORY</div>
+      <div class="glow-match-victory-kicker" data-ref="victoryKicker">COALITION VICTORY</div>
+      <div class="glow-match-victory-winner" data-ref="victoryWinner">HARMONIC PACT</div>
+      <div class="glow-match-victory-breakdown" data-ref="victoryBreakdown"></div>
       <div class="glow-match-victory-actions">
-        <button type="button" class="gvec-btn" style="padding:7px 14px;" data-action="rematch">REMATCH</button>
-        <button type="button" class="gvec-btn gvec-btn-ghost" style="padding:7px 14px;" data-action="freeRoam">FREE ROAM</button>
+        <button type="button" class="gvec-btn" style="padding:7px 14px;" data-action="rematch" data-ref="rematchBtn">REMATCH</button>
+        <button type="button" class="gvec-btn gvec-btn-ghost" style="padding:7px 14px;" data-action="warRoom">WAR ROOM [P]</button>
       </div>
     `;
     victory.addEventListener('click', (ev) => {
@@ -764,25 +735,26 @@ export class MatchHud {
       this.callbacks.onUiInteract?.();
       if (btn.dataset['action'] === 'rematch') {
         this.callbacks.onRematch?.();
-      } else if (btn.dataset['action'] === 'freeRoam') {
-        this.callbacks.onReturnFreeRoam?.();
+      } else if (btn.dataset['action'] === 'warRoom') {
+        this.callbacks.onOpenWarRoom?.();
       }
     });
     container.appendChild(victory);
     this.victoryEl = victory;
     this.victoryKickerEl = victory.querySelector('[data-ref="victoryKicker"]');
     this.victoryWinnerEl = victory.querySelector('[data-ref="victoryWinner"]');
+    this.victoryBreakdownEl = victory.querySelector('[data-ref="victoryBreakdown"]');
+    this.rematchBtnEl = victory.querySelector('[data-ref="rematchBtn"]');
   }
 
-  /** Triggers the centered non-blocking Mode Intro Briefing & `3·2·1·GO!` Countdown Banner. */
   triggerBriefing(
     mode: MatchModeId,
     opts: { pledgedFactionId?: FactionId | null; durationSec?: number } = {},
   ): void {
     const copy = buildBriefingCopy(mode, opts.pledgedFactionId);
     const defaultDur = copy.showCountdown
-      ? BRIEFING_COMPETITIVE_DURATION_SEC
-      : BRIEFING_FREE_ROAM_DURATION_SEC;
+      ? BRIEFING_ASSAULT_DURATION_SEC
+      : BRIEFING_GRID_WAR_DURATION_SEC;
     this.briefingMode = mode;
     this.briefingTitle = copy.title;
     this.briefingSubtitle = copy.subtitle;
@@ -793,14 +765,12 @@ export class MatchHud {
     this.lastBriefingSig = '';
   }
 
-  /** Immediately hides any active Mode Briefing Banner. */
   dismissBriefing(): void {
     this.briefingRemainingSec = 0;
     this.briefingMode = null;
     this.briefingEl?.classList.add('hidden');
   }
 
-  /** Returns the currently active briefing & countdown phase, or `null` when dismissed. */
   getActiveBriefing(): ActiveMatchBriefingState | null {
     if (!this.briefingMode || this.briefingRemainingSec <= 0) return null;
     const elapsed = Math.max(0, this.briefingDurationSec - this.briefingRemainingSec);
@@ -819,102 +789,121 @@ export class MatchHud {
     };
   }
 
-  /** Returns the most recently generated top-right panel HTML (useful for headless assertions). */
-  getLastRenderedPanelHtml(): string {
-    return this.lastPanelHtml;
-  }
-
-  /** Returns the most recently projected 3D objective waypoint (or `null` when hidden). */
   getLastProjectedWaypoint(): ProjectedObjectiveWaypoint | null {
     return this.lastWaypoint;
   }
 
   update(state: MatchHudUpdateState): void {
-    const dt = Math.max(0, Math.min(0.25, state.dt ?? 0));
-    if (this.briefingRemainingSec > 0 && dt > 0) {
-      this.briefingRemainingSec = Math.max(0, this.briefingRemainingSec - dt);
+    const safeDt = Math.max(0, Math.min(0.25, state.dt ?? 0));
+    if (this.briefingRemainingSec > 0) {
+      this.briefingRemainingSec = Math.max(0, this.briefingRemainingSec - safeDt);
       if (this.briefingRemainingSec === 0) {
         this.briefingMode = null;
       }
     }
 
     const snap = state.snapshot;
+    const war = snap.war;
     const wingmen = state.activeWingmen ?? [];
-    const sparringOn = snap.mode === 'free_roam' && Boolean(snap.pvpSparring ?? snap.freeRoam?.enabled);
-    const hasFreeRoamPill = sparringOn || wingmen.length > 0;
-
     const showPanel =
       state.visible &&
       !state.telemetryOpen &&
-      (snap.mode !== 'free_roam' || hasFreeRoamPill);
+      (state.showFrontlinePanel ?? true);
 
-    if (showPanel) {
-      let html = '';
-      let accent = '#2cf6ff';
-
-      if (snap.mode === 'free_roam') {
-        accent = sparringOn ? '#ff9f2e' : '#24ff9e';
-        html = this.renderFreeRoam(snap, state.localPilotId, sparringOn, wingmen);
-      } else if (snap.mode === 'light_run') {
-        accent = '#2cf6ff';
-        html = this.renderLightRun(snap, state.localPilotId);
-      } else if (snap.mode === 'faction_war') {
-        accent = state.pledgedFactionId
-          ? FACTION_DEFINITIONS[state.pledgedFactionId].cssColor
-          : '#ff3ea5';
-        html = this.renderFactionWar(snap, state.pledgedFactionId ?? null);
+    if (this.panelEl) {
+      if (!showPanel) {
+        this.panelEl.classList.add('hidden');
       } else {
-        accent = '#ffbe2e';
-        html = this.renderPrismCrown(snap, state.localPilotId, state);
-      }
-
-      if (this.panelEl) {
         this.panelEl.classList.remove('hidden');
-        this.panelEl.classList.toggle('compact', snap.mode === 'free_roam');
+        const accent =
+          snap.mode === 'citadel_assault'
+            ? '#ffbe2e'
+            : COALITION_ACCENT_CSS.harmonic_pact;
         this.panelEl.style.setProperty('--match-accent', accent);
+        const html = this.buildFrontlinePanelHtml(snap, state.localPilotId, wingmen);
         if (html !== this.lastPanelHtml) {
           this.panelEl.innerHTML = html;
+          this.lastPanelHtml = html;
         }
       }
-      this.lastPanelHtml = html;
-    } else if (this.panelEl) {
-      this.panelEl.classList.add('hidden');
     }
 
-    // Mode Intro Briefing & 3·2·1·GO! Countdown Banner
-    const activeBriefing = state.visible && snap.phase !== 'victory' ? this.getActiveBriefing() : null;
+    // Victory banner
+    if (this.victoryEl) {
+      if (state.visible && snap.phase === 'victory') {
+        this.victoryEl.classList.remove('hidden');
+        const kicker =
+          snap.victoryReason === 'citadels_shattered'
+            ? 'ENEMY CITADELS SHATTERED · VICTORY'
+            : snap.mode === 'citadel_assault'
+              ? 'CITADEL ASSAULT COMPLETE'
+              : `GRID WAR WAVE ${war.campaignWave} COMPLETE`;
+        const winner = (snap.winnerLabel ?? 'DRAW').toUpperCase();
+        const mvpLine = war.mvpPilotName
+          ? ` · MVP: ${safeText(war.mvpPilotName)}`
+          : '';
+        const breakdown =
+          `HARMONIC PACT ${Math.round(war.coalitionScores.harmonic_pact)} PTS (${war.checkpointsHeldByCoalition.harmonic_pact} CP · ${war.citadelsStandingByCoalition.harmonic_pact}/2 CIT) · ` +
+          `IRON CONCORD ${Math.round(war.coalitionScores.iron_concord)} PTS (${war.checkpointsHeldByCoalition.iron_concord} CP · ${war.citadelsStandingByCoalition.iron_concord}/2 CIT)${mvpLine}`;
+        const sig = `${kicker}|${winner}|${breakdown}`;
+        if (sig !== this.lastVictorySig) {
+          if (this.victoryKickerEl) this.victoryKickerEl.textContent = kicker;
+          if (this.victoryWinnerEl) this.victoryWinnerEl.textContent = winner;
+          if (this.victoryBreakdownEl) this.victoryBreakdownEl.textContent = breakdown;
+          if (this.rematchBtnEl) {
+            this.rematchBtnEl.textContent =
+              snap.mode === 'grid_war' ? 'NEXT WAVE' : 'REMATCH';
+          }
+          this.lastVictorySig = sig;
+        }
+      } else {
+        this.victoryEl.classList.add('hidden');
+      }
+    }
+
+    // Briefing banner
+    const activeBriefing = this.getActiveBriefing();
     if (this.briefingEl) {
-      this.briefingEl.classList.toggle('hidden', !activeBriefing);
-      if (activeBriefing) {
-        const sig = `${activeBriefing.title}|${activeBriefing.subtitle}|${activeBriefing.countdownLabel ?? ''}|${activeBriefing.accent}`;
+      if (state.visible && !state.telemetryOpen && activeBriefing && snap.phase === 'active') {
+        this.briefingEl.classList.remove('hidden');
+        const sig = `${activeBriefing.mode}|${activeBriefing.title}|${activeBriefing.countdownLabel ?? ''}`;
         if (sig !== this.lastBriefingSig) {
           this.briefingEl.style.setProperty('--briefing-accent', activeBriefing.accent);
           if (this.briefingTitleEl) this.briefingTitleEl.textContent = activeBriefing.title;
           if (this.briefingSubEl) this.briefingSubEl.textContent = activeBriefing.subtitle;
           if (this.briefingCountEl) {
-            const hasCount = activeBriefing.countdownLabel !== null;
-            this.briefingCountEl.classList.toggle('hidden', !hasCount);
-            if (hasCount) {
+            if (activeBriefing.countdownLabel) {
               this.briefingCountEl.textContent = activeBriefing.countdownLabel;
+              this.briefingCountEl.classList.remove('hidden');
               this.briefingCountEl.classList.toggle('is-go', activeBriefing.countdownLabel === 'GO!');
+            } else {
+              this.briefingCountEl.classList.add('hidden');
             }
           }
           this.lastBriefingSig = sig;
         }
+      } else {
+        this.briefingEl.classList.add('hidden');
       }
     }
 
-    // Live 3D Projected World Objective Waypoint Diamond
-    const wpInput = state.visible && snap.phase === 'active' ? (state.objectiveWaypoint ?? null) : null;
-    if (wpInput && state.camera && (state.viewportW ?? 0) > 0 && (state.viewportH ?? 0) > 0) {
+    // 3D Projected Objective Waypoint
+    if (
+      state.visible &&
+      !state.telemetryOpen &&
+      snap.phase === 'active' &&
+      state.objectiveWaypoint &&
+      state.camera &&
+      state.viewportW &&
+      state.viewportH
+    ) {
       const projected = projectMatchObjectiveWaypoint(
-        wpInput,
+        state.objectiveWaypoint,
         state.camera,
-        state.viewportW!,
-        state.viewportH!,
+        state.viewportW,
+        state.viewportH,
       );
       this.lastWaypoint = projected;
-
       if (this.waypointEl) {
         this.waypointEl.classList.remove('hidden');
         this.waypointEl.classList.toggle('subtle', projected.subtle);
@@ -925,18 +914,21 @@ export class MatchHud {
           this.wpGlyphEl.textContent = projected.icon === 'star' ? '★' : '◆';
         }
         if (this.wpLabelEl) {
-          this.wpLabelEl.textContent = `${projected.icon === 'star' ? '★' : '◆'} ${projected.label}`;
+          this.wpLabelEl.textContent = projected.label;
         }
         if (this.wpSubEl) {
           this.wpSubEl.textContent = projected.sublabel;
+          this.wpSubEl.style.display = projected.sublabel ? 'inline' : 'none';
         }
         if (this.wpArrowEl) {
-          this.wpArrowEl.classList.toggle('hidden', !projected.offScreen);
           if (projected.offScreen) {
-            const arrowDist = 17;
-            const ax = Math.cos(projected.edgeAngleRad) * arrowDist;
-            const ay = Math.sin(projected.edgeAngleRad) * arrowDist;
-            this.wpArrowEl.style.transform = `translate(${ax.toFixed(1)}px, ${ay.toFixed(1)}px) rotate(${projected.edgeAngleRad.toFixed(3)}rad)`;
+            this.wpArrowEl.classList.remove('hidden');
+            const deg = (projected.edgeAngleRad * 180) / Math.PI;
+            const ox = Math.cos(projected.edgeAngleRad) * 16;
+            const oy = Math.sin(projected.edgeAngleRad) * 16;
+            this.wpArrowEl.style.transform = `translate(${ox.toFixed(1)}px, ${oy.toFixed(1)}px) rotate(${deg.toFixed(1)}deg)`;
+          } else {
+            this.wpArrowEl.classList.add('hidden');
           }
         }
       }
@@ -944,210 +936,135 @@ export class MatchHud {
       this.lastWaypoint = null;
       this.waypointEl?.classList.add('hidden');
     }
-
-    // Non-blocking centered Victory Banner
-    const showVictory = state.visible && snap.phase === 'victory';
-    if (this.victoryEl) {
-      this.victoryEl.classList.toggle('hidden', !showVictory);
-      if (showVictory) {
-        const kicker = `${modeDisplayLabel(snap.mode)} · MATCH COMPLETE`;
-        const winner = (snap.winnerLabel ?? 'DRAW').toUpperCase();
-        const sig = `${kicker}|${winner}`;
-        if (sig !== this.lastVictorySig) {
-          if (this.victoryKickerEl) this.victoryKickerEl.textContent = kicker;
-          if (this.victoryWinnerEl) this.victoryWinnerEl.textContent = `WINNER · ${winner}`;
-          this.lastVictorySig = sig;
-        }
-      }
-    }
   }
 
-  private renderFreeRoam(
+  private buildFrontlinePanelHtml(
     snap: MatchModeSnapshot,
     localPilotId: number,
-    sparringOn: boolean,
     wingmen: readonly MatchHudWingmanInfo[],
   ): string {
-    const lines: string[] = [];
-    if (sparringOn) {
-      const landed = snap.freeRoam?.hitsLanded[localPilotId] ?? 0;
-      const suffix = landed > 0 ? `ACTIVE · ${landed} HIT` : 'ACTIVE';
-      lines.push(
-        `<div class="glow-match-pill" style="--pill-color:#ff9f2e;"><span>SPARRING</span><span>${suffix}</span></div>`,
+    const war = snap.war;
+    const rules = war.rules;
+    const isAssault = snap.mode === 'citadel_assault';
+    const title = isAssault ? 'CITADEL ASSAULT' : `GRID WAR · W${war.campaignWave}`;
+    const clockText =
+      snap.timeLimitSec !== null
+        ? formatClockMmSs(Math.max(0, snap.timeLimitSec - snap.elapsedSec))
+        : 'OPEN WORLD';
+
+    let bodyHtml = '';
+
+    // Active rule mini-tags
+    bodyHtml += `<div class="glow-match-tags">` +
+      `<span class="glow-match-tag">${ruleCombatTag(rules)}</span>` +
+      `<span class="glow-match-tag">${ruleUnlockTag(rules)}</span>` +
+      `</div>`;
+
+    // Coalition tug-of-war bar OR 4-faction FFA standings
+    if (rules.combatRule === 'free_for_all') {
+      const sorted = [...ALL_FACTION_IDS].sort(
+        (a, b) => war.factionScores[b] - war.factionScores[a],
       );
+      const topScore = Math.max(100, war.factionScores[sorted[0]!] ?? 100);
+      bodyHtml += sorted
+        .map((fid) => {
+          const def = FACTION_DEFINITIONS[fid];
+          const score = Math.round(war.factionScores[fid]);
+          const pct = Math.min(100, Math.round((score / topScore) * 100));
+          return (
+            `<div class="glow-match-fbar-row">` +
+            `<div class="glow-match-fbar-head">` +
+            `<span style="color:${def.cssColor};">${def.shortCode}</span>` +
+            `<span>${score} PTS · ${war.checkpointsHeldByFaction[fid]} CP</span>` +
+            `</div>` +
+            `<div class="glow-match-fbar-track"><div class="glow-match-fbar-fill" style="width:${pct}%;background:${def.cssColor};"></div></div>` +
+            `</div>`
+          );
+        })
+        .join('');
+    } else {
+      const hpScore = Math.round(war.coalitionScores.harmonic_pact);
+      const icScore = Math.round(war.coalitionScores.iron_concord);
+      const total = hpScore + icScore;
+      const hpPct = total > 0 ? Math.max(8, Math.min(92, Math.round((hpScore / total) * 100))) : 50;
+      const icPct = 100 - hpPct;
+      bodyHtml +=
+        `<div class="glow-match-tug">` +
+        `<div class="glow-match-tug-head">` +
+        `<span style="color:#2ee6ff;">HARMONIC ${hpScore}</span>` +
+        `<span style="color:#ff6e40;">${icScore} IRON</span>` +
+        `</div>` +
+        `<div class="glow-match-tug-bar">` +
+        `<div class="glow-match-tug-hp" style="width:${hpPct}%;"></div>` +
+        `<div class="glow-match-tug-ic" style="width:${icPct}%;"></div>` +
+        `</div>` +
+        `</div>`;
     }
-    if (wingmen.length > 0) {
-      const lead = wingmen[0]!;
-      const extra = wingmen.length > 1 ? ` +${wingmen.length - 1}` : '';
-      lines.push(
-        `<div class="glow-match-pill" style="--pill-color:#24ff9e;"><span>ESCORT · ${safeText(lead.name)}${extra}</span><span>${Math.ceil(lead.remainingSec)}S</span></div>`,
-      );
-    }
-    return lines.join('');
-  }
 
-  private renderLightRun(snap: MatchModeSnapshot, localPilotId: number): string {
-    const lr = snap.lightRun;
-    if (!lr) return '';
-    const cpCount = Math.max(1, lr.checkpoints.length);
-    const racers = lr.racers;
-    const localIdx = racers.findIndex((r) => r.pilotId === localPilotId);
-    const localRacer = localIdx >= 0 ? racers[localIdx]! : null;
+    // Strategic Checkpoints & Sovereign Citadels row
+    bodyHtml +=
+      `<div class="glow-match-stat-grid">` +
+      `<div class="glow-match-stat-cell"><span>CP</span><strong>${war.checkpointsHeldByCoalition.harmonic_pact}–${war.checkpointsHeldByCoalition.iron_concord}</strong></div>` +
+      `<div class="glow-match-stat-cell"><span>CITADELS</span><strong>${war.citadelsStandingByCoalition.harmonic_pact}/2 · ${war.citadelsStandingByCoalition.iron_concord}/2</strong></div>` +
+      `</div>`;
 
-    const currentLap = localRacer ? Math.min(lr.laps, localRacer.lap + 1) : 1;
-    const currentCp = localRacer
-      ? localRacer.finishTimeSec !== null
-        ? cpCount
-        : localRacer.checkpointIndex + 1
-      : 1;
-    const rankStr =
-      localIdx >= 0 && racers.length > 0
-        ? `${formatOrdinal(localIdx + 1)} / ${racers.length}`
-        : `1ST / ${Math.max(1, racers.length)}`;
-
-    const nextCp =
-      lr.checkpoints[localRacer ? localRacer.checkpointIndex % cpCount : 0] ?? lr.checkpoints[0];
-    const recForm: PlayerFormId = nextCp?.recommendedForm ?? 'cycle';
-    const recAccent = FORM_ACCENT_CSS[recForm] ?? '#2cf6ff';
-
-    const rows = racers
-      .slice(0, 4)
-      .map((r, i) => {
-        const isYou = r.pilotId === localPilotId;
-        const aiTag = r.isAi ? '<span class="glow-match-ai-tag">[AI]</span>' : '';
-        const progress =
-          r.finishTimeSec !== null
-            ? formatSplitClock(r.finishTimeSec)
-            : `L${Math.min(lr.laps, r.lap + 1)}·${r.checkpointIndex + 1}/${cpCount}`;
-        return `<div class="glow-match-row${isYou ? ' is-you' : i === 0 ? ' is-leader' : ''}"><span class="glow-match-name">${i + 1}. ${safeText(r.name)}${aiTag}</span><span class="glow-match-val">${progress}</span></div>`;
-      })
-      .join('');
-
-    return /* html */ `
-      <div class="glow-match-head">
-        <span class="glow-match-title">LIGHT RUN</span>
-        <span class="glow-match-meta">LAP ${currentLap}/${lr.laps} · CP ${currentCp}/${cpCount}</span>
-      </div>
-      <div class="glow-match-subrow">
-        <span>SPLIT <strong>${formatSplitClock(snap.elapsedSec)}</strong></span>
-        <span>RANK <strong>${rankStr}</strong></span>
-      </div>
-      <div class="glow-match-chip" style="--chip-accent:${recAccent};">
-        <span>REC FORM</span>
-        <span>${FORM_DISPLAY_NAMES[recForm]}</span>
-      </div>
-      <div class="glow-match-rows">${rows}</div>
-    `;
-  }
-
-  private renderFactionWar(snap: MatchModeSnapshot, pledgedFactionId: FactionId | null): string {
-    const fw = snap.factionWar;
-    if (!fw) return '';
-    const goal = snap.scoreLimit ?? 500;
-    const rem = Math.max(0, (snap.timeLimitSec ?? 300) - snap.elapsedSec);
-
-    const bars = ALL_FACTION_IDS.map((fid) => {
-      const def = FACTION_DEFINITIONS[fid];
-      const score = Math.round(fw.scores[fid] ?? 0);
-      const gates = fw.gatesControlled[fid] ?? 0;
-      const pct = Math.max(0, Math.min(100, (score / Math.max(1, goal)) * 100));
-      const star = pledgedFactionId === fid ? '★ ' : '';
-      return /* html */ `
-        <div class="glow-match-fbar-row">
-          <div class="glow-match-fbar-head" style="color:${def.cssColor};">
-            <span>${star}${def.shortCode} · ${gates}G</span>
-            <span>${score}</span>
-          </div>
-          <div class="glow-match-fbar-track">
-            <div class="glow-match-fbar-fill" style="width:${pct.toFixed(1)}%;background:${def.cssColor};box-shadow:0 0 8px ${def.cssColor};"></div>
-          </div>
-        </div>
-      `;
-    }).join('');
-
-    return /* html */ `
-      <div class="glow-match-head">
-        <span class="glow-match-title">FACTION WAR</span>
-        <span class="glow-match-meta">${formatClockMmSs(rem)} · GOAL ${goal}</span>
-      </div>
-      <div class="glow-match-rows">${bars}</div>
-    `;
-  }
-
-  private renderPrismCrown(
-    snap: MatchModeSnapshot,
-    localPilotId: number,
-    state: MatchHudUpdateState,
-  ): string {
-    const pc = snap.prismCrown;
-    if (!pc) return '';
-    const goal = snap.scoreLimit ?? 180;
-    const rem = Math.max(0, (snap.timeLimitSec ?? 240) - snap.elapsedSec);
-
-    const computedDistM =
-      state.crownDistanceM !== undefined && Number.isFinite(state.crownDistanceM)
-        ? Math.max(0, Math.round(state.crownDistanceM))
-        : state.playerPos
-          ? Math.max(
-              0,
-              Math.round(
-                Math.hypot(
-                  pc.x - state.playerPos.x,
-                  pc.y - state.playerPos.y,
-                  pc.z - state.playerPos.z,
-                ),
-              ),
-            )
-          : null;
-    const distSuffix = computedDistM !== null ? ` · ${computedDistM}M` : '';
-
-    let carrierText = `UNCLAIMED${distSuffix}`;
-    if (pc.carrierId !== null) {
-      if (pc.carrierId === localPilotId) {
-        carrierText = 'CROWN · YOU';
+    // Citadel Assault Phase / Nexus Conduit Surge bar
+    if (isAssault) {
+      const surge = war.nexusSurge;
+      if (surge.active) {
+        const pct = Math.round(surge.captureProgress * 100);
+        const chipAccent = surge.contested ? '#ff3a5c' : '#ffbe2e';
+        bodyHtml +=
+          `<div class="glow-match-chip" style="--chip-accent:${chipAccent};">` +
+          `<span>⚡ NEXUS SURGE #${surge.surgeNumber}</span>` +
+          `<span>${Math.ceil(surge.remainingSec)}S</span>` +
+          `</div>` +
+          `<div class="glow-match-fbar-track"><div class="glow-match-fbar-fill" style="width:${pct}%;background:${chipAccent};"></div></div>`;
       } else {
-        const tag = pc.carrierIsAi ? ' [AI]' : '';
-        carrierText = `CROWN · ${safeText(pc.carrierName ?? `PILOT-${pc.carrierId}`)}${tag}${distSuffix}`;
+        const phaseLabel =
+          war.assaultPhase === 'citadel_siege'
+            ? 'PHASE 3 · CITADEL SIEGE'
+            : `PHASE 1 · SURGE ${formatClockMmSs(surge.timeToNextSec)}`;
+        bodyHtml += `<div class="glow-match-chip" style="--chip-accent:#2cf6ff;"><span>${phaseLabel}</span></div>`;
       }
     }
 
-    const entries = Object.keys(pc.scores)
-      .map((k) => {
-        const id = Number(k);
-        return {
-          id,
-          name: pc.holderNames[id] ?? (id === localPilotId ? 'YOU' : `PILOT-${id}`),
-          score: Math.floor(pc.scores[id] ?? 0),
-          isAi: id >= 10000,
-        };
-      })
-      .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.id - b.id));
-
-    if (entries.length === 0) {
-      entries.push({ id: localPilotId, name: 'YOU', score: 0, isAi: false });
+    // Fast-Match unlock progress bar
+    if (rules.unlockRule === 'fast_match') {
+      const localStat = war.pilotStats.find((s) => s.pilotId === localPilotId);
+      const nextTier = getNextFastMatchUnlockTier(localStat?.warProgress ?? 0);
+      const pct = Math.round(nextTier.fraction * 100);
+      const label = nextTier.nextFormId
+        ? `NEXT ${FORM_SLOT_SHORT[nextTier.nextFormId]}`
+        : 'ALL 4 SLOTS ACTIVE';
+      const val = nextTier.nextFormId
+        ? `${nextTier.currentProgress}/${nextTier.targetProgress}`
+        : 'MAX';
+      bodyHtml +=
+        `<div class="glow-match-fbar-row">` +
+        `<div class="glow-match-fbar-head"><span style="color:#ffbe2e;">${label}</span><span>${val}</span></div>` +
+        `<div class="glow-match-fbar-track"><div class="glow-match-fbar-fill" style="width:${pct}%;background:#ffbe2e;"></div></div>` +
+        `</div>`;
     }
 
-    const rows = entries
-      .slice(0, 4)
-      .map((entry, i) => {
-        const isYou = entry.id === localPilotId;
-        const aiTag = entry.isAi ? '<span class="glow-match-ai-tag">[AI]</span>' : '';
-        const crownMark = pc.carrierId === entry.id ? '★ ' : '';
-        return `<div class="glow-match-row${isYou ? ' is-you' : i === 0 ? ' is-leader' : ''}"><span class="glow-match-name">${crownMark}${safeText(entry.name)}${aiTag}</span><span class="glow-match-val">${entry.score}/${goal}</span></div>`;
-      })
-      .join('');
+    // Active Escort Wingmen
+    if (wingmen.length > 0) {
+      bodyHtml += wingmen
+        .slice(0, 2)
+        .map(
+          (w) =>
+            `<div class="glow-match-chip" style="--chip-accent:#24ff9e;"><span>WINGMAN · ${safeText(w.name)}</span><span>${Math.ceil(w.remainingSec)}S</span></div>`,
+        )
+        .join('');
+    }
 
-    return /* html */ `
-      <div class="glow-match-head">
-        <span class="glow-match-title">PRISM CROWN</span>
-        <span class="glow-match-meta">${formatClockMmSs(rem)} · GOAL ${goal}</span>
-      </div>
-      <div class="glow-match-chip" style="--chip-accent:#ffbe2e;">
-        <span>${carrierText}</span>
-        <span>+6/S</span>
-      </div>
-      <div class="glow-match-rows">${rows}</div>
-    `;
+    return (
+      `<div class="glow-match-head">` +
+      `<span class="glow-match-title">${title}</span>` +
+      `<span class="glow-match-meta">${clockText}</span>` +
+      `</div>` +
+      bodyHtml
+    );
   }
 
   dispose(): void {

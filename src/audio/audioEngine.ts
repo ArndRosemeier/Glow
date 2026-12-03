@@ -131,10 +131,10 @@ export function getMusicTrackMeta(id: MusicTrackId): MusicTrackMeta {
  */
 export function resolveAutoMusicTrack(ctx: MusicContext): MusicTrackId {
   if (ctx.onTitleScreen) return 'ares_pulse';
-  if (ctx.matchMode === 'prism_crown' || ctx.matchMode === 'faction_war' || ctx.inCombat) {
+  if (ctx.matchMode === 'citadel_assault' || ctx.inCombat) {
     return 'ares_pulse';
   }
-  if (ctx.matchMode === 'light_run' || ctx.biomeId === 'overclockForge') {
+  if (ctx.biomeId === 'overclockForge') {
     return 'forge_overdrive';
   }
   if (ctx.biomeId === 'alabasterArchive') {
@@ -598,7 +598,7 @@ export class AudioEngine {
     onTitleScreen: true,
     biomeId: 'origamiReach',
     zoneKind: 'corridor',
-    matchMode: 'free_roam',
+    matchMode: 'grid_war',
     inCombat: false,
   };
   private unlocked = false;

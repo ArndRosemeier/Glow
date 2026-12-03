@@ -3,9 +3,10 @@ import type {
   GraftedAdditionRecord,
   SectorDeltaLog,
 } from '../destruction/sectorDelta.ts';
-import type { FactionId } from '../factions/index.ts';
+import type { CoalitionId, FactionId } from '../factions/index.ts';
 import { ALL_PLAYER_FORM_IDS, type GameMode, type PlayerFormId } from '../player/types.ts';
 import { sectorKey } from '../world/sectorTypes.ts';
+import type { SovereignCoreId } from '../world/sovereignCoreSystem.ts';
 
 export const GLOW_PROTOCOL_VERSION = 1 as const;
 
@@ -313,25 +314,136 @@ export function decodeAiPoseBatch(bytes: Uint8Array | ArrayBuffer): DecodedAiPos
   return { seq, entries };
 }
 
-/** Playable Glow arena/co-op match modes. */
-export type MatchModeId = 'free_roam' | 'light_run' | 'faction_war' | 'prism_crown';
+/** Host-selectable campaign structures for Coalition Multiplayer & Solo Grid War. */
+export type CampaignStyleId = 'grid_war' | 'citadel_assault';
 
-export const ALL_MATCH_MODE_IDS: readonly MatchModeId[] = [
-  'free_roam',
-  'light_run',
-  'faction_war',
-  'prism_crown',
+/** Canonical match mode identifier (alias of `CampaignStyleId`). */
+export type MatchModeId = CampaignStyleId;
+
+export const ALL_CAMPAIGN_STYLE_IDS: readonly CampaignStyleId[] = [
+  'grid_war',
+  'citadel_assault',
 ];
 
+export const ALL_MATCH_MODE_IDS: readonly MatchModeId[] = ALL_CAMPAIGN_STYLE_IDS;
+
+/** Host-selectable combat diplomacy rules. */
+export type CombatRuleId = 'coalition_pvp' | 'coop_alliance' | 'free_for_all';
+
+export const ALL_COMBAT_RULE_IDS: readonly CombatRuleId[] = [
+  'coalition_pvp',
+  'coop_alliance',
+  'free_for_all',
+];
+
+/** Host-selectable 4-slot vehicle unlock progression rules. */
+export type UnlockRuleId = 'all_unlocked' | 'fast_match' | 'keep_save';
+
+export const ALL_UNLOCK_RULE_IDS: readonly UnlockRuleId[] = [
+  'all_unlocked',
+  'fast_match',
+  'keep_save',
+];
+
+/** Host-selectable autonomous AI commander backfill rules. */
+export type AiBackfillMode = 'auto_balance' | 'full_war' | 'skirmish' | 'humans_only';
+
+export const ALL_AI_BACKFILL_MODES: readonly AiBackfillMode[] = [
+  'auto_balance',
+  'full_war',
+  'skirmish',
+  'humans_only',
+];
+
+export const CITADEL_ASSAULT_DEFAULT_DURATION_SEC = 720;
+
+/** Authoritative 4-axis host-selectable Coalition War Room rules. */
+export interface CoalitionRoomRules {
+  readonly campaignStyle: CampaignStyleId;
+  readonly combatRule: CombatRuleId;
+  readonly unlockRule: UnlockRuleId;
+  readonly aiBackfill: AiBackfillMode;
+  readonly durationSec?: number;
+}
+
+export function defaultCoalitionRoomRules(
+  campaignStyle: CampaignStyleId = 'grid_war',
+): CoalitionRoomRules {
+  return {
+    campaignStyle,
+    combatRule: 'coalition_pvp',
+    unlockRule: campaignStyle === 'citadel_assault' ? 'fast_match' : 'all_unlocked',
+    aiBackfill: 'auto_balance',
+    ...(campaignStyle === 'citadel_assault'
+      ? { durationSec: CITADEL_ASSAULT_DEFAULT_DURATION_SEC }
+      : {}),
+  };
+}
+
+export function sanitizeCoalitionRoomRules(
+  raw: unknown,
+  fallback: CoalitionRoomRules = defaultCoalitionRoomRules('grid_war'),
+): CoalitionRoomRules {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const styleRaw = obj['campaignStyle'];
+  const campaignStyle: CampaignStyleId =
+    typeof styleRaw === 'string' && (ALL_CAMPAIGN_STYLE_IDS as readonly string[]).includes(styleRaw)
+      ? (styleRaw as CampaignStyleId)
+      : fallback.campaignStyle;
+
+  const combatRaw = obj['combatRule'];
+  const combatRule: CombatRuleId =
+    typeof combatRaw === 'string' && (ALL_COMBAT_RULE_IDS as readonly string[]).includes(combatRaw)
+      ? (combatRaw as CombatRuleId)
+      : fallback.combatRule;
+
+  const unlockRaw = obj['unlockRule'];
+  const unlockRule: UnlockRuleId =
+    typeof unlockRaw === 'string' && (ALL_UNLOCK_RULE_IDS as readonly string[]).includes(unlockRaw)
+      ? (unlockRaw as UnlockRuleId)
+      : fallback.unlockRule;
+
+  const aiRaw = obj['aiBackfill'];
+  const aiBackfill: AiBackfillMode =
+    typeof aiRaw === 'string' && (ALL_AI_BACKFILL_MODES as readonly string[]).includes(aiRaw)
+      ? (aiRaw as AiBackfillMode)
+      : fallback.aiBackfill;
+
+  const durRaw = obj['durationSec'];
+  const durationSec =
+    typeof durRaw === 'number' && Number.isFinite(durRaw) && durRaw >= 60
+      ? Math.min(3600, Math.floor(durRaw))
+      : campaignStyle === 'citadel_assault'
+        ? (fallback.durationSec ?? CITADEL_ASSAULT_DEFAULT_DURATION_SEC)
+        : undefined;
+
+  return {
+    campaignStyle,
+    combatRule,
+    unlockRule,
+    aiBackfill,
+    ...(durationSec !== undefined ? { durationSec } : {}),
+  };
+}
+
+export function cloneCoalitionRoomRules(rules: CoalitionRoomRules): CoalitionRoomRules {
+  return {
+    campaignStyle: rules.campaignStyle,
+    combatRule: rules.combatRule,
+    unlockRule: rules.unlockRule,
+    aiBackfill: rules.aiBackfill,
+    ...(rules.durationSec !== undefined ? { durationSec: rules.durationSec } : {}),
+  };
+}
+
 export type MatchPhase = 'active' | 'victory';
+export type AssaultPhaseId = 'border_clash' | 'nexus_surge' | 'citadel_siege';
+export type VictoryReasonId = 'citadels_shattered' | 'dominance_timer';
 
 export interface MatchModeConfig {
   readonly mode: MatchModeId;
-  readonly laps?: 1 | 2 | 3;
+  readonly rules?: Partial<CoalitionRoomRules>;
   readonly durationSec?: number;
-  readonly scoreLimit?: number;
-  readonly pvpSparring?: boolean;
-  readonly aiPilotCount?: number;
   readonly seed?: number;
 }
 
@@ -347,74 +459,88 @@ export interface SerializedAiPilotMeta {
   readonly hasCrown?: boolean;
 }
 
-export interface LightRunCheckpoint {
-  readonly index: number;
-  readonly label: string;
+/** Authoritative live control & capture state for each of the 16 canonical Border Checkpoints. */
+export interface BorderCheckpointState {
+  readonly id: string;
+  readonly homeFactionId: FactionId;
+  readonly ownerFactionId: FactionId;
+  readonly ownerCoalitionId: CoalitionId;
   readonly x: number;
-  readonly y: number;
   readonly z: number;
-  readonly radius: number;
-  readonly recommendedForm: PlayerFormId;
-  readonly yaw: number;
+  readonly axis: 'x' | 'z';
+  readonly captureProgress: number;
+  readonly capturingFactionId: FactionId | null;
+  readonly contested: boolean;
 }
 
-export interface LightRunRacerState {
+/** Authoritative standing status for each of the 4 Sovereign Citadels (2 per coalition). */
+export interface SovereignCitadelStatus {
+  readonly coreId: SovereignCoreId;
+  readonly factionId: FactionId;
+  readonly coalitionId: CoalitionId;
+  readonly standing: boolean;
+}
+
+/** Periodic central Nexus Conduit Surge objective state (`citadel_assault` Phase 2). */
+export interface NexusSurgeState {
+  readonly active: boolean;
+  readonly surgeNumber: number;
+  readonly timeToNextSec: number;
+  readonly remainingSec: number;
+  readonly x: number;
+  readonly z: number;
+  readonly radius: number;
+  readonly captureProgress: number;
+  readonly capturingFactionId: FactionId | null;
+  readonly lastWinnerCoalition: CoalitionId | null;
+  readonly lastWinnerFaction: FactionId | null;
+  readonly contested: boolean;
+}
+
+/** Per-pilot combat, capture, and Fast-Match War-Progress telemetry entry. */
+export interface PilotMatchScoreEntry {
   readonly pilotId: number;
   readonly name: string;
   readonly isAi: boolean;
-  readonly lap: number;
-  readonly checkpointIndex: number;
-  readonly totalCheckpointsPassed: number;
-  readonly finishTimeSec: number | null;
-  readonly lastSplitSec: number;
-  readonly distToNextCp: number;
+  readonly factionId: FactionId;
+  readonly score: number;
+  readonly kills: number;
+  readonly captures: number;
+  readonly warProgress: number;
 }
 
-export interface FactionWarState {
-  readonly scores: Record<FactionId, number>;
-  readonly gatesControlled: Record<FactionId, number>;
-  readonly leadingFaction: FactionId | null;
+/** Authoritative live strategic state of the Coalition War Engine. */
+export interface CoalitionWarState {
+  readonly rules: CoalitionRoomRules;
+  readonly campaignWave: number;
+  readonly assaultPhase: AssaultPhaseId;
+  readonly coalitionScores: Record<CoalitionId, number>;
+  readonly factionScores: Record<FactionId, number>;
+  readonly checkpoints: BorderCheckpointState[];
+  readonly checkpointsHeldByCoalition: Record<CoalitionId, number>;
+  readonly checkpointsHeldByFaction: Record<FactionId, number>;
+  readonly citadels: SovereignCitadelStatus[];
+  readonly citadelsStandingByCoalition: Record<CoalitionId, number>;
+  readonly gatesControlledByFaction: Record<FactionId, number>;
+  readonly nexusSurge: NexusSurgeState;
+  readonly pilotStats: PilotMatchScoreEntry[];
+  readonly mvpPilotName: string | null;
+  readonly mvpFactionId: FactionId | null;
+  readonly checkpointRevision: number;
 }
 
-export interface PrismCrownState {
-  readonly x: number;
-  readonly y: number;
-  readonly z: number;
-  readonly carrierId: number | null;
-  readonly carrierName: string | null;
-  readonly carrierIsAi: boolean;
-  readonly droppedLockoutSec: number;
-  readonly lastDropperId: number | null;
-  readonly scores: Record<number, number>;
-  readonly holderNames: Record<number, string>;
-}
-
-export interface FreeRoamSparringState {
-  readonly enabled: boolean;
-  readonly hitsLanded: Record<number, number>;
-  readonly hitsTaken: Record<number, number>;
-}
-
-/** Authoritative serialized state of the active match mode controller. */
+/** Authoritative serialized state of the active Coalition War controller. */
 export interface MatchModeSnapshot {
   readonly mode: MatchModeId;
+  readonly rules: CoalitionRoomRules;
   readonly phase: MatchPhase;
   readonly matchSeq: number;
   readonly elapsedSec: number;
   readonly timeLimitSec: number | null;
-  readonly scoreLimit: number | null;
   readonly winnerLabel: string | null;
-  readonly winnerId: number | FactionId | null;
-  readonly laps?: 1 | 2 | 3;
-  readonly pvpSparring?: boolean;
-  readonly lightRun?: {
-    readonly laps: 1 | 2 | 3;
-    readonly checkpoints: LightRunCheckpoint[];
-    readonly racers: LightRunRacerState[];
-  };
-  readonly factionWar?: FactionWarState;
-  readonly prismCrown?: PrismCrownState;
-  readonly freeRoam?: FreeRoamSparringState;
+  readonly winnerId: CoalitionId | FactionId | null;
+  readonly victoryReason: VictoryReasonId | null;
+  readonly war: CoalitionWarState;
 }
 
 /** Incremental match mode delta transmitted inside `GlowWorldDelta`. */
@@ -447,6 +573,7 @@ export interface GlowWorldSnapshot {
   mode: GameMode;
   seqTick: number;
   deltas: SerializedSectorDeltaLog;
+  rules?: CoalitionRoomRules;
   matchState?: MatchModeSnapshot;
   aiPilots?: SerializedAiPilotMeta[];
   humanFactions?: Record<number, FactionId>;
@@ -461,6 +588,7 @@ export interface GlowWorldDelta {
   grandPlans?: Array<[string, number, FactionId?]>;
   grafts?: Array<[number, number, GraftedAdditionRecord]>;
   relayGatesSilenced?: string[];
+  rules?: CoalitionRoomRules;
   matchDelta?: MatchModeDelta;
   aiPilots?: SerializedAiPilotMeta[];
   humanFactions?: Record<number, FactionId>;
@@ -520,11 +648,8 @@ export type GlowClientMsg =
     }
   | {
       type: 'match_intent';
-      action: 'start_mode' | 'restart' | 'set_sparring' | 'set_ai_count';
-      mode?: MatchModeId;
-      laps?: 1 | 2 | 3;
-      pvpSparring?: boolean;
-      aiPilotCount?: number;
+      action: 'update_rules' | 'launch_match' | 'rematch' | 'next_wave';
+      rules?: Partial<CoalitionRoomRules>;
     };
 
 export interface DeltaApplyResult {
@@ -776,6 +901,7 @@ export function isWorldDeltaEmpty(delta: GlowWorldDelta): boolean {
     (!delta.grandPlans || delta.grandPlans.length === 0) &&
     (!delta.grafts || delta.grafts.length === 0) &&
     (!delta.relayGatesSilenced || delta.relayGatesSilenced.length === 0) &&
+    delta.rules === undefined &&
     delta.matchDelta === undefined &&
     delta.aiPilots === undefined &&
     (!delta.humanFactions || Object.keys(delta.humanFactions).length === 0)
@@ -877,6 +1003,11 @@ export function mergeWorldDeltas(target: GlowWorldDelta, patch: GlowWorldDelta):
         added = true;
       }
     }
+  }
+
+  if (patch.rules !== undefined) {
+    target.rules = cloneCoalitionRoomRules(patch.rules);
+    added = true;
   }
 
   if (patch.matchDelta !== undefined) {

@@ -18,14 +18,14 @@ import {
   drawAnalyticalHighways,
   drawBlueprintVaultSymbol,
   drawCenterpieceSymbol,
+  drawCheckpointCaptureRing,
   drawElasticBumperSymbol,
   drawGrandPlanSymbol,
-  drawLightRunCircuitOverlay,
   drawMegastructureSymbol,
   drawMountainTunnelSymbol,
+  drawNexusSurgeOverlay,
   drawPingHighlightRing,
   drawPlayerArrow,
-  drawPrismCrownSymbol,
   drawRelayGateSymbol,
   drawRelicShrineSymbol,
   drawRemotePilotSymbol,
@@ -258,8 +258,8 @@ export class WorldMapModal extends BaseModal {
           <div class="glow-worldmap-legend-items">
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#e8fdff;clip-path:polygon(50% 0,100% 100%,50% 72%,0 100%);"></span>Cycle</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#24ff9e;clip-path:polygon(50% 0,100% 78%,74% 100%,50% 62%,26% 100%,0 78%);box-shadow:0 0 6px #24ff9e;"></span>Co-Op / AI Pilot</span>
-            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #2cf6ff;border-radius:50%;background:rgba(4,14,28,0.92);"></span>Light-Run CP</span>
-            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#ffbe2e;clip-path:polygon(10% 85%,5% 25%,34% 55%,50% 10%,66% 55%,95% 25%,90% 85%);box-shadow:0 0 6px #ffbe2e;"></span>Prism Crown</span>
+            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#2ee6ff;border:1.5px solid #ffffff;"></span>Checkpoint</span>
+            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px dashed #ffbe2e;border-radius:50%;background:rgba(255,190,46,0.22);box-shadow:0 0 6px #ffbe2e;"></span>Nexus Surge</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="height:2px;background:#2cf6ff;"></span>Highway</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="height:3px;background:#dcfdff;box-shadow:0 0 6px #2cf6ff;"></span>Viaduct</span>
             <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #2cf6ff;transform:rotate(45deg);"></span>Active Gate</span>
@@ -626,16 +626,26 @@ export class WorldMapModal extends BaseModal {
     ctx.restore();
 
     const checkpoints = getBorderCheckpoints();
-    ctx.strokeStyle = '#040a14';
-    ctx.lineWidth = 1;
     for (let i = 0; i < checkpoints.length; i++) {
       const cp = checkpoints[i]!;
       const cpx = cx + (cp.x - panX) * scale;
       const cpy = cy + (cp.z - panZ) * scale;
-      if (cpx < -12 || cpx > cssW + 12 || cpy < -12 || cpy > cssH + 12) continue;
-      ctx.fillStyle = FACTION_DEFINITIONS[cp.factionId].cssColor;
-      const w = cp.axis === 'x' ? 4 : 7;
-      const h = cp.axis === 'x' ? 7 : 4;
+      if (cpx < -14 || cpx > cssW + 14 || cpy < -14 || cpy > cssH + 14) continue;
+      const liveOwner = state.store.getCheckpointOwner(cp.id) ?? cp.factionId;
+      const captured = liveOwner !== cp.factionId;
+      const ownerColor = FACTION_DEFINITIONS[liveOwner].cssColor;
+      const w = cp.axis === 'x' ? 5 : 8;
+      const h = cp.axis === 'x' ? 8 : 5;
+      if (captured) {
+        ctx.beginPath();
+        ctx.arc(cpx, cpy, 7.5, 0, Math.PI * 2);
+        ctx.strokeStyle = ownerColor;
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      }
+      ctx.fillStyle = ownerColor;
+      ctx.strokeStyle = captured ? '#ffffff' : '#040a14';
+      ctx.lineWidth = captured ? 1.25 : 1;
       ctx.fillRect(cpx - w * 0.5, cpy - h * 0.5, w, h);
       ctx.strokeRect(cpx - w * 0.5, cpy - h * 0.5, w, h);
     }
@@ -798,10 +808,6 @@ export class WorldMapModal extends BaseModal {
     const panX = this.panX;
     const panZ = this.panZ;
 
-    const worldToScreen = (wx: number, wz: number): readonly [number, number] => [
-      cx + (wx - panX) * scale,
-      cy + (wz - panZ) * scale,
-    ];
     const screenToWorld = (sx: number, sy: number): readonly [number, number] => [
       panX + (sx - cx) / scale,
       panZ + (sy - cy) / scale,
@@ -998,32 +1004,30 @@ export class WorldMapModal extends BaseModal {
       }
     }
 
-    // 5c. Match Mode overlays: Light-Run 9-CP circuit & Prism Crown golden beacon
+    // 5c. Coalition War overlays: active Nexus Conduit Surge & capturing/contested Border Checkpoints
     const matchState = state.matchState;
-    if (matchState?.mode === 'light_run' && matchState.lightRun) {
-      const localId = state.localPilotId ?? 0;
-      const localRacer = matchState.lightRun.racers.find((r) => r.pilotId === localId);
-      const nextIdx = localRacer ? localRacer.checkpointIndex : 0;
-      drawLightRunCircuitOverlay(
-        ctx,
-        matchState.lightRun.checkpoints,
-        nextIdx,
-        worldToScreen,
-        state.elapsedSec,
-        { scale: symbolScale * 1.15 },
-      );
-    } else if (matchState?.mode === 'prism_crown' && matchState.prismCrown) {
-      const crownX = cx + (matchState.prismCrown.x - panX) * scale;
-      const crownY = cy + (matchState.prismCrown.z - panZ) * scale;
-      if (crownX >= -28 && crownX <= cssW + 28 && crownY >= -28 && crownY <= cssH + 28) {
-        drawPrismCrownSymbol(
+    if (matchState?.war) {
+      const surge = matchState.war.nexusSurge;
+      if (surge.active) {
+        const sxSurge = cx + (surge.x - panX) * scale;
+        const sySurge = cy + (surge.z - panZ) * scale;
+        drawNexusSurgeOverlay(
           ctx,
-          crownX,
-          crownY,
+          sxSurge,
+          sySurge,
+          surge.radius * scale,
+          surge,
           state.elapsedSec,
-          symbolScale * 1.18,
-          matchState.prismCrown.carrierId !== null,
+          symbolScale * 1.15,
         );
+      }
+      for (let i = 0; i < matchState.war.checkpoints.length; i++) {
+        const cp = matchState.war.checkpoints[i]!;
+        if (!cp.contested && cp.captureProgress <= 0) continue;
+        const cpx = cx + (cp.x - panX) * scale;
+        const cpy = cy + (cp.z - panZ) * scale;
+        if (cpx < -24 || cpx > cssW + 24 || cpy < -24 || cpy > cssH + 24) continue;
+        drawCheckpointCaptureRing(ctx, cpx, cpy, cp, state.elapsedSec, symbolScale * 1.1);
       }
     }
 
@@ -1143,30 +1147,42 @@ export class WorldMapModal extends BaseModal {
       }
     }
 
-    // Check Prism Crown & Light-Run Checkpoints next
+    // Check Nexus Conduit Surge & live Border Checkpoints next
     const matchState = state.matchState;
-    if (!html && matchState?.mode === 'prism_crown' && matchState.prismCrown) {
-      const pc = matchState.prismCrown;
-      const cxPos = cx + (pc.x - panX) * scale;
-      const cyPos = cy + (pc.z - panZ) * scale;
-      if (Math.hypot(cxPos - hx, cyPos - hy) <= 18) {
-        const holder = pc.carrierId !== null ? `CARRIED BY ${pc.carrierName ?? `PILOT-${pc.carrierId}`}` : 'UNCLAIMED · 140M SKY-BEACON';
+    if (!html && matchState?.war.nexusSurge.active) {
+      const surge = matchState.war.nexusSurge;
+      const sxSurge = cx + (surge.x - panX) * scale;
+      const sySurge = cy + (surge.z - panZ) * scale;
+      if (Math.hypot(sxSurge - hx, sySurge - hy) <= Math.max(18, surge.radius * scale)) {
+        const status = surge.contested
+          ? 'CONTESTED'
+          : surge.capturingFactionId
+            ? `CHARGING (${Math.round(surge.captureProgress * 100)}%) · ${FACTION_DEFINITIONS[surge.capturingFactionId].shortCode}`
+            : `ACTIVE · ${Math.ceil(surge.remainingSec)}S REMAINING`;
         html =
-          `<div style="color:#ffbe2e;font-weight:700;">PRISM CROWN OBJECTIVE</div>` +
-          `<div>${holder}</div>` +
-          `<div style="color:var(--gvec-text-dim);">X:${Math.round(pc.x)} Y:${Math.round(pc.y)} Z:${Math.round(pc.z)}</div>`;
+          `<div style="color:#ffbe2e;font-weight:700;">⚡ NEXUS CONDUIT SURGE #${surge.surgeNumber}</div>` +
+          `<div>${status} · +120 DOMINANCE</div>` +
+          `<div style="color:var(--gvec-text-dim);">CENTRAL NEXUS (0, 0) · 45M CAPTURE ZONE</div>`;
       }
     }
-    if (!html && matchState?.mode === 'light_run' && matchState.lightRun) {
-      for (const cp of matchState.lightRun.checkpoints) {
+    if (!html && matchState?.war.checkpoints.length) {
+      for (const cp of matchState.war.checkpoints) {
         const cpx = cx + (cp.x - panX) * scale;
         const cpy = cy + (cp.z - panZ) * scale;
-        if (Math.hypot(cpx - hx, cpy - hy) <= 16) {
-          const recForm = cp.recommendedForm.replace(/_/g, ' ').toUpperCase();
+        if (Math.hypot(cpx - hx, cpy - hy) <= 14) {
+          const ownerDef = FACTION_DEFINITIONS[cp.ownerFactionId];
+          const coalLabel = cp.ownerCoalitionId === 'harmonic_pact' ? 'HARMONIC PACT' : 'IRON CONCORD';
+          const capStatus = cp.contested
+            ? 'CONTESTED'
+            : cp.captureProgress > 0 && cp.capturingFactionId
+              ? `CAPTURING ${Math.round(cp.captureProgress * 100)}% (${FACTION_DEFINITIONS[cp.capturingFactionId].shortCode})`
+              : cp.ownerFactionId !== cp.homeFactionId
+                ? `CAPTURED FROM ${FACTION_DEFINITIONS[cp.homeFactionId].shortCode}`
+                : 'FORTIFIED';
           html =
-            `<div style="color:#2cf6ff;font-weight:700;">LIGHT-RUN CP ${cp.index + 1}/9 &middot; ${cp.label}</div>` +
-            `<div>RECOMMENDED FORM: <span style="color:#ffbe2e;">${recForm}</span></div>` +
-            `<div style="color:var(--gvec-text-dim);">X:${Math.round(cp.x)} Y:${Math.round(cp.y)} Z:${Math.round(cp.z)}</div>`;
+            `<div style="color:${ownerDef.cssColor};font-weight:700;">BORDER CHECKPOINT &middot; ${ownerDef.shortCode}</div>` +
+            `<div>OWNER: <span style="color:${ownerDef.cssColor};">${ownerDef.displayName.toUpperCase()}</span> (${coalLabel})</div>` +
+            `<div style="color:var(--gvec-text-dim);">${capStatus} &middot; X:${Math.round(cp.x)} Z:${Math.round(cp.z)}</div>`;
           break;
         }
       }

@@ -20,10 +20,10 @@ import {
   drawActorSymbol,
   drawAnalyticalHighways,
   drawBlueprintVaultSymbol,
-  drawLightRunCircuitOverlay,
+  drawCheckpointCaptureRing,
+  drawNexusSurgeOverlay,
   drawPingHighlightRing,
   drawPlayerArrow,
-  drawPrismCrownSymbol,
   drawRelayGateSymbol,
   drawRelicShrineSymbol,
   drawRemotePilotSymbol,
@@ -463,32 +463,37 @@ export class VectorMinimap {
       drawActiveSignalSymbol(ctx, clampedX, clampedY, activeSignal.accentCss, state.elapsedSec, 0.95);
     }
 
-    // 5c. Match Mode overlays: Light-Run 9-CP circuit & Prism Crown golden beacon (with rim-clamped arrows)
+    // 5c. Coalition War overlays: live Border Checkpoints & active Nexus Conduit Surge (with rim-clamped arrow)
     const matchState = state.matchState;
     const radarRim = { cx, cy, maxEdge: size * 0.5 - 12 };
-    if (matchState?.mode === 'light_run' && matchState.lightRun) {
-      const localId = state.localPilotId ?? 0;
-      const localRacer = matchState.lightRun.racers.find((r) => r.pilotId === localId);
-      const nextIdx = localRacer ? localRacer.checkpointIndex : 0;
-      drawLightRunCircuitOverlay(
-        ctx,
-        matchState.lightRun.checkpoints,
-        nextIdx,
-        worldToScreen,
-        state.elapsedSec,
-        { scale: 0.88, clampBounds: radarRim },
-      );
-    } else if (matchState?.mode === 'prism_crown' && matchState.prismCrown) {
-      const [crownX, crownY] = worldToScreen(matchState.prismCrown.x, matchState.prismCrown.z);
-      drawPrismCrownSymbol(
-        ctx,
-        crownX,
-        crownY,
-        state.elapsedSec,
-        0.95,
-        matchState.prismCrown.carrierId !== null,
-        radarRim,
-      );
+    if (matchState?.war) {
+      const surge = matchState.war.nexusSurge;
+      if (surge.active) {
+        const [surgeX, surgeY] = worldToScreen(surge.x, surge.z);
+        drawNexusSurgeOverlay(
+          ctx,
+          surgeX,
+          surgeY,
+          surge.radius * pxPerMeter,
+          surge,
+          state.elapsedSec,
+          0.88,
+          radarRim,
+        );
+      }
+      for (const cp of matchState.war.checkpoints) {
+        const [cpx, cpy] = worldToScreen(cp.x, cp.z);
+        if (cpx < -14 || cpx > size + 14 || cpy < -14 || cpy > size + 14) continue;
+        const ownerColor = FACTION_DEFINITIONS[cp.ownerFactionId].cssColor;
+        ctx.fillStyle = ownerColor;
+        ctx.strokeStyle = cp.ownerFactionId !== cp.homeFactionId ? '#ffffff' : '#040a14';
+        ctx.lineWidth = 1;
+        ctx.fillRect(cpx - 3, cpy - 3, 6, 6);
+        ctx.strokeRect(cpx - 3, cpy - 3, 6, 6);
+        if (cp.contested || cp.captureProgress > 0) {
+          drawCheckpointCaptureRing(ctx, cpx, cpy, cp, state.elapsedSec, 0.85);
+        }
+      }
     }
 
     // 5d. Remote human & autonomous AI pilots (directional winged chevrons + faction/wingman/crown halos)

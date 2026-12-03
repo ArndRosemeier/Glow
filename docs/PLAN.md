@@ -314,3 +314,29 @@ Healthy StarCraft-style asymmetric rock-paper-scissors triangle without any auto
   - `python3 scripts/verify-visual.py`: exit `0` — `53/53` screenshots captured (`1280×720` + `1024×768`), `0` console/page errors, `v0.040`, `4` canonical shaders, `0` runtime compiles, `0` budget violations.
   - `python3 scripts/playtest-session.py`: exit `0` — `7/7` scenarios verified, `8/8` screenshots captured, `0` console/page errors, `4` canonical shaders, `0` runtime compiles, `v0.040`.
 
+---
+
+## 15. Glow v0.041 — Coalition Multiplayer Overhaul (2-Column Coalition War Room & 4 Host-Selectable Room Rules)
+
+- [x] **Unified Coalition War Engine — Single Canonical Multiplayer Seam (`src/net/matchModes.ts`, `src/net/protocol.ts`, `src/net/session.ts`, `src/net/matchModeVisuals.ts`, `AGENTS.md`)**:
+  - Retired the legacy `Light-Run`, `Prism Crown`, and 4-way FFA `Faction War` minigames cleanly and replaced them with the single canonical Coalition War Engine (`MatchModeController` + `CoalitionRoomRules`), preserving GameHub WebSocket transport, up to 8 human players, `?room=CODE` invite URLs, host migration, 44-byte binary poses, and batched AI pose sync.
+  - Added all **4 Host-Selectable Room Rules** working seamlessly both online (GameHub rooms) and solo offline:
+    1. **Campaign (`campaignStyle`)**: `grid_war` (persistent 3.2 km open world, 16 captureable Border Checkpoints, Relay Gates, and Sovereign Citadels with `Next Wave` progression; Neutral Nexus stays a Peacekeeper sanctuary) or `citadel_assault` (timed 12 min 3-phase coalition match: Border Clash → periodic central Nexus Conduit Surge → Citadel Siege, ending on shattering both enemy Citadels or timer dominance).
+    2. **Diplomacy (`combatRule`)**: `coalition_pvp` (lethal opposing-coalition PvP with ally friendly-fire immunity), `coop_alliance` (human/allied co-op with friendly fire blocked vs boosted enemy coalition AI fleets), or `free_for_all` (4-way every-faction-for-itself combat & scoring).
+    3. **Unlocks (`unlockRule`)**: `all_unlocked` (all 4 unique faction vehicles `[1]`–`[4]` immediately unlocked), `fast_match` (rapid slot unlocks via match War-Progress from checkpoints, gates, kills, and Nexus Surges), or `keep_save` (bring solo unlocks into the shared Grid).
+    4. **AI Backfill (`aiBackfill`)**: `auto_balance` (fills missing factions evenly across both coalitions for 1–8 human rooms), `full_war` (6 balanced AI commanders: 3 Harmonic Pact, 3 Iron Concord), `skirmish` (4 AI commanders: 1 per faction), or `humans_only` (0 AI).
+  - Pre-allocated canonical `tronRibbonEffect` **Nexus Conduit Surge Beacon** (140m column + 45m capture ring) and **Frontline Objective Target Beacon** (116m column + scalable capture ring) in `MatchModeVisuals` before `pipeline.prewarm()` (`4` canonical shaders, `0` runtime compiles).
+- [x] **Live Strategic World Objectives, AI Backfill & Tactical World Map Frontline Sync (`src/actors/aiPilotSystem.ts`, `src/ui/worldMapData.ts`, `src/ui/worldMapModal.ts`, `src/ui/minimap.ts`, `src/main.ts`)**:
+  - All 16 canonical Border Checkpoints (`36m` capture radius, `6s` uncontested capture, contested pause, monotonic `checkpointRevision`) shift live ownership across `MatchModeController` and `WorldMapStore.syncCheckpointOwnership` (diff-guarded static atlas version bump only on actual flip).
+  - Wired `applyCoalitionBackfill` and `canPilotDamagePilot` / `areFactionsHostileUnderRule` into `AiPilotSystem` and `main.ts` so AI commanders dynamically fill missing factions, pursue active Nexus Surges & enemy checkpoints/gates, and enforce exact diplomacy rules with zero friendly fire.
+- [x] **2-Column Coalition War Room Lobby & Frontline HUD (`src/ui/multiplayerModal.ts`, `src/ui/matchHud.ts`)**:
+  - Redesigned `[P]` into a 2-column `HARMONIC PACT` (`◇ Weavers` + `◎ Archivists`) vs `IRON CONCORD` (`▣ Architects` + `▲ Reclaimers`) Coalition War Room fitting cleanly at both `1280×720` and `1024×768` with instant clickable faction switching, embedded `◈ 3D HANGAR` shortcut, live human + AI roster chips, compact room bar, 2×2 host-selectable rule strips (read-only for non-host guests), and `LAUNCH / DEPLOY`.
+  - Upgraded `MatchHud` into a crisp top-right Coalition Frontline HUD displaying the Harmonic Pact vs Iron Concord dominance tug-of-war bar (or 4-faction FFA bars), Border Checkpoints held, Sovereign Citadels standing (`2/2 · 2/2`), active rule badges, Nexus Surge countdown/capture bar, Fast-Match unlock progress bar, 3D projected Objective Waypoint, Mode Briefing banner, and Victory breakdown with `REMATCH` / `NEXT WAVE`.
+- [x] **Visual Inspection & Release Verification (`v0.041`)**:
+  - Visually inspected `reports/visual/32_multiplayer_lobby_modal.png`, `reports/visual/34_coalition_grid_war_frontline.png`, `reports/visual/35_citadel_assault_nexus_surge.png`, `reports/visual/41_mode_briefing_and_waypoint.png`, `reports/visual/13_tactical_world_map.png`, and `reports/playtest/pt08_live_match_playtest.png`; spotted and fixed a 2-line wrap on `CITADELS 2/2 · 2/2` in `.glow-match-stat-cell` (`src/ui/matchHud.ts`) and re-verified clean single-line alignment.
+  - `npm run check`: exit `0` (`tsc --noEmit`, Vitest `57/57` files / `419/419` tests, `test:tools` `50/50` tests, `dup:candidates`, `repeated:code`, `vite build`).
+  - `npm run balance:sim`: exit `0` (all 4 balance gates passing across `3,640` deterministic battles).
+  - `python3 scripts/verify-visual.py`: exit `0` — `53/53` screenshots captured (`1280×720` + `1024×768`), `0` console/page errors, `v0.041`, `4` canonical shaders, `0` runtime compiles, `0` budget violations.
+  - `python3 scripts/playtest-session.py`: exit `0` — `7/7` scenarios verified (Scenario 6 migrated to live Coalition Citadel Assault + autosave safety), `8/8` screenshots captured, `0` console/page errors, `4` canonical shaders, `0` runtime compiles, `v0.041`.
+
+

@@ -4,7 +4,7 @@ import {
   type RelayGateRuntimeState,
 } from '../actors/actorSystem.ts';
 import { FACTION_DEFINITIONS, biomeToOwnerFaction, type FactionId } from '../factions/index.ts';
-import type { LightRunCheckpoint } from '../net/protocol.ts';
+import type { BorderCheckpointState, NexusSurgeState } from '../net/protocol.ts';
 import { FORM_ACCENT_CSS } from '../player/formShared.ts';
 import type { PlayerFormId } from '../player/types.ts';
 import {
@@ -349,19 +349,45 @@ export class WorldMapStore {
   private readonly sectors = new Map<string, ExploredSectorSnapshot>();
   private readonly riftCache = new Map<string, readonly (readonly [number, number])[]>();
   private readonly topoCache = new Map<string, SectorTopographyCache>();
+  private readonly checkpointOwners = new Map<string, FactionId>();
   private cachedExploredSectors: readonly ExploredSectorSnapshot[] | null = null;
   private _version = 0;
   private cachedSeed: number | null = null;
   private activeSignalWaypoint: ActiveSignalWaypoint | null = null;
   private pingHighlight: MapPingHighlight | null = null;
 
-  /** Monotonic revision counter bumped only when explored sectors or static POIs actually mutate. */
+  /** Monotonic revision counter bumped only when explored sectors, static POIs, or checkpoint ownership actually mutate. */
   get version(): number {
     return this._version;
   }
 
   get exploredCount(): number {
     return this.sectors.size;
+  }
+
+  /** Returns live captured owning faction for a Border Checkpoint (undefined if default/untracked). */
+  getCheckpointOwner(checkpointId: string): FactionId | undefined {
+    return this.checkpointOwners.get(checkpointId);
+  }
+
+  /**
+   * Syncs live Border Checkpoint ownership from `CoalitionWarState` into the map atlas,
+   * bumping `version` ONLY when at least one checkpoint actually flipped owner.
+   */
+  syncCheckpointOwnership(checkpoints: readonly BorderCheckpointState[]): boolean {
+    let changed = false;
+    for (let i = 0; i < checkpoints.length; i++) {
+      const cp = checkpoints[i]!;
+      const prev = this.checkpointOwners.get(cp.id);
+      if (prev !== cp.ownerFactionId) {
+        this.checkpointOwners.set(cp.id, cp.ownerFactionId);
+        changed = true;
+      }
+    }
+    if (changed) {
+      this._version++;
+    }
+    return changed;
   }
 
   setActiveSignalWaypoint(waypoint: ActiveSignalWaypoint | null): void {
@@ -678,6 +704,7 @@ export class WorldMapStore {
     this.sectors.clear();
     this.riftCache.clear();
     this.topoCache.clear();
+    this.checkpointOwners.clear();
     this.cachedExploredSectors = null;
     this._version++;
     this.cachedSeed = null;
@@ -1948,142 +1975,145 @@ export function drawRimClampedPointer(
 }
 
 /**
- * Shared vector renderer for the Light-Run 9-checkpoint 3D Morph Circuit:
- * dashed cyan closed loop + numbered checkpoint rings + pulsing golden active next-CP
- * + optional rim-clamped off-radar directional arrow for the Corner Minimap.
+ * Shared vector renderer for an active **Nexus Conduit Surge** objective (`citadel_assault` Phase 2):
+ * pulsing golden-cyan capture perimeter ring, radial capture arc, central conduit diamond,
+ * and optional off-radar rim-clamped directional arrow.
  */
-export function drawLightRunCircuitOverlay(
-  ctx: CanvasRenderingContext2D,
-  checkpoints: readonly LightRunCheckpoint[],
-  nextCheckpointIndex: number,
-  worldToScreen: (wx: number, wz: number) => readonly [number, number],
-  elapsedSec: number,
-  options: { scale?: number; clampBounds?: RimClampBounds } = {},
-): void {
-  if (checkpoints.length === 0) return;
-  const scale = options.scale ?? 1;
-  const screenPts = checkpoints.map((cp) => worldToScreen(cp.x, cp.z));
-  const safeNext = ((nextCheckpointIndex % checkpoints.length) + checkpoints.length) % checkpoints.length;
-  const previewIdx = (safeNext + 1) % checkpoints.length;
-
-  // 1. Dashed cyan closed circuit loop
-  ctx.save();
-  ctx.setLineDash([5 * scale, 4 * scale]);
-  ctx.strokeStyle = 'rgba(44, 246, 255, 0.56)';
-  ctx.lineWidth = 1.45 * scale;
-  ctx.beginPath();
-  for (let i = 0; i < screenPts.length; i++) {
-    const [x, y] = screenPts[i]!;
-    if (i === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  }
-  ctx.closePath();
-  ctx.stroke();
-  ctx.restore();
-
-  // 2. Numbered checkpoint rings (active next-CP pulses radiant gold)
-  const wave = (elapsedSec * 1.4) % 1;
-  for (let i = 0; i < screenPts.length; i++) {
-    const [sx, sy] = screenPts[i]!;
-    const isNext = i === safeNext;
-    const isPreview = i === previewIdx;
-    const r = (isNext ? 7.8 : isPreview ? 6.0 : 4.8) * scale;
-
-    ctx.save();
-    ctx.translate(sx, sy);
-
-    if (isNext) {
-      ctx.beginPath();
-      ctx.arc(0, 0, r * (1.15 + wave * 1.15), 0, Math.PI * 2);
-      ctx.strokeStyle = '#ffbe2e';
-      ctx.globalAlpha = (1 - wave) * 0.88;
-      ctx.lineWidth = 1.6 * scale;
-      ctx.stroke();
-      ctx.globalAlpha = 1;
-    }
-
-    ctx.beginPath();
-    ctx.arc(0, 0, r, 0, Math.PI * 2);
-    ctx.fillStyle = isNext ? 'rgba(28, 20, 4, 0.94)' : 'rgba(4, 14, 28, 0.9)';
-    ctx.fill();
-    ctx.strokeStyle = isNext ? '#ffbe2e' : isPreview ? '#2cf6ff' : 'rgba(110, 210, 232, 0.65)';
-    ctx.lineWidth = (isNext ? 2.0 : 1.35) * scale;
-    ctx.stroke();
-
-    ctx.fillStyle = isNext ? '#fff3c4' : '#dffaff';
-    ctx.font = `700 ${Math.max(7, Math.round((isNext ? 9 : 8) * scale))}px monospace`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(String(i + 1), 0, 0.5);
-    ctx.restore();
-  }
-
-  // 3. Off-radar rim-clamped arrow pointing straight to active next-CP
-  if (options.clampBounds) {
-    const [nx, ny] = screenPts[safeNext]!;
-    drawRimClampedPointer(ctx, nx, ny, options.clampBounds, '#ffbe2e', elapsedSec, scale);
-  }
-}
-
-/**
- * Shared vector renderer for the golden **Prism Crown** beacon:
- * pulsing golden 3-point crown emblem + expanding sonar halo + optional rim-clamped pointer.
- */
-export function drawPrismCrownSymbol(
+export function drawNexusSurgeOverlay(
   ctx: CanvasRenderingContext2D,
   sx: number,
   sy: number,
+  radiusPx: number,
+  surge: NexusSurgeState,
   elapsedSec: number,
   scale = 1,
-  carried = false,
   clampBounds?: RimClampBounds,
 ): void {
+  if (!surge.active) return;
+
   if (clampBounds) {
     const dist = Math.hypot(sx - clampBounds.cx, sy - clampBounds.cy);
     if (dist > clampBounds.maxEdge) {
-      drawRimClampedPointer(ctx, sx, sy, clampBounds, '#ffbe2e', elapsedSec, scale * 1.08);
+      drawRimClampedPointer(
+        ctx,
+        sx,
+        sy,
+        clampBounds,
+        surge.contested ? '#ff3a5c' : '#ffbe2e',
+        elapsedSec,
+        scale * 1.08,
+      );
       return;
     }
   }
 
-  const r = 7.4 * scale;
-  const wave = (elapsedSec * 1.35) % 1;
+  const accent = surge.contested
+    ? '#ff3a5c'
+    : surge.capturingFactionId
+      ? FACTION_DEFINITIONS[surge.capturingFactionId].cssColor
+      : '#ffbe2e';
+  const r = Math.max(8 * scale, radiusPx);
+  const wave = (elapsedSec * 1.25) % 1;
+
   ctx.save();
   ctx.translate(sx, sy);
 
-  // Expanding golden sky-beacon sonar halo
+  // Expanding sonar pulse halo
   ctx.beginPath();
-  ctx.arc(0, 0, r * (1.1 + wave * 1.55), 0, Math.PI * 2);
-  ctx.strokeStyle = '#ffbe2e';
-  ctx.globalAlpha = (1 - wave) * 0.9;
-  ctx.lineWidth = 1.75 * scale;
+  ctx.arc(0, 0, r * (1.0 + wave * 0.45), 0, Math.PI * 2);
+  ctx.strokeStyle = accent;
+  ctx.globalAlpha = (1 - wave) * 0.78;
+  ctx.lineWidth = 1.6 * scale;
   ctx.stroke();
   ctx.globalAlpha = 1;
 
-  // Obsidian backdrop disk
+  // Capture perimeter fill & dashed border
   ctx.beginPath();
-  ctx.arc(0, 0, r * 1.02, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(18, 12, 2, 0.92)';
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.fillStyle = surge.contested ? 'rgba(255, 58, 92, 0.14)' : 'rgba(255, 190, 46, 0.13)';
   ctx.fill();
-  ctx.strokeStyle = carried ? '#fff2b2' : '#ffbe2e';
-  ctx.lineWidth = 1.55 * scale;
+  ctx.setLineDash([4 * scale, 3 * scale]);
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 1.6 * scale;
   ctx.stroke();
+  ctx.setLineDash([]);
 
-  // Crisp 3-point golden Prism Crown silhouette
+  // Radial capture progress arc
+  if (surge.captureProgress > 0) {
+    ctx.beginPath();
+    ctx.arc(
+      0,
+      0,
+      r + 2.5 * scale,
+      -Math.PI * 0.5,
+      -Math.PI * 0.5 + Math.PI * 2 * Math.min(1, surge.captureProgress),
+    );
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 2.6 * scale;
+    ctx.stroke();
+  }
+
+  // Central diamond beacon
+  const d = 5.4 * scale;
   ctx.beginPath();
-  ctx.moveTo(-r * 0.66, r * 0.42);
-  ctx.lineTo(-r * 0.72, -r * 0.34);
-  ctx.lineTo(-r * 0.28, r * 0.02);
-  ctx.lineTo(0, -r * 0.66);
-  ctx.lineTo(r * 0.28, r * 0.02);
-  ctx.lineTo(r * 0.72, -r * 0.34);
-  ctx.lineTo(r * 0.66, r * 0.42);
+  ctx.moveTo(0, -d);
+  ctx.lineTo(d, 0);
+  ctx.lineTo(0, d);
+  ctx.lineTo(-d, 0);
   ctx.closePath();
   ctx.fillStyle = '#ffbe2e';
   ctx.fill();
   ctx.strokeStyle = '#ffffff';
-  ctx.lineWidth = 0.9 * scale;
+  ctx.lineWidth = 1.0 * scale;
   ctx.stroke();
+
+  ctx.restore();
+}
+
+/**
+ * Shared dynamic capture ring renderer for actively capturing or contested Border Checkpoints.
+ */
+export function drawCheckpointCaptureRing(
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  cp: BorderCheckpointState,
+  elapsedSec: number,
+  scale = 1,
+): void {
+  if (!cp.contested && cp.captureProgress <= 0) return;
+  const r = 7.5 * scale;
+  const color = cp.contested
+    ? '#ff3a5c'
+    : cp.capturingFactionId
+      ? FACTION_DEFINITIONS[cp.capturingFactionId].cssColor
+      : FACTION_DEFINITIONS[cp.ownerFactionId].cssColor;
+
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  if (cp.contested) {
+    const pulse = 0.5 + 0.5 * Math.sin(elapsedSec * 7.5);
+    ctx.beginPath();
+    ctx.arc(0, 0, r * (1.15 + pulse * 0.35), 0, Math.PI * 2);
+    ctx.strokeStyle = '#ff3a5c';
+    ctx.lineWidth = 1.6 * scale;
+    ctx.stroke();
+  }
+
+  if (cp.captureProgress > 0) {
+    ctx.beginPath();
+    ctx.arc(
+      0,
+      0,
+      r,
+      -Math.PI * 0.5,
+      -Math.PI * 0.5 + Math.PI * 2 * Math.min(1, cp.captureProgress),
+    );
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2.2 * scale;
+    ctx.stroke();
+  }
 
   ctx.restore();
 }

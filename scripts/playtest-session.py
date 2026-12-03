@@ -1117,7 +1117,7 @@ def main() -> int:
             # =====================================================================
             # SCENARIO 6 — Live Match Mode (Faction War) & Autosave Safety
             # =====================================================================
-            print("[Scenario 6] Live Faction War match playtest & Normal autosave safety...")
+            print("[Scenario 6] Live Coalition Citadel Assault playtest & Normal autosave safety...")
             # Load back into Normal mode and capture Normal autosave timestamp & position
             page.evaluate("() => window.__GLOW_DEBUG__.returnToTitle()")
             run_live_sim(page, 0.2)
@@ -1139,15 +1139,15 @@ def main() -> int:
             )
             assert autosave_before_match["savedAtMs"] is not None, f"Failed to create baseline Normal autosave: {autosave_before_match}"
 
-            # Start Faction War via real [P] modal clicks with 4 AI pilots!
+            # Launch Coalition Citadel Assault via real [P] 2-Column Coalition War Room clicks!
             page.keyboard.press("KeyP")
             run_live_sim(page, 0.15)
-            page.click('.gvec-seg-group[data-seg="matchMode"] button[data-val="faction_war"]')
-            page.click('.gvec-seg-group[data-seg="aiPilotCount"] button[data-val="4"]')
-            page.click('[data-ref="applyMatchBtn"]')
+            page.click('.gvec-seg-group[data-seg="campaignStyle"] button[data-val="citadel_assault"]')
+            page.click('.gvec-seg-group[data-seg="aiBackfill"] button[data-val="full_war"]')
+            page.click('[data-ref="launchBtn"]')
             run_live_sim(page, 0.25)
 
-            # Play Faction War live for ~3s while driving, boosting, steering & firing!
+            # Play Citadel Assault live for ~3s while driving, boosting, steering & firing!
             page.keyboard.down("KeyW")
             page.keyboard.down("ShiftLeft")
             match_samples_1 = run_live_sim(page, 1.2)
@@ -1167,7 +1167,7 @@ def main() -> int:
             page.keyboard.up("KeyW")
 
             all_match_samples = match_samples_1 + match_samples_2 + match_samples_3 + match_samples_4
-            assert_no_nan_or_fallthrough(all_match_samples, "Scenario6_FactionWar")
+            assert_no_nan_or_fallthrough(all_match_samples, "Scenario6_CoalitionCitadelAssault")
 
             # Attempt autosave during match & verify Normal autosave was NOT overwritten!
             autosave_during_match = page.evaluate(
@@ -1184,16 +1184,16 @@ def main() -> int:
                     };
                 }"""
             )
-            assert autosave_during_match["matchMode"] == "faction_war"
-            assert autosave_during_match["aiPilotCount"] >= 4
+            assert autosave_during_match["matchMode"] == "citadel_assault"
+            assert autosave_during_match["aiPilotCount"] == 6
             assert autosave_during_match["attemptOk"] is False, (
-                f"Autosave should be blocked during Faction War match: {autosave_during_match}"
+                f"Autosave should be blocked during Citadel Assault match: {autosave_during_match}"
             )
             assert autosave_during_match["savedAtMs"] == autosave_before_match["savedAtMs"], (
                 f"Normal autosave was overwritten during match! before={autosave_before_match}, during={autosave_during_match}"
             )
             assert len(marker_overlaps["overlaps"]) == 0, (
-                f"Overlapping 2D markers detected during Faction War: {marker_overlaps}"
+                f"Overlapping 2D markers detected during Citadel Assault: {marker_overlaps}"
             )
 
             # ================================================================
@@ -1203,7 +1203,7 @@ def main() -> int:
             page.evaluate(
                 """() => {
                     const d = window.__GLOW_DEBUG__;
-                    d.setMatchMode('free_roam');
+                    d.setMatchMode('grid_war', { resetSolo: true });
                     d.startMode('normal', { fresh: true });
                     d.teleportTo(-320, -320, 0);
                 }"""

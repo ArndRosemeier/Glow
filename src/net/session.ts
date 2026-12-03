@@ -15,25 +15,28 @@ import {
   type RoomSummary,
 } from './gamehub.ts';
 import {
-  ALL_MATCH_MODE_IDS,
+  ALL_CAMPAIGN_STYLE_IDS,
+  cloneCoalitionRoomRules,
   decodeAiPoseBatch,
   decodePosePacket,
+  defaultCoalitionRoomRules,
   encodeAiPoseBatch,
   encodePosePacket,
   GLOW_PROTOCOL_VERSION,
   isWorldDeltaEmpty,
-  MAX_AI_PILOTS,
   mergeWorldDeltas,
   netClockNow,
   POSE_PACKET_KIND,
   POSE_PACKET_KIND_AI_BATCH,
+  sanitizeCoalitionRoomRules,
   wrapSignedAngle,
   type AiPoseBatchEntry,
+  type CampaignStyleId,
+  type CoalitionRoomRules,
   type GlowClientMsg,
   type GlowWeaponKind,
   type GlowWorldDelta,
   type GlowWorldSnapshot,
-  type MatchModeId,
   type PilotHitWeaponKind,
   type PosePacket,
 } from './protocol.ts';
@@ -51,9 +54,7 @@ export interface GlowRoomMeta {
   readonly mode: GameMode;
   readonly worldSeed: number;
   readonly protocolVersion: 1;
-  readonly matchMode?: MatchModeId;
-  readonly aiPilotCount?: number;
-  readonly pvpSparring?: boolean;
+  readonly rules?: CoalitionRoomRules;
 }
 
 export interface CreateGlowRoomOptions {
@@ -62,9 +63,7 @@ export interface CreateGlowRoomOptions {
   readonly mode: GameMode;
   readonly worldSeed: number;
   readonly maxPlayers?: number;
-  readonly matchMode?: MatchModeId;
-  readonly aiPilotCount?: number;
-  readonly pvpSparring?: boolean;
+  readonly rules?: CoalitionRoomRules;
 }
 
 export interface GlowNetSessionCallbacks {
@@ -126,29 +125,24 @@ export function parseGlowRoomMeta(meta: unknown): GlowRoomMeta | null {
   const worldSeed =
     typeof seedRaw === 'number' && Number.isFinite(seedRaw) ? Math.floor(seedRaw) : 0;
 
-  const matchModeRaw = obj['matchMode'];
-  const matchMode =
-    typeof matchModeRaw === 'string' &&
-    (ALL_MATCH_MODE_IDS as readonly string[]).includes(matchModeRaw)
-      ? (matchModeRaw as MatchModeId)
-      : undefined;
-
-  const aiCountRaw = obj['aiPilotCount'];
-  const aiPilotCount =
-    typeof aiCountRaw === 'number' && Number.isFinite(aiCountRaw)
-      ? Math.max(0, Math.min(MAX_AI_PILOTS, Math.floor(aiCountRaw)))
-      : undefined;
-
-  const pvpSparring =
-    typeof obj['pvpSparring'] === 'boolean' ? obj['pvpSparring'] : undefined;
+  let rules: CoalitionRoomRules | undefined;
+  if (obj['rules'] && typeof obj['rules'] === 'object') {
+    rules = sanitizeCoalitionRoomRules(obj['rules'], defaultCoalitionRoomRules('grid_war'));
+  } else {
+    const styleRaw = obj['campaignStyle'];
+    if (
+      typeof styleRaw === 'string' &&
+      (ALL_CAMPAIGN_STYLE_IDS as readonly string[]).includes(styleRaw)
+    ) {
+      rules = defaultCoalitionRoomRules(styleRaw as CampaignStyleId);
+    }
+  }
 
   return {
     mode,
     worldSeed,
     protocolVersion: GLOW_PROTOCOL_VERSION,
-    ...(matchMode !== undefined ? { matchMode } : {}),
-    ...(aiPilotCount !== undefined ? { aiPilotCount } : {}),
-    ...(pvpSparring !== undefined ? { pvpSparring } : {}),
+    ...(rules !== undefined ? { rules } : {}),
   };
 }
 
@@ -398,11 +392,7 @@ export class GlowNetSession {
       mode: opts.mode,
       worldSeed: Math.floor(opts.worldSeed),
       protocolVersion: GLOW_PROTOCOL_VERSION,
-      ...(opts.matchMode !== undefined ? { matchMode: opts.matchMode } : {}),
-      ...(opts.aiPilotCount !== undefined
-        ? { aiPilotCount: Math.max(0, Math.min(MAX_AI_PILOTS, Math.floor(opts.aiPilotCount))) }
-        : {}),
-      ...(opts.pvpSparring !== undefined ? { pvpSparring: opts.pvpSparring } : {}),
+      ...(opts.rules !== undefined ? { rules: cloneCoalitionRoomRules(opts.rules) } : {}),
     };
 
     try {

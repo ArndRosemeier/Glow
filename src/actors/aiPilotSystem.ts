@@ -3,8 +3,11 @@ import { getFactionVehicle, type FactionId } from '../factions/index.ts';
 import {
   AI_PILOT_ID_BASE,
   MAX_AI_PILOTS,
+  areFactionsHostileUnderRule,
+  canPilotDamagePilot,
   wrapSignedAngle,
   type AiPoseBatchEntry,
+  type CoalitionAiCommanderSpec,
   type GlowWeaponKind,
   type MatchModeSnapshot,
   type MatchPilotInput,
@@ -217,13 +220,10 @@ export interface AiPilotFrameEvents {
 }
 
 export type AiGoalKind =
-  | 'checkpoint'
+  | 'border_checkpoint'
+  | 'nexus_surge'
   | 'relay_gate'
   | 'structure'
-  | 'crown_pickup'
-  | 'crown_evade'
-  | 'crown_hunt'
-  | 'defend_crown'
   | 'wingman_escort'
   | 'bumper_slingshot'
   | 'patrol';
@@ -445,44 +445,62 @@ export class AiPilotSystem {
     spawnAnchor: { readonly x: number; readonly y?: number; readonly z: number } = { x: 0, z: 24 },
     seed = this.seed,
   ): AiPilotState[] {
-    this.seed = seed;
     const clamped = Math.max(0, Math.min(MAX_AI_PILOTS, Math.floor(count)));
+    return this.applyCoalitionBackfill(AI_PILOT_ROSTER.slice(0, clamped), spawnAnchor, seed);
+  }
+
+  /**
+   * Synchronizes active AI commanders to an exact balanced Coalition backfill plan
+   * (`auto_balance`, `full_war`, `skirmish`, or `humans_only`). Preserves live positions
+   * for pilots whose `pilotId` and `factionId` remain unchanged.
+   */
+  applyCoalitionBackfill(
+    roster: readonly CoalitionAiCommanderSpec[],
+    spawnAnchor: { readonly x: number; readonly y?: number; readonly z: number } = { x: 0, z: 24 },
+    seed = this.seed,
+  ): AiPilotState[] {
+    this.seed = seed;
+    const capped = roster.slice(0, MAX_AI_PILOTS);
     const desiredIds = new Set<number>();
 
-    for (let i = 0; i < clamped; i++) {
-      const entry = AI_PILOT_ROSTER[i]!;
+    for (let i = 0; i < capped.length; i++) {
+      const entry = capped[i]!;
       desiredIds.add(entry.pilotId);
-      if (!this.pilots.has(entry.pilotId)) {
-        const angle = (i / Math.max(1, clamped)) * Math.PI * 2 + 0.45;
-        const ringRadius = 16 + (i % 2) * 8;
-        const sx = spawnAnchor.x + Math.cos(angle) * ringRadius;
-        const sz = spawnAnchor.z + Math.sin(angle) * ringRadius;
-        const sy =
-          spawnAnchor.y !== undefined
-            ? spawnAnchor.y
-            : groundYAt(sx, sz, this.seed) + 1.1;
-
-        this.pilots.set(
-          entry.pilotId,
-          this.createPilotRuntimeState({
-            pilotId: entry.pilotId,
-            rosterIndex: i,
-            name: entry.name,
-            factionId: entry.factionId,
-            preferredFormId: entry.preferredFormId,
-            activeFormId: entry.preferredFormId,
-            x: sx,
-            y: sy,
-            z: sz,
-            yaw: 0,
-            boosting: false,
-            hasCrown: false,
-            fireCooldownSec: 0.4 + i * 0.15,
-            wingmanOwnerId: null,
-            wingmanRemainingSec: 0,
-          }),
-        );
+      const existing = this.pilots.get(entry.pilotId);
+      if (existing && existing.factionId === entry.factionId && existing.name === entry.name) {
+        continue;
       }
+
+      const angle = (i / Math.max(1, capped.length)) * Math.PI * 2 + 0.45;
+      const ringRadius = 16 + (i % 2) * 8;
+      const sx = existing ? existing.x : spawnAnchor.x + Math.cos(angle) * ringRadius;
+      const sz = existing ? existing.z : spawnAnchor.z + Math.sin(angle) * ringRadius;
+      const sy = existing
+        ? existing.y
+        : spawnAnchor.y !== undefined
+          ? spawnAnchor.y
+          : groundYAt(sx, sz, this.seed) + 1.1;
+
+      this.pilots.set(
+        entry.pilotId,
+        this.createPilotRuntimeState({
+          pilotId: entry.pilotId,
+          rosterIndex: i,
+          name: entry.name,
+          factionId: entry.factionId,
+          preferredFormId: entry.preferredFormId,
+          activeFormId: entry.preferredFormId,
+          x: sx,
+          y: sy,
+          z: sz,
+          yaw: existing ? existing.yaw : 0,
+          boosting: false,
+          hasCrown: false,
+          fireCooldownSec: 0.4 + i * 0.15,
+          wingmanOwnerId: null,
+          wingmanRemainingSec: 0,
+        }),
+      );
     }
 
     for (const id of Array.from(this.pilots.keys())) {
@@ -802,10 +820,6 @@ export class AiPilotSystem {
     if (safeDt <= 0 || this.pilots.size === 0) return events;
 
     this.seed = ctx.seed;
-    const crownCarrierId =
-      ctx.matchState?.mode === 'prism_crown'
-        ? (ctx.matchState.prismCrown?.carrierId ?? null)
-        : null;
 
     const allPilots: AiWorldPilotTarget[] = [
       ...(ctx.humanPilots ?? []),
@@ -821,12 +835,12 @@ export class AiPilotSystem {
         yaw: p.yaw,
         formId: p.activeFormId,
         factionId: p.factionId,
-        hasCrown: crownCarrierId === p.pilotId,
+        hasCrown: false,
       })),
     ];
 
     for (const pilot of this.getActivePilots()) {
-      pilot.hasCrown = crownCarrierId === pilot.pilotId;
+      pilot.hasCrown = false;
 
       if (pilot.morphCooldownSec > 0) {
         pilot.morphCooldownSec = Math.max(0, pilot.morphCooldownSec - safeDt);
@@ -964,115 +978,48 @@ export class AiPilotSystem {
   private selectGoal(
     pilot: AiPilotState,
     ctx: AiUpdateContext,
-    allPilots: ReadonlyArray<AiWorldPilotTarget>,
+    _allPilots: ReadonlyArray<AiWorldPilotTarget>,
     wingmanOwner: AiWorldPilotTarget | null,
   ): AiGoal {
-    const mode = ctx.matchState?.mode ?? 'free_roam';
+    const war = ctx.matchState?.war;
+    const combatRule = war?.rules.combatRule ?? 'coalition_pvp';
 
     // Priority 1: Active Escort Wingman echelon formation around owner
     if (wingmanOwner && pilot.wingmanRemainingSec > 0) {
       const side = pilot.rosterIndex % 2 === 0 ? -1 : 1;
       const sinY = Math.sin(wingmanOwner.yaw);
       const cosY = Math.cos(wingmanOwner.yaw);
-      // Forward is (-sinY, -cosY), Rear is (+sinY, +cosY), Right is (+cosY, -sinY)
       const rearDist = 14;
       const flankDist = 11 * side;
       const gx = wingmanOwner.x + sinY * rearDist + cosY * flankDist;
       const gz = wingmanOwner.z + cosY * rearDist - sinY * flankDist;
-      const gy = wingmanOwner.y;
-      const isOwnerCrown = Boolean(wingmanOwner.hasCrown);
       return {
-        kind: isOwnerCrown ? 'defend_crown' : 'wingman_escort',
+        kind: 'wingman_escort',
         x: gx,
-        y: gy,
+        y: wingmanOwner.y,
         z: gz,
       };
     }
 
-    // Priority 2: Light-Run checkpoint racing
-    if (mode === 'light_run' && ctx.matchState?.lightRun) {
-      const cps = ctx.matchState.lightRun.checkpoints;
-      if (cps.length > 0) {
-        const racer = ctx.matchState.lightRun.racers.find((r) => r.pilotId === pilot.pilotId);
-        const cpIdx = racer ? racer.checkpointIndex % cps.length : 0;
-        const cp = cps[cpIdx]!;
-        return {
-          kind: 'checkpoint',
-          x: cp.x,
-          y: cp.y,
-          z: cp.z,
-        };
-      }
-    }
-
-    // Priority 3: Prism Crown hunt / carry / defend
-    if (mode === 'prism_crown' && ctx.matchState?.prismCrown) {
-      const crown = ctx.matchState.prismCrown;
-      if (crown.carrierId === pilot.pilotId) {
-        // Evade closest rival while keeping speed > 35 m/s for +6 pts/s bonus!
-        let nearestThreat: AiWorldPilotTarget | null = null;
-        let bestDistSq = Infinity;
-        for (const other of allPilots) {
-          if (other.pilotId === pilot.pilotId) continue;
-          const d2 =
-            (other.x - pilot.x) * (other.x - pilot.x) +
-            (other.z - pilot.z) * (other.z - pilot.z);
-          if (d2 < bestDistSq) {
-            bestDistSq = d2;
-            nearestThreat = other;
-          }
-        }
-        let ex = pilot.x - Math.sin(pilot.yaw) * 90;
-        let ez = pilot.z - Math.cos(pilot.yaw) * 90;
-        if (nearestThreat) {
-          const dx = pilot.x - nearestThreat.x;
-          const dz = pilot.z - nearestThreat.z;
-          const len = Math.hypot(dx, dz) || 1;
-          ex = pilot.x + (dx / len) * 110;
-          ez = pilot.z + (dz / len) * 110;
-        }
-        return {
-          kind: 'crown_evade',
-          x: ex,
-          y: groundYAt(ex, ez, ctx.seed, ctx.sampleGroundY) + 1.5,
-          z: ez,
-        };
-      }
-
-      if (crown.carrierId === null) {
-        return {
-          kind: 'crown_pickup',
-          x: crown.x,
-          y: crown.y,
-          z: crown.z,
-        };
-      }
-
-      const carrier = allPilots.find((p) => p.pilotId === crown.carrierId);
-      if (carrier) {
-        return {
-          kind: 'crown_hunt',
-          x: carrier.x,
-          y: carrier.y,
-          z: carrier.z,
-          targetPilotId: carrier.pilotId,
-        };
-      }
+    // Priority 2: Active Nexus Conduit Surge in Citadel Assault (Phase 2 central objective)
+    if (war && ctx.matchState?.phase === 'active' && war.nexusSurge.active) {
+      const sy = groundYAt(war.nexusSurge.x, war.nexusSurge.z, ctx.seed, ctx.sampleGroundY) + 1.5;
       return {
-        kind: 'crown_hunt',
-        x: crown.x,
-        y: crown.y,
-        z: crown.z,
-        targetPilotId: crown.carrierId,
+        kind: 'nexus_surge',
+        x: war.nexusSurge.x,
+        y: sy,
+        z: war.nexusSurge.z,
       };
     }
 
-    // Priority 4: Faction War — raid closest live rival Relay Gate or hostile faction structure
-    if (mode === 'faction_war') {
+    // Priority 3: Coalition Frontline — rival Relay Gate, hostile structure, or enemy Border Checkpoint
+    if (war && ctx.matchState?.phase === 'active') {
       let bestGate: RelayGateSnapshot | null = null;
       let bestGateDistSq = Infinity;
       for (const gate of ctx.relayGates ?? []) {
-        if (!gate.live || gate.factionId === pilot.factionId) continue;
+        if (!gate.live || !areFactionsHostileUnderRule(pilot.factionId, gate.factionId, combatRule)) {
+          continue;
+        }
         const dx = gate.position[0] - pilot.x;
         const dz = gate.position[2] - pilot.z;
         const d2 = dx * dx + dz * dz;
@@ -1085,7 +1032,9 @@ export class AiPilotSystem {
       let bestStruct: AiStructureTarget | null = null;
       let bestStructDistSq = Infinity;
       for (const st of ctx.structures ?? []) {
-        if (!st.factionId || st.factionId === pilot.factionId) continue;
+        if (!st.factionId || !areFactionsHostileUnderRule(pilot.factionId, st.factionId, combatRule)) {
+          continue;
+        }
         const dx = st.x - pilot.x;
         const dz = st.z - pilot.z;
         const d2 = dx * dx + dz * dz;
@@ -1095,8 +1044,53 @@ export class AiPilotSystem {
         }
       }
 
-      // Prefer live rival Relay Gates with a slight tactical priority bonus, else attack closer hostile structure
-      if (bestGate && (!bestStruct || bestGateDistSq * 0.64 <= bestStructDistSq)) {
+      let bestCp: (typeof war.checkpoints)[number] | null = null;
+      let bestCpDistSq = Infinity;
+      for (const cp of war.checkpoints) {
+        if (!areFactionsHostileUnderRule(pilot.factionId, cp.ownerFactionId, combatRule)) continue;
+        const dx = cp.x - pilot.x;
+        const dz = cp.z - pilot.z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < bestCpDistSq) {
+          bestCpDistSq = d2;
+          bestCp = cp;
+        }
+      }
+
+      // Engage nearby hostile Relay Gates/structures first; otherwise push the nearest enemy Border Checkpoint
+      const nearbyStructThresholdSq = 180 * 180;
+      if (
+        bestGate &&
+        bestGateDistSq <= nearbyStructThresholdSq &&
+        (!bestStruct || bestGateDistSq * 0.64 <= bestStructDistSq)
+      ) {
+        return {
+          kind: 'relay_gate',
+          x: bestGate.position[0],
+          y: bestGate.position[1],
+          z: bestGate.position[2],
+          targetStructureId: bestGate.gateId,
+        };
+      }
+      if (bestStruct && bestStructDistSq <= nearbyStructThresholdSq) {
+        return {
+          kind: 'structure',
+          x: bestStruct.x,
+          y: bestStruct.y,
+          z: bestStruct.z,
+          targetStructureId: bestStruct.id,
+        };
+      }
+      if (bestCp) {
+        const cpy = groundYAt(bestCp.x, bestCp.z, ctx.seed, ctx.sampleGroundY) + 1.5;
+        return {
+          kind: 'border_checkpoint',
+          x: bestCp.x,
+          y: cpy,
+          z: bestCp.z,
+        };
+      }
+      if (bestGate) {
         return {
           kind: 'relay_gate',
           x: bestGate.position[0],
@@ -1116,7 +1110,7 @@ export class AiPilotSystem {
       }
     }
 
-    // Priority 5: Elastic Bumper seeking in `cycle` form (<= 95m, ±35° forward cone)
+    // Priority 4: Elastic Bumper seeking in `cycle` form (<= 95m, ±35° forward cone)
     if (
       !pilot.inTunnel &&
       pilot.activeFormId === 'cycle' &&
@@ -1136,7 +1130,7 @@ export class AiPilotSystem {
       }
     }
 
-    // Default: Free-roam arterial / tunnel patrol loop
+    // Default: Arterial / tunnel patrol loop
     const anchorIdx = Math.abs(Math.floor(pilot.patrolPhase)) % FREE_ROAM_PATROL_ANCHORS.length;
     const anchor = FREE_ROAM_PATROL_ANCHORS[anchorIdx]!;
     const distToAnchor = Math.hypot(anchor[0] - pilot.x, anchor[1] - pilot.z);
@@ -1201,8 +1195,12 @@ export class AiPilotSystem {
     const goalGroundY = groundYAt(goal.x, goal.z, ctx.seed, ctx.sampleGroundY);
     const goalAltAboveGround = goal.y - goalGroundY;
 
-    // 3. Defending held or allied Prism Crown under fire -> Siege Monolith (50% armor + Seismic Cannon)
-    if ((pilot.hasCrown || goal.kind === 'defend_crown') && pilot.underFireTimer > 0) {
+    // 3. Holding a Border Checkpoint or Nexus Conduit Surge under fire -> Siege Monolith
+    if (
+      (goal.kind === 'border_checkpoint' || goal.kind === 'nexus_surge') &&
+      horizDist < 42 &&
+      pilot.underFireTimer > 0
+    ) {
       return 'siege_monolith';
     }
 
@@ -1228,7 +1226,7 @@ export class AiPilotSystem {
       return 'siege_monolith';
     }
 
-    // 7. Aerial checkpoints (e.g. 208m Tilted Halo Ring eye: targetY - groundY > 14m) or long-range pursuit (> 150m)
+    // 7. Aerial objectives or long-range transit (> 150m) -> Delta-Wing
     if (
       goalAltAboveGround > AI_AERIAL_CHECKPOINT_ALT ||
       (totalDist > AI_LONG_RANGE_FLIGHT_DIST && goal.kind !== 'bumper_slingshot')
@@ -1236,7 +1234,7 @@ export class AiPilotSystem {
       return 'delta_wing';
     }
 
-    // 8. Hover-Prism: vertical shaft climb or precision structure/gate slicing (18-52m)
+    // 8. Hover-Prism: vertical shaft climb or precision structure slicing (18-52m)
     if (
       (goal.y - pilot.y > 7 && horizDist < 48) ||
       (goal.kind === 'structure' && totalDist >= 18 && totalDist <= 52)
@@ -1244,7 +1242,7 @@ export class AiPilotSystem {
       return 'hover_prism';
     }
 
-    // 9. Cycle: highways, elastic bumper slingshots, and fast ground racing/evasion
+    // 9. Cycle: highways, elastic bumper slingshots, and fast frontline sweeps
     return 'cycle';
   }
 
@@ -1409,10 +1407,8 @@ export class AiPilotSystem {
 
     const rawBoost =
       pilot.bumperSlingshotSec > 0 ||
-      goal.kind === 'checkpoint' ||
-      goal.kind === 'crown_evade' ||
-      goal.kind === 'crown_pickup' ||
       goal.kind === 'bumper_slingshot' ||
+      ((goal.kind === 'border_checkpoint' || goal.kind === 'nexus_surge') && horizDist > 30) ||
       horizDist > 45;
     const wantsBoost = rawBoost && absYawDiff <= 0.85 && pilot.obstacleAvoidSec <= 0;
     pilot.boosting = wantsBoost;
@@ -1420,9 +1416,9 @@ export class AiPilotSystem {
     let targetSpeed = wantsBoost ? spec.boost : spec.cruise;
     if (pilot.bumperSlingshotSec > 0) {
       targetSpeed = Math.max(targetSpeed, 82);
-    } else if (pilot.hasCrown && pilot.activeFormId !== 'siege_monolith') {
-      // Keep crown carrier moving above 35 m/s to earn the +6 pts/s speed bonus
-      targetSpeed = Math.max(targetSpeed, 46);
+    } else if ((goal.kind === 'border_checkpoint' || goal.kind === 'nexus_surge') && horizDist < 22) {
+      // Orbit/hold inside capture perimeter smoothly
+      targetSpeed = Math.min(targetSpeed, 14);
     } else if (goal.kind === 'wingman_escort' && horizDist < 8) {
       targetSpeed = Math.min(targetSpeed, horizDist * 3.5);
     } else if ((goal.kind === 'relay_gate' || goal.kind === 'structure') && goalDistBeforeSteer < 24) {
@@ -1722,20 +1718,30 @@ export class AiPilotSystem {
     events: AiPilotFrameEvents,
   ): void {
     pilot.firingBeam = false;
-    const mode = ctx.matchState?.mode ?? 'free_roam';
+    const war = ctx.matchState?.war;
+    const combatRule = war?.rules.combatRule ?? 'coalition_pvp';
+    const matchActive = ctx.matchState ? ctx.matchState.phase === 'active' : false;
     const originY = pilot.y + 1.4;
 
-    // Select hostile pilot target with real LOS check (NEVER wingmanOwnerId and NEVER self!)
-    const nonWingmanPvpAllowed =
-      mode === 'prism_crown' ||
-      mode === 'faction_war' ||
-      (mode === 'free_roam' && Boolean(ctx.matchState?.pvpSparring));
+    const isHostilePilot = (other: AiWorldPilotTarget): boolean => {
+      if (other.pilotId === pilot.pilotId || other.pilotId === pilot.wingmanOwnerId) return false;
+      if (!other.factionId) return false;
+      return canPilotDamagePilot(
+        { pilotId: pilot.pilotId, isAi: true, factionId: pilot.factionId },
+        { pilotId: other.pilotId, isAi: other.isAi, factionId: other.factionId },
+        combatRule,
+      );
+    };
+
+    // Select hostile pilot target with real LOS check (NEVER wingmanOwnerId, NEVER allies, NEVER self!)
     let targetPilot: AiWorldPilotTarget | null = null;
     if (wingmanOwner && pilot.wingmanRemainingSec > 0) {
       let bestDist = AI_WINGMAN_ENGAGE_RADIUS;
       for (const other of allPilots) {
         if (other.pilotId === pilot.pilotId || other.pilotId === wingmanOwner.pilotId) continue;
-        if (other.factionId && other.factionId === pilot.factionId && mode === 'faction_war') continue;
+        if (other.factionId && !areFactionsHostileUnderRule(pilot.factionId, other.factionId, combatRule)) {
+          continue;
+        }
         const dist = Math.hypot(other.x - pilot.x, other.y - pilot.y, other.z - pilot.z);
         if (
           dist <= bestDist &&
@@ -1745,36 +1751,18 @@ export class AiPilotSystem {
           targetPilot = other;
         }
       }
-    } else if (
-      nonWingmanPvpAllowed &&
-      goal.targetPilotId !== undefined &&
-      goal.targetPilotId !== pilot.wingmanOwnerId
-    ) {
-      const candidate = allPilots.find((p) => p.pilotId === goal.targetPilotId);
-      if (candidate) {
-        const dist = Math.hypot(candidate.x - pilot.x, candidate.y - pilot.y, candidate.z - pilot.z);
+    } else if (matchActive) {
+      // Engage nearest hostile coalition/FFA pilot within 90m with clear LOS
+      let bestDist = 90;
+      for (const other of allPilots) {
+        if (!isHostilePilot(other)) continue;
+        const dist = Math.hypot(other.x - pilot.x, other.y - pilot.y, other.z - pilot.z);
         if (
-          dist <= 90 &&
-          this.hasClearLos(ctx, pilot.x, originY, pilot.z, candidate.x, candidate.y + 1.2, candidate.z)
+          dist <= bestDist &&
+          this.hasClearLos(ctx, pilot.x, originY, pilot.z, other.x, other.y + 1.2, other.z)
         ) {
-          targetPilot = candidate;
-        }
-      }
-    } else if (
-      nonWingmanPvpAllowed &&
-      pilot.hasCrown &&
-      pilot.underFireTimer > 0 &&
-      pilot.lastAttackerId !== null &&
-      pilot.lastAttackerId !== pilot.wingmanOwnerId
-    ) {
-      const attacker = allPilots.find((p) => p.pilotId === pilot.lastAttackerId);
-      if (attacker) {
-        const dist = Math.hypot(attacker.x - pilot.x, attacker.y - pilot.y, attacker.z - pilot.z);
-        if (
-          dist <= 95 &&
-          this.hasClearLos(ctx, pilot.x, originY, pilot.z, attacker.x, attacker.y + 1.2, attacker.z)
-        ) {
-          targetPilot = attacker;
+          bestDist = dist;
+          targetPilot = other;
         }
       }
     }
@@ -1878,7 +1866,7 @@ export class AiPilotSystem {
 
     if (pilot.fireCooldownSec > 0) return;
 
-    // Faction War structure / Relay Gate siege fire (requires range & real LOS!)
+    // Coalition Frontline structure / Relay Gate siege fire (requires range & real LOS!)
     let structTarget: { id: string; x: number; y: number; z: number; dist: number } | null = null;
     if (goal.targetStructureId) {
       const dist = Math.hypot(goal.x - pilot.x, goal.y - pilot.y, goal.z - pilot.z);
@@ -1905,10 +1893,12 @@ export class AiPilotSystem {
       }
     }
 
-    if (!structTarget && mode === 'faction_war') {
+    if (!structTarget && matchActive) {
       let bestDist = AI_STRUCTURE_ENGAGE_RANGE;
       for (const gate of ctx.relayGates ?? []) {
-        if (!gate.live || gate.factionId === pilot.factionId) continue;
+        if (!gate.live || !areFactionsHostileUnderRule(pilot.factionId, gate.factionId, combatRule)) {
+          continue;
+        }
         const dist = Math.hypot(
           gate.position[0] - pilot.x,
           gate.position[1] - pilot.y,
@@ -1938,7 +1928,9 @@ export class AiPilotSystem {
         }
       }
       for (const st of ctx.structures ?? []) {
-        if (!st.factionId || st.factionId === pilot.factionId) continue;
+        if (!st.factionId || !areFactionsHostileUnderRule(pilot.factionId, st.factionId, combatRule)) {
+          continue;
+        }
         const dist = Math.hypot(st.x - pilot.x, st.y - pilot.y, st.z - pilot.z);
         if (
           dist <= bestDist &&

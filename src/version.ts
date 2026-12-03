@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.040';
+export const APP_VERSION = '0.041';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,16 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.041',
+    title: 'Coalition Multiplayer Overhaul — 2-Column Coalition War Room & 4 Host-Selectable Room Rules',
+    date: '2026-12-03',
+    highlights: [
+      'Unified Coalition War Engine (`src/net/matchModes.ts`, `src/net/protocol.ts`, `src/net/session.ts`, `src/net/matchModeVisuals.ts`): retired the legacy Light-Run, Prism Crown, and 4-way FFA Faction War minigames in favor of a single canonical Coalition War seam supporting all 4 host-selectable room rules (`Campaign`: `Grid War` persistent 3.2 km open world vs `Citadel Assault` timed 3-phase match with periodic central Nexus Conduit Surges; `Diplomacy`: `Coalition PvP` with lethal enemy PvP & ally friendly-fire immunity, `Co-Op Alliance` vs boosted enemy fleets, or 4-way `Free-For-All`; `Unlocks`: `All Unlocked`, `Fast Match` War-Progress unlocks, or `Keep Save`; `AI Backfill`: `Auto-Balance`, `Full War` 3v3 AI, `Skirmish` 1 per faction, or `Humans Only`) seamlessly online or solo offline.',
+      'Live Strategic World Objectives & Tactical Map Sync (`src/net/matchModes.ts`, `src/actors/aiPilotSystem.ts`, `src/ui/worldMapData.ts`, `src/ui/worldMapModal.ts`, `src/ui/minimap.ts`): all 16 canonical Border Checkpoints are now captureable and flippable (`36m` radius, contested pause, diff-guarded static atlas coloring), Relay Gates and Sovereign Citadels drive Coalition Dominance and Coalition Victory (with `Next Wave` / `Rematch`), autonomous AI commanders dynamically backfill missing factions evenly across both coalitions and pursue Nexus Surges & enemy checkpoints, and `MatchModeVisuals` renders canonical `tronRibbonEffect` Nexus Surge & Frontline Target beacons (`4` shaders, `0` runtime compiles).',
+      '2-Column Coalition War Room Lobby & Frontline HUD (`src/ui/multiplayerModal.ts`, `src/ui/matchHud.ts`): redesigned `[P]` into a compact 2-column `HARMONIC PACT` vs `IRON CONCORD` War Room fitting cleanly at both `1280×720` and `1024×768` with instant clickable faction switching, embedded `◈ 3D HANGAR` shortcut, live human + AI roster chips, and 4 host-selectable rule strips (read-only for non-host guests); upgraded `MatchHud` into a crisp Coalition Frontline HUD with dominance tug-of-war bar, checkpoints/citadels counters, Nexus Surge progress, Fast-Match unlock meter, and Victory breakdown banner.',
+    ],
+  },
   {
     version: '0.040',
     title: '[Q] Signature Active Abilities for All 16 Vehicles & All-4-Slot Anti-Air & Aiming Overhaul',

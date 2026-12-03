@@ -251,7 +251,7 @@ describe('v0.024 — BaseModal, SaveController & InputBindings architecture', ()
     const store = new SaveSlotStore(new MemoryStorage());
     let playing = true;
     let mode: GameMode = 'normal';
-    let matchMode: 'free_roam' | 'light_run' = 'free_roam';
+    let matchMode: 'grid_war' | 'citadel_assault' = 'grid_war';
     let inNetRoom = false;
     const flashAutosavePulse = vi.fn();
     const setSaveSlotsSummary = vi.fn();
@@ -340,10 +340,10 @@ describe('v0.024 — BaseModal, SaveController & InputBindings architecture', ()
       onApplyLoadedSnapshot: () => {},
     });
 
-    // Guard: refuse autosave during Light-Run match mode or multiplayer room
-    matchMode = 'light_run';
+    // Guard: refuse autosave during Citadel Assault timed match or multiplayer room
+    matchMode = 'citadel_assault';
     expect(saveCtrl.performAutosave('periodic').ok).toBe(false);
-    matchMode = 'free_roam';
+    matchMode = 'grid_war';
     inNetRoom = true;
     expect(saveCtrl.performAutosave('periodic').ok).toBe(false);
     inNetRoom = false;

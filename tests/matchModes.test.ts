@@ -1,642 +1,561 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { auditGeometry } from '../src/geometry/index.ts';
 import {
-  FACTION_WAR_BUILDER_OVERCHARGE_PTS,
-  FACTION_WAR_COMBAT_KILL_PTS,
-  FACTION_WAR_DURATION_SEC,
-  FACTION_WAR_GATE_SILENCED_PTS,
-  FACTION_WAR_GRAND_PLAN_STAGE_PTS,
-  FACTION_WAR_SCORE_LIMIT,
-  FACTION_WAR_STRUCTURE_DESTROYED_PTS,
-  LIGHT_RUN_CHECKPOINT_COUNT,
+  ALL_SOVEREIGN_CITADEL_CORE_IDS,
+  BORDER_CHECKPOINT_CAPTURE_RADIUS,
+  BORDER_CHECKPOINT_CAPTURE_TIME_SEC,
+  COALITION_CHECKPOINT_CAPTURE_PTS,
+  COALITION_CITADEL_SHATTERED_PTS,
+  COALITION_COMBAT_KILL_PTS,
+  COALITION_GATE_SILENCED_PTS,
+  COALITION_NEXUS_SURGE_PTS,
+  FAST_MATCH_UNLOCK_THRESHOLDS,
   MATCH_REWARD_FIRST_QUANTA,
   MATCH_REWARD_PARTICIPATION_QUANTA,
   MATCH_REWARD_SECOND_QUANTA,
-  MAX_CHECKPOINT_VISUALS,
   MatchModeController,
   MatchModeVisuals,
-  PRISM_CROWN_BASE_PTS_PER_SEC,
-  PRISM_CROWN_CLAIM_RADIUS,
-  PRISM_CROWN_DROP_LOCKOUT_SEC,
-  PRISM_CROWN_FAST_PTS_PER_SEC,
-  PRISM_CROWN_SCATTER_DIST,
-  PRISM_CROWN_SCORE_LIMIT,
-  PRISM_CROWN_SPAWN_HEIGHT_OFFSET,
-  buildLightRunCircuit,
-  buildPrismCrownGeometry,
+  NEXUS_SURGE_CAPTURE_TIME_SEC,
+  NEXUS_SURGE_RADIUS,
+  areFactionsHostileUnderRule,
+  canPilotDamagePilot,
+  computeFastMatchUnlockedForms,
   computeMatchQuantaReward,
+  defaultCoalitionRoomRules,
+  getNextFastMatchUnlockTier,
+  getProtectedFactionsForRule,
+  isFormUnlockedUnderRule,
+  resolveCoalitionAiBackfillPlan,
+  sanitizeCoalitionRoomRules,
+  type MatchPilotInput,
 } from '../src/net/index.ts';
-import {
-  createVectorSurfaceMaterial,
-  defaultShaderRegistry,
-} from '../src/render/index.ts';
-import { MatchHud, projectMatchObjectiveWaypoint } from '../src/ui/index.ts';
-import {
-  evalBaseTerrainHeight,
-  getMountainTunnelsForSector,
-  getRegionalCenterpieceForSector,
-  isChasmAt,
-  isPointInMountainTunnel,
-  worldToSectorCoord,
-  type MegastructureMeta,
-  type RelayGateSnapshot,
-} from '../src/world/index.ts';
+import { createVectorSurfaceMaterial } from '../src/render/index.ts';
+import { MatchHud, MultiplayerModal, projectMatchObjectiveWaypoint } from '../src/ui/index.ts';
 
-describe('Light-Run 9-checkpoint 3D Morph Circuit & lap victory', () => {
-  it('builds a deterministic 9-checkpoint circuit through West Bore Tunnel and 208m Tilted Halo Ring Eye', () => {
-    const seed = 1337;
-    const cpsA = buildLightRunCircuit(seed);
-    const cpsB = buildLightRunCircuit(seed);
+function pilot(
+  pilotId: number,
+  x: number,
+  z: number,
+  factionId: 'weavers' | 'archivists' | 'architects' | 'reclaimers',
+  opts: { isAi?: boolean; name?: string } = {},
+): MatchPilotInput {
+  return {
+    pilotId,
+    name: opts.name ?? `P-${pilotId}`,
+    isAi: opts.isAi ?? false,
+    x,
+    y: 4,
+    z,
+    speed: 26,
+    formId: 'cycle',
+    factionId,
+  };
+}
 
-    expect(cpsA).toHaveLength(LIGHT_RUN_CHECKPOINT_COUNT);
-    expect(cpsA).toEqual(cpsB);
+describe('Coalition War Room Rules, Diplomacy, Fast-Match Unlocks & AI Backfill', () => {
+  it('provides clean defaults and sanitizes all 4 host-selectable room rules', () => {
+    const gridDefault = defaultCoalitionRoomRules('grid_war');
+    expect(gridDefault.campaignStyle).toBe('grid_war');
+    expect(gridDefault.combatRule).toBe('coalition_pvp');
+    expect(gridDefault.unlockRule).toBe('all_unlocked');
+    expect(gridDefault.aiBackfill).toBe('auto_balance');
 
-    for (let i = 0; i < cpsA.length; i++) {
-      const cp = cpsA[i]!;
-      expect(cp.index).toBe(i);
-      expect(Number.isFinite(cp.x)).toBe(true);
-      expect(Number.isFinite(cp.y)).toBe(true);
-      expect(Number.isFinite(cp.z)).toBe(true);
-      expect(Number.isFinite(cp.yaw)).toBe(true);
-      expect(cp.radius).toBeGreaterThanOrEqual(15);
-    }
+    const assaultDefault = defaultCoalitionRoomRules('citadel_assault');
+    expect(assaultDefault.campaignStyle).toBe('citadel_assault');
+    expect(assaultDefault.combatRule).toBe('coalition_pvp');
+    expect(assaultDefault.unlockRule).toBe('fast_match');
+    expect(assaultDefault.aiBackfill).toBe('auto_balance');
+    expect(assaultDefault.durationSec).toBe(720);
 
-    // CP 2 & CP 3 thread Origami West Bore Tunnel (-1, 0) inside its 15m vault
-    const westTunnel = getMountainTunnelsForSector(-1, 0, seed)[0]!;
-    expect(cpsA[2]!.y).toBeGreaterThan(westTunnel.floorY);
-    expect(cpsA[2]!.y).toBeLessThan(westTunnel.floorY + westTunnel.height);
-    expect(cpsA[3]!.y).toBeGreaterThan(westTunnel.floorY);
-    expect(cpsA[3]!.y).toBeLessThan(westTunnel.floorY + westTunnel.height);
-
-    // CP 7 threads the 208m Tilted Halo Ring Eye in (1, -2) high above ground (> 14m -> delta_wing!)
-    const haloCp = cpsA[7]!;
-    const haloGroundY = evalBaseTerrainHeight(haloCp.x, haloCp.z, seed);
-    expect(haloCp.recommendedForm).toBe('delta_wing');
-    expect(haloCp.y - haloGroundY).toBeGreaterThan(50);
+    // Invalid / missing fields fall back deterministically
+    const sanitized = sanitizeCoalitionRoomRules({
+      campaignStyle: 'bogus' as unknown as 'grid_war',
+      combatRule: 'invalid' as unknown as 'coalition_pvp',
+      unlockRule: 'nope' as unknown as 'all_unlocked',
+      aiBackfill: 'bad' as unknown as 'auto_balance',
+      durationSec: 999999,
+    });
+    expect(sanitized.campaignStyle).toBe('grid_war');
+    expect(sanitized.combatRule).toBe('coalition_pvp');
+    expect(sanitized.unlockRule).toBe('all_unlocked');
+    expect(sanitized.aiBackfill).toBe('auto_balance');
   });
 
-  it('tracks splits, rankings, and declares victory after configured laps (1..3)', () => {
-    const ctrl = new MatchModeController(1337, { mode: 'light_run', laps: 1, seed: 1337 });
-    const cps = ctrl.getLightRunCheckpoints();
-    expect(cps).toHaveLength(9);
+  it('enforces diplomacy & lethal PvP accurately across coalition_pvp, coop_alliance, and free_for_all', () => {
+    // 1. coalition_pvp: opposing coalitions hostile; allied coalition partners protected
+    expect(areFactionsHostileUnderRule('weavers', 'architects', 'coalition_pvp')).toBe(true);
+    expect(areFactionsHostileUnderRule('weavers', 'reclaimers', 'coalition_pvp')).toBe(true);
+    expect(areFactionsHostileUnderRule('weavers', 'archivists', 'coalition_pvp')).toBe(false);
+    expect(areFactionsHostileUnderRule('architects', 'reclaimers', 'coalition_pvp')).toBe(false);
+    expect(getProtectedFactionsForRule('weavers', 'coalition_pvp')).toEqual(['weavers', 'archivists']);
 
-    for (let i = 0; i < cps.length; i++) {
-      const cp = cps[i]!;
-      const tick = ctrl.update(0.25, {
-        pilots: [
-          {
-            pilotId: 1,
-            name: 'FLYNN',
-            isAi: false,
-            x: cp.x,
-            y: cp.y,
-            z: cp.z,
-            speed: 55,
-            formId: cp.recommendedForm,
-          },
-          {
-            pilotId: 10000,
-            name: 'AI-VEX',
-            isAi: true,
-            x: 0,
-            y: 6,
-            z: 500,
-            speed: 40,
-            formId: 'cycle',
-          },
-        ],
-      });
-      expect(tick.checkpointsPassed).toHaveLength(1);
-      expect(tick.checkpointsPassed[0]!.checkpointIndex).toBe(i);
-      if (i < cps.length - 1) {
-        expect(tick.victoryTriggered).toBe(false);
-        expect(ctrl.getPhase()).toBe('active');
-      } else {
-        expect(tick.victoryTriggered).toBe(true);
-        expect(ctrl.getPhase()).toBe('victory');
-      }
-    }
-
-    const rankings = ctrl.getLightRunRankings();
-    expect(rankings[0]!.pilotId).toBe(1);
-    expect(rankings[0]!.finishTimeSec).not.toBeNull();
-    expect(rankings[1]!.pilotId).toBe(10000);
-    expect(ctrl.exportSnapshot().winnerLabel).toBe('FLYNN');
-  });
-});
-
-describe('Faction War 5-min / 500 PTS Tug-of-War', () => {
-  it('awards exact points across all scoring APIs, passive 10s gate ticks, and triggers 500 PTS victory', () => {
-    const ctrl = new MatchModeController(1337, { mode: 'faction_war', seed: 1337 });
-    expect(ctrl.recordGateSilenced('weavers')).toBe(FACTION_WAR_GATE_SILENCED_PTS); // +60
-    expect(ctrl.recordGrandPlanStage('weavers')).toBe(
-      FACTION_WAR_GATE_SILENCED_PTS + FACTION_WAR_GRAND_PLAN_STAGE_PTS,
-    ); // +35 -> 95
-    expect(ctrl.recordBuilderOvercharge('weavers')).toBe(
-      95 + FACTION_WAR_BUILDER_OVERCHARGE_PTS,
-    ); // +20 -> 115
-    expect(ctrl.recordStructureDestroyed('weavers')).toBe(
-      115 + FACTION_WAR_STRUCTURE_DESTROYED_PTS,
-    ); // +10 -> 125
-    expect(ctrl.recordCombatKill('weavers')).toBe(125 + FACTION_WAR_COMBAT_KILL_PTS); // +25 -> 150
-
-    // Passive 10s gate territory tick: 3 live architect gates -> +6 pts
-    const gates: RelayGateSnapshot[] = [
-      { gateId: 'g1', parcelId: 'p1', factionId: 'architects', position: [0, 0, 0], spawnPoint: [0, 0, 0], sx: 0, sz: 0, live: true, maxHp: 300 },
-      { gateId: 'g2', parcelId: 'p2', factionId: 'architects', position: [0, 0, 0], spawnPoint: [0, 0, 0], sx: 0, sz: 0, live: true, maxHp: 300 },
-      { gateId: 'g3', parcelId: 'p3', factionId: 'architects', position: [0, 0, 0], spawnPoint: [0, 0, 0], sx: 0, sz: 0, live: true, maxHp: 300 },
-      { gateId: 'g4', parcelId: 'p4', factionId: 'reclaimers', position: [0, 0, 0], spawnPoint: [0, 0, 0], sx: 0, sz: 0, live: false, maxHp: 300 },
-    ];
-    let passiveTicked = false;
-    for (let i = 0; i < 40; i++) {
-      const res = ctrl.update(0.25, { pilots: [], relayGates: gates });
-      if (res.passiveTickAwarded) passiveTicked = true;
-    }
-    expect(passiveTicked).toBe(true);
-    expect(ctrl.exportSnapshot().factionWar!.scores.architects).toBe(6);
-    expect(ctrl.exportSnapshot().factionWar!.scores.reclaimers).toBe(0);
-
-    // Push Weavers over 500 PTS -> immediate victory
-    for (let i = 0; i < 6; i++) {
-      ctrl.recordGateSilenced('weavers');
-    }
-    expect(ctrl.getPhase()).toBe('victory');
-    expect(ctrl.exportSnapshot().factionWar!.scores.weavers).toBeGreaterThanOrEqual(
-      FACTION_WAR_SCORE_LIMIT,
-    );
-    expect(ctrl.exportSnapshot().winnerId).toBe('weavers');
-  });
-
-  it('triggers victory on 300s timer expiry for leading faction', () => {
-    const ctrl = new MatchModeController(1337, { mode: 'faction_war', seed: 1337 });
-    ctrl.recordGateSilenced('archivists');
-    for (let i = 0; i < FACTION_WAR_DURATION_SEC * 4; i++) {
-      ctrl.update(0.25, { pilots: [] });
-    }
-    expect(ctrl.getPhase()).toBe('victory');
-    expect(ctrl.exportSnapshot().winnerId).toBe('archivists');
-  });
-});
-
-describe('Prism Crown spawn, carry speed bonus, Mirror Bank-Shot knock-loose, and Free-Roam sparring', () => {
-  it('spawns inside active centerpiece or megastructure vault at y+4.5m, claims at 8.5m, scores +4/+6 pts/s, and knocks loose on 1-hit Mirror Bank-Shot', () => {
-    const seed = 1337;
-    const heroHalo = getRegionalCenterpieceForSector(1, -2, 'origamiReach', seed)!;
-    const ctrl = new MatchModeController(
-      seed,
-      { mode: 'prism_crown', seed },
-      { centerpieces: [heroHalo] },
-    );
-    const spawnPos = ctrl.getCrownPosition();
-    expect(spawnPos[0]).toBeCloseTo(heroHalo.center[0], 3);
-    expect(spawnPos[1]).toBeCloseTo(heroHalo.center[1] + PRISM_CROWN_SPAWN_HEIGHT_OFFSET, 3);
-    expect(spawnPos[2]).toBeCloseTo(heroHalo.center[2], 3);
-
-    // Claim crown within 8.5m radius
-    const claimTick = ctrl.update(0.1, {
-      pilots: [
-        {
-          pilotId: 1,
-          name: 'FLYNN',
-          isAi: false,
-          x: spawnPos[0] + PRISM_CROWN_CLAIM_RADIUS - 1.0,
-          y: spawnPos[1],
-          z: spawnPos[2],
-          speed: 20,
-          formId: 'siege_monolith',
-        },
-      ],
-    });
-    expect(claimTick.crownClaimedBy).toBe(1);
-    expect(ctrl.getCrownCarrierId()).toBe(1);
-
-    // Base scoring (+4 pts/s) when speed <= 35 m/s
-    for (let i = 0; i < 4; i++) {
-      ctrl.update(0.25, {
-        pilots: [
-          {
-            pilotId: 1,
-            name: 'FLYNN',
-            isAi: false,
-            x: spawnPos[0],
-            y: spawnPos[1],
-            z: spawnPos[2],
-            speed: 25,
-            formId: 'siege_monolith',
-          },
-        ],
-      });
-    }
-    expect(ctrl.exportSnapshot().prismCrown!.scores[1]).toBeCloseTo(PRISM_CROWN_BASE_PTS_PER_SEC, 1);
-
-    // Speed bonus scoring (+6 pts/s) when speed > 35 m/s
-    for (let i = 0; i < 4; i++) {
-      ctrl.update(0.25, {
-        pilots: [
-          {
-            pilotId: 1,
-            name: 'FLYNN',
-            isAi: false,
-            x: spawnPos[0],
-            y: spawnPos[1],
-            z: spawnPos[2],
-            speed: 50,
-            formId: 'cycle',
-          },
-        ],
-      });
-    }
-    expect(ctrl.exportSnapshot().prismCrown!.scores[1]).toBeCloseTo(
-      PRISM_CROWN_BASE_PTS_PER_SEC + PRISM_CROWN_FAST_PTS_PER_SEC,
-      1,
-    );
-
-    // Instant 1-hit Mirror Bank-Shot knocks crown loose even against Siege Monolith 50% armor into a 12m scatter arc!
-    const beforeDrop: [number, number, number] = [...ctrl.getCrownPosition()];
-    const bankHit = ctrl.applyPilotHit({
-      targetPilotId: 1,
-      attackerPilotId: 2,
-      weapon: 'bolt',
-      damage: 18,
-      bankShot: true,
-      targetFormId: 'siege_monolith',
-      dir: [1, 0, 0],
-    });
-    expect(bankHit.handled).toBe(true);
-    expect(bankHit.knockedCrown).toBe(true);
-    expect(bankHit.bankShotKnock).toBe(true);
-    expect(ctrl.getCrownCarrierId()).toBeNull();
-
-    const afterDrop = ctrl.getCrownPosition();
-    const scatterDist = Math.hypot(afterDrop[0] - beforeDrop[0], afterDrop[2] - beforeDrop[2]);
-    expect(scatterDist).toBeCloseTo(PRISM_CROWN_SCATTER_DIST, 2);
-
-    // 2.5s drop lockout blocks former carrier from immediately reclaiming, while rival can claim
-    const blockedTick = ctrl.update(0.2, {
-      pilots: [
-        {
-          pilotId: 1,
-          name: 'FLYNN',
-          isAi: false,
-          x: afterDrop[0],
-          y: afterDrop[1],
-          z: afterDrop[2],
-          speed: 40,
-          formId: 'cycle',
-        },
-      ],
-    });
-    expect(blockedTick.crownClaimedBy).toBeNull();
-    expect(ctrl.exportSnapshot().prismCrown!.droppedLockoutSec).toBeLessThan(
-      PRISM_CROWN_DROP_LOCKOUT_SEC,
-    );
-
-    // Rival claims and reaches 180 PTS victory
-    ctrl.update(0.1, {
-      pilots: [
-        {
-          pilotId: 2,
-          name: 'QUORRA',
-          isAi: false,
-          x: afterDrop[0],
-          y: afterDrop[1],
-          z: afterDrop[2],
-          speed: 55,
-          formId: 'delta_wing',
-        },
-      ],
-    });
-    expect(ctrl.getCrownCarrierId()).toBe(2);
-    for (let i = 0; i < 125; i++) {
-      ctrl.update(0.25, {
-        pilots: [
-          {
-            pilotId: 2,
-            name: 'QUORRA',
-            isAi: false,
-            x: afterDrop[0],
-            y: afterDrop[1],
-            z: afterDrop[2],
-            speed: 55,
-            formId: 'delta_wing',
-          },
-        ],
-      });
-    }
-    expect(ctrl.getPhase()).toBe('victory');
-    expect(ctrl.exportSnapshot().winnerLabel).toBe('QUORRA');
-    expect(ctrl.exportSnapshot().prismCrown!.scores[2]).toBeGreaterThanOrEqual(
-      PRISM_CROWN_SCORE_LIMIT,
-    );
-  });
-
-  it('also supports megastructure vault spawn, Seismic splash knock-loose, Free-Roam sparring, and snapshot/delta sync', () => {
-    const mega: MegastructureMeta = {
-      id: 'mega_vault_1',
-      sx: 0,
-      sz: 0,
-      center: [42, 8, -44],
-      radius: 36,
-      biomeId: 'lattice',
-      dna: {
-        topology: 'cruciform_hall',
-        vaultStyle: 'brutalist_coffer',
-        circulation: 'dual_deck_stack',
-        portalConfig: 'grand_cross_4way',
-        annexes: [],
-        interiorFeature: 'suspended_ring_halo',
-        bayCount: 4,
-        bayLength: 14,
-        hallWidth: 30,
-        tierHeight: 12,
-        roofPeakExtra: 8,
-        asymmetryRatio: 1,
-        ribLean: 0,
-        yaw: 0,
-        biomeId: 'lattice',
-        seed: 1337,
-        signature: 'vault',
-      },
-      portalEntries: [],
-      initialStage: 3,
-      currentStage: 3,
-      graftCount: 0,
-    };
-
-    const host = new MatchModeController(1337, { mode: 'prism_crown', seed: 1337 }, { megastructures: [mega] });
-    expect(host.getCrownPosition()).toEqual([42, 12.5, -44]);
-
-    // Claim & knock loose with Seismic splash
-    host.update(0.1, {
-      pilots: [{ pilotId: 1, name: 'HOST', isAi: false, x: 42, y: 12.5, z: -44, speed: 40, formId: 'cycle' }],
-    });
-    const seismicHit = host.applyPilotHit({
-      targetPilotId: 1,
-      attackerPilotId: 2,
-      weapon: 'seismic',
-      damage: 60,
-      dir: [0, 0, -1],
-    });
-    expect(seismicHit.knockedCrown).toBe(true);
-
-    // Sync dirty delta to Guest controller
-    const delta = host.consumeDirtyDelta();
-    expect(delta).not.toBeNull();
-    expect(host.consumeDirtyDelta()).toBeNull();
-
-    const guest = new MatchModeController(1337);
-    guest.applyDelta(JSON.parse(JSON.stringify(delta)));
-    expect(guest.getMode()).toBe('prism_crown');
-    expect(guest.getCrownPosition()).toEqual(host.getCrownPosition());
-
-    // Free-Roam optional non-lethal sparring
-    host.startMode({ mode: 'free_roam', pvpSparring: false });
     expect(
-      host.applyPilotHit({ targetPilotId: 2, attackerPilotId: 1, weapon: 'bolt', damage: 25 }).handled,
+      canPilotDamagePilot(
+        { pilotId: 1, factionId: 'weavers', isAi: false },
+        { pilotId: 2, factionId: 'architects', isAi: false },
+        'coalition_pvp',
+      ),
+    ).toBe(true);
+    expect(
+      canPilotDamagePilot(
+        { pilotId: 1, factionId: 'weavers', isAi: false },
+        { pilotId: 2, factionId: 'archivists', isAi: false },
+        'coalition_pvp',
+      ),
     ).toBe(false);
 
-    host.setPvpSparring(true);
-    const sparHit = host.applyPilotHit({
-      targetPilotId: 2,
+    // 2. coop_alliance: human-to-human friendly fire strictly blocked, humans damage enemy coalition AI
+    expect(
+      canPilotDamagePilot(
+        { pilotId: 1, factionId: 'weavers', isAi: false },
+        { pilotId: 2, factionId: 'architects', isAi: false },
+        'coop_alliance',
+      ),
+    ).toBe(false);
+    expect(
+      canPilotDamagePilot(
+        { pilotId: 1, factionId: 'weavers', isAi: false },
+        { pilotId: 10002, factionId: 'architects', isAi: true },
+        'coop_alliance',
+      ),
+    ).toBe(true);
+    expect(
+      canPilotDamagePilot(
+        { pilotId: 1, factionId: 'weavers', isAi: false },
+        { pilotId: 10001, factionId: 'archivists', isAi: true },
+        'coop_alliance',
+      ),
+    ).toBe(false);
+
+    // 3. free_for_all: all other 3 factions are hostile, only own faction is protected
+    expect(areFactionsHostileUnderRule('weavers', 'archivists', 'free_for_all')).toBe(true);
+    expect(areFactionsHostileUnderRule('weavers', 'weavers', 'free_for_all')).toBe(false);
+    expect(getProtectedFactionsForRule('weavers', 'free_for_all')).toEqual(['weavers']);
+    expect(
+      canPilotDamagePilot(
+        { pilotId: 1, factionId: 'weavers', isAi: false },
+        { pilotId: 2, factionId: 'archivists', isAi: false },
+        'free_for_all',
+      ),
+    ).toBe(true);
+  });
+
+  it('computes balanced coalition AI backfill plans across all 4 modes and 1–8 human players', () => {
+    expect(resolveCoalitionAiBackfillPlan('humans_only', ['weavers'], 'coalition_pvp')).toEqual([]);
+
+    const skirmish = resolveCoalitionAiBackfillPlan('skirmish', ['weavers'], 'coalition_pvp');
+    expect(skirmish).toHaveLength(4);
+    expect(skirmish.map((s) => s.factionId)).toEqual(
+      expect.arrayContaining(['weavers', 'archivists', 'architects', 'reclaimers']),
+    );
+
+    const fullWar = resolveCoalitionAiBackfillPlan('full_war', ['weavers'], 'coalition_pvp');
+    expect(fullWar).toHaveLength(6);
+    expect(fullWar.filter((s) => s.factionId === 'weavers' || s.factionId === 'archivists')).toHaveLength(
+      3,
+    );
+    expect(
+      fullWar.filter((s) => s.factionId === 'architects' || s.factionId === 'reclaimers'),
+    ).toHaveLength(3);
+
+    // auto_balance with 1 Weaver human fills the 3 missing factions -> 2 HP vs 2 IC total
+    const soloAuto = resolveCoalitionAiBackfillPlan('auto_balance', ['weavers'], 'coalition_pvp');
+    expect(soloAuto).toHaveLength(3);
+    expect(soloAuto.map((s) => s.factionId)).toEqual(
+      expect.arrayContaining(['archivists', 'architects', 'reclaimers']),
+    );
+
+    // auto_balance with 2 Weavers -> balances both coalitions evenly
+    const twoWeavers = resolveCoalitionAiBackfillPlan(
+      'auto_balance',
+      ['weavers', 'weavers'],
+      'coalition_pvp',
+    );
+    const totalHp =
+      2 + twoWeavers.filter((s) => s.factionId === 'weavers' || s.factionId === 'archivists').length;
+    const totalIc = twoWeavers.filter(
+      (s) => s.factionId === 'architects' || s.factionId === 'reclaimers',
+    ).length;
+    expect(totalHp).toBe(totalIc);
+
+    // co-op alliance boosts enemy coalition commanders against human allies
+    const coopAuto = resolveCoalitionAiBackfillPlan(
+      'auto_balance',
+      ['weavers', 'archivists'],
+      'coop_alliance',
+    );
+    expect(coopAuto.length).toBeGreaterThanOrEqual(4);
+    expect(coopAuto.every((s) => s.factionId === 'architects' || s.factionId === 'reclaimers')).toBe(
+      true,
+    );
+  });
+
+  it('progressively unlocks all 4 vehicle slots in fast_match and respects all_unlocked / keep_save', () => {
+    expect(computeFastMatchUnlockedForms(0)).toEqual(['cycle']);
+    expect(computeFastMatchUnlockedForms(FAST_MATCH_UNLOCK_THRESHOLDS.hover_prism)).toEqual([
+      'cycle',
+      'hover_prism',
+    ]);
+    expect(computeFastMatchUnlockedForms(FAST_MATCH_UNLOCK_THRESHOLDS.delta_wing)).toEqual([
+      'cycle',
+      'hover_prism',
+      'delta_wing',
+    ]);
+    expect(computeFastMatchUnlockedForms(FAST_MATCH_UNLOCK_THRESHOLDS.siege_monolith)).toEqual([
+      'cycle',
+      'hover_prism',
+      'delta_wing',
+      'siege_monolith',
+    ]);
+
+    const nextTier = getNextFastMatchUnlockTier(FAST_MATCH_UNLOCK_THRESHOLDS.hover_prism - 10);
+    expect(nextTier.nextFormId).toBe('hover_prism');
+    expect(nextTier.targetProgress).toBe(FAST_MATCH_UNLOCK_THRESHOLDS.hover_prism);
+
+    // Unlock rules enforcement: (formId, unlockRule, warProgress, soloStoreUnlocked)
+    expect(isFormUnlockedUnderRule('delta_wing', 'all_unlocked', 0, false)).toBe(true);
+    expect(isFormUnlockedUnderRule('delta_wing', 'keep_save', 999, false)).toBe(false);
+    expect(isFormUnlockedUnderRule('delta_wing', 'keep_save', 0, true)).toBe(true);
+    expect(isFormUnlockedUnderRule('delta_wing', 'fast_match', 20, false)).toBe(false);
+    expect(
+      isFormUnlockedUnderRule('delta_wing', 'fast_match', FAST_MATCH_UNLOCK_THRESHOLDS.delta_wing, false),
+    ).toBe(true);
+  });
+});
+
+describe('MatchModeController — Border Checkpoints, Nexus Surge, Citadel Victory & Replication', () => {
+  it('captures and flips 16 canonical Border Checkpoints, pauses when contested, and bumps checkpointRevision', () => {
+    const ctrl = new MatchModeController(42019, {
+      mode: 'grid_war',
+      rules: { combatRule: 'coalition_pvp', unlockRule: 'fast_match' },
+      seed: 42019,
+    });
+    const initSnap = ctrl.exportSnapshot();
+    expect(initSnap.war.checkpoints).toHaveLength(16);
+    expect(initSnap.war.checkpointsHeldByCoalition.harmonic_pact).toBe(8);
+    expect(initSnap.war.checkpointsHeldByCoalition.iron_concord).toBe(8);
+    const revBefore = initSnap.war.checkpointRevision;
+
+    const enemyCp = initSnap.war.checkpoints.find((c) => c.ownerCoalitionId === 'iron_concord')!;
+    expect(BORDER_CHECKPOINT_CAPTURE_RADIUS).toBe(36);
+
+    // Contested check: Weaver + Architect both inside radius -> progress stalls & contested = true
+    ctrl.update(0.25, {
+      pilots: [
+        pilot(1, enemyCp.x + 4, enemyCp.z, 'weavers'),
+        pilot(2, enemyCp.x - 4, enemyCp.z, 'architects'),
+      ],
+    });
+    const contestedCp = ctrl.getCheckpoints().find((c) => c.id === enemyCp.id)!;
+    expect(contestedCp.contested).toBe(true);
+    expect(contestedCp.ownerCoalitionId).toBe('iron_concord');
+
+    // Uncontested Weaver captures checkpoint over BORDER_CHECKPOINT_CAPTURE_TIME_SEC
+    let flipped = false;
+    const steps = Math.ceil(BORDER_CHECKPOINT_CAPTURE_TIME_SEC / 0.25) + 4;
+    for (let i = 0; i < steps; i++) {
+      const tick = ctrl.update(0.25, {
+        pilots: [pilot(1, enemyCp.x + 2, enemyCp.z, 'weavers')],
+      });
+      if (tick.checkpointsCaptured.some((ev) => ev.checkpointId === enemyCp.id)) {
+        flipped = true;
+      }
+    }
+    expect(flipped).toBe(true);
+
+    const afterSnap = ctrl.exportSnapshot();
+    expect(afterSnap.war.checkpointRevision).toBe(revBefore + 1);
+    expect(afterSnap.war.checkpointsHeldByCoalition.harmonic_pact).toBe(9);
+    expect(afterSnap.war.checkpointsHeldByCoalition.iron_concord).toBe(7);
+    expect(afterSnap.war.coalitionScores.harmonic_pact).toBeGreaterThanOrEqual(
+      COALITION_CHECKPOINT_CAPTURE_PTS,
+    );
+    expect(ctrl.getPilotWarProgress(1)).toBeGreaterThanOrEqual(FAST_MATCH_UNLOCK_THRESHOLDS.hover_prism);
+  });
+
+  it('runs Citadel Assault 3 phases, captures periodic Nexus Conduit Surge, and resolves timer dominance victory', () => {
+    const ctrl = new MatchModeController(1337, {
+      mode: 'citadel_assault',
+      rules: {
+        campaignStyle: 'citadel_assault',
+        combatRule: 'coalition_pvp',
+        unlockRule: 'fast_match',
+        aiBackfill: 'full_war',
+        durationSec: 300,
+      },
+      seed: 1337,
+    });
+    expect(ctrl.exportSnapshot().war.assaultPhase).toBe('border_clash');
+    expect(NEXUS_SURGE_RADIUS).toBe(45);
+
+    // Trigger Nexus Conduit Surge (Phase 2) and capture at (0, 0)
+    ctrl.triggerNexusSurgeNow();
+    expect(ctrl.exportSnapshot().war.assaultPhase).toBe('nexus_surge');
+    expect(ctrl.exportSnapshot().war.nexusSurge.active).toBe(true);
+
+    let surgeCaptured = false;
+    const steps = Math.ceil(NEXUS_SURGE_CAPTURE_TIME_SEC / 0.25) + 4;
+    for (let i = 0; i < steps; i++) {
+      const tick = ctrl.update(0.25, {
+        pilots: [pilot(1, 5, -5, 'weavers')],
+      });
+      if (tick.nexusSurgeEvent?.kind === 'captured') {
+        surgeCaptured = true;
+      }
+    }
+    expect(surgeCaptured).toBe(true);
+    const afterSurge = ctrl.exportSnapshot();
+    expect(afterSurge.war.nexusSurge.active).toBe(false);
+    expect(afterSurge.war.nexusSurge.lastWinnerCoalition).toBe('harmonic_pact');
+    expect(afterSurge.war.coalitionScores.harmonic_pact).toBeGreaterThanOrEqual(
+      COALITION_NEXUS_SURGE_PTS,
+    );
+
+    // Advance into Citadel Siege final window & expire 300s timer -> dominance_timer Victory for Harmonic Pact
+    let sawCitadelSiege = false;
+    let victoryTriggered = false;
+    for (let i = 0; i < 1250; i++) {
+      const tick = ctrl.update(0.25, { pilots: [] });
+      if (ctrl.exportSnapshot().war.assaultPhase === 'citadel_siege') {
+        sawCitadelSiege = true;
+      }
+      if (tick.victoryTriggered) {
+        victoryTriggered = true;
+        break;
+      }
+    }
+    expect(sawCitadelSiege).toBe(true);
+    expect(victoryTriggered).toBe(true);
+    const finSnap = ctrl.exportSnapshot();
+    expect(finSnap.phase).toBe('victory');
+    expect(finSnap.victoryReason).toBe('dominance_timer');
+    expect(finSnap.winnerId).toBe('harmonic_pact');
+  });
+
+  it('triggers Coalition Victory when both opposing Sovereign Citadels fall and launches Next Wave cleanly', () => {
+    const ctrl = new MatchModeController(99, { mode: 'grid_war', seed: 99 });
+    expect(ALL_SOVEREIGN_CITADEL_CORE_IDS).toHaveLength(4);
+    expect(ctrl.exportSnapshot().war.citadelsStandingByCoalition).toEqual({
+      harmonic_pact: 2,
+      iron_concord: 2,
+    });
+
+    // Shatter first Iron Concord Citadel -> 1/2 standing, war still active
+    const first = ctrl.recordCitadelShattered('citadel_sovereign', 'weavers', 1);
+    expect(first).toBe(false);
+    expect(ctrl.exportSnapshot().war.citadelsStandingByCoalition.iron_concord).toBe(1);
+    expect(ctrl.exportSnapshot().war.coalitionScores.harmonic_pact).toBeGreaterThanOrEqual(
+      COALITION_CITADEL_SHATTERED_PTS,
+    );
+
+    // Shatter second Iron Concord Citadel -> immediate Coalition Victory!
+    const second = ctrl.recordCitadelShattered('crucible_sovereign', 'archivists', 2);
+    expect(second).toBe(true);
+    const won = ctrl.exportSnapshot();
+    expect(won.phase).toBe('victory');
+    expect(won.victoryReason).toBe('citadels_shattered');
+    expect(won.winnerId).toBe('harmonic_pact');
+
+    // Launch Next Wave -> Wave 2 with fresh citadels & active phase
+    const wave2 = ctrl.startNextWave();
+    expect(wave2.phase).toBe('active');
+    expect(wave2.war.campaignWave).toBe(2);
+    expect(wave2.war.citadelsStandingByCoalition).toEqual({
+      harmonic_pact: 2,
+      iron_concord: 2,
+    });
+  });
+
+  it('enforces applyPilotHit diplomacy, supports live updateRules(), and replicates snapshots/deltas to guests', () => {
+    const host = new MatchModeController(777, {
+      mode: 'grid_war',
+      rules: { combatRule: 'coalition_pvp' },
+      seed: 777,
+    });
+
+    // Friendly fire between Harmonic Pact allies blocked
+    const allyHit = host.applyPilotHit({
       attackerPilotId: 1,
+      attackerFactionId: 'weavers',
+      attackerIsAi: false,
+      targetPilotId: 2,
+      targetFactionId: 'archivists',
+      targetIsAi: false,
       weapon: 'bolt',
       damage: 25,
     });
-    expect(sparHit.handled).toBe(true);
-    expect(sparHit.sparringHit).toBe(true);
-    expect(sparHit.damageApplied).toBe(0);
-    expect(host.exportSnapshot().freeRoam!.hitsLanded[1]).toBe(1);
-    expect(host.exportSnapshot().freeRoam!.hitsTaken[2]).toBe(1);
+    expect(allyHit.allowed).toBe(false);
+    expect(allyHit.friendlyFireBlocked).toBe(true);
+
+    // Opposing coalition lethal PvP hit accepted!
+    const enemyHit = host.applyPilotHit({
+      attackerPilotId: 1,
+      attackerFactionId: 'weavers',
+      attackerIsAi: false,
+      targetPilotId: 3,
+      targetFactionId: 'architects',
+      targetIsAi: false,
+      weapon: 'bolt',
+      damage: 32,
+    });
+    expect(enemyHit.allowed).toBe(true);
+    expect(enemyHit.damageApplied).toBe(32);
+
+    // Live host rule switch to free_for_all immediately allows Weavers vs Archivists PvP
+    const updatedSnap = host.updateRules({
+      combatRule: 'free_for_all',
+      unlockRule: 'fast_match',
+    });
+    expect(updatedSnap.rules.combatRule).toBe('free_for_all');
+    const ffaHit = host.applyPilotHit({
+      attackerPilotId: 1,
+      attackerFactionId: 'weavers',
+      attackerIsAi: false,
+      targetPilotId: 2,
+      targetFactionId: 'archivists',
+      targetIsAi: false,
+      weapon: 'bolt',
+      damage: 24,
+    });
+    expect(ffaHit.allowed).toBe(true);
+
+    // Record scoring events & replicate via delta to guest controller
+    host.recordGateSilenced('weavers', 1);
+    host.recordCombatKill('weavers', 1);
+    const delta = host.consumeDirtyDelta()!;
+    expect(delta).not.toBeNull();
+
+    const guest = new MatchModeController(777);
+    guest.applyDelta(delta);
+    const gSnap = guest.exportSnapshot();
+    expect(gSnap.rules.combatRule).toBe('free_for_all');
+    expect(gSnap.war.factionScores.weavers).toBe(
+      COALITION_GATE_SILENCED_PTS + COALITION_COMBAT_KILL_PTS,
+    );
+
+    // Match rewards scale cleanly
+    expect(computeMatchQuantaReward(1, true).quanta).toBe(MATCH_REWARD_FIRST_QUANTA);
+    expect(computeMatchQuantaReward(2, true).quanta).toBe(MATCH_REWARD_SECOND_QUANTA);
+    expect(computeMatchQuantaReward(4, true).quanta).toBe(MATCH_REWARD_PARTICIPATION_QUANTA);
+    expect(computeMatchQuantaReward(1, false).quanta).toBe(0);
   });
 });
 
-describe('MatchModeVisuals geometry audit & 0 new canonical shaders', () => {
-  it('passes auditGeometry() on Prism Crown, tracks all tronRibbonEffect materials before prewarm, and adds 0 new shaders', () => {
-    const crownGeom = buildPrismCrownGeometry();
-    const audit = auditGeometry(crownGeom, { requireTronAttributes: true });
-    expect(audit.ok, audit.issues.join('; ')).toBe(true);
-    expect(audit.degenerateTriangleCount).toBe(0);
-    expect(audit.nonFiniteCount).toBe(0);
-    expect(audit.badNormalCount).toBe(0);
-    expect(audit.triangleCount).toBeGreaterThan(40);
-    crownGeom.dispose();
-
+describe('MatchModeVisuals, MatchHud & MultiplayerModal (Coalition War UI)', () => {
+  it('pre-allocates canonical tronRibbonEffect beacons with 0 runtime material allocations and toggles visibility cleanly', () => {
     const scene = new THREE.Scene();
-    const surfaceMaterial = createVectorSurfaceMaterial();
-    const tracked: THREE.ShaderMaterial[] = [];
+    const surfaceMat = createVectorSurfaceMaterial();
+    const createdMats: THREE.ShaderMaterial[] = [];
 
     const visuals = new MatchModeVisuals({
       scene,
-      surfaceMaterial,
-      onMaterialCreated: (mat) => tracked.push(mat),
+      surfaceMaterial: surfaceMat,
+      onMaterialCreated: (m) => createdMats.push(m),
     });
+    const prewarmMatCount = createdMats.length;
+    expect(prewarmMatCount).toBeGreaterThan(0);
 
-    expect(visuals.getCheckpointSlotCount()).toBe(MAX_CHECKPOINT_VISUALS);
-    expect(tracked.length).toBe(visuals.getTrackedMaterialCount());
-    // 10 * 2 checkpoint mats + 1 guide spire + 1 crown halo + 1 140m sky beacon + 2 Faction War rival gate beacon mats = 25
-    expect(tracked.length).toBe(MAX_CHECKPOINT_VISUALS * 2 + 5);
-    expect(defaultShaderRegistry.count).toBe(4);
+    const ctrl = new MatchModeController(1337, { mode: 'citadel_assault', seed: 1337 });
+    // Before surge & without frontline beacon -> both beacons hidden
+    visuals.update(0.05, 1.0, ctrl.exportSnapshot(), null, 0);
+    expect(visuals.isNexusSurgeBeaconVisible()).toBe(false);
+    expect(visuals.isFrontlineBeaconVisible()).toBe(false);
 
-    // Updating across all 4 match modes allocates ZERO new shader materials
-    const ctrl = new MatchModeController(1337, { mode: 'light_run', seed: 1337 });
-    visuals.update(0.016, 1.0, ctrl.exportSnapshot(), 1);
-    ctrl.startMode({ mode: 'prism_crown', seed: 1337 });
-    visuals.update(0.016, 2.0, ctrl.exportSnapshot(), 1);
-    ctrl.startMode({ mode: 'faction_war', seed: 1337 });
-    visuals.update(0.016, 3.0, ctrl.exportSnapshot(), 1, {
-      x: 40,
-      y: 8,
-      z: -120,
-      colorHex: 0xff3ea5,
-    });
-    expect(visuals.isRivalGateBeaconVisible()).toBe(true);
-    ctrl.startMode({ mode: 'free_roam', seed: 1337 });
-    visuals.update(0.016, 4.0, ctrl.exportSnapshot(), 1);
-    expect(visuals.isRivalGateBeaconVisible()).toBe(false);
+    // Active Nexus Surge -> Nexus Surge Beacon visible!
+    ctrl.triggerNexusSurgeNow();
+    visuals.update(0.05, 2.0, ctrl.exportSnapshot(), null, 2.5);
+    expect(visuals.isNexusSurgeBeaconVisible()).toBe(true);
 
-    expect(tracked.length).toBe(MAX_CHECKPOINT_VISUALS * 2 + 5);
-    expect(defaultShaderRegistry.count).toBe(4);
+    // Frontline target beacon -> Frontline Beacon visible!
+    visuals.update(
+      0.05,
+      3.0,
+      ctrl.exportSnapshot(),
+      { x: 180, y: 4, z: -220, colorHex: 0xff6238, ringRadius: 36 },
+      2.5,
+    );
+    expect(visuals.isFrontlineBeaconVisible()).toBe(true);
+
+    // Zero runtime material allocations!
+    expect(createdMats.length).toBe(prewarmMatCount);
 
     visuals.dispose();
-    surfaceMaterial.dispose();
-  });
-});
-
-describe('Open-sightline Prism Crown spawns, tunnel-free scatters, MatchHud briefings & 3D waypoints', () => {
-  it('places Prism Crown in clear open sight 70..145m ahead of preferredOrigin and never scatters drops into tunnels', () => {
-    const seed = 42019;
-    const origin = { x: 0, z: 8 };
-    const forward = { x: 0, z: -1 };
-    const ctrl = new MatchModeController(
-      seed,
-      { mode: 'prism_crown', seed },
-      { preferredOrigin: origin, preferredForward: forward },
-    );
-
-    const pos = ctrl.getCrownPosition();
-    const dist = Math.hypot(pos[0] - origin.x, pos[2] - origin.z);
-    expect(dist).toBeGreaterThanOrEqual(70);
-    expect(dist).toBeLessThanOrEqual(145);
-    expect(pos[2]).toBeLessThan(origin.z); // Straight ahead along -Z!
-
-    const localTunnels = getMountainTunnelsForSector(
-      worldToSectorCoord(pos[0]),
-      worldToSectorCoord(pos[2]),
-      seed,
-    );
-    expect(isPointInMountainTunnel(pos[0], pos[2], localTunnels, seed, 0)).toBe(false);
-    expect(isChasmAt(pos[0], pos[2], seed)).toBe(false);
-
-    // Move carrier right into the middle of the West Bore Tunnel and knock Crown loose -> scatter MUST exit tunnel!
-    const westTunnels = getMountainTunnelsForSector(-1, 0, seed);
-    const westTunnel = westTunnels[0]!;
-    const midX = (westTunnel.startX + westTunnel.endX) * 0.5;
-    const midZ = (westTunnel.startZ + westTunnel.endZ) * 0.5;
-    ctrl.applySnapshot({
-      ...ctrl.exportSnapshot(),
-      prismCrown: {
-        ...ctrl.exportSnapshot().prismCrown!,
-        x: midX,
-        y: westTunnel.floorY + 3,
-        z: midZ,
-        carrierId: 1,
-        carrierName: 'FLYNN',
-        carrierIsAi: false,
-      },
-    });
-
-    const knock = ctrl.applyPilotHit({
-      targetPilotId: 1,
-      attackerPilotId: 2,
-      weapon: 'bolt',
-      damage: 25,
-      bankShot: true,
-      dir: [1, 0, 0],
-    });
-    expect(knock.knockedCrown).toBe(true);
-    const dropped = ctrl.getCrownPosition();
-    const dropTunnels = getMountainTunnelsForSector(
-      worldToSectorCoord(dropped[0]),
-      worldToSectorCoord(dropped[2]),
-      seed,
-    );
-    expect(isPointInMountainTunnel(dropped[0], dropped[2], dropTunnels, seed, 0)).toBe(false);
-    expect(isChasmAt(dropped[0], dropped[2], seed)).toBe(false);
+    surfaceMat.dispose();
   });
 
-  it('runs MatchHud briefings, 3-2-1-GO countdown, live Crown distance (never hardcoded 140M), and 3D waypoint projection cleanly in headless Node', () => {
-    const hud = new MatchHud(null);
-    const ctrl = new MatchModeController(
-      42019,
-      { mode: 'prism_crown', seed: 42019 },
-      { preferredOrigin: { x: 0, z: 8 }, preferredForward: { x: 0, z: -1 } },
-    );
-    const snap = ctrl.exportSnapshot();
-    const crown = snap.prismCrown!;
-
-    hud.triggerBriefing('prism_crown');
-    expect(hud.getActiveBriefing()?.countdownLabel).toBe('3');
-
-    const camera = new THREE.PerspectiveCamera(62, 1280 / 720, 0.5, 1000);
-    camera.position.set(0, 12, 8);
-    camera.lookAt(0, 10, -100);
+  it('projects 3D objective waypoints and updates MatchHud Coalition Frontline & MultiplayerModal headlessly without throws', () => {
+    const camera = new THREE.PerspectiveCamera(60, 1280 / 720, 0.1, 4000);
+    camera.position.set(0, 14, 60);
+    camera.lookAt(0, 8, 0);
     camera.updateMatrixWorld(true);
     camera.updateProjectionMatrix();
 
-    const realDist = Math.round(Math.hypot(crown.x - 0, crown.y - 12, crown.z - 8));
-    expect(realDist).not.toBe(140);
+    const waypointInput = {
+      id: 'nexus_surge',
+      label: 'NEXUS CONDUIT SURGE',
+      sublabel: 'CAPTURE CONDUIT · 60m',
+      accent: '#ffbe2e',
+      worldX: 0,
+      worldY: 8,
+      worldZ: 0,
+      distanceM: 60.3,
+      icon: 'star' as const,
+    };
+    const projected = projectMatchObjectiveWaypoint(waypointInput, camera, 1280, 720);
+    expect(projected.offScreen).toBe(false);
+    expect(projected.distanceM).toBeCloseTo(60.3, 0);
 
-    hud.update({
-      visible: true,
-      telemetryOpen: false,
-      snapshot: snap,
-      localPilotId: 1,
-      dt: 0,
-      playerPos: { x: 0, y: 12, z: 8 },
-      objectiveWaypoint: {
-        id: 'prism_crown_unclaimed',
-        label: `PRISM CROWN · ${realDist}M`,
-        accent: '#ffbe2e',
-        worldX: crown.x,
-        worldY: crown.y + 2.4,
-        worldZ: crown.z,
-        distanceM: realDist,
-        icon: 'diamond',
-      },
-      camera,
-      viewportW: 1280,
-      viewportH: 720,
+    const ctrl = new MatchModeController(42019, {
+      mode: 'citadel_assault',
+      rules: { unlockRule: 'fast_match' },
+      seed: 42019,
     });
-
-    // Live computed distance shown — never hardcoded 140M!
-    const html = hud.getLastRenderedPanelHtml();
-    expect(html).toContain(`UNCLAIMED · ${realDist}M`);
-    expect(html).not.toContain('UNCLAIMED · 140M');
-
-    // On-screen 3D projection lands near horizontal center of 1280x720 viewport
-    const wp = hud.getLastProjectedWaypoint();
-    expect(wp).not.toBeNull();
-    expect(wp!.offScreen).toBe(false);
-    expect(wp!.screenX).toBeGreaterThan(500);
-    expect(wp!.screenX).toBeLessThan(780);
-
-    // Behind-camera target clamps cleanly to padded screen edge with offScreen = true
-    const behindWp = projectMatchObjectiveWaypoint(
-      {
-        id: 'behind_test',
-        label: 'BEHIND · 80M',
-        accent: '#ffbe2e',
-        worldX: 0,
-        worldY: 12,
-        worldZ: 90,
-        distanceM: 80,
-      },
-      camera,
-      1280,
-      720,
-    );
-    expect(behindWp.offScreen).toBe(true);
-    expect(behindWp.screenX).toBeGreaterThanOrEqual(60);
-    expect(behindWp.screenX).toBeLessThanOrEqual(1220);
-
-    // Advance countdown through 2 -> 1 -> GO! -> auto-dismiss
-    for (let i = 0; i < 6; i++) hud.update({ visible: true, telemetryOpen: false, snapshot: snap, localPilotId: 1, dt: 0.2 });
-    expect(hud.getActiveBriefing()?.countdownLabel).toBe('2');
-    for (let i = 0; i < 6; i++) hud.update({ visible: true, telemetryOpen: false, snapshot: snap, localPilotId: 1, dt: 0.2 });
-    expect(hud.getActiveBriefing()?.countdownLabel).toBe('1');
-    for (let i = 0; i < 6; i++) hud.update({ visible: true, telemetryOpen: false, snapshot: snap, localPilotId: 1, dt: 0.2 });
-    expect(hud.getActiveBriefing()?.countdownLabel).toBe('GO!');
-    for (let i = 0; i < 6; i++) hud.update({ visible: true, telemetryOpen: false, snapshot: snap, localPilotId: 1, dt: 0.2 });
-    expect(hud.getActiveBriefing()).toBeNull();
-
+    ctrl.triggerNexusSurgeNow();
+    const hud = new MatchHud(null);
+    hud.triggerBriefing('citadel_assault', { pledgedFactionId: 'weavers' });
+    expect(hud.getActiveBriefing()).not.toBeNull();
+    expect(() =>
+      hud.update({
+        visible: true,
+        telemetryOpen: false,
+        snapshot: ctrl.exportSnapshot(),
+        localPilotId: 1,
+        pledgedFactionId: 'weavers',
+        activeWingmen: [],
+        objectiveWaypoint: waypointInput,
+        showFrontlinePanel: true,
+        camera,
+        viewportW: 1280,
+        viewportH: 720,
+        dt: 0.05,
+      }),
+    ).not.toThrow();
+    expect(hud.getLastProjectedWaypoint()?.label).toBe('NEXUS CONDUIT SURGE');
     hud.dispose();
-  });
-});
 
-describe('Match Mode Victory Quanta Rewards', () => {
-  it('awards +180 Q for 1st, +90 Q for 2nd, +45 Q for 3rd+/finished, and 0 Q when incomplete', () => {
-    expect(MATCH_REWARD_FIRST_QUANTA).toBe(180);
-    expect(MATCH_REWARD_SECOND_QUANTA).toBe(90);
-    expect(MATCH_REWARD_PARTICIPATION_QUANTA).toBe(45);
-
-    const first = computeMatchQuantaReward(1, true);
-    expect(first.quanta).toBe(180);
-    expect(first.label).toContain('180 Q');
-
-    const second = computeMatchQuantaReward(2, true);
-    expect(second.quanta).toBe(90);
-    expect(second.label).toContain('90 Q');
-
-    const third = computeMatchQuantaReward(3, true);
-    expect(third.quanta).toBe(45);
-    expect(third.label).toContain('45 Q');
-
-    const fourth = computeMatchQuantaReward(4, true);
-    expect(fourth.quanta).toBe(45);
-
-    const incomplete = computeMatchQuantaReward(1, false);
-    expect(incomplete.quanta).toBe(0);
-    expect(incomplete.label).toContain('0 Q');
+    // MultiplayerModal headless lifecycle (2-Column Coalition War Room)
+    const modal = new MultiplayerModal(null, {});
+    expect(() => {
+      modal.setState({
+        configured: false,
+        status: 'offline',
+        callsign: 'PILOT-01',
+        roomCode: null,
+        roomName: null,
+        roomMode: 'normal',
+        isHost: true,
+        roster: [],
+        lobbyRooms: [],
+        aiPilots: [],
+        pledgedFactionId: 'weavers',
+        humanFactions: { 1: 'weavers' },
+        rules: defaultCoalitionRoomRules('grid_war'),
+        inviteUrl: null,
+        errorMessage: null,
+      });
+      modal.open();
+      modal.close();
+      modal.dispose();
+    }).not.toThrow();
   });
 });

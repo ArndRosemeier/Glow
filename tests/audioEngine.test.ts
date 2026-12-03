@@ -558,7 +558,7 @@ describe('5-Track Adaptive Crossfading Soundtrack Engine', () => {
         onTitleScreen: true,
         biomeId: 'alabasterArchive',
         zoneKind: 'expanse',
-        matchMode: 'light_run',
+        matchMode: 'grid_war',
         inCombat: false,
       }),
     ).toBe('ares_pulse');
@@ -567,16 +567,7 @@ describe('5-Track Adaptive Crossfading Soundtrack Engine', () => {
       resolveAutoMusicTrack({
         onTitleScreen: false,
         biomeId: 'origamiReach',
-        matchMode: 'prism_crown',
-        inCombat: false,
-      }),
-    ).toBe('ares_pulse');
-
-    expect(
-      resolveAutoMusicTrack({
-        onTitleScreen: false,
-        biomeId: 'origamiReach',
-        matchMode: 'faction_war',
+        matchMode: 'citadel_assault',
         inCombat: false,
       }),
     ).toBe('ares_pulse');
@@ -585,7 +576,7 @@ describe('5-Track Adaptive Crossfading Soundtrack Engine', () => {
       resolveAutoMusicTrack({
         onTitleScreen: false,
         biomeId: 'alabasterArchive',
-        matchMode: 'free_roam',
+        matchMode: 'grid_war',
         inCombat: true,
       }),
     ).toBe('ares_pulse');
@@ -593,17 +584,8 @@ describe('5-Track Adaptive Crossfading Soundtrack Engine', () => {
     expect(
       resolveAutoMusicTrack({
         onTitleScreen: false,
-        biomeId: 'origamiReach',
-        matchMode: 'light_run',
-        inCombat: false,
-      }),
-    ).toBe('forge_overdrive');
-
-    expect(
-      resolveAutoMusicTrack({
-        onTitleScreen: false,
         biomeId: 'overclockForge',
-        matchMode: 'free_roam',
+        matchMode: 'grid_war',
         inCombat: false,
       }),
     ).toBe('forge_overdrive');
@@ -612,7 +594,7 @@ describe('5-Track Adaptive Crossfading Soundtrack Engine', () => {
       resolveAutoMusicTrack({
         onTitleScreen: false,
         biomeId: 'alabasterArchive',
-        matchMode: 'free_roam',
+        matchMode: 'grid_war',
         inCombat: false,
       }),
     ).toBe('alabaster_sanctuary');
@@ -622,7 +604,7 @@ describe('5-Track Adaptive Crossfading Soundtrack Engine', () => {
         onTitleScreen: false,
         biomeId: 'origamiReach',
         zoneKind: 'expanse',
-        matchMode: 'free_roam',
+        matchMode: 'grid_war',
         inCombat: false,
       }),
     ).toBe('ambient_grid');
@@ -632,7 +614,7 @@ describe('5-Track Adaptive Crossfading Soundtrack Engine', () => {
         onTitleScreen: false,
         biomeId: 'origamiReach',
         zoneKind: 'corridor',
-        matchMode: 'free_roam',
+        matchMode: 'grid_war',
         inCombat: false,
       }),
     ).toBe('origami_horizon');
@@ -657,7 +639,7 @@ describe('5-Track Adaptive Crossfading Soundtrack Engine', () => {
     audio.updateMusic(0.05, {
       onTitleScreen: true,
       biomeId: 'overclockForge',
-      matchMode: 'light_run',
+      matchMode: 'citadel_assault',
       inCombat: true,
     });
     expect(audio.getActiveMusicTrack()).toBe('alabaster_sanctuary');
@@ -667,7 +649,7 @@ describe('5-Track Adaptive Crossfading Soundtrack Engine', () => {
     audio.updateMusic(0.05, {
       onTitleScreen: false,
       biomeId: 'overclockForge',
-      matchMode: 'free_roam',
+      matchMode: 'grid_war',
       inCombat: false,
     });
     expect(audio.getActiveMusicTrack()).toBe('forge_overdrive');
@@ -709,7 +691,7 @@ describe('5-Track Adaptive Crossfading Soundtrack Engine', () => {
       audio.updateMusic(0.1, {
         onTitleScreen: true,
         biomeId: 'origamiReach',
-        matchMode: 'free_roam',
+        matchMode: 'grid_war',
         inCombat: false,
       });
     }
@@ -720,7 +702,7 @@ describe('5-Track Adaptive Crossfading Soundtrack Engine', () => {
       onTitleScreen: false,
       biomeId: 'origamiReach',
       zoneKind: 'corridor',
-      matchMode: 'free_roam',
+      matchMode: 'grid_war',
       inCombat: false,
     });
     await Promise.resolve();
@@ -923,7 +905,7 @@ describe('Title Screen Audio Hygiene & Independent Music/FX Volume Sliders', () 
       audio.updateMusic(0.1, {
         onTitleScreen: true,
         biomeId: 'origamiReach',
-        matchMode: 'free_roam',
+        matchMode: 'grid_war',
         inCombat: false,
       });
     }
@@ -1063,7 +1045,7 @@ describe('Title Screen Audio Hygiene & Independent Music/FX Volume Sliders', () 
       audio.updateMusic(0.1, {
         onTitleScreen: true,
         biomeId: 'origamiReach',
-        matchMode: 'free_roam',
+        matchMode: 'grid_war',
         inCombat: false,
       });
     }
@@ -1116,7 +1098,7 @@ describe('Title Screen Audio Hygiene & Independent Music/FX Volume Sliders', () 
       audio.updateMusic(0.1, {
         onTitleScreen: true,
         biomeId: 'origamiReach',
-        matchMode: 'free_roam',
+        matchMode: 'grid_war',
         inCombat: false,
       });
     }

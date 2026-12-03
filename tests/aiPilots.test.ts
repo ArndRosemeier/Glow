@@ -80,43 +80,22 @@ describe('AiPilotSystem deterministic roster & pool sizing', () => {
 });
 
 describe('AiPilotSystem dynamic 4-form morphing & 2.4s hysteresis', () => {
-  it('morphs to delta_wing for aerial checkpoints, siege_monolith for rival gates/crown defense, hover_prism in megastructures, and enforces 2.4s hysteresis', () => {
+  it('morphs to delta_wing for long-range frontline sprints, siege_monolith for rival gates/under-fire defense, hover_prism in megastructures, and enforces 2.4s hysteresis', () => {
     const seed = 1337;
     const ai = new AiPilotSystem(seed);
     ai.setPilotCount(1, { x: 0, z: 0 }, seed);
     const vex = ai.getPilot(10000)!;
     expect(vex.activeFormId).toBe('cycle');
 
-    // 1. Aerial Light-Run checkpoint (208m Tilted Halo Ring Eye: y - groundY > 14m) -> delta_wing
-    const matchCtrl = new MatchModeController(seed, { mode: 'light_run', laps: 2, seed });
-    const cps = matchCtrl.getLightRunCheckpoints();
-    const haloCp = cps[7]!;
-    vex.x = haloCp.x - 40;
-    vex.z = haloCp.z;
+    // 1. Active Nexus Conduit Surge > 240m away -> fast aerial transit as delta_wing!
+    const assaultCtrl = new MatchModeController(seed, { mode: 'citadel_assault', seed });
+    assaultCtrl.triggerNexusSurgeNow();
+    vex.x = -340;
+    vex.z = 0;
     vex.y = evalBaseTerrainHeight(vex.x, vex.z, seed) + 2;
 
-    const haloSnapshot = matchCtrl.exportSnapshot();
-    const snapWithHaloNext = {
-      ...haloSnapshot,
-      lightRun: {
-        ...haloSnapshot.lightRun!,
-        racers: [
-          {
-            pilotId: 10000,
-            name: 'AI-VEX',
-            isAi: true,
-            lap: 0,
-            checkpointIndex: 7,
-            totalCheckpointsPassed: 7,
-            finishTimeSec: null,
-            lastSplitSec: 30,
-            distToNextCp: 40,
-          },
-        ],
-      },
-    };
-
-    const ev1 = ai.update(0.05, { seed, matchState: snapWithHaloNext });
+    const surgeSnap = assaultCtrl.exportSnapshot();
+    const ev1 = ai.update(0.05, { seed, matchState: surgeSnap });
     expect(vex.activeFormId).toBe('delta_wing');
     expect(ev1.morphs).toHaveLength(1);
     expect(ev1.morphs[0]!.toFormId).toBe('delta_wing');
@@ -134,15 +113,15 @@ describe('AiPilotSystem dynamic 4-form morphing & 2.4s hysteresis', () => {
       live: true,
       maxHp: 300,
     };
-    const fwCtrl = new MatchModeController(seed, { mode: 'faction_war', seed });
-    const fwSnap = fwCtrl.exportSnapshot();
+    const gwCtrl = new MatchModeController(seed, { mode: 'grid_war', seed });
+    const gwSnap = gwCtrl.exportSnapshot();
 
-    ai.update(0.1, { seed, matchState: fwSnap, relayGates: [rivalGate] });
+    ai.update(0.1, { seed, matchState: gwSnap, relayGates: [rivalGate] });
     expect(vex.activeFormId).toBe('delta_wing'); // Still locked by 2.4s hysteresis!
 
     // Advance past 2.4s hysteresis -> morphs cleanly to siege_monolith!
     for (let i = 0; i < 26; i++) {
-      ai.update(0.1, { seed, matchState: fwSnap, relayGates: [rivalGate] });
+      ai.update(0.1, { seed, matchState: gwSnap, relayGates: [rivalGate] });
     }
     expect(vex.activeFormId).toBe('siege_monolith');
 
@@ -195,33 +174,110 @@ describe('AiPilotSystem dynamic 4-form morphing & 2.4s hysteresis', () => {
     expect(vex.abyssSlingshotActive).toBe(true);
   });
 
-  it('switches crown-carrying AI to siege_monolith when under fire', () => {
+  it('applies balanced coalition AI backfill and enforces coalition ally immunity vs enemy PvP & 4-way FFA', () => {
     const seed = 1337;
     const ai = new AiPilotSystem(seed);
-    ai.setPilotCount(1, { x: 10, z: 10 }, seed);
-    const vex = ai.getPilot(10000)!;
-    vex.morphCooldownSec = 0;
-
-    const crownCtrl = new MatchModeController(seed, { mode: 'prism_crown', seed });
-    const snap = crownCtrl.exportSnapshot();
-    const carriedSnap = {
-      ...snap,
-      prismCrown: {
-        ...snap.prismCrown!,
-        carrierId: 10000,
-        carrierName: 'AI-VEX',
-        carrierIsAi: true,
-      },
-    };
-
-    ai.notifyUnderFire(10000, 1, 4.0);
-    ai.update(0.05, {
+    ai.applyCoalitionBackfill(
+      [
+        { pilotId: 10000, name: 'AI-W', factionId: 'weavers', preferredFormId: 'cycle' },
+        { pilotId: 10001, name: 'AI-A', factionId: 'archivists', preferredFormId: 'hover_prism' },
+        { pilotId: 10002, name: 'AI-R', factionId: 'architects', preferredFormId: 'siege_monolith' },
+        { pilotId: 10003, name: 'AI-C', factionId: 'reclaimers', preferredFormId: 'delta_wing' },
+      ],
+      { x: 0, z: 0 },
       seed,
-      matchState: carriedSnap,
-      sampleGroundY: () => 6,
+    );
+    expect(ai.getPilotCount()).toBe(4);
+    const pilots = ai.getActivePilots();
+    expect(pilots.map((p) => p.factionId)).toEqual(['weavers', 'archivists', 'architects', 'reclaimers']);
+
+    const weaver = pilots[0]!;
+    weaver.x = 0;
+    weaver.y = 6;
+    weaver.z = 0;
+    weaver.fireCooldownSec = 0;
+    for (let i = 1; i < pilots.length; i++) {
+      pilots[i]!.x = 420 + i * 20;
+      pilots[i]!.z = 420;
+    }
+
+    // Under coalition_pvp: allied Archivist human nearby must NOT be fired on even past reaction window!
+    const pvpCtrl = new MatchModeController(seed, {
+      mode: 'grid_war',
+      rules: { combatRule: 'coalition_pvp' },
+      seed,
     });
-    expect(vex.hasCrown).toBe(true);
-    expect(vex.activeFormId).toBe('siege_monolith');
+    const pvpSnap = pvpCtrl.exportSnapshot();
+    let allyFireCount = 0;
+    for (let step = 0; step < 10; step++) {
+      weaver.x = 0;
+      weaver.z = 0;
+      const evAlly = ai.update(0.05, {
+        seed,
+        matchState: pvpSnap,
+        humanPilots: [
+          {
+            pilotId: 1,
+            name: 'ALLY-ARCHIVIST',
+            isAi: false,
+            x: 0,
+            y: 6,
+            z: -24,
+            vx: 0,
+            vz: 0,
+            yaw: 0,
+            formId: 'cycle',
+            factionId: 'archivists',
+          },
+        ],
+        sampleGroundY: () => 6,
+        hasLineOfSight: () => true,
+      });
+      allyFireCount += evAlly.weaponFires.filter(
+        (f) => f.pilotId === weaver.pilotId && f.targetPilotId === 1,
+      ).length;
+    }
+    expect(allyFireCount).toBe(0);
+
+    // Under free_for_all: Archivist IS hostile to Weaver -> AI acquires and engages!
+    const ffaCtrl = new MatchModeController(seed, {
+      mode: 'grid_war',
+      rules: { combatRule: 'free_for_all' },
+      seed,
+    });
+    const ffaSnap = ffaCtrl.exportSnapshot();
+    weaver.fireCooldownSec = 0;
+    let ffaFired = false;
+    for (let step = 0; step < 12; step++) {
+      weaver.x = 0;
+      weaver.z = 0;
+      const evFfa = ai.update(0.05, {
+        seed,
+        matchState: ffaSnap,
+        humanPilots: [
+          {
+            pilotId: 1,
+            name: 'RIVAL-ARCHIVIST',
+            isAi: false,
+            x: 0,
+            y: 6,
+            z: -24,
+            vx: 0,
+            vz: 0,
+            yaw: 0,
+            formId: 'cycle',
+            factionId: 'archivists',
+          },
+        ],
+        sampleGroundY: () => 6,
+        hasLineOfSight: () => true,
+      });
+      if (evFfa.weaponFires.some((f) => f.pilotId === weaver.pilotId && f.targetPilotId === 1)) {
+        ffaFired = true;
+        break;
+      }
+    }
+    expect(ffaFired).toBe(true);
   });
 });
 
@@ -435,20 +491,9 @@ describe('AiPilotSystem tunnel safety, elastic bumper slingshot, wingman escort 
     vex.z = startZ;
     vex.yaw = Math.PI * 0.5; // Facing -X initially to force a clean turn inside the bore!
 
-    const crownCtrl = new MatchModeController(seed, { mode: 'prism_crown', seed });
-    const baseSnap = crownCtrl.exportSnapshot();
-    const crownOutsideSnap = {
-      ...baseSnap,
-      prismCrown: {
-        ...baseSnap.prismCrown!,
-        x: -150,
-        y: 20,
-        z: 65,
-        carrierId: null,
-        carrierName: null,
-        carrierIsAi: false,
-      },
-    };
+    const assaultCtrl = new MatchModeController(seed, { mode: 'citadel_assault', seed });
+    assaultCtrl.triggerNexusSurgeNow();
+    const surgeOutsideSnap = assaultCtrl.exportSnapshot();
 
     let lockedDir: -1 | 0 | 1 = 0;
     let exitedPortal = false;
@@ -457,7 +502,7 @@ describe('AiPilotSystem tunnel safety, elastic bumper slingshot, wingman escort 
     const maxAlong = Math.max(westTunnel.startX, westTunnel.endX);
 
     for (let i = 0; i < 160; i++) {
-      ai.update(0.05, { seed, matchState: crownOutsideSnap, tunnels });
+      ai.update(0.05, { seed, matchState: surgeOutsideSnap, tunnels });
 
       if (vex.inTunnel) {
         expect(vex.tunnelExitDir).not.toBe(0);
@@ -724,8 +769,8 @@ describe('AiPilotSystem LOS gating, obstacle push-out & Faction War structure da
     vex.z = 0;
     vex.fireCooldownSec = 0;
 
-    const fwCtrl = new MatchModeController(seed, { mode: 'faction_war', seed });
-    const fwSnap = fwCtrl.exportSnapshot();
+    const gwCtrl = new MatchModeController(seed, { mode: 'grid_war', seed });
+    const gwSnap = gwCtrl.exportSnapshot();
 
     const structures = [
       // Neutral skyscraper right next to AI -> must NOT be targeted
@@ -739,7 +784,7 @@ describe('AiPilotSystem LOS gating, obstacle push-out & Faction War structure da
     // Blocked LOS -> zero structure attacks
     const blockedEv = ai.update(0.05, {
       seed,
-      matchState: fwSnap,
+      matchState: gwSnap,
       structures,
       sampleGroundY: () => 6,
       hasLineOfSight: () => false,
@@ -750,7 +795,7 @@ describe('AiPilotSystem LOS gating, obstacle push-out & Faction War structure da
     vex.fireCooldownSec = 0;
     const siegeEv = ai.update(0.05, {
       seed,
-      matchState: fwSnap,
+      matchState: gwSnap,
       structures,
       sampleGroundY: () => 6,
       hasLineOfSight: () => true,

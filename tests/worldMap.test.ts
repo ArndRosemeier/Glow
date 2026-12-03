@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { DestructionSystem, SectorDeltaLog } from '../src/destruction/index.ts';
-import { buildLightRunCircuit } from '../src/net/index.ts';
+import { MatchModeController } from '../src/net/index.ts';
 import { createVectorSurfaceMaterial } from '../src/render/index.ts';
 import {
   DEFAULT_GLOW_SETTINGS,
@@ -10,8 +10,8 @@ import {
   WorldMapStore,
   computeSectorTopography,
   drawAnalyticalHighways,
-  drawLightRunCircuitOverlay,
-  drawPrismCrownSymbol,
+  drawCheckpointCaptureRing,
+  drawNexusSurgeOverlay,
   drawRemotePilotSymbol,
   drawSectorTopography,
 } from '../src/ui/index.ts';
@@ -220,7 +220,7 @@ describe('v0.002 — Tactical World Map Store, Analytical Highways & Minimap Set
     expect(store.get().minimapOrientation).toBe(DEFAULT_GLOW_SETTINGS.minimapOrientation);
   });
 
-  it('draws AI pilot chevrons, Light-Run 9-CP circuit, and Prism Crown overlays cleanly without throws', () => {
+  it('syncs captured Border Checkpoint ownership with diff-guarded version bumps and draws Nexus Surge / capture overlays cleanly', () => {
     const drawnTexts: string[] = [];
     let arcCalls = 0;
     let strokeCalls = 0;
@@ -261,35 +261,73 @@ describe('v0.002 — Tactical World Map Store, Analytical Highways & Minimap Set
       textBaseline: 'middle',
     } as unknown as CanvasRenderingContext2D;
 
+    const store = new WorldMapStore();
+    const ctrl = new MatchModeController(42019, { mode: 'citadel_assault', seed: 42019 });
+    const v0 = store.version;
+    expect(store.syncCheckpointOwnership(ctrl.getCheckpoints())).toBe(true);
+    const v1 = store.version;
+    expect(v1).toBe(v0 + 1);
+    // Repeated sync with identical checkpoint owners must NOT bump version!
+    expect(store.syncCheckpointOwnership(ctrl.getCheckpoints())).toBe(false);
+    expect(store.version).toBe(v1);
+
+    // Flip an Iron Concord checkpoint to Weavers -> version bumps by 1 and getCheckpointOwner updates
+    const enemyCp = ctrl.getCheckpoints().find((cp) => cp.ownerCoalitionId === 'iron_concord')!;
+    for (let i = 0; i < 28; i++) {
+      ctrl.update(0.25, {
+        pilots: [
+          {
+            pilotId: 1,
+            name: 'PILOT',
+            isAi: false,
+            x: enemyCp.x,
+            y: 0,
+            z: enemyCp.z,
+            speed: 20,
+            formId: 'cycle',
+            factionId: 'weavers',
+          },
+        ],
+      });
+    }
+    expect(store.syncCheckpointOwnership(ctrl.getCheckpoints())).toBe(true);
+    expect(store.version).toBe(v1 + 1);
+    expect(store.getCheckpointOwner(enemyCp.id)).toBe('weavers');
+
+    ctrl.triggerNexusSurgeNow();
+    const surge = ctrl.exportSnapshot().war.nexusSurge;
+
     expect(() => {
       drawRemotePilotSymbol(mockCtx, 90, 90, 0.4, 'delta_wing', 'AI-VEX', false, 1, {
         isAi: true,
         factionId: 'weavers',
         isWingman: true,
-        hasCrown: true,
         elapsedSec: 2.5,
       });
 
-      const circuit = buildLightRunCircuit(42019);
-      drawLightRunCircuitOverlay(
+      drawNexusSurgeOverlay(mockCtx, 90, 90, 22, surge, 3.2, 1, { cx: 90, cy: 90, maxEdge: 78 });
+      drawNexusSurgeOverlay(mockCtx, 380, -140, 22, surge, 3.2, 1, { cx: 90, cy: 90, maxEdge: 78 });
+      drawCheckpointCaptureRing(
         mockCtx,
-        circuit,
-        2,
-        (wx, wz) => [90 + wx * 0.25, 90 + wz * 0.25],
-        3.2,
-        { scale: 1, clampBounds: { cx: 90, cy: 90, maxEdge: 78 } },
+        110,
+        75,
+        { ...enemyCp, captureProgress: 0.62, capturingFactionId: 'weavers', contested: false },
+        4.1,
+        1,
       );
-
-      // Both in-bounds crown and off-radar rim-clamped pointer
-      drawPrismCrownSymbol(mockCtx, 110, 75, 4.1, 1, false, { cx: 90, cy: 90, maxEdge: 78 });
-      drawPrismCrownSymbol(mockCtx, 380, -140, 4.1, 1, true, { cx: 90, cy: 90, maxEdge: 78 });
+      drawCheckpointCaptureRing(
+        mockCtx,
+        130,
+        80,
+        { ...enemyCp, captureProgress: 0.4, capturingFactionId: 'architects', contested: true },
+        4.1,
+        1,
+      );
     }).not.toThrow();
 
     expect(drawnTexts).toContain('AI-VEX [AI]');
-    expect(drawnTexts).toContain('1');
-    expect(drawnTexts).toContain('9');
-    expect(arcCalls).toBeGreaterThanOrEqual(12);
-    expect(strokeCalls).toBeGreaterThanOrEqual(12);
-    expect(fillCalls).toBeGreaterThanOrEqual(12);
+    expect(arcCalls).toBeGreaterThanOrEqual(6);
+    expect(strokeCalls).toBeGreaterThanOrEqual(6);
+    expect(fillCalls).toBeGreaterThanOrEqual(4);
   });
 });

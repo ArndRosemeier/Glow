@@ -10,6 +10,7 @@ import {
   AI_POSE_BATCH_ENTRY_BYTES,
   AI_POSE_BATCH_HEADER_BYTES,
   buildInviteUrl,
+  COALITION_GATE_SILENCED_PTS,
   connectSocket,
   decodeAiPoseBatch,
   decodePosePacket,
@@ -37,7 +38,9 @@ import {
   POSE_PACKET_KIND_AI_BATCH,
   readGameHubConfig,
   RemotePlayerManager,
+  resolveCoalitionAiBackfillPlan,
   sanitizeCallsign,
+  sanitizeCoalitionRoomRules,
   saveCallsign,
   serializeDeltaLog,
   applySerializedDeltaLog,
@@ -852,14 +855,20 @@ describe('Phase 12A AI pose batch codec, host-only security, 13-slot RemotePlaye
     const room = await hostSession.createRoom({
       mode: 'normal',
       worldSeed: 1337,
-      matchMode: 'prism_crown',
-      aiPilotCount: 4,
-      pvpSparring: true,
+      rules: sanitizeCoalitionRoomRules({
+        campaignStyle: 'citadel_assault',
+        combatRule: 'coalition_pvp',
+        unlockRule: 'fast_match',
+        aiBackfill: 'full_war',
+        durationSec: 720,
+      }),
     });
     const parsedMeta = parseGlowRoomMeta(room?.meta);
-    expect(parsedMeta?.matchMode).toBe('prism_crown');
-    expect(parsedMeta?.aiPilotCount).toBe(4);
-    expect(parsedMeta?.pvpSparring).toBe(true);
+    expect(parsedMeta?.rules?.campaignStyle).toBe('citadel_assault');
+    expect(parsedMeta?.rules?.combatRule).toBe('coalition_pvp');
+    expect(parsedMeta?.rules?.unlockRule).toBe('fast_match');
+    expect(parsedMeta?.rules?.aiBackfill).toBe('full_war');
+    expect(parsedMeta?.rules?.durationSec).toBe(720);
 
     const batchEntries = [{ pilotId: 10000, pose: makePose({ formId: 'cycle', x: 10 }) }];
     expect(hostSession.sendAiPoseBatch(batchEntries, 1000)).toBe(true);
@@ -872,9 +881,12 @@ describe('Phase 12A AI pose batch codec, host-only security, 13-slot RemotePlaye
       hostSession.sendPilotHit(10000, 1, 'bolt', 25, [1, 2, 3], [0, 0, -1], true),
     ).toBe(true);
     expect(hostSession.sendAiWingmanPing(10000, 45)).toBe(true);
-    expect(hostSession.sendMatchIntent({ action: 'start_mode', mode: 'light_run', laps: 2 })).toBe(
-      true,
-    );
+    expect(
+      hostSession.sendMatchIntent({
+        action: 'update_rules',
+        rules: { campaignStyle: 'grid_war', combatRule: 'coop_alliance', unlockRule: 'all_unlocked', aiBackfill: 'auto_balance' },
+      }),
+    ).toBe(true);
     expect(hostHub.sentMessages).toHaveLength(3);
 
     // Guest session: accepts AI batch from host (id=1), REJECTS spoofed AI batch from non-host (id=3)!
@@ -992,8 +1004,15 @@ describe('Phase 12A AI pose batch codec, host-only security, 13-slot RemotePlaye
     surfaceMaterial.dispose();
   });
 
-  it('round-trips GlowWorldSnapshot & GlowWorldDelta with matchState, matchDelta, and aiPilots', () => {
-    const matchCtrl = new MatchModeController(1337, { mode: 'faction_war', seed: 1337 });
+  it('round-trips GlowWorldSnapshot & GlowWorldDelta with CoalitionRoomRules, matchState, matchDelta, and aiPilots', () => {
+    const rules = sanitizeCoalitionRoomRules({
+      campaignStyle: 'citadel_assault',
+      combatRule: 'coalition_pvp',
+      unlockRule: 'fast_match',
+      aiBackfill: 'auto_balance',
+      durationSec: 720,
+    });
+    const matchCtrl = new MatchModeController(1337, { mode: 'citadel_assault', rules, seed: 1337 });
     matchCtrl.recordGateSilenced('architects');
     const aiPilots: SerializedAiPilotMeta[] = [
       {
@@ -1004,7 +1023,6 @@ describe('Phase 12A AI pose batch codec, host-only security, 13-slot RemotePlaye
         activeFormId: 'delta_wing',
         wingmanOwnerId: 1,
         wingmanRemainingSec: 38.5,
-        hasCrown: false,
       },
     ];
 
@@ -1013,23 +1031,41 @@ describe('Phase 12A AI pose batch codec, host-only security, 13-slot RemotePlaye
       worldSeed: 1337,
       mode: 'normal',
       seqTick: 7,
+      rules,
       deltas: { sectors: [], grandPlans: [] },
       matchState: matchCtrl.exportSnapshot(),
       aiPilots,
     };
 
     const rehydrated = JSON.parse(JSON.stringify(snapshot)) as GlowWorldSnapshot;
-    expect(rehydrated.matchState?.mode).toBe('faction_war');
-    expect(rehydrated.matchState?.factionWar?.scores.architects).toBe(60);
+    expect(rehydrated.rules?.campaignStyle).toBe('citadel_assault');
+    expect(rehydrated.rules?.unlockRule).toBe('fast_match');
+    expect(rehydrated.matchState?.mode).toBe('citadel_assault');
+    expect(rehydrated.matchState?.war.factionScores.architects).toBe(COALITION_GATE_SILENCED_PTS);
+    expect(rehydrated.matchState?.war.checkpoints).toHaveLength(16);
     expect(rehydrated.aiPilots).toEqual(aiPilots);
 
     const deltaBatch: GlowWorldDelta = {};
     expect(isWorldDeltaEmpty(deltaBatch)).toBe(true);
     const matchDelta = matchCtrl.consumeDirtyDelta()!;
-    expect(mergeWorldDeltas(deltaBatch, { matchDelta, aiPilots })).toBe(true);
+    expect(mergeWorldDeltas(deltaBatch, { rules, matchDelta, aiPilots })).toBe(true);
     expect(isWorldDeltaEmpty(deltaBatch)).toBe(false);
-    expect(deltaBatch.matchDelta?.snapshot.mode).toBe('faction_war');
+    expect(deltaBatch.rules?.aiBackfill).toBe('auto_balance');
+    expect(deltaBatch.matchDelta?.snapshot.mode).toBe('citadel_assault');
     expect(deltaBatch.aiPilots).toHaveLength(1);
+
+    // Balanced coalition backfill across 1..8 humans
+    const soloPlan = resolveCoalitionAiBackfillPlan('auto_balance', ['weavers'], 'coalition_pvp');
+    expect(soloPlan).toHaveLength(3);
+    expect(soloPlan.map((s) => s.factionId)).toEqual(
+      expect.arrayContaining(['archivists', 'architects', 'reclaimers']),
+    );
+    const fullHumanPlan = resolveCoalitionAiBackfillPlan(
+      'auto_balance',
+      ['weavers', 'weavers', 'archivists', 'archivists', 'architects', 'architects', 'reclaimers', 'reclaimers'],
+      'coalition_pvp',
+    );
+    expect(fullHumanPlan).toHaveLength(0);
   });
 
   it('replicates humanFactions in GlowWorldDelta and exposes real scalar speed on RemotePlayerManager', () => {

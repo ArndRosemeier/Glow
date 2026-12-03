@@ -1104,11 +1104,49 @@ def main() -> int:
                 }
             )
 
-            # Shot 32: Glow Vector UI Multiplayer & Match Modes Modal ([P])
+            # Shot 32: 2-Column Coalition War Room Lobby ([P]) — verify 1280x720 AND 1024x768 viewport fit + all 4 rule strips
             page.evaluate("() => window.__GLOW_DEBUG__.setMultiplayerModalOpen(true)")
             s32_path = OUT_DIR / "32_multiplayer_lobby_modal.png"
             capture_png(cdp, page, s32_path)
             s32_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            s32_layout_1280 = page.evaluate(
+                """() => {
+                    const panel = document.querySelector('.gvec-mp-panel');
+                    const launch = document.querySelector('[data-ref="launchBtn"]');
+                    const hangar = document.querySelector('[data-ref="openHangarBtn"]');
+                    const segs = ['campaignStyle', 'combatRule', 'unlockRule', 'aiBackfill'].map(
+                        (s) => Boolean(document.querySelector(`.gvec-seg-group[data-seg="${s}"]`))
+                    );
+                    const pr = panel ? panel.getBoundingClientRect() : null;
+                    const lr = launch ? launch.getBoundingClientRect() : null;
+                    return {
+                        vw: window.innerWidth,
+                        vh: window.innerHeight,
+                        panelRect: pr ? { left: pr.left, right: pr.right, top: pr.top, bottom: pr.bottom } : null,
+                        launchRect: lr ? { left: lr.left, right: lr.right, top: lr.top, bottom: lr.bottom } : null,
+                        hangarFound: Boolean(hangar),
+                        allFourRuleStrips: segs.every(Boolean),
+                    };
+                }"""
+            )
+            page.set_viewport_size({"width": 1024, "height": 768})
+            wait_frames(page, 1)
+            s32_layout_1024 = page.evaluate(
+                """() => {
+                    const panel = document.querySelector('.gvec-mp-panel');
+                    const launch = document.querySelector('[data-ref="launchBtn"]');
+                    const pr = panel ? panel.getBoundingClientRect() : null;
+                    const lr = launch ? launch.getBoundingClientRect() : null;
+                    return {
+                        vw: window.innerWidth,
+                        vh: window.innerHeight,
+                        panelRect: pr ? { left: pr.left, right: pr.right, top: pr.top, bottom: pr.bottom } : null,
+                        launchRect: lr ? { left: lr.left, right: lr.right, top: lr.top, bottom: lr.bottom } : null,
+                    };
+                }"""
+            )
+            page.set_viewport_size({"width": 1280, "height": 720})
+            wait_frames(page, 1)
             s32_editable_ctx = page.evaluate(
                 """() => {
                     const input = document.querySelector('[data-ref="joinCodeInput"]');
@@ -1123,6 +1161,8 @@ def main() -> int:
                     "shot": "32_multiplayer_lobby_modal",
                     "png": inspect_png(s32_path),
                     "stats": s32_stats,
+                    "layout1280": s32_layout_1280,
+                    "layout1024": s32_layout_1024,
                     "editableContextMenu": s32_editable_ctx,
                 }
             )
@@ -1141,28 +1181,28 @@ def main() -> int:
                 }
             )
 
-            # Shot 34: Light-Run 3D Morph Circuit (glowing checkpoint rings + golden guide spire + Light-Run HUD scoreboard)
-            s34_demo = page.evaluate("() => window.__GLOW_DEBUG__.stageLightRunDemo()")
-            s34_path = OUT_DIR / "34_light_run_circuit.png"
+            # Shot 34: Coalition Grid War Frontline (flipped Border Checkpoints, Frontline Beacon, Coalition Tug-of-War HUD)
+            s34_demo = page.evaluate("() => window.__GLOW_DEBUG__.stageCoalitionGridWarDemo()")
+            s34_path = OUT_DIR / "34_coalition_grid_war_frontline.png"
             capture_png(cdp, page, s34_path)
             s34_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
-                    "shot": "34_light_run_circuit",
+                    "shot": "34_coalition_grid_war_frontline",
                     "png": inspect_png(s34_path),
                     "stats": s34_stats,
                     "demo": s34_demo,
                 }
             )
 
-            # Shot 35: Prism Crown Chase (blazing golden Prism Crown + 140m vertical sky-beacon + Prism Crown HUD scoreboard)
-            s35_demo = page.evaluate("() => window.__GLOW_DEBUG__.stagePrismCrownDemo()")
-            s35_path = OUT_DIR / "35_prism_crown_and_map.png"
+            # Shot 35: Citadel Assault + Active Nexus Conduit Surge (140m golden sky-beacon, Fast-Match HUD, 6 Balanced AI Commanders)
+            s35_demo = page.evaluate("() => window.__GLOW_DEBUG__.stageCitadelAssaultDemo()")
+            s35_path = OUT_DIR / "35_citadel_assault_nexus_surge.png"
             capture_png(cdp, page, s35_path)
             s35_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
             shot_reports.append(
                 {
-                    "shot": "35_prism_crown_and_map",
+                    "shot": "35_citadel_assault_nexus_surge",
                     "png": inspect_png(s35_path),
                     "stats": s35_stats,
                     "demo": s35_demo,
@@ -1241,8 +1281,8 @@ def main() -> int:
                 }
             )
 
-            # Shot 41: Live Prism Crown Mode Start — Instant Open-Sightline Staging, Bold Mode Briefing + 3-2-1 Countdown,
-            # Live 3D Projected Golden Waypoint Diamond (◆ PRISM CROWN · XXM), 140m Sky-Beacon Ahead & Cleanly Staged AIs
+            # Shot 41: Live Citadel Assault Mode Start — Bold Mode Briefing + 3-2-1 Countdown,
+            # Live 3D Projected Frontline Objective Waypoint Diamond & 6 Balanced Coalition AI Commanders
             page.evaluate(
                 """() => {
                     const d = window.__GLOW_DEBUG__;
@@ -1250,7 +1290,13 @@ def main() -> int:
                     d.setTelemetryVisible(false);
                     d.startMode('sandbox');
                     d.setZoom(0.8);
-                    d.setMatchMode('prism_crown', { aiPilotCount: 4 });
+                    d.setMatchMode('citadel_assault', {
+                        rules: {
+                            combatRule: 'coalition_pvp',
+                            unlockRule: 'fast_match',
+                            aiBackfill: 'full_war',
+                        },
+                    });
                 }"""
             )
             wait_frames(page, 1)
@@ -2071,8 +2117,8 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.040", (
-            f"Expected version === '0.040', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.041", (
+            f"Expected version === '0.041', got {final_stats.get('version')}"
         )
         assert (
             s1_stats.get("activeMusicTrack") == "ares_pulse"
@@ -2321,9 +2367,20 @@ def main() -> int:
             and s32_stats.get("settingsOpen") is False
             and s32_stats.get("worldMapOpen") is False
             and s32_stats.get("fieldGuideOpen") is False
+            and s32_layout_1280.get("allFourRuleStrips") is True
+            and s32_layout_1280.get("hangarFound") is True
+            and s32_layout_1280["panelRect"] is not None
+            and s32_layout_1280["panelRect"]["top"] >= 0
+            and s32_layout_1280["panelRect"]["bottom"] <= s32_layout_1280["vh"] + 2
+            and s32_layout_1280["launchRect"] is not None
+            and s32_layout_1280["launchRect"]["bottom"] <= s32_layout_1280["vh"] + 2
+            and s32_layout_1024["panelRect"] is not None
+            and s32_layout_1024["panelRect"]["left"] >= 0
+            and s32_layout_1024["panelRect"]["right"] <= s32_layout_1024["vw"] + 2
+            and s32_layout_1024["panelRect"]["bottom"] <= s32_layout_1024["vh"] + 2
             and s32_editable_ctx.get("found") is True
             and s32_editable_ctx.get("defaultPrevented") is False
-        ), f"Expected Multiplayer & Match Modes modal open exclusively with native contextmenu preserved on text input in Shot 32: {s32_stats} / {s32_editable_ctx}"
+        ), f"Expected 2-Column Coalition War Room modal open with clean 1280x720 & 1024x768 fit and native contextmenu in Shot 32: {s32_stats} / {s32_layout_1280} / {s32_layout_1024} / {s32_editable_ctx}"
         assert (
             s33_demo.get("aiPilotCount") == 4
             and s33_demo.get("aiWingmanCount", 0) >= 1
@@ -2332,24 +2389,24 @@ def main() -> int:
             and s33_stats.get("aiWingmanCount", 0) >= 1
         ), f"Expected 4 staged 4-form AI pilots with Escort Wingman & labels in Shot 33: {s33_demo} / {s33_stats}"
         assert (
-            s34_demo.get("matchMode") == "light_run"
-            and s34_demo.get("checkpoints") == 9
-            and s34_stats.get("matchMode") == "light_run"
-            and s34_stats.get("lightRunCheckpoint") is not None
+            s34_demo.get("matchMode") == "grid_war"
+            and s34_demo.get("flippedCheckpoints", 0) >= 2
+            and s34_demo.get("harmonicCheckpoints", 0) > s34_demo.get("ironCheckpoints", 0)
+            and s34_stats.get("matchMode") == "grid_war"
+            and s34_stats.get("checkpointsHeldByCoalition", {}).get("harmonic_pact", 0) == 10
+            and s34_stats.get("checkpointsHeldByCoalition", {}).get("iron_concord", 0) == 6
             and isinstance(s34_stats.get("objectiveWaypointLabel"), str)
-            and "CP 1/9" in s34_stats.get("objectiveWaypointLabel", "")
-            and s34_stats.get("objectiveWaypointOffScreen") is False
-        ), f"Expected Light-Run 9-CP 3D Morph Circuit + live 3D CP waypoint in Shot 34: {s34_demo} / {s34_stats}"
+            and len(s34_stats.get("objectiveWaypointLabel", "")) > 0
+        ), f"Expected Coalition Grid War Frontline + shifted Border Checkpoints + 3D waypoint in Shot 34: {s34_demo} / {s34_stats}"
         assert (
-            s35_demo.get("matchMode") == "prism_crown"
-            and s35_stats.get("matchMode") == "prism_crown"
-            and s35_stats.get("aiPilotCount") == 4
+            s35_demo.get("matchMode") == "citadel_assault"
+            and s35_demo.get("surgeActive") is True
+            and s35_stats.get("matchMode") == "citadel_assault"
+            and s35_stats.get("nexusSurgeActive") is True
+            and s35_stats.get("aiPilotCount") == 6
             and isinstance(s35_stats.get("objectiveWaypointLabel"), str)
-            and (
-                "PRISM CROWN" in s35_stats.get("objectiveWaypointLabel", "")
-                or "CARRIER:" in s35_stats.get("objectiveWaypointLabel", "")
-            )
-        ), f"Expected Prism Crown Chase active with 4 AI pilots & 3D Crown waypoint in Shot 35: {s35_demo} / {s35_stats}"
+            and "NEXUS SURGE" in s35_stats.get("objectiveWaypointLabel", "")
+        ), f"Expected Citadel Assault + active Nexus Conduit Surge + 6 balanced AI commanders in Shot 35: {s35_demo} / {s35_stats}"
         assert (
             s36_demo.get("upgradeModalOpen") is True
             and s36_demo.get("quantaBalance", 0) > 0
@@ -2377,14 +2434,13 @@ def main() -> int:
             and s40_stats.get("fieldGuideOpen") is True
         ), f"Expected Animated Field Manual open in Shots 39-40: {s39_stats} / {s40_stats}"
         assert (
-            s41_stats.get("matchMode") == "prism_crown"
+            s41_stats.get("matchMode") == "citadel_assault"
             and s41_stats.get("matchBriefingActive") is True
             and s41_stats.get("matchBriefingCountdown") in ("3", "2", "1", "GO!")
             and isinstance(s41_stats.get("objectiveWaypointLabel"), str)
-            and "PRISM CROWN" in s41_stats.get("objectiveWaypointLabel", "")
-            and s41_stats.get("objectiveWaypointOffScreen") is False
-            and s41_stats.get("aiPilotCount") == 4
-        ), f"Expected Live Prism Crown Mode Briefing + Countdown + 3D Golden Waypoint in Shot 41: {s41_stats}"
+            and len(s41_stats.get("objectiveWaypointLabel", "")) > 0
+            and s41_stats.get("aiPilotCount") == 6
+        ), f"Expected Live Citadel Assault Mode Briefing + Countdown + 3D Waypoint + 6 AI commanders in Shot 41: {s41_stats}"
         assert (
             s42_demo.get("active") is True
             and s42_demo.get("tier") == "grand"
@@ -2600,9 +2656,9 @@ def main() -> int:
         assert len(shot_reports) == 53, f"Expected 53 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 53/53 screenshots captured, 0 errors, v0.040, 4 shaders, "
-            "0 runtime compiles, Luminous World Perimeter Energy Barrier, Interactive 3D Vehicle Hangar "
-            "(Showcase + Compare 4 Factions) & strict Title Screen melody-only gameplaySfxBusGain === 0 verified."
+            "\nVISUAL VERIFICATION PASSED: 53/53 screenshots captured, 0 errors, v0.041, 4 shaders, "
+            "0 runtime compiles, 2-Column Coalition War Room, Coalition Grid War Frontline, Citadel Assault "
+            "Nexus Conduit Surge, World Perimeter Barrier & 3D Vehicle Hangar verified."
         )
         return 0
     finally:

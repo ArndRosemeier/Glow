@@ -1,4 +1,8 @@
-import type { FactionId } from '../factions/index.ts';
+import {
+  FACTION_IDENTITIES,
+  type CoalitionId,
+  type FactionId,
+} from '../factions/index.ts';
 import {
   buildInviteUrl,
   MAX_CALLSIGN_LENGTH,
@@ -6,24 +10,30 @@ import {
   sanitizeCallsign,
 } from '../net/config.ts';
 import type { RoomSummary } from '../net/gamehub.ts';
-import type { MatchModeId } from '../net/protocol.ts';
+import {
+  cloneCoalitionRoomRules,
+  defaultCoalitionRoomRules,
+  type AiBackfillMode,
+  type CampaignStyleId,
+  type CoalitionRoomRules,
+  type CombatRuleId,
+  type SerializedAiPilotMeta,
+  type UnlockRuleId,
+} from '../net/protocol.ts';
 import {
   parseGlowRoomMeta,
   type NetConnectionStatus,
   type RemotePilotSummary,
 } from '../net/session.ts';
 import type { GameMode } from '../player/types.ts';
+import { BaseModal } from './baseModal.ts';
 import {
   GLOW_DESIGN_SYSTEM_CSS,
   GLOW_DESIGN_SYSTEM_STYLE_ID,
 } from './designTokens.ts';
-import { BaseModal } from './baseModal.ts';
 
 export interface MatchSelectionConfig {
-  readonly matchMode: MatchModeId;
-  readonly aiPilotCount: number;
-  readonly pvpSparring: boolean;
-  readonly laps: 1 | 2 | 3;
+  readonly rules: CoalitionRoomRules;
   readonly pledgedFactionId: FactionId;
 }
 
@@ -39,26 +49,25 @@ export interface MultiplayerModalViewState {
   readonly lobbyRooms: readonly RoomSummary[];
   readonly errorMessage?: string | null;
   readonly inviteUrl?: string | null;
-  readonly matchMode?: MatchModeId;
-  readonly aiPilotCount?: number;
-  readonly pvpSparring?: boolean;
-  readonly lightRunLaps?: 1 | 2 | 3;
+  readonly rules?: CoalitionRoomRules;
   readonly pledgedFactionId?: FactionId;
+  readonly humanFactions?: Readonly<Record<number, FactionId>>;
+  readonly aiPilots?: readonly SerializedAiPilotMeta[];
 }
 
 export interface MultiplayerModalCallbacks {
   onCallsignChange?: (callsign: string) => void;
+  onSelectFaction?: (factionId: FactionId) => void;
+  onOpenHangar?: (factionId?: FactionId) => void;
+  onUpdateRules?: (rules: CoalitionRoomRules) => void;
+  onLaunchMatch?: (config: MatchSelectionConfig) => void;
   onCreateRoom?: (opts: {
     name: string;
     isPublic: boolean;
     mode: GameMode;
-    matchMode: MatchModeId;
-    aiPilotCount: number;
-    pvpSparring: boolean;
-    laps: 1 | 2 | 3;
+    rules: CoalitionRoomRules;
     pledgedFactionId: FactionId;
   }) => void;
-  onApplyMatchConfig?: (config: MatchSelectionConfig) => void;
   onJoinRoom?: (roomCode: string) => void;
   onLeaveRoom?: () => void;
   onRefreshLobby?: () => void;
@@ -71,27 +80,27 @@ const MULTIPLAYER_MODAL_STYLE_ID = 'glow-multiplayer-modal-styles';
 
 const MULTIPLAYER_MODAL_CSS = /* css */ `
 .gvec-mp-panel {
-  width: min(860px, 94vw);
-  max-height: min(650px, 90vh);
+  width: min(940px, 95vw);
+  max-height: min(674px, 92vh);
   display: flex;
   flex-direction: column;
-  padding: 16px 22px 14px;
+  padding: 13px 18px 12px;
 }
 
 .gvec-mp-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding-bottom: 10px;
-  border-bottom: 1px solid rgba(44, 246, 255, 0.16);
+  gap: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(44, 246, 255, 0.18);
   flex-shrink: 0;
 }
 
 .gvec-mp-head-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   flex-shrink: 0;
 }
 
@@ -99,145 +108,377 @@ const MULTIPLAYER_MODAL_CSS = /* css */ `
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 10px 6px 4px 0;
+  padding: 8px 4px 2px 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .gvec-mp-banner {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 9px 12px;
-  background: linear-gradient(90deg, rgba(255, 190, 46, 0.12), rgba(6, 14, 28, 0.86) 55%);
-  border: 1px solid rgba(255, 190, 46, 0.52);
+  gap: 10px;
+  padding: 6px 10px;
+  background: linear-gradient(90deg, rgba(255, 190, 46, 0.11), rgba(6, 14, 28, 0.86) 58%);
+  border: 1px solid rgba(255, 190, 46, 0.48);
   border-left: 3px solid var(--gvec-gold);
   clip-path: var(--gvec-chamfer-sm);
   font-family: var(--font-mono);
-  font-size: 10px;
-  letter-spacing: 0.13em;
+  font-size: 9.5px;
+  letter-spacing: 0.12em;
   color: #ffe29a;
   text-transform: uppercase;
 }
 
 .gvec-mp-banner.hidden,
 .gvec-mp-error.hidden,
-.gvec-mp-connected.hidden {
+.gvec-mp-connected.hidden,
+.gvec-mp-roombar-offline.hidden {
   display: none;
 }
 
 .gvec-mp-error {
-  padding: 8px 12px;
-  background: linear-gradient(90deg, rgba(255, 58, 92, 0.16), rgba(16, 6, 18, 0.86) 60%);
+  padding: 6px 10px;
+  background: linear-gradient(90deg, rgba(255, 58, 92, 0.16), rgba(16, 6, 18, 0.88) 60%);
   border: 1px solid rgba(255, 58, 92, 0.56);
   border-left: 3px solid var(--gvec-crimson);
   clip-path: var(--gvec-chamfer-sm);
   font-family: var(--font-mono);
-  font-size: 10px;
-  letter-spacing: 0.11em;
+  font-size: 9.5px;
+  letter-spacing: 0.1em;
   color: #ff9cb0;
+}
+
+/* Compact Top Room Bar */
+.gvec-mp-roombar {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 11px;
+  background: rgba(5, 13, 26, 0.84);
+  border: 1px solid rgba(44, 246, 255, 0.28);
+  clip-path: var(--gvec-chamfer-md);
+}
+
+.gvec-mp-roombar-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.gvec-mp-inline-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gvec-mp-label {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--gvec-text-dim);
+  white-space: nowrap;
+}
+
+.gvec-input {
+  appearance: none;
+  -webkit-appearance: none;
+  box-sizing: border-box;
+  padding: 5px 9px;
+  background: rgba(3, 8, 18, 0.92);
+  border: 1px solid rgba(44, 246, 255, 0.36);
+  clip-path: var(--gvec-chamfer-sm);
+  color: var(--gvec-text);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.11em;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+
+.gvec-input::placeholder {
+  color: rgba(148, 200, 232, 0.38);
+}
+
+.gvec-input:focus {
+  border-color: var(--gvec-cyan);
+  background: rgba(5, 14, 28, 0.96);
+  box-shadow: 0 0 12px rgba(44, 246, 255, 0.22);
+}
+
+.gvec-input:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.gvec-input-code {
+  width: 96px;
+  text-transform: uppercase;
+  letter-spacing: 0.2em;
+  font-weight: 700;
 }
 
 .gvec-mp-connected {
   display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px;
-  background: linear-gradient(120deg, rgba(44, 246, 255, 0.1), rgba(5, 12, 24, 0.9) 55%);
-  border: 1px solid rgba(44, 246, 255, 0.56);
-  border-left: 3px solid var(--gvec-cyan);
-  clip-path: var(--gvec-chamfer-md);
-  box-shadow: inset 0 0 22px rgba(44, 246, 255, 0.08);
-}
-
-.gvec-mp-connected-top {
-  display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
   flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 5px;
+  border-top: 1px solid rgba(44, 246, 255, 0.18);
 }
 
 .gvec-mp-code-block {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.gvec-mp-room-code {
-  font-family: var(--font-mono);
-  font-size: 20px;
-  font-weight: 700;
-  letter-spacing: 0.24em;
-  color: var(--gvec-cyan);
-  text-shadow: 0 0 14px rgba(44, 246, 255, 0.52);
-}
-
-.gvec-mp-connected-actions {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
 }
 
+.gvec-mp-room-code {
+  font-family: var(--font-mono);
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+  color: var(--gvec-cyan);
+  text-shadow: 0 0 12px rgba(44, 246, 255, 0.5);
+}
+
+.gvec-mp-public-strip {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding-top: 5px;
+  border-top: 1px solid rgba(148, 200, 232, 0.14);
+}
+
+.gvec-mp-rooms {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  min-width: 0;
+}
+
+.gvec-mp-room-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  background: rgba(4, 11, 24, 0.9);
+  border: 1px solid rgba(44, 246, 255, 0.28);
+  clip-path: var(--gvec-chamfer-sm);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  color: var(--gvec-text);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.gvec-mp-room-empty {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  color: rgba(148, 200, 232, 0.56);
+  text-transform: uppercase;
+}
+
+/* 2-Column Coalition Team Roster (Harmonic Pact vs Iron Concord) */
+.gvec-mp-coalitions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+  align-items: stretch;
+}
+
+@media (max-width: 720px) {
+  .gvec-mp-coalitions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.gvec-mp-coalition-col {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  background: rgba(5, 13, 26, 0.86);
+  border: 1px solid var(--coal-border, rgba(44, 246, 255, 0.36));
+  border-top: 3px solid var(--coal-accent, #2ee6ff);
+  clip-path: var(--gvec-chamfer-md);
+}
+
+.gvec-mp-coalition-col.is-harmonic {
+  --coal-accent: #2ee6ff;
+  --coal-border: rgba(46, 230, 255, 0.36);
+  background: linear-gradient(155deg, rgba(46, 230, 255, 0.08), rgba(5, 12, 24, 0.9) 55%);
+}
+
+.gvec-mp-coalition-col.is-iron {
+  --coal-accent: #ff6e40;
+  --coal-border: rgba(255, 110, 64, 0.38);
+  background: linear-gradient(155deg, rgba(255, 90, 42, 0.08), rgba(10, 8, 24, 0.9) 55%);
+}
+
+.gvec-mp-coal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.gvec-mp-coal-title {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.2em;
+  color: var(--coal-accent);
+  text-shadow: 0 0 12px rgba(46, 230, 255, 0.25);
+}
+
+.gvec-mp-factions-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 7px;
+}
+
+.gvec-mp-faction-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 5px;
+  padding: 7px 8px;
+  background: rgba(3, 9, 20, 0.88);
+  border: 1px solid rgba(148, 200, 232, 0.22);
+  border-left: 3px solid var(--fac-accent, #2ee6ff);
+  clip-path: var(--gvec-chamfer-sm);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, background 0.14s ease;
+}
+
+.gvec-mp-faction-card.is-selected {
+  border-color: var(--fac-accent, #2ee6ff);
+  background: rgba(10, 24, 42, 0.92);
+  box-shadow: inset 0 0 16px rgba(44, 246, 255, 0.14), 0 0 12px rgba(0, 0, 0, 0.45);
+}
+
+.gvec-mp-fac-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.gvec-mp-fac-name {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--fac-accent, #2ee6ff);
+}
+
+.gvec-mp-fac-quad {
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: rgba(190, 224, 248, 0.65);
+}
+
+.gvec-mp-fac-pitch {
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  line-height: 1.32;
+  letter-spacing: 0.05em;
+  color: rgba(210, 236, 252, 0.78);
+}
+
+.gvec-mp-fac-btn {
+  appearance: none;
+  cursor: pointer;
+  width: 100%;
+  padding: 4px 6px;
+  background: rgba(8, 20, 38, 0.92);
+  border: 1px solid var(--fac-accent, #2ee6ff);
+  clip-path: var(--gvec-chamfer-sm);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--fac-accent, #2ee6ff);
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.gvec-mp-fac-btn:hover {
+  background: rgba(44, 246, 255, 0.16);
+}
+
+.gvec-mp-fac-btn.is-active {
+  background: var(--fac-accent, #2ee6ff);
+  color: #030812;
+}
+
+.gvec-mp-roster-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
 .gvec-mp-roster {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
+  min-height: 24px;
 }
 
 .gvec-mp-pilot-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 9px;
-  background: rgba(6, 16, 30, 0.86);
-  border: 1px solid rgba(44, 246, 255, 0.3);
+  gap: 5px;
+  padding: 3px 7px;
+  background: rgba(4, 12, 24, 0.9);
+  border: 1px solid var(--chip-accent, rgba(44, 246, 255, 0.35));
+  border-left: 2px solid var(--chip-accent, #2cf6ff);
   clip-path: var(--gvec-chamfer-sm);
   font-family: var(--font-mono);
-  font-size: 10px;
-  letter-spacing: 0.1em;
+  font-size: 9px;
+  letter-spacing: 0.09em;
   color: var(--gvec-text);
 }
 
-.gvec-mp-pilot-chip.is-host {
-  border-color: rgba(255, 190, 46, 0.65);
+.gvec-mp-pilot-chip.is-ai {
+  opacity: 0.86;
+  border-style: dashed;
 }
 
-.gvec-mp-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 12px;
-  align-items: start;
+.gvec-mp-pilot-chip.is-local {
+  background: rgba(44, 246, 255, 0.14);
+  font-weight: 700;
 }
 
-@media (max-width: 760px) {
-  .gvec-mp-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-.gvec-mp-col {
+/* 4 Host-Selectable Rule Strips (compact 2x2 grid) */
+.gvec-mp-rules-card {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  min-width: 0;
-}
-
-.gvec-mp-card {
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-  padding: 12px 14px;
-  background: rgba(6, 14, 28, 0.78);
-  border: 1px solid rgba(44, 246, 255, 0.24);
+  gap: 7px;
+  padding: 9px 12px;
+  background: linear-gradient(125deg, rgba(44, 246, 255, 0.07), rgba(5, 13, 26, 0.88) 58%);
+  border: 1px solid rgba(44, 246, 255, 0.34);
+  border-left: 3px solid var(--gvec-cyan);
   clip-path: var(--gvec-chamfer-md);
 }
 
-.gvec-mp-card-head {
+.gvec-mp-rules-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -253,184 +494,69 @@ const MULTIPLAYER_MODAL_CSS = /* css */ `
   color: var(--gvec-cyan);
 }
 
-.gvec-mp-field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+.gvec-mp-rules-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 7px 12px;
 }
 
-.gvec-mp-field-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+@media (max-width: 780px) {
+  .gvec-mp-rules-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
-.gvec-mp-label {
-  font-family: var(--font-mono);
-  font-size: 9.5px;
-  font-weight: 600;
-  letter-spacing: 0.15em;
-  text-transform: uppercase;
-  color: var(--gvec-text-dim);
-}
-
-/* Custom Chamfered Obsidian Vector Text Input (zero default web look) */
-.gvec-input {
-  appearance: none;
-  -webkit-appearance: none;
-  width: 100%;
-  box-sizing: border-box;
-  padding: 8px 11px;
-  background: rgba(3, 8, 18, 0.92);
-  border: 1px solid rgba(44, 246, 255, 0.36);
-  clip-path: var(--gvec-chamfer-sm);
-  color: var(--gvec-text);
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  letter-spacing: 0.12em;
-  outline: none;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
-}
-
-.gvec-input::placeholder {
-  color: rgba(148, 200, 232, 0.38);
-  letter-spacing: 0.12em;
-}
-
-.gvec-input:focus {
-  border-color: var(--gvec-cyan);
-  background: rgba(5, 14, 28, 0.96);
-  box-shadow: 0 0 14px rgba(44, 246, 255, 0.24), inset 0 0 10px rgba(44, 246, 255, 0.08);
-}
-
-.gvec-input:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-.gvec-input-code {
-  text-transform: uppercase;
-  letter-spacing: 0.24em;
-  font-weight: 700;
-}
-
-.gvec-mp-join-row {
-  display: flex;
-  align-items: stretch;
-  gap: 8px;
-}
-
-.gvec-mp-rooms {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-height: 205px;
-  overflow-y: auto;
-  padding-right: 3px;
-}
-
-.gvec-mp-room-row {
+.gvec-mp-rule-strip {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 7px 10px;
-  background: rgba(4, 11, 22, 0.85);
-  border: 1px solid rgba(148, 200, 232, 0.2);
+  padding: 5px 8px;
+  background: rgba(3, 9, 20, 0.78);
+  border: 1px solid rgba(148, 200, 232, 0.16);
   clip-path: var(--gvec-chamfer-sm);
 }
 
-.gvec-mp-room-meta {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.gvec-mp-room-name {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.09em;
-  color: var(--gvec-text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.gvec-mp-room-sub {
-  font-family: var(--font-mono);
-  font-size: 9px;
-  letter-spacing: 0.12em;
-  color: var(--gvec-text-dim);
-  text-transform: uppercase;
-}
-
-.gvec-mp-empty {
-  padding: 14px 10px;
-  text-align: center;
-  border: 1px dashed rgba(148, 200, 232, 0.22);
-  font-family: var(--font-mono);
-  font-size: 9.5px;
-  letter-spacing: 0.12em;
-  color: var(--gvec-text-dim);
-  text-transform: uppercase;
-}
-
-.gvec-mp-match-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 11px 14px;
-  background: linear-gradient(125deg, rgba(44, 246, 255, 0.08), rgba(6, 14, 28, 0.86) 58%);
-  border: 1px solid rgba(44, 246, 255, 0.36);
-  border-left: 3px solid var(--gvec-cyan);
-  clip-path: var(--gvec-chamfer-md);
-}
-
-.gvec-mp-match-controls {
-  display: flex;
+.gvec-mp-rule-strip .gvec-seg-group {
   flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 14px;
+  justify-content: flex-end;
+}
+
+.gvec-mp-rule-strip .gvec-seg-btn {
+  padding: 4px 7px;
+  font-size: 8.5px;
+  letter-spacing: 0.1em;
+}
+
+.gvec-mp-rule-strip .gvec-seg-btn:disabled {
+  cursor: default;
+  opacity: 0.42;
+}
+
+.gvec-mp-rule-strip .gvec-seg-btn.active:disabled {
+  opacity: 0.94;
 }
 
 .gvec-mp-mode-blurb {
-  padding: 5px 10px;
-  background: rgba(3, 10, 22, 0.78);
-  border: 1px solid rgba(44, 246, 255, 0.22);
+  padding: 5px 9px;
+  background: rgba(3, 10, 22, 0.8);
+  border: 1px solid rgba(44, 246, 255, 0.2);
   border-left: 2px solid var(--blurb-accent, var(--gvec-cyan));
   clip-path: var(--gvec-chamfer-sm);
   font-family: var(--font-mono);
-  font-size: 9.5px;
-  line-height: 1.42;
-  letter-spacing: 0.06em;
-  color: rgba(214, 240, 255, 0.9);
-}
-
-.gvec-mp-context-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding-top: 6px;
-  border-top: 1px solid rgba(148, 200, 232, 0.12);
-}
-
-.gvec-mp-context-slot.hidden {
-  display: none;
+  font-size: 9px;
+  line-height: 1.38;
+  letter-spacing: 0.05em;
+  color: rgba(218, 242, 255, 0.9);
 }
 
 .gvec-mp-foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  margin-top: 10px;
-  padding-top: 10px;
+  gap: 10px;
+  margin-top: 8px;
+  padding-top: 8px;
   border-top: 1px solid rgba(44, 246, 255, 0.16);
   flex-shrink: 0;
 }
@@ -438,7 +564,7 @@ const MULTIPLAYER_MODAL_CSS = /* css */ `
 .gvec-mp-foot-hint {
   font-family: var(--font-mono);
   font-size: 9px;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.12em;
   color: var(--gvec-text-dim);
   text-transform: uppercase;
 }
@@ -468,24 +594,28 @@ function statusPillLabel(status: NetConnectionStatus, configured: boolean): stri
   }
 }
 
-const MATCH_MODE_BLURBS: Readonly<Record<MatchModeId, { text: string; accent: string }>> = {
-  free_roam: {
-    text: 'FREE ROAM · Explore the open frontier, demolish faction towers, sync [E] Escort Wingmen, or toggle non-lethal PvP Sparring.',
-    accent: '#24ff9e',
-  },
-  light_run: {
-    text: 'LIGHT RUN · Race 9 glowing rings through Bore Tunnels, Sky-Viaducts & the 208m Halo Ring. Morph freely [1–4] — [3] Delta Wing for high gates!',
-    accent: '#2cf6ff',
-  },
-  faction_war: {
-    text: 'FACTION WAR · Pledge a faction (5 min / 500 PTS): Silence rival Relay Gates (+60), Overcharge allied Builders (+20), shatter rival towers (+10).',
-    accent: '#ff3ea5',
-  },
-  prism_crown: {
-    text: 'PRISM CROWN · Grab the Golden Prism Crown ahead (+6 PTS/S at >35 m/s, first to 180). Shoot carriers — Mirror Bank-Shots knock it loose in 1 hit!',
-    accent: '#ffbe2e',
-  },
-};
+function describeRuleCombination(rules: CoalitionRoomRules): { text: string; accent: string } {
+  const styleText =
+    rules.campaignStyle === 'citadel_assault'
+      ? 'CITADEL ASSAULT (12m · 3-Phase: Border Clash → Nexus Conduit Surge → Citadel Siege)'
+      : 'GRID WAR (Persistent 3.2 km Coalition Campaign · Capture 16 Checkpoints & Shatter 2 Enemy Citadels)';
+  const combatText =
+    rules.combatRule === 'coalition_pvp'
+      ? 'Lethal 2v2 PvP (Allies Protected)'
+      : rules.combatRule === 'coop_alliance'
+        ? 'Co-Op Humans vs Boosted Enemy Coalition'
+        : '4-Way Free-For-All';
+  const unlockText =
+    rules.unlockRule === 'all_unlocked'
+      ? 'All 4 Vehicles Unlocked'
+      : rules.unlockRule === 'fast_match'
+        ? 'Fast-Match War-Progress Unlocks'
+        : 'Keep Solo Save Unlocks';
+  return {
+    text: `${styleText} · ${combatText} · ${unlockText}.`,
+    accent: rules.campaignStyle === 'citadel_assault' ? '#ffbe2e' : '#2ee6ff',
+  };
+}
 
 const DEFAULT_VIEW_STATE: MultiplayerModalViewState = {
   status: 'offline',
@@ -499,12 +629,18 @@ const DEFAULT_VIEW_STATE: MultiplayerModalViewState = {
   lobbyRooms: [],
   errorMessage: null,
   inviteUrl: null,
+  rules: defaultCoalitionRoomRules('grid_war'),
+  pledgedFactionId: 'weavers',
+  humanFactions: {},
+  aiPilots: [],
 };
 
 /**
- * Vector-styled Multiplayer Lobby Modal strictly following the Glow Design Language
- * (chamfered obsidian glass, segmented pills, custom `.gvec-input` controls — zero default web look).
- * Safe no-op in headless Node test environments.
+ * 2-Column Coalition War Room Lobby Modal (`[P]`) strictly following the Glow Design Language:
+ * - Compact Top Room Bar (callsign, create/join room code, public/private, `?room=CODE` invite link, public rooms)
+ * - 2-Column Coalition Team Roster (`HARMONIC PACT` vs `IRON CONCORD`) with live faction switching + `◈ 3D HANGAR`
+ * - All 4 Host-Selectable Rule Strips (`CAMPAIGN`, `DIPLOMACY`, `UNLOCKS`, `AI BACKFILL`) — read-only pills for guests
+ * - Fits cleanly in both `1280×720` and `1024×768` viewports. Safe no-op in headless Node tests.
  */
 export class MultiplayerModal extends BaseModal {
   private readonly callbacks: MultiplayerModalCallbacks;
@@ -512,37 +648,33 @@ export class MultiplayerModal extends BaseModal {
   private state: MultiplayerModalViewState = DEFAULT_VIEW_STATE;
   private createPublic = true;
   private createMode: GameMode = 'normal';
-  private selectedMatchMode: MatchModeId = 'free_roam';
-  private selectedAiPilotCount = 2;
-  private selectedPvpSparring = false;
-  private selectedLaps: 1 | 2 | 3 = 2;
+  private selectedRules: CoalitionRoomRules = defaultCoalitionRoomRules('grid_war');
   private selectedPledgedFaction: FactionId = 'weavers';
   private copyResetTimer: ReturnType<typeof setTimeout> | null = null;
 
   private statusBadgeEl: HTMLSpanElement | null = null;
   private offlineBannerEl: HTMLDivElement | null = null;
   private errorBannerEl: HTMLDivElement | null = null;
+  private roombarOfflineEl: HTMLDivElement | null = null;
   private connectedBannerEl: HTMLDivElement | null = null;
   private connectedCodeEl: HTMLSpanElement | null = null;
   private connectedNameEl: HTMLSpanElement | null = null;
   private connectedRoleEl: HTMLSpanElement | null = null;
-  private connectedModeEl: HTMLSpanElement | null = null;
-  private rosterContainerEl: HTMLDivElement | null = null;
   private copyInviteBtnEl: HTMLButtonElement | null = null;
-
   private callsignInputEl: HTMLInputElement | null = null;
-  private roomNameInputEl: HTMLInputElement | null = null;
   private joinCodeInputEl: HTMLInputElement | null = null;
   private createBtnEl: HTMLButtonElement | null = null;
   private joinBtnEl: HTMLButtonElement | null = null;
   private refreshBtnEl: HTMLButtonElement | null = null;
-  private applyMatchBtnEl: HTMLButtonElement | null = null;
-  private modeBlurbEl: HTMLDivElement | null = null;
-  private contextFreeRoamEl: HTMLDivElement | null = null;
-  private contextLightRunEl: HTMLDivElement | null = null;
-  private contextFactionWarEl: HTMLDivElement | null = null;
-  private contextPrismCrownEl: HTMLDivElement | null = null;
   private lobbyListEl: HTMLDivElement | null = null;
+
+  private harmonicCountEl: HTMLSpanElement | null = null;
+  private ironCountEl: HTMLSpanElement | null = null;
+  private harmonicRosterEl: HTMLDivElement | null = null;
+  private ironRosterEl: HTMLDivElement | null = null;
+  private rulesRoleLabelEl: HTMLSpanElement | null = null;
+  private modeBlurbEl: HTMLDivElement | null = null;
+  private launchBtnEl: HTMLButtonElement | null = null;
 
   constructor(
     container: HTMLElement | null,
@@ -553,7 +685,7 @@ export class MultiplayerModal extends BaseModal {
     this.callbacks = callbacks;
     if (initialState) {
       this.state = { ...DEFAULT_VIEW_STATE, ...initialState };
-      this.adoptMatchDefaultsFromState(this.state);
+      this.adoptDefaultsFromState(this.state);
     }
 
     if (
@@ -580,7 +712,7 @@ export class MultiplayerModal extends BaseModal {
   }
 
   override open(): void {
-    this.adoptMatchDefaultsFromState(this.state);
+    this.adoptDefaultsFromState(this.state);
     this.renderState();
     super.open();
   }
@@ -590,9 +722,13 @@ export class MultiplayerModal extends BaseModal {
       ...viewState,
       roster: [...viewState.roster],
       lobbyRooms: [...viewState.lobbyRooms],
+      ...(viewState.aiPilots ? { aiPilots: [...viewState.aiPilots] } : {}),
     };
-    if (!this.isOpen) {
-      this.adoptMatchDefaultsFromState(this.state);
+    const isGuestInRoom = viewState.status === 'in_room' && !viewState.isHost;
+    if (!this.isOpen || isGuestInRoom) {
+      this.adoptDefaultsFromState(this.state);
+    } else if (viewState.pledgedFactionId) {
+      this.selectedPledgedFaction = viewState.pledgedFactionId;
     }
     this.renderState();
   }
@@ -605,25 +741,41 @@ export class MultiplayerModal extends BaseModal {
     super.dispose();
   }
 
-  private adoptMatchDefaultsFromState(viewState: MultiplayerModalViewState): void {
-    if (viewState.matchMode !== undefined) this.selectedMatchMode = viewState.matchMode;
-    if (viewState.aiPilotCount !== undefined) this.selectedAiPilotCount = viewState.aiPilotCount;
-    if (viewState.pvpSparring !== undefined) this.selectedPvpSparring = viewState.pvpSparring;
-    if (viewState.lightRunLaps !== undefined) this.selectedLaps = viewState.lightRunLaps;
-    if (viewState.pledgedFactionId !== undefined) {
+  private adoptDefaultsFromState(viewState: MultiplayerModalViewState): void {
+    if (viewState.rules) {
+      this.selectedRules = cloneCoalitionRoomRules(viewState.rules);
+    }
+    if (viewState.pledgedFactionId) {
       this.selectedPledgedFaction = viewState.pledgedFactionId;
     }
   }
 
+  private buildFactionCardMarkup(factionId: FactionId): string {
+    const id = FACTION_IDENTITIES[factionId];
+    return /* html */ `
+      <div class="gvec-mp-faction-card" data-faction-card="${id.id}" style="--fac-accent:${id.primaryHex};">
+        <div>
+          <div class="gvec-mp-fac-top">
+            <span class="gvec-mp-fac-name">${id.glyph} ${id.name}</span>
+            <span class="gvec-mp-fac-quad">${id.quadrant}</span>
+          </div>
+          <div class="gvec-mp-fac-pitch">${escapeHtml(id.doctrineTitle)}</div>
+        </div>
+        <button type="button" class="gvec-mp-fac-btn" data-action="selectFaction" data-faction="${id.id}">JOIN ${id.shortCode}</button>
+      </div>
+    `;
+  }
+
   private buildMarkup(): string {
     return /* html */ `
-      <div class="gvec-panel gvec-mp-panel" role="dialog" aria-label="Multiplayer & Match Modes">
+      <div class="gvec-panel gvec-mp-panel" role="dialog" aria-label="Coalition War Room">
         <div class="gvec-mp-head">
           <div>
-            <div style="font-family:var(--font-sans);font-size:18px;font-weight:700;letter-spacing:0.24em;text-shadow:0 0 18px rgba(44,246,255,0.45);">MULTIPLAYER &amp; MATCH MODES</div>
-            <div style="font-family:var(--font-mono);font-size:9.5px;letter-spacing:0.18em;color:var(--gvec-text-dim);margin-top:2px;">4 ARENA MODES · 0–6 AUTONOMOUS AI PILOTS · LIVE CO-OP GRID</div>
+            <div style="font-family:var(--font-sans);font-size:17px;font-weight:700;letter-spacing:0.24em;text-shadow:0 0 18px rgba(44,246,255,0.45);">COALITION WAR ROOM</div>
+            <div style="font-family:var(--font-mono);font-size:9px;letter-spacing:0.16em;color:var(--gvec-text-dim);margin-top:2px;">2V2 GRID WAR · CITADEL ASSAULT · UP TO 8 PILOTS &amp; BALANCED AI COMMANDERS</div>
           </div>
           <div class="gvec-mp-head-right">
+            <button type="button" class="gvec-btn" style="padding:5px 10px;font-size:9.5px;" data-action="openHangar" data-ref="openHangarBtn">◈ 3D HANGAR</button>
             <span class="gvec-badge" data-ref="statusBadge">SOLO OFFLINE</span>
             <button type="button" class="gvec-icon-btn" data-action="close">ESC ✕</button>
           </div>
@@ -631,156 +783,32 @@ export class MultiplayerModal extends BaseModal {
 
         <div class="gvec-mp-body gvec-scroll">
           <div class="gvec-mp-banner hidden" data-ref="offlineBanner">
-            <span>SOLO AI &amp; MATCH MODES READY OFFLINE · SET VITE_GAMEHUB_KEY FOR LIVE CO-OP</span>
+            <span>SOLO WAR ROOM READY OFFLINE · SET VITE_GAMEHUB_KEY FOR LIVE GAMEHUB CO-OP</span>
             <span class="gvec-badge gvec-badge-latest">SOLO</span>
           </div>
 
           <div class="gvec-mp-error hidden" data-ref="errorBanner"></div>
 
-          <div class="gvec-mp-connected hidden" data-ref="connectedBanner">
-            <div class="gvec-mp-connected-top">
-              <div class="gvec-mp-code-block">
-                <span class="gvec-mp-label">ROOM CODE</span>
-                <span class="gvec-mp-room-code" data-ref="connectedCode">------</span>
-                <span class="gvec-badge gvec-badge-latest" data-ref="connectedRole">SYNCED</span>
-                <span class="gvec-badge" data-ref="connectedMode">NORMAL</span>
-                <span class="gvec-mp-room-sub" data-ref="connectedName"></span>
-              </div>
-              <div class="gvec-mp-connected-actions">
-                <button type="button" class="gvec-btn" style="padding:7px 12px;" data-action="copyInvite" data-ref="copyInviteBtn">COPY INVITE LINK</button>
-                <button type="button" class="gvec-btn gvec-btn-danger" style="padding:7px 12px;" data-action="leaveRoom">LEAVE ROOM</button>
-              </div>
-            </div>
-            <div class="gvec-mp-roster" data-ref="rosterContainer"></div>
-          </div>
-
-          <div class="gvec-mp-match-card">
-            <div class="gvec-mp-card-head">
-              <span class="gvec-mp-card-title">Match Mode &amp; AI Pilots</span>
-              <span class="gvec-mp-label">SOLO OFFLINE OR LIVE HOST</span>
-            </div>
-            <div class="gvec-mp-match-controls">
-              <div class="gvec-seg-group" data-seg="matchMode">
-                <button type="button" class="gvec-seg-btn active" data-val="free_roam">Free Roam</button>
-                <button type="button" class="gvec-seg-btn" data-val="light_run">Light Run</button>
-                <button type="button" class="gvec-seg-btn" data-val="faction_war">Faction War</button>
-                <button type="button" class="gvec-seg-btn" data-val="prism_crown">Prism Crown</button>
-              </div>
-              <div class="gvec-mp-field-row" style="gap:8px;">
-                <span class="gvec-mp-label">AI Pilots</span>
-                <div class="gvec-seg-group" data-seg="aiPilotCount">
-                  <button type="button" class="gvec-seg-btn" data-val="0">0</button>
-                  <button type="button" class="gvec-seg-btn active" data-val="2">2</button>
-                  <button type="button" class="gvec-seg-btn" data-val="4">4</button>
-                  <button type="button" class="gvec-seg-btn" data-val="6">6</button>
-                </div>
-              </div>
-            </div>
-
-            <div class="gvec-mp-mode-blurb" data-ref="modeBlurb"></div>
-
-            <div class="gvec-mp-context-row">
-              <div class="gvec-mp-field-row gvec-mp-context-slot" data-ref="contextFreeRoam">
-                <span class="gvec-mp-label">PvP Sparring</span>
-                <div class="gvec-seg-group" data-seg="pvpSparring">
-                  <button type="button" class="gvec-seg-btn active" data-val="off">Off</button>
-                  <button type="button" class="gvec-seg-btn" data-val="on">On</button>
-                </div>
+          <!-- Top Room Bar -->
+          <div class="gvec-mp-roombar">
+            <div class="gvec-mp-roombar-row">
+              <div class="gvec-mp-inline-field">
+                <label class="gvec-mp-label" for="gvec-mp-callsign">Callsign</label>
+                <input
+                  id="gvec-mp-callsign"
+                  type="text"
+                  maxlength="${MAX_CALLSIGN_LENGTH}"
+                  autocomplete="off"
+                  spellcheck="false"
+                  class="gvec-input"
+                  style="width:144px;"
+                  data-ref="callsignInput"
+                  placeholder="GRID-PILOT"
+                />
               </div>
 
-              <div class="gvec-mp-field-row gvec-mp-context-slot hidden" data-ref="contextLightRun">
-                <span class="gvec-mp-label">Circuit Laps</span>
-                <div class="gvec-seg-group" data-seg="lightRunLaps">
-                  <button type="button" class="gvec-seg-btn" data-val="1">1</button>
-                  <button type="button" class="gvec-seg-btn active" data-val="2">2</button>
-                  <button type="button" class="gvec-seg-btn" data-val="3">3</button>
-                </div>
-              </div>
-
-              <div class="gvec-mp-field-row gvec-mp-context-slot hidden" data-ref="contextFactionWar">
-                <span class="gvec-mp-label">Faction Pledge</span>
-                <div class="gvec-seg-group" data-seg="pledgedFaction">
-                  <button type="button" class="gvec-seg-btn" data-val="architects">ARC</button>
-                  <button type="button" class="gvec-seg-btn" data-val="reclaimers">REC</button>
-                  <button type="button" class="gvec-seg-btn active" data-val="weavers">WVR</button>
-                  <button type="button" class="gvec-seg-btn" data-val="archivists">ARV</button>
-                </div>
-              </div>
-
-              <div class="gvec-mp-field-row gvec-mp-context-slot hidden" data-ref="contextPrismCrown">
-                <span class="gvec-mp-label">Prism Crown</span>
-                <span class="gvec-badge gvec-badge-latest">180 PTS · BANK-SHOT INSTANT DROP</span>
-              </div>
-
-              <button type="button" class="gvec-btn" style="padding:7px 14px;" data-action="applyMatch" data-ref="applyMatchBtn">APPLY SOLO MODE</button>
-            </div>
-          </div>
-
-          <div class="gvec-mp-grid">
-            <div class="gvec-mp-col">
-              <div class="gvec-mp-card">
-                <div class="gvec-mp-card-head">
-                  <span class="gvec-mp-card-title">Pilot Identity</span>
-                  <span class="gvec-mp-label">MAX ${MAX_CALLSIGN_LENGTH} CHARS</span>
-                </div>
-                <div class="gvec-mp-field">
-                  <label class="gvec-mp-label" for="gvec-mp-callsign">Callsign</label>
-                  <input
-                    id="gvec-mp-callsign"
-                    type="text"
-                    maxlength="${MAX_CALLSIGN_LENGTH}"
-                    autocomplete="off"
-                    spellcheck="false"
-                    class="gvec-input"
-                    data-ref="callsignInput"
-                    placeholder="GRID-PILOT-7A4F"
-                  />
-                </div>
-              </div>
-
-              <div class="gvec-mp-card">
-                <div class="gvec-mp-card-head">
-                  <span class="gvec-mp-card-title">Create Grid</span>
-                  <span class="gvec-mp-label">UP TO 8 PILOTS</span>
-                </div>
-                <div class="gvec-mp-field">
-                  <label class="gvec-mp-label" for="gvec-mp-room-name">Room Name</label>
-                  <input
-                    id="gvec-mp-room-name"
-                    type="text"
-                    maxlength="36"
-                    autocomplete="off"
-                    spellcheck="false"
-                    class="gvec-input"
-                    data-ref="roomNameInput"
-                    placeholder="NEON SECTOR ALPHA"
-                  />
-                </div>
-                <div class="gvec-mp-field-row">
-                  <span class="gvec-mp-label">Visibility</span>
-                  <div class="gvec-seg-group" data-seg="visibility">
-                    <button type="button" class="gvec-seg-btn active" data-val="public">Public</button>
-                    <button type="button" class="gvec-seg-btn" data-val="private">Private</button>
-                  </div>
-                </div>
-                <div class="gvec-mp-field-row">
-                  <span class="gvec-mp-label">Grid Mode</span>
-                  <div class="gvec-seg-group" data-seg="mode">
-                    <button type="button" class="gvec-seg-btn active" data-val="normal">Normal</button>
-                    <button type="button" class="gvec-seg-btn" data-val="sandbox">Sandbox</button>
-                  </div>
-                </div>
-                <button type="button" class="gvec-btn" style="width:100%;margin-top:2px;" data-action="createRoom" data-ref="createBtn">CREATE GRID</button>
-              </div>
-            </div>
-
-            <div class="gvec-mp-col">
-              <div class="gvec-mp-card">
-                <div class="gvec-mp-card-head">
-                  <span class="gvec-mp-card-title">Join By Code</span>
-                  <span class="gvec-mp-label">6-CHAR INVITE</span>
-                </div>
-                <div class="gvec-mp-join-row">
+              <div class="gvec-mp-roombar-row gvec-mp-roombar-offline" data-ref="roombarOffline" style="flex:1;justify-content:flex-end;">
+                <div class="gvec-mp-inline-field">
                   <input
                     type="text"
                     maxlength="12"
@@ -788,27 +816,126 @@ export class MultiplayerModal extends BaseModal {
                     spellcheck="false"
                     class="gvec-input gvec-input-code"
                     data-ref="joinCodeInput"
-                    placeholder="K7Q2ZP"
+                    placeholder="ROOM CODE"
                     aria-label="Room Code"
                   />
-                  <button type="button" class="gvec-btn" style="padding:8px 16px;flex-shrink:0;" data-action="joinCode" data-ref="joinBtn">JOIN</button>
+                  <button type="button" class="gvec-btn" style="padding:5px 11px;font-size:9.5px;" data-action="joinCode" data-ref="joinBtn">JOIN</button>
+                </div>
+
+                <div class="gvec-seg-group" data-seg="visibility">
+                  <button type="button" class="gvec-seg-btn active" data-val="public" style="padding:4px 7px;font-size:8.5px;">PUBLIC</button>
+                  <button type="button" class="gvec-seg-btn" data-val="private" style="padding:4px 7px;font-size:8.5px;">PRIVATE</button>
+                </div>
+
+                <button type="button" class="gvec-btn" style="padding:5px 12px;font-size:9.5px;" data-action="createRoom" data-ref="createBtn">CREATE ROOM</button>
+              </div>
+            </div>
+
+            <div class="gvec-mp-connected hidden" data-ref="connectedBanner">
+              <div class="gvec-mp-code-block">
+                <span class="gvec-mp-label">ROOM</span>
+                <span class="gvec-mp-room-code" data-ref="connectedCode">------</span>
+                <span class="gvec-badge gvec-badge-latest" data-ref="connectedRole">HOST</span>
+                <span class="gvec-mp-label" data-ref="connectedName"></span>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;">
+                <button type="button" class="gvec-btn" style="padding:5px 10px;font-size:9px;" data-action="copyInvite" data-ref="copyInviteBtn">COPY INVITE (?room=)</button>
+                <button type="button" class="gvec-btn gvec-btn-danger" style="padding:5px 10px;font-size:9px;" data-action="leaveRoom">LEAVE</button>
+              </div>
+            </div>
+
+            <div class="gvec-mp-public-strip">
+              <span class="gvec-mp-label">PUBLIC ROOMS</span>
+              <div class="gvec-mp-rooms" data-ref="lobbyList"></div>
+              <button type="button" class="gvec-icon-btn" style="padding:3px 8px;font-size:8.5px;" data-action="refreshLobby" data-ref="refreshBtn">REFRESH</button>
+            </div>
+          </div>
+
+          <!-- 2-Column Coalition Team Roster (Harmonic Pact vs Iron Concord) -->
+          <div class="gvec-mp-coalitions">
+            <div class="gvec-mp-coalition-col is-harmonic">
+              <div class="gvec-mp-coal-head">
+                <span class="gvec-mp-coal-title">HARMONIC PACT</span>
+                <span class="gvec-badge" data-ref="harmonicCount">0 PILOTS</span>
+              </div>
+              <div class="gvec-mp-factions-pair">
+                ${this.buildFactionCardMarkup('weavers')}
+                ${this.buildFactionCardMarkup('archivists')}
+              </div>
+              <div class="gvec-mp-roster-box">
+                <span class="gvec-mp-label">COALITION FORCES</span>
+                <div class="gvec-mp-roster" data-ref="harmonicRoster"></div>
+              </div>
+            </div>
+
+            <div class="gvec-mp-coalition-col is-iron">
+              <div class="gvec-mp-coal-head">
+                <span class="gvec-mp-coal-title">IRON CONCORD</span>
+                <span class="gvec-badge" data-ref="ironCount">0 PILOTS</span>
+              </div>
+              <div class="gvec-mp-factions-pair">
+                ${this.buildFactionCardMarkup('architects')}
+                ${this.buildFactionCardMarkup('reclaimers')}
+              </div>
+              <div class="gvec-mp-roster-box">
+                <span class="gvec-mp-label">COALITION FORCES</span>
+                <div class="gvec-mp-roster" data-ref="ironRoster"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 4 Host-Selectable Rule Strips -->
+          <div class="gvec-mp-rules-card" data-ref="rulesCard">
+            <div class="gvec-mp-rules-head">
+              <span class="gvec-mp-card-title">Room Rules</span>
+              <span class="gvec-mp-label" data-ref="rulesRoleLabel">HOST / SOLO SELECTABLE</span>
+            </div>
+
+            <div class="gvec-mp-rules-grid">
+              <div class="gvec-mp-rule-strip">
+                <span class="gvec-mp-label">CAMPAIGN</span>
+                <div class="gvec-seg-group" data-seg="campaignStyle">
+                  <button type="button" class="gvec-seg-btn active" data-val="grid_war">GRID WAR</button>
+                  <button type="button" class="gvec-seg-btn" data-val="citadel_assault">CITADEL ASSAULT</button>
                 </div>
               </div>
 
-              <div class="gvec-mp-card">
-                <div class="gvec-mp-card-head">
-                  <span class="gvec-mp-card-title">Live Public Rooms</span>
-                  <button type="button" class="gvec-icon-btn" data-action="refreshLobby" data-ref="refreshBtn">REFRESH</button>
+              <div class="gvec-mp-rule-strip">
+                <span class="gvec-mp-label">DIPLOMACY</span>
+                <div class="gvec-seg-group" data-seg="combatRule">
+                  <button type="button" class="gvec-seg-btn active" data-val="coalition_pvp">COALITION PVP</button>
+                  <button type="button" class="gvec-seg-btn" data-val="coop_alliance">CO-OP ALLIANCE</button>
+                  <button type="button" class="gvec-seg-btn" data-val="free_for_all">FREE-FOR-ALL</button>
                 </div>
-                <div class="gvec-mp-rooms gvec-scroll" data-ref="lobbyList"></div>
+              </div>
+
+              <div class="gvec-mp-rule-strip">
+                <span class="gvec-mp-label">UNLOCKS</span>
+                <div class="gvec-seg-group" data-seg="unlockRule">
+                  <button type="button" class="gvec-seg-btn active" data-val="all_unlocked">ALL UNLOCKED</button>
+                  <button type="button" class="gvec-seg-btn" data-val="fast_match">FAST MATCH</button>
+                  <button type="button" class="gvec-seg-btn" data-val="keep_save">KEEP SAVE</button>
+                </div>
+              </div>
+
+              <div class="gvec-mp-rule-strip">
+                <span class="gvec-mp-label">AI BACKFILL</span>
+                <div class="gvec-seg-group" data-seg="aiBackfill">
+                  <button type="button" class="gvec-seg-btn active" data-val="auto_balance">AUTO-BALANCE</button>
+                  <button type="button" class="gvec-seg-btn" data-val="full_war">FULL WAR</button>
+                  <button type="button" class="gvec-seg-btn" data-val="skirmish">SKIRMISH</button>
+                  <button type="button" class="gvec-seg-btn" data-val="humans_only">HUMANS ONLY</button>
+                </div>
               </div>
             </div>
+
+            <div class="gvec-mp-mode-blurb" data-ref="modeBlurb"></div>
           </div>
         </div>
 
         <div class="gvec-mp-foot">
-          <span class="gvec-mp-foot-hint">20HZ POSE SYNC · 18HZ AI BATCH · 4 PLAYABLE MATCH MODES</span>
-          <button type="button" class="gvec-btn gvec-btn-ghost" style="padding:7px 14px;" data-action="close">CLOSE</button>
+          <span class="gvec-mp-foot-hint">P WAR ROOM · CLICK ANY FACTION TO SWAP LIVE 3D VEHICLE</span>
+          <button type="button" class="gvec-btn" style="padding:7px 18px;" data-action="launchMatch" data-ref="launchBtn">LAUNCH / DEPLOY</button>
         </div>
       </div>
     `;
@@ -820,27 +947,30 @@ export class MultiplayerModal extends BaseModal {
     this.statusBadgeEl = root.querySelector('[data-ref="statusBadge"]');
     this.offlineBannerEl = root.querySelector('[data-ref="offlineBanner"]');
     this.errorBannerEl = root.querySelector('[data-ref="errorBanner"]');
+    this.roombarOfflineEl = root.querySelector('[data-ref="roombarOffline"]');
     this.connectedBannerEl = root.querySelector('[data-ref="connectedBanner"]');
     this.connectedCodeEl = root.querySelector('[data-ref="connectedCode"]');
     this.connectedNameEl = root.querySelector('[data-ref="connectedName"]');
     this.connectedRoleEl = root.querySelector('[data-ref="connectedRole"]');
-    this.connectedModeEl = root.querySelector('[data-ref="connectedMode"]');
-    this.rosterContainerEl = root.querySelector('[data-ref="rosterContainer"]');
     this.copyInviteBtnEl = root.querySelector('[data-ref="copyInviteBtn"]');
-
     this.callsignInputEl = root.querySelector('[data-ref="callsignInput"]');
-    this.roomNameInputEl = root.querySelector('[data-ref="roomNameInput"]');
     this.joinCodeInputEl = root.querySelector('[data-ref="joinCodeInput"]');
     this.createBtnEl = root.querySelector('[data-ref="createBtn"]');
     this.joinBtnEl = root.querySelector('[data-ref="joinBtn"]');
     this.refreshBtnEl = root.querySelector('[data-ref="refreshBtn"]');
-    this.applyMatchBtnEl = root.querySelector('[data-ref="applyMatchBtn"]');
-    this.modeBlurbEl = root.querySelector('[data-ref="modeBlurb"]');
-    this.contextFreeRoamEl = root.querySelector('[data-ref="contextFreeRoam"]');
-    this.contextLightRunEl = root.querySelector('[data-ref="contextLightRun"]');
-    this.contextFactionWarEl = root.querySelector('[data-ref="contextFactionWar"]');
-    this.contextPrismCrownEl = root.querySelector('[data-ref="contextPrismCrown"]');
     this.lobbyListEl = root.querySelector('[data-ref="lobbyList"]');
+
+    this.harmonicCountEl = root.querySelector('[data-ref="harmonicCount"]');
+    this.ironCountEl = root.querySelector('[data-ref="ironCount"]');
+    this.harmonicRosterEl = root.querySelector('[data-ref="harmonicRoster"]');
+    this.ironRosterEl = root.querySelector('[data-ref="ironRoster"]');
+    this.rulesRoleLabelEl = root.querySelector('[data-ref="rulesRoleLabel"]');
+    this.modeBlurbEl = root.querySelector('[data-ref="modeBlurb"]');
+    this.launchBtnEl = root.querySelector('[data-ref="launchBtn"]');
+  }
+
+  private canEditRules(): boolean {
+    return this.state.status !== 'in_room' || this.state.isHost;
   }
 
   private bindEvents(): void {
@@ -848,356 +978,379 @@ export class MultiplayerModal extends BaseModal {
     if (!root) return;
 
     root.addEventListener('click', (ev) => {
-      if (ev.target === root) return;
-
       const target = ev.target as HTMLElement | null;
       if (!target) return;
 
-      const segBtn = target.closest<HTMLButtonElement>('.gvec-seg-btn');
+      const segBtn = target.closest<HTMLButtonElement>('.gvec-seg-btn[data-val]');
       if (segBtn) {
-        const group = segBtn.closest<HTMLElement>('[data-seg]');
+        if (segBtn.disabled) return;
+        const group = segBtn.closest<HTMLElement>('.gvec-seg-group[data-seg]');
         const seg = group?.dataset['seg'];
         const val = segBtn.dataset['val'];
-        if (seg === 'visibility' && (val === 'public' || val === 'private')) {
-          this.createPublic = val === 'public';
-          this.syncSegmentControls();
-          this.callbacks.onUiInteract?.();
+        if (!seg || !val) return;
+        this.callbacks.onUiInteract?.();
+        if (seg === 'visibility') {
+          this.createPublic = val !== 'private';
+          this.syncSegmentGroups();
           return;
         }
-        if (seg === 'mode' && (val === 'normal' || val === 'sandbox')) {
-          this.createMode = val;
-          this.syncSegmentControls();
-          this.callbacks.onUiInteract?.();
-          return;
-        }
-        if (
-          seg === 'matchMode' &&
-          (val === 'free_roam' ||
-            val === 'light_run' ||
-            val === 'faction_war' ||
-            val === 'prism_crown')
-        ) {
-          this.selectedMatchMode = val;
-          this.syncSegmentControls();
-          this.callbacks.onUiInteract?.();
-          return;
-        }
-        if (seg === 'aiPilotCount' && val !== undefined) {
-          const parsed = Number(val);
-          if (parsed === 0 || parsed === 2 || parsed === 4 || parsed === 6) {
-            this.selectedAiPilotCount = parsed;
-            this.syncSegmentControls();
-            this.callbacks.onUiInteract?.();
-            return;
-          }
-        }
-        if (seg === 'pvpSparring' && (val === 'on' || val === 'off')) {
-          this.selectedPvpSparring = val === 'on';
-          this.syncSegmentControls();
-          this.callbacks.onUiInteract?.();
-          return;
-        }
-        if (seg === 'lightRunLaps' && (val === '1' || val === '2' || val === '3')) {
-          this.selectedLaps = Number(val) as 1 | 2 | 3;
-          this.syncSegmentControls();
-          this.callbacks.onUiInteract?.();
-          return;
-        }
-        if (
-          seg === 'pledgedFaction' &&
-          (val === 'architects' ||
-            val === 'reclaimers' ||
-            val === 'weavers' ||
-            val === 'archivists')
-        ) {
-          this.selectedPledgedFaction = val;
-          this.syncSegmentControls();
-          this.callbacks.onUiInteract?.();
-          return;
-        }
-      }
+        if (!this.canEditRules()) return;
 
-      const joinLobbyBtn = target.closest<HTMLButtonElement>('[data-join-room]');
-      if (joinLobbyBtn) {
-        const roomId = joinLobbyBtn.dataset['joinRoom'];
-        if (roomId) {
-          this.callbacks.onUiInteract?.();
-          this.callbacks.onJoinRoom?.(roomId);
+        if (seg === 'campaignStyle' && (val === 'grid_war' || val === 'citadel_assault')) {
+          const style = val as CampaignStyleId;
+          this.selectedRules = {
+            ...this.selectedRules,
+            campaignStyle: style,
+            unlockRule: style === 'citadel_assault' ? 'fast_match' : 'all_unlocked',
+            ...(style === 'citadel_assault' ? { durationSec: 720 } : {}),
+          };
+          this.callbacks.onUpdateRules?.(cloneCoalitionRoomRules(this.selectedRules));
+          this.renderState();
+        } else if (
+          seg === 'combatRule' &&
+          (val === 'coalition_pvp' || val === 'coop_alliance' || val === 'free_for_all')
+        ) {
+          this.selectedRules = { ...this.selectedRules, combatRule: val as CombatRuleId };
+          this.callbacks.onUpdateRules?.(cloneCoalitionRoomRules(this.selectedRules));
+          this.renderState();
+        } else if (
+          seg === 'unlockRule' &&
+          (val === 'all_unlocked' || val === 'fast_match' || val === 'keep_save')
+        ) {
+          this.selectedRules = { ...this.selectedRules, unlockRule: val as UnlockRuleId };
+          this.callbacks.onUpdateRules?.(cloneCoalitionRoomRules(this.selectedRules));
+          this.renderState();
+        } else if (
+          seg === 'aiBackfill' &&
+          (val === 'auto_balance' || val === 'full_war' || val === 'skirmish' || val === 'humans_only')
+        ) {
+          this.selectedRules = { ...this.selectedRules, aiBackfill: val as AiBackfillMode };
+          this.callbacks.onUpdateRules?.(cloneCoalitionRoomRules(this.selectedRules));
+          this.renderState();
         }
         return;
       }
 
-      const actionEl = target.closest<HTMLElement>('[data-action]');
-      const action = actionEl?.dataset['action'];
-      if (!action) return;
-
+      const actionBtn = target.closest<HTMLButtonElement>('[data-action]');
+      if (!actionBtn) return;
+      const action = actionBtn.dataset['action'];
       this.callbacks.onUiInteract?.();
+
       switch (action) {
         case 'close':
           this.close();
           break;
-        case 'createRoom':
-          this.handleCreateRoom();
+        case 'openHangar':
+          this.callbacks.onOpenHangar?.(this.selectedPledgedFaction);
           break;
-        case 'applyMatch':
-          this.handleApplyMatch();
+        case 'selectFaction': {
+          const fid = actionBtn.dataset['faction'] as FactionId | undefined;
+          if (fid && fid in FACTION_IDENTITIES) {
+            this.selectedPledgedFaction = fid;
+            this.callbacks.onSelectFaction?.(fid);
+            this.renderState();
+          }
           break;
-        case 'joinCode':
-          this.handleJoinByCode();
+        }
+        case 'launchMatch': {
+          this.callbacks.onLaunchMatch?.({
+            rules: cloneCoalitionRoomRules(this.selectedRules),
+            pledgedFactionId: this.selectedPledgedFaction,
+          });
+          this.close();
           break;
+        }
+        case 'createRoom': {
+          if (!this.state.configured) return;
+          this.commitCallsign();
+          const name = `${this.state.callsign}'S GRID`;
+          this.callbacks.onCreateRoom?.({
+            name,
+            isPublic: this.createPublic,
+            mode: this.createMode,
+            rules: cloneCoalitionRoomRules(this.selectedRules),
+            pledgedFactionId: this.selectedPledgedFaction,
+          });
+          break;
+        }
+        case 'joinCode': {
+          if (!this.state.configured) return;
+          this.commitCallsign();
+          const code = normalizeRoomCode(this.joinCodeInputEl?.value ?? '');
+          if (code) {
+            this.callbacks.onJoinRoom?.(code);
+          } else {
+            this.showInlineError('ENTER A VALID 4–12 CHARACTER ROOM CODE');
+          }
+          break;
+        }
+        case 'joinLobbyRoom': {
+          if (!this.state.configured) return;
+          this.commitCallsign();
+          const code = actionBtn.dataset['roomId'] ?? '';
+          if (code) this.callbacks.onJoinRoom?.(code);
+          break;
+        }
         case 'leaveRoom':
           this.callbacks.onLeaveRoom?.();
           break;
         case 'refreshLobby':
-          this.callbacks.onRefreshLobby?.();
+          if (this.state.configured) this.callbacks.onRefreshLobby?.();
           break;
-        case 'copyInvite':
-          this.handleCopyInvite();
+        case 'copyInvite': {
+          const code = this.state.roomCode;
+          if (!code) return;
+          const url =
+            this.state.inviteUrl ??
+            (typeof window !== 'undefined' ? buildInviteUrl(window.location.href, code) : `?room=${code}`);
+          this.callbacks.onCopyInviteLink?.(code, url);
+          if (this.copyInviteBtnEl) {
+            this.copyInviteBtnEl.textContent = 'INVITE COPIED ✓';
+            if (this.copyResetTimer !== null) clearTimeout(this.copyResetTimer);
+            this.copyResetTimer = setTimeout(() => {
+              if (this.copyInviteBtnEl) this.copyInviteBtnEl.textContent = 'COPY INVITE (?room=)';
+              this.copyResetTimer = null;
+            }, 1800);
+          }
           break;
+        }
       }
     });
 
-    this.callsignInputEl?.addEventListener('change', () => {
-      this.commitCallsign();
-    });
-    this.callsignInputEl?.addEventListener('keydown', (ev) => {
-      ev.stopPropagation();
-      if (ev.key === 'Enter') {
-        this.commitCallsign();
-      }
-    });
+    this.callsignInputEl?.addEventListener('change', () => this.commitCallsign());
+    this.callsignInputEl?.addEventListener('blur', () => this.commitCallsign());
 
-    this.roomNameInputEl?.addEventListener('keydown', (ev) => {
-      ev.stopPropagation();
-      if (ev.key === 'Enter') {
-        this.handleCreateRoom();
-      }
-    });
-
-    this.joinCodeInputEl?.addEventListener('input', () => {
-      if (!this.joinCodeInputEl) return;
-      const upper = this.joinCodeInputEl.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
-      if (this.joinCodeInputEl.value !== upper) {
-        this.joinCodeInputEl.value = upper;
-      }
-    });
     this.joinCodeInputEl?.addEventListener('keydown', (ev) => {
-      ev.stopPropagation();
       if (ev.key === 'Enter') {
-        this.handleJoinByCode();
+        ev.preventDefault();
+        const code = normalizeRoomCode(this.joinCodeInputEl?.value ?? '');
+        if (code && this.state.configured) {
+          this.commitCallsign();
+          this.callbacks.onJoinRoom?.(code);
+        }
       }
     });
   }
 
   private commitCallsign(): void {
     if (!this.callsignInputEl) return;
-    const sanitized = sanitizeCallsign(this.callsignInputEl.value);
-    if (!sanitized) {
-      this.callsignInputEl.value = this.state.callsign;
-      return;
-    }
-    this.callsignInputEl.value = sanitized;
-    this.callbacks.onCallsignChange?.(sanitized);
-  }
-
-  private handleApplyMatch(): void {
-    const inRoom = Boolean(this.state.roomCode);
-    if (inRoom && !this.state.isHost) return;
-    this.callbacks.onApplyMatchConfig?.({
-      matchMode: this.selectedMatchMode,
-      aiPilotCount: this.selectedAiPilotCount,
-      pvpSparring: this.selectedPvpSparring,
-      laps: this.selectedLaps,
-      pledgedFactionId: this.selectedPledgedFaction,
-    });
-    this.close();
-  }
-
-  private handleCreateRoom(): void {
-    if (!this.state.configured) return;
-    this.commitCallsign();
-    const name = (this.roomNameInputEl?.value ?? '').trim();
-    this.callbacks.onCreateRoom?.({
-      name,
-      isPublic: this.createPublic,
-      mode: this.createMode,
-      matchMode: this.selectedMatchMode,
-      aiPilotCount: this.selectedAiPilotCount,
-      pvpSparring: this.selectedPvpSparring,
-      laps: this.selectedLaps,
-      pledgedFactionId: this.selectedPledgedFaction,
-    });
-  }
-
-  private handleJoinByCode(): void {
-    if (!this.state.configured) return;
-    const code = normalizeRoomCode(this.joinCodeInputEl?.value ?? '');
-    if (!code) return;
-    this.callbacks.onJoinRoom?.(code);
-  }
-
-  private handleCopyInvite(): void {
-    const code = this.state.roomCode;
-    if (!code) return;
-    const href =
-      this.state.inviteUrl ??
-      (typeof window !== 'undefined' && window.location ? buildInviteUrl(window.location.href, code) : `?room=${code}`);
-
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(href).catch(() => {});
-    }
-    this.callbacks.onCopyInviteLink?.(code, href);
-
-    if (this.copyInviteBtnEl) {
-      this.copyInviteBtnEl.textContent = 'INVITE COPIED ✓';
-      if (this.copyResetTimer !== null) clearTimeout(this.copyResetTimer);
-      this.copyResetTimer = setTimeout(() => {
-        if (this.copyInviteBtnEl) {
-          this.copyInviteBtnEl.textContent = 'COPY INVITE LINK';
-        }
-        this.copyResetTimer = null;
-      }, 1800);
+    const cleaned = sanitizeCallsign(this.callsignInputEl.value);
+    this.callsignInputEl.value = cleaned;
+    if (cleaned !== this.state.callsign) {
+      this.callbacks.onCallsignChange?.(cleaned);
     }
   }
 
-  private setSegmentActive(segName: string, activeVal: string): void {
-    const group = this.backdrop?.querySelector(`[data-seg="${segName}"]`);
-    group?.querySelectorAll<HTMLButtonElement>('.gvec-seg-btn').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset['val'] === activeVal);
-    });
+  private showInlineError(msg: string): void {
+    if (!this.errorBannerEl) return;
+    this.errorBannerEl.textContent = msg;
+    this.errorBannerEl.classList.remove('hidden');
   }
 
-  private syncSegmentControls(): void {
-    if (!this.backdrop) return;
-    this.setSegmentActive('visibility', this.createPublic ? 'public' : 'private');
-    this.setSegmentActive('mode', this.createMode);
-    this.setSegmentActive('matchMode', this.selectedMatchMode);
-    this.setSegmentActive('aiPilotCount', String(this.selectedAiPilotCount));
-    this.setSegmentActive('pvpSparring', this.selectedPvpSparring ? 'on' : 'off');
-    this.setSegmentActive('lightRunLaps', String(this.selectedLaps));
-    this.setSegmentActive('pledgedFaction', this.selectedPledgedFaction);
+  private syncSegmentGroups(): void {
+    const root = this.backdrop;
+    if (!root) return;
+    const editable = this.canEditRules();
 
-    this.contextFreeRoamEl?.classList.toggle('hidden', this.selectedMatchMode !== 'free_roam');
-    this.contextLightRunEl?.classList.toggle('hidden', this.selectedMatchMode !== 'light_run');
-    this.contextFactionWarEl?.classList.toggle('hidden', this.selectedMatchMode !== 'faction_war');
-    this.contextPrismCrownEl?.classList.toggle('hidden', this.selectedMatchMode !== 'prism_crown');
+    const applySeg = (segName: string, activeVal: string, lockable: boolean): void => {
+      const group = root.querySelector<HTMLElement>(`.gvec-seg-group[data-seg="${segName}"]`);
+      if (!group) return;
+      group.querySelectorAll<HTMLButtonElement>('.gvec-seg-btn').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset['val'] === activeVal);
+        btn.disabled = lockable && !editable;
+      });
+    };
+
+    applySeg('visibility', this.createPublic ? 'public' : 'private', false);
+    applySeg('campaignStyle', this.selectedRules.campaignStyle, true);
+    applySeg('combatRule', this.selectedRules.combatRule, true);
+    applySeg('unlockRule', this.selectedRules.unlockRule, true);
+    applySeg('aiBackfill', this.selectedRules.aiBackfill, true);
+
+    if (this.rulesRoleLabelEl) {
+      this.rulesRoleLabelEl.textContent = editable
+        ? this.state.status === 'in_room'
+          ? 'HOST CONTROLLED'
+          : 'SOLO / HOST SELECTABLE'
+        : 'HOST CONTROLLED · READ-ONLY';
+    }
 
     if (this.modeBlurbEl) {
-      const blurb = MATCH_MODE_BLURBS[this.selectedMatchMode];
+      const blurb = describeRuleCombination(this.selectedRules);
       this.modeBlurbEl.textContent = blurb.text;
       this.modeBlurbEl.style.setProperty('--blurb-accent', blurb.accent);
+    }
+  }
+
+  private renderCoalitionRosters(): void {
+    const root = this.backdrop;
+    if (!root) return;
+
+    // Highlight selected faction card & active button
+    root.querySelectorAll<HTMLElement>('[data-faction-card]').forEach((card) => {
+      const fid = card.dataset['factionCard'] as FactionId;
+      const selected = fid === this.selectedPledgedFaction;
+      card.classList.toggle('is-selected', selected);
+      const btn = card.querySelector<HTMLButtonElement>('[data-action="selectFaction"]');
+      if (btn) {
+        const id = FACTION_IDENTITIES[fid];
+        btn.classList.toggle('is-active', selected);
+        btn.textContent = selected ? `✓ ACTIVE · ${id.shortCode}` : `JOIN ${id.shortCode}`;
+      }
+    });
+
+    interface RosterEntry {
+      readonly label: string;
+      readonly factionId: FactionId;
+      readonly isAi: boolean;
+      readonly isLocal: boolean;
+      readonly isHost: boolean;
+    }
+
+    const byCoalition: Record<CoalitionId, RosterEntry[]> = {
+      harmonic_pact: [],
+      iron_concord: [],
+    };
+
+    const humanFactions = this.state.humanFactions ?? {};
+    if (this.state.roster.length > 0) {
+      for (const p of this.state.roster) {
+        const fid: FactionId = p.isLocal
+          ? this.selectedPledgedFaction
+          : (humanFactions[p.id] ?? 'weavers');
+        byCoalition[FACTION_IDENTITIES[fid].coalitionId].push({
+          label: p.name,
+          factionId: fid,
+          isAi: false,
+          isLocal: p.isLocal,
+          isHost: p.isHost,
+        });
+      }
+    } else {
+      // Solo offline: local pilot slot
+      const fid = this.selectedPledgedFaction;
+      byCoalition[FACTION_IDENTITIES[fid].coalitionId].push({
+        label: this.state.callsign,
+        factionId: fid,
+        isAi: false,
+        isLocal: true,
+        isHost: true,
+      });
+    }
+
+    for (const ai of this.state.aiPilots ?? []) {
+      byCoalition[FACTION_IDENTITIES[ai.factionId].coalitionId].push({
+        label: ai.name,
+        factionId: ai.factionId,
+        isAi: true,
+        isLocal: false,
+        isHost: false,
+      });
+    }
+
+    const renderChips = (entries: RosterEntry[]): string => {
+      if (entries.length === 0) {
+        return `<span class="gvec-mp-room-empty">NO PILOTS ASSIGNED</span>`;
+      }
+      return entries
+        .map((e) => {
+          const id = FACTION_IDENTITIES[e.factionId];
+          const tags = [
+            e.isLocal ? 'YOU' : '',
+            e.isHost && this.state.status === 'in_room' ? 'HOST' : '',
+            e.isAi ? 'AI' : '',
+          ]
+            .filter(Boolean)
+            .join('·');
+          const cls = `gvec-mp-pilot-chip${e.isAi ? ' is-ai' : ''}${e.isLocal ? ' is-local' : ''}`;
+          return `<span class="${cls}" style="--chip-accent:${id.primaryHex};"><span>${id.glyph}</span><span>${escapeHtml(e.label)}</span>${tags ? `<span style="color:${id.primaryHex};font-size:8px;">[${tags}]</span>` : ''}</span>`;
+        })
+        .join('');
+    };
+
+    if (this.harmonicCountEl) {
+      this.harmonicCountEl.textContent = `${byCoalition.harmonic_pact.length} PILOTS`;
+    }
+    if (this.ironCountEl) {
+      this.ironCountEl.textContent = `${byCoalition.iron_concord.length} PILOTS`;
+    }
+    if (this.harmonicRosterEl) {
+      this.harmonicRosterEl.innerHTML = renderChips(byCoalition.harmonic_pact);
+    }
+    if (this.ironRosterEl) {
+      this.ironRosterEl.innerHTML = renderChips(byCoalition.iron_concord);
     }
   }
 
   private renderState(): void {
     if (!this.backdrop) return;
     const s = this.state;
+    const inRoom = s.status === 'in_room' && Boolean(s.roomCode);
+    const netReady = s.configured;
 
     if (this.statusBadgeEl) {
       this.statusBadgeEl.textContent = statusPillLabel(s.status, s.configured);
-      this.statusBadgeEl.classList.toggle('gvec-badge-latest', s.status === 'in_room');
+      this.statusBadgeEl.classList.toggle('gvec-badge-latest', inRoom);
     }
 
-    if (this.offlineBannerEl) {
-      this.offlineBannerEl.classList.toggle('hidden', s.configured);
-    }
+    this.offlineBannerEl?.classList.toggle('hidden', netReady);
 
     if (this.errorBannerEl) {
-      const hasErr = Boolean(s.errorMessage);
-      this.errorBannerEl.classList.toggle('hidden', !hasErr);
-      this.errorBannerEl.textContent = s.errorMessage ?? '';
+      if (s.errorMessage) {
+        this.errorBannerEl.textContent = s.errorMessage.toUpperCase();
+        this.errorBannerEl.classList.remove('hidden');
+      } else {
+        this.errorBannerEl.classList.add('hidden');
+      }
     }
 
-    const inRoom = Boolean(s.roomCode);
-    if (this.connectedBannerEl) {
-      this.connectedBannerEl.classList.toggle('hidden', !inRoom);
+    if (
+      this.callsignInputEl &&
+      typeof document !== 'undefined' &&
+      document.activeElement !== this.callsignInputEl
+    ) {
+      this.callsignInputEl.value = s.callsign;
     }
-    if (inRoom) {
-      if (this.connectedCodeEl) this.connectedCodeEl.textContent = s.roomCode ?? '';
+
+    this.roombarOfflineEl?.classList.toggle('hidden', inRoom);
+    this.connectedBannerEl?.classList.toggle('hidden', !inRoom);
+    if (inRoom && s.roomCode) {
+      if (this.connectedCodeEl) this.connectedCodeEl.textContent = s.roomCode;
       if (this.connectedNameEl) this.connectedNameEl.textContent = s.roomName ?? '';
-      if (this.connectedRoleEl) {
-        this.connectedRoleEl.textContent = s.isHost ? 'HOST' : 'SYNCED';
-        this.connectedRoleEl.classList.toggle('gvec-badge-latest', s.isHost);
-      }
-      if (this.connectedModeEl) {
-        this.connectedModeEl.textContent = (s.roomMode ?? 'normal').toUpperCase();
-      }
-      if (this.rosterContainerEl) {
-        this.rosterContainerEl.innerHTML = s.roster
-          .map((pilot) => {
-            const tags: string[] = [];
-            if (pilot.isHost) tags.push('<span class="gvec-badge gvec-badge-latest">HOST</span>');
-            if (pilot.isLocal) tags.push('<span class="gvec-badge">YOU</span>');
-            return `<span class="gvec-mp-pilot-chip${pilot.isHost ? ' is-host' : ''}">${escapeHtml(pilot.name)}${tags.join('')}</span>`;
+      if (this.connectedRoleEl) this.connectedRoleEl.textContent = s.isHost ? 'HOST' : 'GUEST';
+    }
+
+    if (this.createBtnEl) this.createBtnEl.disabled = !netReady || inRoom;
+    if (this.joinBtnEl) this.joinBtnEl.disabled = !netReady || inRoom;
+    if (this.joinCodeInputEl) this.joinCodeInputEl.disabled = !netReady || inRoom;
+    if (this.refreshBtnEl) this.refreshBtnEl.disabled = !netReady;
+
+    if (this.lobbyListEl) {
+      if (!netReady) {
+        this.lobbyListEl.innerHTML = `<span class="gvec-mp-room-empty">SOLO OFFLINE MODE</span>`;
+      } else if (s.lobbyRooms.length === 0) {
+        this.lobbyListEl.innerHTML = `<span class="gvec-mp-room-empty">NO PUBLIC ROOMS — CREATE ONE ABOVE</span>`;
+      } else {
+        this.lobbyListEl.innerHTML = s.lobbyRooms
+          .map((room) => {
+            const meta = parseGlowRoomMeta(room.meta);
+            const styleLabel =
+              meta?.rules?.campaignStyle === 'citadel_assault' ? 'ASSAULT' : 'GRID WAR';
+            const full = room.players >= room.maxPlayers;
+            return `<div class="gvec-mp-room-pill"><span>${escapeHtml(room.name)}</span><span style="color:var(--gvec-text-dim);">${room.players}/${room.maxPlayers} · ${styleLabel}</span><button type="button" class="gvec-btn" style="padding:2px 7px;font-size:8.5px;" data-action="joinLobbyRoom" data-room-id="${escapeHtml(room.id)}" ${full || inRoom ? 'disabled' : ''}>${full ? 'FULL' : 'JOIN'}</button></div>`;
           })
           .join('');
       }
     }
 
-    if (this.applyMatchBtnEl) {
-      if (!inRoom) {
-        this.applyMatchBtnEl.textContent = 'APPLY SOLO MODE';
-        this.applyMatchBtnEl.disabled = false;
-      } else if (s.isHost) {
-        this.applyMatchBtnEl.textContent = 'APPLY ROOM MODE';
-        this.applyMatchBtnEl.disabled = false;
-      } else {
-        this.applyMatchBtnEl.textContent = 'HOST CONTROLS MODE';
-        this.applyMatchBtnEl.disabled = true;
-      }
+    if (this.launchBtnEl) {
+      const styleTitle =
+        this.selectedRules.campaignStyle === 'citadel_assault' ? 'CITADEL ASSAULT' : 'GRID WAR';
+      this.launchBtnEl.textContent =
+        inRoom && !s.isHost ? 'DEPLOY TO GRID' : `LAUNCH · ${styleTitle}`;
     }
 
-    if (this.callsignInputEl && document.activeElement !== this.callsignInputEl) {
-      this.callsignInputEl.value = s.callsign;
-    }
-
-    const interactiveEnabled = s.configured;
-    if (this.createBtnEl) this.createBtnEl.disabled = !interactiveEnabled;
-    if (this.joinBtnEl) this.joinBtnEl.disabled = !interactiveEnabled;
-    if (this.refreshBtnEl) this.refreshBtnEl.disabled = !interactiveEnabled;
-
-    this.syncSegmentControls();
-    this.renderLobbyRooms();
-  }
-
-  private renderLobbyRooms(): void {
-    if (!this.lobbyListEl) return;
-    const rooms = this.state.lobbyRooms;
-    if (!this.state.configured) {
-      this.lobbyListEl.innerHTML =
-        '<div class="gvec-mp-empty">Configure VITE_GAMEHUB_KEY to browse live public grids.</div>';
-      return;
-    }
-    if (rooms.length === 0) {
-      this.lobbyListEl.innerHTML =
-        '<div class="gvec-mp-empty">No public grids online right now. Create one to host!</div>';
-      return;
-    }
-
-    this.lobbyListEl.innerHTML = rooms
-      .map((room) => {
-        const meta = parseGlowRoomMeta(room.meta);
-        const modeLabel = (meta?.mode ?? 'normal').toUpperCase();
-        const isCurrent = this.state.roomCode === room.id;
-        const isFull = room.players >= room.maxPlayers;
-        const disabled = isCurrent || isFull;
-        const btnLabel = isCurrent ? 'ACTIVE' : isFull ? 'FULL' : 'JOIN';
-        return `
-          <div class="gvec-mp-room-row">
-            <div class="gvec-mp-room-meta">
-              <div class="gvec-mp-room-name">${escapeHtml(room.name || room.id)}</div>
-              <div class="gvec-mp-room-sub">${escapeHtml(room.id)} · ${modeLabel} · ${room.players}/${room.maxPlayers}</div>
-            </div>
-            <button
-              type="button"
-              class="gvec-btn"
-              style="padding:6px 11px;flex-shrink:0;"
-              data-join-room="${escapeHtml(room.id)}"
-              ${disabled ? 'disabled' : ''}
-            >${btnLabel}</button>
-          </div>
-        `;
-      })
-      .join('');
+    this.renderCoalitionRosters();
+    this.syncSegmentGroups();
   }
 }

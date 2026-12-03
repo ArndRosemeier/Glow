@@ -242,7 +242,7 @@ export class SaveController {
     if (!this.deps.isPlaying() || controller.isGameOver || controller.integrity <= 0) {
       return { ok: false, error: 'invalid_input' };
     }
-    if (this.deps.getMatchMode() !== 'free_roam' || this.deps.isInNetRoom()) {
+    if (this.deps.getMatchMode() === 'citadel_assault' || this.deps.isInNetRoom()) {
       return { ok: false, error: 'invalid_input' };
     }
     const mode = controller.mode;
