@@ -586,6 +586,7 @@ def main() -> int:
                     d.setChangelogOpen(true);
                 }"""
             )
+            time.sleep(0.28)
             s9_path = OUT_DIR / "09_whats_new_modal.png"
             capture_png(cdp, page, s9_path)
             s9_stats = page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
@@ -604,22 +605,34 @@ def main() -> int:
                     const modal = document.querySelector('[data-ref="settingsModal"] .gvec-panel');
                     if (!modal) return null;
                     const rect = modal.getBoundingClientRect();
+                    const tabBtns = Array.from(modal.querySelectorAll('[data-settings-tab]'));
                     const diffBtns = Array.from(modal.querySelectorAll('[data-seg="difficulty"] [data-val]'));
                     const facBtns = Array.from(modal.querySelectorAll('[data-seg="allegianceFaction"] [data-val]'));
-                    const hudPresetBtns = Array.from(modal.querySelectorAll('[data-seg="hudPreset"] [data-val]'));
-                    const quickBtns = Array.from(modal.querySelectorAll('[data-ref="settingsQuickAccess"] button'));
                     const pillsUnclipped = [...diffBtns, ...facBtns].every((el) => {
                         const pr = el.getBoundingClientRect();
                         return pr.width > 40 && pr.height > 16 && pr.left >= rect.left && pr.right <= rect.right && pr.top >= rect.top && pr.bottom <= rect.bottom;
                     });
+                    // Tab 2: HUD & Camera
+                    modal.querySelector('[data-settings-tab="hud"]')?.click();
+                    const hudPresetBtns = Array.from(modal.querySelectorAll('[data-seg="hudPreset"] [data-val]'));
                     const hudPresetPillsValid = hudPresetBtns.length === 3 && hudPresetBtns.every((el) => {
                         const pr = el.getBoundingClientRect();
                         return pr.width > 40 && pr.height > 16 && pr.left >= rect.left && pr.right <= rect.right;
                     });
                     const poiToggles = modal.querySelectorAll('[data-poi-toggle]').length;
                     const poiPresets = modal.querySelectorAll('[data-poi-preset]').length;
-                    const hasMusicSlider = Boolean(modal.querySelector('[data-ref="musicVolInput"]'));
-                    const hasSfxSlider = Boolean(modal.querySelector('[data-ref="sfxVolInput"]'));
+                    // Tab 3: Audio (sliders reachable in 1 click without scrolling)
+                    modal.querySelector('[data-settings-tab="audio"]')?.click();
+                    const musicEl = modal.querySelector('[data-ref="musicVolInput"]');
+                    const sfxEl = modal.querySelector('[data-ref="sfxVolInput"]');
+                    const hasMusicSlider = Boolean(musicEl);
+                    const hasSfxSlider = Boolean(sfxEl);
+                    const audioVisibleImmediate = Boolean(musicEl && sfxEl && sfxEl.getBoundingClientRect().height > 0 && sfxEl.getBoundingClientRect().bottom <= rect.bottom);
+                    // Tab 4: System
+                    modal.querySelector('[data-settings-tab="system"]')?.click();
+                    const quickBtns = Array.from(modal.querySelectorAll('[data-ref="settingsQuickAccess"] button'));
+                    // Return to default Gameplay tab
+                    modal.querySelector('[data-settings-tab="gameplay"]')?.click();
                     const footerBtn = modal.querySelector('[data-action="reset"]');
                     const fRect = footerBtn ? footerBtn.getBoundingClientRect() : null;
                     return {
@@ -631,10 +644,12 @@ def main() -> int:
                         right: rect.right,
                         vw: window.innerWidth,
                         vh: window.innerHeight,
+                        tabCount: tabBtns.length,
                         diffPillCount: diffBtns.length,
                         allegiancePillCount: facBtns.length,
                         hudPresetPillCount: hudPresetBtns.length,
                         hudPresetPillsValid,
+                        audioVisibleImmediate,
                         quickAccessCount: quickBtns.length,
                         pillsUnclipped,
                         poiToggles,
@@ -654,15 +669,17 @@ def main() -> int:
                     const rect = modal.getBoundingClientRect();
                     const diffBtns = Array.from(modal.querySelectorAll('[data-seg="difficulty"] [data-val]'));
                     const facBtns = Array.from(modal.querySelectorAll('[data-seg="allegianceFaction"] [data-val]'));
-                    const hudPresetBtns = Array.from(modal.querySelectorAll('[data-seg="hudPreset"] [data-val]'));
                     const pillsUnclipped = [...diffBtns, ...facBtns].every((el) => {
                         const pr = el.getBoundingClientRect();
                         return pr.width > 40 && pr.height > 16 && pr.left >= rect.left && pr.right <= rect.right && pr.top >= rect.top && pr.bottom <= rect.bottom;
                     });
+                    modal.querySelector('[data-settings-tab="hud"]')?.click();
+                    const hudPresetBtns = Array.from(modal.querySelectorAll('[data-seg="hudPreset"] [data-val]'));
                     const hudPresetPillsValid = hudPresetBtns.length === 3 && hudPresetBtns.every((el) => {
                         const pr = el.getBoundingClientRect();
                         return pr.width > 40 && pr.height > 16 && pr.left >= rect.left && pr.right <= rect.right;
                     });
+                    modal.querySelector('[data-settings-tab="gameplay"]')?.click();
                     const footerBtn = modal.querySelector('[data-action="reset"]');
                     const fRect = footerBtn ? footerBtn.getBoundingClientRect() : null;
                     return {
@@ -1146,9 +1163,17 @@ def main() -> int:
                     const panel = document.querySelector('.gvec-mp-panel');
                     const launch = document.querySelector('[data-ref="launchBtn"]');
                     const hangar = document.querySelector('[data-ref="openHangarBtn"]');
+                    const drawerBody = document.querySelector('[data-ref="rulesDrawerBody"]');
+                    const summaryChip = document.querySelector('[data-ref="rulesSummaryChip"]');
+                    const drawerToggle = document.querySelector('[data-action="toggle-rules-drawer"]');
+                    const collapsedByDefault = Boolean(drawerBody && drawerBody.classList.contains('collapsed'));
+                    const summaryText = (summaryChip?.textContent || '').trim();
+                    if (drawerToggle && collapsedByDefault) drawerToggle.click();
+                    const expandedOnClick = Boolean(drawerBody && !drawerBody.classList.contains('collapsed'));
                     const segs = ['campaignStyle', 'combatRule', 'unlockRule', 'aiBackfill'].map(
                         (s) => Boolean(document.querySelector(`.gvec-seg-group[data-seg="${s}"]`))
                     );
+                    if (drawerToggle && expandedOnClick) drawerToggle.click();
                     const pr = panel ? panel.getBoundingClientRect() : null;
                     const lr = launch ? launch.getBoundingClientRect() : null;
                     return {
@@ -1158,6 +1183,9 @@ def main() -> int:
                         launchRect: lr ? { left: lr.left, right: lr.right, top: lr.top, bottom: lr.bottom } : null,
                         hangarFound: Boolean(hangar),
                         allFourRuleStrips: segs.every(Boolean),
+                        rulesDrawerCollapsedByDefault: collapsedByDefault,
+                        rulesDrawerExpandedOnClick: expandedOnClick,
+                        rulesSummaryText: summaryText,
                     };
                 }"""
             )
@@ -2195,8 +2223,8 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.047", (
-            f"Expected version === '0.047', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.048", (
+            f"Expected version === '0.048', got {final_stats.get('version')}"
         )
         assert (
             s1_stats.get("activeMusicTrack") == "ares_pulse"
@@ -2318,6 +2346,8 @@ def main() -> int:
             and s10_stats.get("changelogOpen") is False
             and s10_stats.get("visiblePoiHudMarkers") == 0
             and s10_layout is not None
+            and s10_layout.get("tabCount") == 4
+            and s10_layout.get("audioVisibleImmediate") is True
             and s10_layout.get("diffPillCount") == 5
             and s10_layout.get("allegiancePillCount") == 4
             and s10_layout.get("hudPresetPillCount") == 3
@@ -2459,6 +2489,9 @@ def main() -> int:
             and s32_stats.get("worldMapOpen") is False
             and s32_stats.get("fieldGuideOpen") is False
             and s32_layout_1280.get("allFourRuleStrips") is True
+            and s32_layout_1280.get("rulesDrawerCollapsedByDefault") is True
+            and s32_layout_1280.get("rulesDrawerExpandedOnClick") is True
+            and len(s32_layout_1280.get("rulesSummaryText", "")) > 8
             and s32_layout_1280.get("hangarFound") is True
             and s32_layout_1280["panelRect"] is not None
             and s32_layout_1280["panelRect"]["top"] >= 0
@@ -2780,11 +2813,10 @@ def main() -> int:
         assert len(shot_reports) == 54, f"Expected 54 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 54/54 screenshots captured, 0 errors, v0.047, 4 shaders, "
-            "0 runtime compiles, Calm HUD Density Presets (Minimal/Standard/Tactical), "
-            "2-Column Coalition War Room, Competitive CTF Arena + Overhead Ceiling, "
-            "Coalition Grid War Frontline, Citadel Assault Nexus Conduit Surge, World Perimeter Barrier "
-            "& 3D Vehicle Hangar verified."
+            "\nVISUAL VERIFICATION PASSED: 54/54 screenshots captured, 0 errors, v0.048, 4 shaders, "
+            "0 runtime compiles, Approachable Start Screen, 4-Tab Settings, Collapsible War Room Rules Drawer, "
+            "3-Tab 3D Vehicle Hangar, Filtered Tactical World Map, Calm HUD Density Presets (Minimal/Standard/Tactical), "
+            "Competitive CTF Arena + Overhead Ceiling & World Perimeter Barrier verified."
         )
         return 0
     finally:

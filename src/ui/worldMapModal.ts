@@ -54,10 +54,33 @@ export interface WorldMapRenderState {
   readonly sovereignCores?: readonly SovereignCoreMapSnapshot[];
 }
 
+export type WorldMapLayerId = 'objectives' | 'relics' | 'pilots' | 'gates' | 'terrain';
+
+export interface WorldMapLayerState {
+  objectives: boolean;
+  relics: boolean;
+  pilots: boolean;
+  gates: boolean;
+  terrain: boolean;
+}
+
 export interface WorldMapModalCallbacks {
   onClose?: () => void;
   onUiInteract?: () => void;
 }
+
+const WORLD_MAP_LAYERS: readonly {
+  readonly id: WorldMapLayerId;
+  readonly label: string;
+  readonly defaultOn: boolean;
+  readonly title: string;
+}[] = Object.freeze([
+  { id: 'objectives', label: 'Objectives', defaultOn: true, title: 'Sovereign Cores, Checkpoints, Signals & Grand Plans' },
+  { id: 'relics', label: 'Relics', defaultOn: true, title: 'Relic Shrines & Blueprint Vaults' },
+  { id: 'pilots', label: 'Pilots', defaultOn: true, title: 'Co-Op & AI Pilots' },
+  { id: 'gates', label: 'Gates', defaultOn: false, title: 'Relay Gates & NPC Fleets (off by default to reduce clutter)' },
+  { id: 'terrain', label: 'Terrain', defaultOn: true, title: 'Topography, Fault Rifts, Tunnels & Megastructure Halls' },
+]);
 
 const WORLD_MAP_STYLE_ID = 'glow-world-map-modal-styles';
 const MIN_ZOOM_PX_PER_M = 0.22;
@@ -68,10 +91,10 @@ const WORLD_MAP_CSS = /* css */ `
 .glow-worldmap-panel {
   width: min(980px, 92vw);
   height: min(680px, 86vh);
-  padding: 16px 22px 14px;
+  padding: 15px 20px 13px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   background: rgba(3, 7, 15, 0.96);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
@@ -90,6 +113,74 @@ const WORLD_MAP_CSS = /* css */ `
 }
 .glow-worldmap-controls .gvec-icon-btn {
   white-space: nowrap;
+}
+.glow-worldmap-layerbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.glow-worldmap-layerbar.hidden {
+  display: none;
+}
+.glow-worldmap-layer-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.glow-worldmap-layer-label {
+  font-family: var(--font-mono);
+  font-size: 8.8px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--gvec-text-dim);
+  text-transform: uppercase;
+  margin-right: 2px;
+}
+.glow-worldmap-chip {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  background: rgba(6, 14, 28, 0.78);
+  border: 1px solid rgba(148, 200, 232, 0.24);
+  clip-path: var(--gvec-chamfer-sm);
+  color: rgba(176, 212, 236, 0.72);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  cursor: pointer;
+  outline: none;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+.glow-worldmap-chip:hover,
+.glow-worldmap-chip:focus-visible {
+  border-color: rgba(44, 246, 255, 0.62);
+  color: #ffffff;
+}
+.glow-worldmap-chip-dot {
+  width: 6px;
+  height: 6px;
+  transform: rotate(45deg);
+  border: 1px solid rgba(148, 200, 232, 0.5);
+  background: transparent;
+}
+.glow-worldmap-chip.active {
+  background: rgba(44, 246, 255, 0.16);
+  border-color: var(--gvec-cyan, #2cf6ff);
+  color: #e8fdff;
+  box-shadow: 0 0 10px rgba(44, 246, 255, 0.18);
+}
+.glow-worldmap-chip.active .glow-worldmap-chip-dot {
+  border-color: #ffffff;
+  background: var(--gvec-cyan, #2cf6ff);
+  box-shadow: 0 0 6px var(--gvec-cyan, #2cf6ff);
 }
 .glow-worldmap-viewport {
   position: relative;
@@ -131,28 +222,32 @@ const WORLD_MAP_CSS = /* css */ `
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 10px 14px;
-  padding: 7px 12px;
+  padding: 6px 12px;
   background: rgba(6, 14, 28, 0.72);
   border: 1px solid rgba(44, 246, 255, 0.2);
   clip-path: var(--gvec-chamfer-sm);
   font-family: var(--font-mono);
-  font-size: 9.5px;
-  letter-spacing: 0.11em;
-  color: rgba(206, 234, 248, 0.84);
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  color: rgba(206, 234, 248, 0.86);
   text-transform: uppercase;
 }
 .glow-worldmap-legend-items {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 14px;
+  flex-wrap: nowrap;
+  gap: 8px 13px;
+  min-width: 0;
+  overflow: hidden;
 }
 .glow-worldmap-key {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .glow-worldmap-swatch {
   width: 8px;
@@ -162,11 +257,48 @@ const WORLD_MAP_CSS = /* css */ `
 }
 `;
 
+function buildOpenWorldLegendHtml(layers: Readonly<WorldMapLayerState>): string {
+  const parts: string[] = [
+    `<span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#e8fdff;clip-path:polygon(50% 0,100% 100%,50% 72%,0 100%);"></span>Cycle</span>`,
+    `<span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="height:2px;background:#2cf6ff;"></span>Highway</span>`,
+  ];
+  if (layers.objectives) {
+    parts.push(
+      `<span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#2ee6ff;border:1.5px solid #ffffff;"></span>Checkpoint</span>`,
+      `<span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #ffbe2e;background:#2cf6ff;transform:rotate(45deg);box-shadow:0 0 6px #ffbe2e;"></span>Core / Signal</span>`,
+    );
+  }
+  if (layers.relics) {
+    parts.push(
+      `<span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#ff3ea5;clip-path:polygon(50% 0,72% 28%,100% 50%,72% 72%,50% 100%,28% 72%,0 50%,28% 28%);"></span>Relic</span>`,
+      `<span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #ffbe2e;background:rgba(255,190,46,0.28);"></span>Vault</span>`,
+    );
+  }
+  if (layers.pilots) {
+    parts.push(
+      `<span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#24ff9e;clip-path:polygon(50% 0,100% 78%,74% 100%,50% 62%,26% 100%,0 78%);"></span>Pilot</span>`,
+    );
+  }
+  if (layers.gates) {
+    parts.push(
+      `<span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #2cf6ff;transform:rotate(45deg);"></span>Relay Gate</span>`,
+      `<span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#ff3a5c;clip-path:polygon(50% 0,100% 100%,0 100%);"></span>NPC Fleet</span>`,
+    );
+  }
+  if (layers.terrain) {
+    parts.push(
+      `<span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:rgba(255,42,118,0.58);"></span>Rift / Tunnel</span>`,
+    );
+  }
+  return parts.join('');
+}
+
 /**
  * Full-screen interactive Tactical World Map modal (`M` key).
  * Adheres strictly to the Glow Vector UI Design Language (`.gvec-backdrop` + `.gvec-panel`),
  * isolates mouse-wheel zoom from `CameraRig`, supports drag-panning, `CENTER ON CYCLE`,
- * sector & Relay Gate hover tooltips, and a crisp vector legend strip.
+ * clickable layer filter chips (`OBJECTIVES`, `RELICS`, `PILOTS`, `GATES`, `TERRAIN`),
+ * pilot label de-confliction, hover tooltips, and a clean single-row filter-aware legend.
  */
 export class WorldMapModal extends BaseModal {
   private readonly viewportEl: HTMLDivElement | null = null;
@@ -175,8 +307,17 @@ export class WorldMapModal extends BaseModal {
   private readonly tooltipEl: HTMLDivElement | null = null;
   private readonly statsEl: HTMLSpanElement | null = null;
   private readonly titleEl: HTMLDivElement | null = null;
+  private readonly layerBarEl: HTMLDivElement | null = null;
   private readonly legendItemsEl: HTMLDivElement | null = null;
   private readonly callbacks: WorldMapModalCallbacks;
+
+  private readonly layers: WorldMapLayerState = {
+    objectives: true,
+    relics: true,
+    pilots: true,
+    gates: false,
+    terrain: true,
+  };
 
   private staticCanvas: HTMLCanvasElement | null = null;
   private staticCtx: CanvasRenderingContext2D | null = null;
@@ -204,14 +345,12 @@ export class WorldMapModal extends BaseModal {
 
   // Cached static POI summary counts keyed by store.version
   private cachedStatsVersion = -1;
-  private cachedMegaCount = 0;
-  private cachedGrandPlanCount = 0;
   private cachedRelicCount = 0;
   private cachedVaultCount = 0;
   private cachedGateMarkers: Array<{ readonly id: string; readonly live: boolean }> = [];
   private lastStatsText = '';
   private lastTitleText = 'TACTICAL WORLD MAP';
-  private lastLegendMode: 'open' | 'ctf' | 'tournament' = 'open';
+  private lastLegendSig = '';
 
   // Throttled & dirty-checked hover tooltip state
   private lastTooltipKey = '';
@@ -227,6 +366,11 @@ export class WorldMapModal extends BaseModal {
     super();
     this.callbacks = callbacks;
 
+    const layerChipsHtml = WORLD_MAP_LAYERS.map(
+      (layer) =>
+        `<button type="button" class="glow-worldmap-chip${layer.defaultOn ? ' active' : ''}" data-map-layer="${layer.id}" aria-pressed="${layer.defaultOn ? 'true' : 'false'}" title="${layer.title}"><span class="glow-worldmap-chip-dot"></span><span>${layer.label}</span></button>`,
+    ).join('');
+
     const backdrop = this.mountModal(container, {
       ref: 'worldMapModal',
       styles: [[WORLD_MAP_STYLE_ID, WORLD_MAP_CSS]],
@@ -241,10 +385,10 @@ export class WorldMapModal extends BaseModal {
       markup: /* html */ `
       <div class="gvec-panel glow-worldmap-panel">
         <div class="glow-worldmap-head">
-          <div style="min-width:0;">
+          <div style="min-width:0;flex:1;">
             <div data-ref="mapTitle" style="font-family:var(--font-sans);font-size:18px;font-weight:700;letter-spacing:0.26em;text-shadow:0 0 18px rgba(44,246,255,0.45);">TACTICAL WORLD MAP</div>
-            <div style="font-family:var(--font-mono);font-size:9.5px;letter-spacing:0.11em;color:var(--gvec-text-dim);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-              PAN / ZOOM &middot; <span data-ref="mapStats">0 SECTORS</span>
+            <div style="font-family:var(--font-mono);font-size:9.5px;letter-spacing:0.1em;color:var(--gvec-text-dim);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+              <span data-ref="mapStats">0 SECTORS</span>
             </div>
           </div>
           <div class="glow-worldmap-controls">
@@ -255,6 +399,14 @@ export class WorldMapModal extends BaseModal {
           </div>
         </div>
 
+        <div class="glow-worldmap-layerbar" data-ref="mapLayerBar">
+          <div class="glow-worldmap-layer-chips">
+            <span class="glow-worldmap-layer-label">LAYERS</span>
+            ${layerChipsHtml}
+          </div>
+          <span style="font-family:var(--font-mono);font-size:8.5px;letter-spacing:0.1em;color:var(--gvec-text-dim);text-transform:uppercase;">DRAG PAN &middot; SCROLL ZOOM</span>
+        </div>
+
         <div class="glow-worldmap-viewport" data-ref="viewport">
           <canvas class="glow-worldmap-canvas"></canvas>
           <div class="glow-worldmap-tooltip" data-ref="tooltip"></div>
@@ -262,29 +414,9 @@ export class WorldMapModal extends BaseModal {
 
         <div class="glow-worldmap-legend">
           <div class="glow-worldmap-legend-items" data-ref="legendItems">
-            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#e8fdff;clip-path:polygon(50% 0,100% 100%,50% 72%,0 100%);"></span>Cycle</span>
-            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#24ff9e;clip-path:polygon(50% 0,100% 78%,74% 100%,50% 62%,26% 100%,0 78%);box-shadow:0 0 6px #24ff9e;"></span>Co-Op / AI Pilot</span>
-            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#2ee6ff;border:1.5px solid #ffffff;"></span>Checkpoint</span>
-            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px dashed #ffbe2e;border-radius:50%;background:rgba(255,190,46,0.22);box-shadow:0 0 6px #ffbe2e;"></span>Nexus Surge</span>
-            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="height:2px;background:#2cf6ff;"></span>Highway</span>
-            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="height:3px;background:#dcfdff;box-shadow:0 0 6px #2cf6ff;"></span>Viaduct</span>
-            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #2cf6ff;transform:rotate(45deg);"></span>Active Gate</span>
-            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #2cf6ff;clip-path:polygon(30% 0,70% 0,100% 30%,100% 70%,70% 100%,30% 100%,0 70%,0 30%);background:rgba(44,246,255,0.22);"></span>Megastructure</span>
-            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#ffbe2e;clip-path:polygon(50% 0,65% 35%,100% 50%,65% 65%,50% 100%,35% 65%,0 50%,35% 35%);"></span>Grand Plan</span>
-            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#ff3ea5;clip-path:polygon(50% 0,72% 28%,100% 50%,72% 72%,50% 100%,28% 72%,0 50%,28% 28%);box-shadow:0 0 6px #ff3ea5;"></span>Relic Shrine</span>
-            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #ffbe2e;background:rgba(255,190,46,0.28);clip-path:polygon(22% 0,78% 0,100% 22%,100% 78%,78% 100%,22% 100%,0 78%,0 22%);"></span>Blueprint Vault</span>
-            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:rgba(255,58,92,0.5);border:1.5px solid #ff3a5c;border-radius:50%;"></span>Dispatching</span>
-            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1px solid rgba(148,176,198,0.6);transform:rotate(45deg);"></span>Silenced Gate</span>
-            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:rgba(255,42,118,0.55);"></span>Fault Rift</span>
-            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#24ff9e;clip-path:polygon(50% 10%,100% 65%,82% 95%,50% 55%,18% 95%,0 65%);box-shadow:0 0 6px #24ff9e;"></span>Elastic Bumper</span>
-            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border-left:2px solid #6cf8ff;border-right:2px solid #6cf8ff;background:rgba(4,14,28,0.92);"></span>Bore Tunnel</span>
-            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #ff3ea5;border-radius:50%;background:radial-gradient(circle,#ffffff 26%,rgba(5,10,22,0.92) 48%);box-shadow:0 0 6px #ff3ea5;"></span>Centerpiece</span>
-            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #ffbe2e;background:#2cf6ff;transform:rotate(45deg);box-shadow:0 0 6px #ffbe2e;"></span>Signal</span>
-            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#ff3a5c;clip-path:polygon(50% 0,100% 100%,0 100%);"></span>Enforcer</span>
-            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#ff942e;"></span>Harvester</span>
-            <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #ff3ea5;transform:rotate(45deg);"></span>Builder</span>
+            ${buildOpenWorldLegendHtml({ objectives: true, relics: true, pilots: true, gates: false, terrain: true })}
           </div>
-          <span style="color:var(--gvec-cyan);font-weight:700;">NORTH-UP ATLAS</span>
+          <span style="color:var(--gvec-cyan);font-weight:700;white-space:nowrap;flex-shrink:0;">NORTH-UP ATLAS</span>
         </div>
       </div>
     `,
@@ -298,6 +430,7 @@ export class WorldMapModal extends BaseModal {
     this.tooltipEl = backdrop.querySelector('[data-ref="tooltip"]');
     this.statsEl = backdrop.querySelector('[data-ref="mapStats"]');
     this.titleEl = backdrop.querySelector('[data-ref="mapTitle"]');
+    this.layerBarEl = backdrop.querySelector('[data-ref="mapLayerBar"]');
     this.legendItemsEl = backdrop.querySelector('[data-ref="legendItems"]');
 
     if (typeof document !== 'undefined') {
@@ -310,6 +443,51 @@ export class WorldMapModal extends BaseModal {
     }
 
     this.bindEvents();
+  }
+
+  getLayerState(): Readonly<WorldMapLayerState> {
+    return { ...this.layers };
+  }
+
+  setLayerVisible(layer: WorldMapLayerId, visible: boolean): void {
+    const next = Boolean(visible);
+    if (this.layers[layer] === next) return;
+    this.layers[layer] = next;
+    this.staticCacheKey = '';
+    this.lastLegendSig = '';
+    this.renderDirty = true;
+    this.syncLayerChips();
+    if (this.isOpen && this.lastState) {
+      this.render(this.lastState);
+    }
+  }
+
+  toggleLayer(layer: WorldMapLayerId): boolean {
+    const next = !this.layers[layer];
+    this.setLayerVisible(layer, next);
+    return next;
+  }
+
+  private syncLayerChips(): void {
+    const root = this.backdrop;
+    if (!root) return;
+    root.querySelectorAll<HTMLButtonElement>('[data-map-layer]').forEach((btn) => {
+      const id = btn.dataset['mapLayer'] as WorldMapLayerId | undefined;
+      if (!id || !(id in this.layers)) return;
+      const active = this.layers[id];
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  }
+
+  private getLayersBitmask(): number {
+    return (
+      (this.layers.objectives ? 1 : 0) |
+      (this.layers.relics ? 2 : 0) |
+      (this.layers.pilots ? 4 : 0) |
+      (this.layers.gates ? 8 : 0) |
+      (this.layers.terrain ? 16 : 0)
+    );
   }
 
   private refreshViewportMetrics(): void {
@@ -387,6 +565,15 @@ export class WorldMapModal extends BaseModal {
       },
       { passive: false },
     );
+
+    root.querySelectorAll<HTMLButtonElement>('[data-map-layer]').forEach((btn) => {
+      const layerId = btn.dataset['mapLayer'] as WorldMapLayerId | undefined;
+      if (!layerId) return;
+      btn.addEventListener('click', () => {
+        this.callbacks.onUiInteract?.();
+        this.toggleLayer(layerId);
+      });
+    });
 
     root.querySelector('[data-action="center"]')?.addEventListener('click', () => {
       this.callbacks.onUiInteract?.();
@@ -474,8 +661,6 @@ export class WorldMapModal extends BaseModal {
   ): void {
     if (this.cachedStatsVersion === storeVersion) return;
     this.cachedStatsVersion = storeVersion;
-    let megaCount = 0;
-    let grandPlanCount = 0;
     let relicCount = 0;
     let vaultCount = 0;
     const gateMarkers: Array<{ readonly id: string; readonly live: boolean }> = [];
@@ -483,11 +668,7 @@ export class WorldMapModal extends BaseModal {
       const markers = explored[i]!.markers;
       for (let j = 0; j < markers.length; j++) {
         const m = markers[j]!;
-        if (m.kind === 'megastructure_interior') {
-          megaCount++;
-        } else if (m.kind === 'grand_plan_site') {
-          grandPlanCount++;
-        } else if (m.kind === 'relic_shrine') {
+        if (m.kind === 'relic_shrine') {
           relicCount++;
         } else if (m.kind === 'blueprint_vault') {
           vaultCount++;
@@ -496,8 +677,6 @@ export class WorldMapModal extends BaseModal {
         }
       }
     }
-    this.cachedMegaCount = megaCount;
-    this.cachedGrandPlanCount = grandPlanCount;
     this.cachedRelicCount = relicCount;
     this.cachedVaultCount = vaultCount;
     this.cachedGateMarkers = gateMarkers;
@@ -633,29 +812,36 @@ export class WorldMapModal extends BaseModal {
     }
     ctx.restore();
 
-    const checkpoints = getBorderCheckpoints();
-    for (let i = 0; i < checkpoints.length; i++) {
-      const cp = checkpoints[i]!;
-      const cpx = cx + (cp.x - panX) * scale;
-      const cpy = cy + (cp.z - panZ) * scale;
-      if (cpx < -14 || cpx > cssW + 14 || cpy < -14 || cpy > cssH + 14) continue;
-      const liveOwner = state.store.getCheckpointOwner(cp.id) ?? cp.factionId;
-      const captured = liveOwner !== cp.factionId;
-      const ownerColor = FACTION_DEFINITIONS[liveOwner].cssColor;
-      const w = cp.axis === 'x' ? 5 : 8;
-      const h = cp.axis === 'x' ? 8 : 5;
-      if (captured) {
-        ctx.beginPath();
-        ctx.arc(cpx, cpy, 7.5, 0, Math.PI * 2);
-        ctx.strokeStyle = ownerColor;
-        ctx.lineWidth = 1.4;
-        ctx.stroke();
+    const matchModeStatic = state.matchState?.mode ?? null;
+    const isCompStatic = matchModeStatic === 'capture_the_flag' || matchModeStatic === 'stock_tournament';
+    const showObjectivesStatic = isCompStatic || this.layers.objectives;
+    const showTerrainStatic = isCompStatic || this.layers.terrain;
+
+    if (showObjectivesStatic && !isCompStatic) {
+      const checkpoints = getBorderCheckpoints();
+      for (let i = 0; i < checkpoints.length; i++) {
+        const cp = checkpoints[i]!;
+        const cpx = cx + (cp.x - panX) * scale;
+        const cpy = cy + (cp.z - panZ) * scale;
+        if (cpx < -14 || cpx > cssW + 14 || cpy < -14 || cpy > cssH + 14) continue;
+        const liveOwner = state.store.getCheckpointOwner(cp.id) ?? cp.factionId;
+        const captured = liveOwner !== cp.factionId;
+        const ownerColor = FACTION_DEFINITIONS[liveOwner].cssColor;
+        const w = cp.axis === 'x' ? 5 : 8;
+        const h = cp.axis === 'x' ? 8 : 5;
+        if (captured) {
+          ctx.beginPath();
+          ctx.arc(cpx, cpy, 7.5, 0, Math.PI * 2);
+          ctx.strokeStyle = ownerColor;
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+        }
+        ctx.fillStyle = ownerColor;
+        ctx.strokeStyle = captured ? '#ffffff' : '#040a14';
+        ctx.lineWidth = captured ? 1.25 : 1;
+        ctx.fillRect(cpx - w * 0.5, cpy - h * 0.5, w, h);
+        ctx.strokeRect(cpx - w * 0.5, cpy - h * 0.5, w, h);
       }
-      ctx.fillStyle = ownerColor;
-      ctx.strokeStyle = captured ? '#ffffff' : '#040a14';
-      ctx.lineWidth = captured ? 1.25 : 1;
-      ctx.fillRect(cpx - w * 0.5, cpy - h * 0.5, w, h);
-      ctx.strokeRect(cpx - w * 0.5, cpy - h * 0.5, w, h);
     }
 
     // 2. Explored sectors (biome tint, batched topography, border, coordinate label, rare fault rifts)
@@ -672,16 +858,18 @@ export class WorldMapModal extends BaseModal {
       const pal = BIOME_MAP_PALETTE[sec.biomeId];
       ctx.fillStyle = pal.fill;
       ctx.fillRect(x0, y0, secPx, secPx);
-      drawSectorTopography(ctx, sec, fastWorldToScreen, {
-        shadeAlpha: 0.28,
-        contourLineWidth: 0.75,
-        indexLineWidth: 1.25,
-      });
+      if (showTerrainStatic) {
+        drawSectorTopography(ctx, sec, fastWorldToScreen, {
+          shadeAlpha: 0.28,
+          contourLineWidth: 0.75,
+          indexLineWidth: 1.25,
+        });
+      }
       ctx.strokeStyle = pal.stroke;
       ctx.lineWidth = 1.1;
       ctx.strokeRect(x0, y0, secPx, secPx);
 
-      if (sec.riftCells.length > 0) {
+      if (showTerrainStatic && sec.riftCells.length > 0) {
         ctx.fillStyle = 'rgba(255, 42, 118, 0.42)';
         const halfCell = cellPx * 0.5;
         for (let r = 0; r < sec.riftCells.length; r++) {
@@ -716,46 +904,48 @@ export class WorldMapModal extends BaseModal {
       },
     );
 
-    // 3b. Static non-animated POIs (Megastructures, Elastic Bumpers, Bore Tunnels, Landmarks)
-    const symbolScale = Math.max(0.85, Math.min(1.35, scale * 1.85));
-    for (let i = 0; i < explored.length; i++) {
-      const sec = explored[i]!;
-      const x0 = cx + (sec.sx * SECTOR_SIZE - halfSec - panX) * scale;
-      const y0 = cy + (sec.sz * SECTOR_SIZE - halfSec - panZ) * scale;
-      if (x0 + secPx < -24 || x0 > cssW + 24 || y0 + secPx < -24 || y0 > cssH + 24) continue;
+    // 3b. Static non-animated terrain POIs (Megastructures, Elastic Bumpers, Bore Tunnels, Landmarks)
+    if (showTerrainStatic) {
+      const symbolScale = Math.max(0.85, Math.min(1.35, scale * 1.85));
+      for (let i = 0; i < explored.length; i++) {
+        const sec = explored[i]!;
+        const x0 = cx + (sec.sx * SECTOR_SIZE - halfSec - panX) * scale;
+        const y0 = cy + (sec.sz * SECTOR_SIZE - halfSec - panZ) * scale;
+        if (x0 + secPx < -24 || x0 > cssW + 24 || y0 + secPx < -24 || y0 > cssH + 24) continue;
 
-      const markers = sec.markers;
-      for (let j = 0; j < markers.length; j++) {
-        const m = markers[j]!;
-        if (
-          m.kind !== 'megastructure_interior' &&
-          m.kind !== 'elastic_bumper' &&
-          m.kind !== 'mountain_tunnel' &&
-          m.kind !== 'landmark'
-        ) {
-          continue;
-        }
-        const mx = cx + (m.x - panX) * scale;
-        const my = cy + (m.z - panZ) * scale;
-        if (mx < -20 || mx > cssW + 20 || my < -20 || my > cssH + 20) continue;
-        if (m.kind === 'megastructure_interior') {
-          drawMegastructureSymbol(ctx, mx, my, BIOME_MAP_PALETTE[sec.biomeId].accent, symbolScale);
-        } else if (m.kind === 'elastic_bumper') {
-          drawElasticBumperSymbol(ctx, mx, my, -(m.yaw ?? 0), symbolScale);
-        } else if (m.kind === 'mountain_tunnel') {
-          drawMountainTunnelSymbol(ctx, mx, my, -(m.yaw ?? 0), symbolScale);
-        } else {
-          ctx.save();
-          ctx.translate(mx, my);
-          ctx.beginPath();
-          ctx.moveTo(0, -4.2 * symbolScale);
-          ctx.lineTo(3.8 * symbolScale, 3.2 * symbolScale);
-          ctx.lineTo(-3.8 * symbolScale, 3.2 * symbolScale);
-          ctx.closePath();
-          ctx.strokeStyle = 'rgba(210, 245, 255, 0.72)';
-          ctx.lineWidth = 1.1;
-          ctx.stroke();
-          ctx.restore();
+        const markers = sec.markers;
+        for (let j = 0; j < markers.length; j++) {
+          const m = markers[j]!;
+          if (
+            m.kind !== 'megastructure_interior' &&
+            m.kind !== 'elastic_bumper' &&
+            m.kind !== 'mountain_tunnel' &&
+            m.kind !== 'landmark'
+          ) {
+            continue;
+          }
+          const mx = cx + (m.x - panX) * scale;
+          const my = cy + (m.z - panZ) * scale;
+          if (mx < -20 || mx > cssW + 20 || my < -20 || my > cssH + 20) continue;
+          if (m.kind === 'megastructure_interior') {
+            drawMegastructureSymbol(ctx, mx, my, BIOME_MAP_PALETTE[sec.biomeId].accent, symbolScale);
+          } else if (m.kind === 'elastic_bumper') {
+            drawElasticBumperSymbol(ctx, mx, my, -(m.yaw ?? 0), symbolScale);
+          } else if (m.kind === 'mountain_tunnel') {
+            drawMountainTunnelSymbol(ctx, mx, my, -(m.yaw ?? 0), symbolScale);
+          } else {
+            ctx.save();
+            ctx.translate(mx, my);
+            ctx.beginPath();
+            ctx.moveTo(0, -4.2 * symbolScale);
+            ctx.lineTo(3.8 * symbolScale, 3.2 * symbolScale);
+            ctx.lineTo(-3.8 * symbolScale, 3.2 * symbolScale);
+            ctx.closePath();
+            ctx.strokeStyle = 'rgba(210, 245, 255, 0.72)';
+            ctx.lineWidth = 1.1;
+            ctx.stroke();
+            ctx.restore();
+          }
         }
       }
     }
@@ -793,6 +983,8 @@ export class WorldMapModal extends BaseModal {
           ? 'tournament'
           : 'open';
 
+    this.layerBarEl?.classList.toggle('hidden', isCompMap);
+
     if (this.titleEl) {
       const nextTitle = isCompMap ? 'TACTICAL ARENA MAP' : 'TACTICAL WORLD MAP';
       if (nextTitle !== this.lastTitleText) {
@@ -801,8 +993,10 @@ export class WorldMapModal extends BaseModal {
       }
     }
 
-    if (this.legendItemsEl && nextLegendMode !== this.lastLegendMode) {
-      this.lastLegendMode = nextLegendMode;
+    const layersMask = this.getLayersBitmask();
+    const nextLegendSig = `${nextLegendMode}|${isCompMap ? 0 : layersMask}`;
+    if (this.legendItemsEl && nextLegendSig !== this.lastLegendSig) {
+      this.lastLegendSig = nextLegendSig;
       if (nextLegendMode === 'ctf') {
         this.legendItemsEl.innerHTML = /* html */ `
           <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#e8fdff;clip-path:polygon(50% 0,100% 100%,50% 72%,0 100%);"></span>Cycle</span>
@@ -825,29 +1019,7 @@ export class WorldMapModal extends BaseModal {
           <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:rgba(255,42,118,0.55);"></span>Fault Rift</span>
         `;
       } else {
-        this.legendItemsEl.innerHTML = /* html */ `
-          <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#e8fdff;clip-path:polygon(50% 0,100% 100%,50% 72%,0 100%);"></span>Cycle</span>
-          <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#24ff9e;clip-path:polygon(50% 0,100% 78%,74% 100%,50% 62%,26% 100%,0 78%);box-shadow:0 0 6px #24ff9e;"></span>Co-Op / AI Pilot</span>
-          <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#2ee6ff;border:1.5px solid #ffffff;"></span>Checkpoint</span>
-          <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px dashed #ffbe2e;border-radius:50%;background:rgba(255,190,46,0.22);box-shadow:0 0 6px #ffbe2e;"></span>Nexus Surge</span>
-          <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="height:2px;background:#2cf6ff;"></span>Highway</span>
-          <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="height:3px;background:#dcfdff;box-shadow:0 0 6px #2cf6ff;"></span>Viaduct</span>
-          <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #2cf6ff;transform:rotate(45deg);"></span>Active Gate</span>
-          <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #2cf6ff;clip-path:polygon(30% 0,70% 0,100% 30%,100% 70%,70% 100%,30% 100%,0 70%,0 30%);background:rgba(44,246,255,0.22);"></span>Megastructure</span>
-          <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#ffbe2e;clip-path:polygon(50% 0,65% 35%,100% 50%,65% 65%,50% 100%,35% 65%,0 50%,35% 35%);"></span>Grand Plan</span>
-          <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#ff3ea5;clip-path:polygon(50% 0,72% 28%,100% 50%,72% 72%,50% 100%,28% 72%,0 50%,28% 28%);box-shadow:0 0 6px #ff3ea5;"></span>Relic Shrine</span>
-          <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #ffbe2e;background:rgba(255,190,46,0.28);clip-path:polygon(22% 0,78% 0,100% 22%,100% 78%,78% 100%,22% 100%,0 78%,0 22%);"></span>Blueprint Vault</span>
-          <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:rgba(255,58,92,0.5);border:1.5px solid #ff3a5c;border-radius:50%;"></span>Dispatching</span>
-          <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1px solid rgba(148,176,198,0.6);transform:rotate(45deg);"></span>Silenced Gate</span>
-          <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:rgba(255,42,118,0.55);"></span>Fault Rift</span>
-          <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#24ff9e;clip-path:polygon(50% 10%,100% 65%,82% 95%,50% 55%,18% 95%,0 65%);box-shadow:0 0 6px #24ff9e;"></span>Elastic Bumper</span>
-          <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border-left:2px solid #6cf8ff;border-right:2px solid #6cf8ff;background:rgba(4,14,28,0.92);"></span>Bore Tunnel</span>
-          <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #ff3ea5;border-radius:50%;background:radial-gradient(circle,#ffffff 26%,rgba(5,10,22,0.92) 48%);box-shadow:0 0 6px #ff3ea5;"></span>Centerpiece</span>
-          <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #ffbe2e;background:#2cf6ff;transform:rotate(45deg);box-shadow:0 0 6px #ffbe2e;"></span>Signal</span>
-          <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#ff3a5c;clip-path:polygon(50% 0,100% 100%,0 100%);"></span>Enforcer</span>
-          <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="background:#ff942e;"></span>Harvester</span>
-          <span class="glow-worldmap-key"><span class="glow-worldmap-swatch" style="border:1.5px solid #ff3ea5;transform:rotate(45deg);"></span>Builder</span>
-        `;
+        this.legendItemsEl.innerHTML = buildOpenWorldLegendHtml(this.layers);
       }
     }
 
@@ -871,12 +1043,10 @@ export class WorldMapModal extends BaseModal {
         nextStatsText = `STOCK TOURNAMENT · ${arenaSpanM}M ARENA · ${alive}/${total} ALIVE · ${wardenCount} WARDENS · ${Math.round(this.zoomPxPerMeter * 100)}%`;
       } else {
         let liveGates = 0;
-        let silencedGates = 0;
         for (let i = 0; i < this.cachedGateMarkers.length; i++) {
           const gm = this.cachedGateMarkers[i]!;
           const rt = liveGateMap.get(gm.id);
           if (rt ? rt.live : gm.live) liveGates++;
-          else silencedGates++;
         }
         const coresTotal = state.sovereignCores?.length ?? 0;
         let coresLib = 0;
@@ -887,7 +1057,7 @@ export class WorldMapModal extends BaseModal {
         }
         const coresText = coresTotal > 0 ? ` · CORES ${coresLib}/${coresTotal}` : '';
         nextStatsText =
-          `${explored.length} SECTORS · ${this.cachedMegaCount} HALLS · ${this.cachedRelicCount} RELICS · ${this.cachedVaultCount} VAULTS · ${this.cachedGrandPlanCount} GRAND PLANS · ${liveGates} GATES · ${silencedGates} SILENCED${coresText} · ${Math.round(this.zoomPxPerMeter * 100)}%`;
+          `${explored.length} SECTORS · ${this.cachedRelicCount} RELICS · ${this.cachedVaultCount} VAULTS · ${liveGates} GATES${coresText} · ${Math.round(this.zoomPxPerMeter * 100)}%`;
       }
       if (nextStatsText !== this.lastStatsText) {
         this.statsEl.textContent = nextStatsText;
@@ -912,9 +1082,9 @@ export class WorldMapModal extends BaseModal {
     const minWorldZ = panZ - (cy + 40) / scale;
     const maxWorldZ = panZ + (cy + 40) / scale;
 
-    // 1..3. Static atlas layer (offscreen cached; rebuilt ONLY on pan/zoom/resize/seed/store.version change)
+    // 1..3. Static atlas layer (offscreen cached; rebuilt ONLY on pan/zoom/resize/seed/store/layer change)
     const nextStaticKey =
-      `${panX.toFixed(3)}|${panZ.toFixed(3)}|${scale.toFixed(5)}|${cssW}|${cssH}|${dpr}|${state.seed}|${state.store.version}`;
+      `${panX.toFixed(3)}|${panZ.toFixed(3)}|${scale.toFixed(5)}|${cssW}|${cssH}|${dpr}|${state.seed}|${state.store.version}|${isCompMap ? 'c' : layersMask}`;
     if (this.staticCanvas && this.staticCtx) {
       if (this.staticCanvas.width !== targetW || this.staticCanvas.height !== targetH) {
         this.staticCanvas.width = targetW;
@@ -963,94 +1133,106 @@ export class WorldMapModal extends BaseModal {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
 
-    // 4. Dynamic & pulsing POIs (suppressed in competitive arenas for clean tactical readability)
+    // 4. Dynamic & pulsing POIs (suppressed in competitive arenas; filtered by layer chips in open world)
     const symbolScale = Math.max(0.85, Math.min(1.35, scale * 1.85));
     const secPx = SECTOR_SIZE * scale;
     const halfSec = SECTOR_SIZE * 0.5;
-    if (!isCompMap) {
-      for (let i = 0; i < explored.length; i++) {
-        const sec = explored[i]!;
-        const x0 = cx + (sec.sx * SECTOR_SIZE - halfSec - panX) * scale;
-        const y0 = cy + (sec.sz * SECTOR_SIZE - halfSec - panZ) * scale;
-        if (x0 + secPx < -24 || x0 > cssW + 24 || y0 + secPx < -24 || y0 > cssH + 24) continue;
+    const showObjectives = isCompMap || this.layers.objectives;
+    const showRelics = !isCompMap && this.layers.relics;
+    const showGates = !isCompMap && this.layers.gates;
+    const showPilots = isCompMap || this.layers.pilots;
 
-        const markers = sec.markers;
-        for (let j = 0; j < markers.length; j++) {
-          const m = markers[j]!;
-          if (
-            m.kind === 'megastructure_interior' ||
-            m.kind === 'elastic_bumper' ||
-            m.kind === 'mountain_tunnel' ||
-            m.kind === 'landmark'
-          ) {
-            continue;
-          }
-          const mx = cx + (m.x - panX) * scale;
-          const my = cy + (m.z - panZ) * scale;
-          if (mx < -20 || mx > cssW + 20 || my < -20 || my > cssH + 20) continue;
-          if (m.kind === 'relay_gate' && m.factionId) {
-            const rt = liveGateMap.get(m.id);
-            const live = rt ? rt.live : m.live;
-            const dispatching = Boolean(rt?.dispatching);
-            drawRelayGateSymbol(
-              ctx,
-              mx,
-              my,
-              m.factionId,
-              live,
-              dispatching,
-              state.elapsedSec,
-              symbolScale,
-              state.lockedTargetId === m.id,
-            );
-          } else if (m.kind === 'grand_plan_site') {
-            const gpColor = m.factionId ? FACTION_DEFINITIONS[m.factionId].cssColor : '#ffbe2e';
-            drawGrandPlanSymbol(
-              ctx,
-              mx,
-              my,
-              gpColor,
-              state.elapsedSec,
-              symbolScale,
-              m.grandPlanStatus !== 'grafted',
-            );
-          } else if (m.kind === 'relic_shrine') {
-            drawRelicShrineSymbol(
-              ctx,
-              mx,
-              my,
-              m.rewardAccentCss ?? '#ff3ea5',
-              state.elapsedSec,
-              m.live,
-              symbolScale,
-            );
-          } else if (m.kind === 'blueprint_vault') {
-            const facColor = m.factionId ? FACTION_DEFINITIONS[m.factionId].cssColor : '#ffbe2e';
-            drawBlueprintVaultSymbol(
-              ctx,
-              mx,
-              my,
-              facColor,
-              m.rewardAccentCss ?? '#ffbe2e',
-              m.live,
-              symbolScale,
-              state.lockedTargetId === m.id,
-            );
-          } else if (m.kind === 'regional_centerpiece') {
-            drawCenterpieceSymbol(
-              ctx,
-              mx,
-              my,
-              m.rewardAccentCss ?? '#ff3ea5',
-              state.elapsedSec,
-              symbolScale * 1.12,
-            );
+    if (!isCompMap) {
+      if (showGates || showObjectives || showRelics) {
+        for (let i = 0; i < explored.length; i++) {
+          const sec = explored[i]!;
+          const x0 = cx + (sec.sx * SECTOR_SIZE - halfSec - panX) * scale;
+          const y0 = cy + (sec.sz * SECTOR_SIZE - halfSec - panZ) * scale;
+          if (x0 + secPx < -24 || x0 > cssW + 24 || y0 + secPx < -24 || y0 > cssH + 24) continue;
+
+          const markers = sec.markers;
+          for (let j = 0; j < markers.length; j++) {
+            const m = markers[j]!;
+            if (
+              m.kind === 'megastructure_interior' ||
+              m.kind === 'elastic_bumper' ||
+              m.kind === 'mountain_tunnel' ||
+              m.kind === 'landmark'
+            ) {
+              continue;
+            }
+            const mx = cx + (m.x - panX) * scale;
+            const my = cy + (m.z - panZ) * scale;
+            if (mx < -20 || mx > cssW + 20 || my < -20 || my > cssH + 20) continue;
+            if (m.kind === 'relay_gate' && m.factionId) {
+              if (!showGates) continue;
+              const rt = liveGateMap.get(m.id);
+              const live = rt ? rt.live : m.live;
+              const dispatching = Boolean(rt?.dispatching);
+              drawRelayGateSymbol(
+                ctx,
+                mx,
+                my,
+                m.factionId,
+                live,
+                dispatching,
+                state.elapsedSec,
+                symbolScale,
+                state.lockedTargetId === m.id,
+              );
+            } else if (m.kind === 'grand_plan_site') {
+              if (!showObjectives) continue;
+              const gpColor = m.factionId ? FACTION_DEFINITIONS[m.factionId].cssColor : '#ffbe2e';
+              drawGrandPlanSymbol(
+                ctx,
+                mx,
+                my,
+                gpColor,
+                state.elapsedSec,
+                symbolScale,
+                m.grandPlanStatus !== 'grafted',
+              );
+            } else if (m.kind === 'relic_shrine') {
+              if (!showRelics) continue;
+              drawRelicShrineSymbol(
+                ctx,
+                mx,
+                my,
+                m.rewardAccentCss ?? '#ff3ea5',
+                state.elapsedSec,
+                m.live,
+                symbolScale,
+              );
+            } else if (m.kind === 'blueprint_vault') {
+              if (!showRelics) continue;
+              const facColor = m.factionId ? FACTION_DEFINITIONS[m.factionId].cssColor : '#ffbe2e';
+              drawBlueprintVaultSymbol(
+                ctx,
+                mx,
+                my,
+                facColor,
+                m.rewardAccentCss ?? '#ffbe2e',
+                m.live,
+                symbolScale,
+                state.lockedTargetId === m.id,
+              );
+            } else if (m.kind === 'regional_centerpiece') {
+              if (!showObjectives) continue;
+              drawCenterpieceSymbol(
+                ctx,
+                mx,
+                my,
+                m.rewardAccentCss ?? '#ff3ea5',
+                state.elapsedSec,
+                symbolScale * 1.12,
+              );
+            }
           }
         }
       }
 
-      // 4b. Grid Convergence Sovereign Cores (always visible across open-world atlas as campaign anchors)
-      if (state.sovereignCores && state.sovereignCores.length > 0) {
+      // 4b. Grid Convergence Sovereign Cores
+      if (showObjectives && state.sovereignCores && state.sovereignCores.length > 0) {
         for (let i = 0; i < state.sovereignCores.length; i++) {
           const core = state.sovereignCores[i]!;
           const cxCore = cx + (core.x - panX) * scale;
@@ -1061,13 +1243,16 @@ export class WorldMapModal extends BaseModal {
       }
     }
 
-    // 5. Live autonomous actors
-    for (let i = 0; i < state.actors.length; i++) {
-      const actor = state.actors[i]!;
-      const ax = cx + (actor.x - panX) * scale;
-      const ay = cy + (actor.z - panZ) * scale;
-      if (ax < -16 || ax > cssW + 16 || ay < -16 || ay > cssH + 16) continue;
-      drawActorSymbol(ctx, ax, ay, actor, symbolScale, state.lockedTargetId === actor.id);
+    // 5. Live autonomous actors (Neutral Wardens always shown in competitive arenas; open-world NPCs toggle with GATES)
+    if (isCompMap || showGates) {
+      for (let i = 0; i < state.actors.length; i++) {
+        const actor = state.actors[i]!;
+        if (isCompMap && actor.role !== 'peacekeeper') continue;
+        const ax = cx + (actor.x - panX) * scale;
+        const ay = cy + (actor.z - panZ) * scale;
+        if (ax < -16 || ax > cssW + 16 || ay < -16 || ay > cssH + 16) continue;
+        drawActorSymbol(ctx, ax, ay, actor, symbolScale, state.lockedTargetId === actor.id);
+      }
     }
 
     // 5b. Handshake POI ping highlight & Active Faction Signal waypoint + dashed vector line
@@ -1083,7 +1268,7 @@ export class WorldMapModal extends BaseModal {
     const px = cx + (state.playerX - panX) * scale;
     const py = cy + (state.playerZ - panZ) * scale;
     const activeSignal = state.store.getActiveSignalWaypoint();
-    if (activeSignal) {
+    if (showObjectives && activeSignal) {
       const sigX = cx + (activeSignal.x - panX) * scale;
       const sigY = cy + (activeSignal.z - panZ) * scale;
       ctx.save();
@@ -1125,7 +1310,7 @@ export class WorldMapModal extends BaseModal {
         }
       }
       const surge = matchState.war.nexusSurge;
-      if (surge.active) {
+      if (showObjectives && surge.active) {
         const sxSurge = cx + (surge.x - panX) * scale;
         const sySurge = cy + (surge.z - panZ) * scale;
         drawNexusSurgeOverlay(
@@ -1138,29 +1323,62 @@ export class WorldMapModal extends BaseModal {
           symbolScale * 1.15,
         );
       }
-      for (let i = 0; i < matchState.war.checkpoints.length; i++) {
-        const cp = matchState.war.checkpoints[i]!;
-        if (!cp.contested && cp.captureProgress <= 0) continue;
-        const cpx = cx + (cp.x - panX) * scale;
-        const cpy = cy + (cp.z - panZ) * scale;
-        if (cpx < -24 || cpx > cssW + 24 || cpy < -24 || cpy > cssH + 24) continue;
-        drawCheckpointCaptureRing(ctx, cpx, cpy, cp, state.elapsedSec, symbolScale * 1.1);
+      if (showObjectives) {
+        for (let i = 0; i < matchState.war.checkpoints.length; i++) {
+          const cp = matchState.war.checkpoints[i]!;
+          if (!cp.contested && cp.captureProgress <= 0) continue;
+          const cpx = cx + (cp.x - panX) * scale;
+          const cpy = cy + (cp.z - panZ) * scale;
+          if (cpx < -24 || cpx > cssW + 24 || cpy < -24 || cpy > cssH + 24) continue;
+          drawCheckpointCaptureRing(ctx, cpx, cpy, cp, state.elapsedSec, symbolScale * 1.1);
+        }
       }
     }
 
-    // 5d. Remote human & autonomous AI pilots (directional winged chevrons + [AI]/wingman/crown halos)
-    if (state.remotePilots && state.remotePilots.length > 0) {
+    // 5d. Remote human & autonomous AI pilots with lightweight label de-confliction
+    if (showPilots && state.remotePilots && state.remotePilots.length > 0) {
+      const placedBoxes: Array<{ readonly x0: number; readonly y0: number; readonly x1: number; readonly y1: number }> = [];
+      const candidateOffsets = [0, 14, -14, 28, -28] as const;
+      const baseLabelH = 12;
+      const rScaled = 6.2 * symbolScale;
+
       for (let i = 0; i < state.remotePilots.length; i++) {
         const pilot = state.remotePilots[i]!;
         const rx = cx + (pilot.x - panX) * scale;
         const ry = cy + (pilot.z - panZ) * scale;
         if (rx < -24 || rx > cssW + 24 || ry < -24 || ry > cssH + 24) continue;
+
+        const approxW = Math.max(44, (pilot.name.length + (pilot.isAi ? 5 : 0)) * 6.2 + 8);
+        const baseY = ry - rScaled * (pilot.hasCrown || pilot.isWingman ? 1.95 : 1.6);
+        let chosenOffY = 0;
+        for (let c = 0; c < candidateOffsets.length; c++) {
+          const oy = candidateOffsets[c]!;
+          const x0 = rx - approxW * 0.5;
+          const x1 = rx + approxW * 0.5;
+          const y0 = baseY + oy - baseLabelH;
+          const y1 = baseY + oy + 1;
+          let collides = false;
+          for (let b = 0; b < placedBoxes.length; b++) {
+            const box = placedBoxes[b]!;
+            if (x0 < box.x1 + 3 && x1 > box.x0 - 3 && y0 < box.y1 + 2 && y1 > box.y0 - 2) {
+              collides = true;
+              break;
+            }
+          }
+          if (!collides) {
+            chosenOffY = oy;
+            placedBoxes.push({ x0, y0, x1, y1 });
+            break;
+          }
+        }
+
         drawRemotePilotSymbol(ctx, rx, ry, pilot.yaw, pilot.formId, pilot.name, pilot.isHost, symbolScale, {
           isAi: pilot.isAi,
           factionId: pilot.factionId,
           isWingman: pilot.isWingman,
           hasCrown: pilot.hasCrown,
           elapsedSec: state.elapsedSec,
+          labelOffsetY: chosenOffY,
         });
       }
     }
@@ -1216,7 +1434,11 @@ export class WorldMapModal extends BaseModal {
     const hy = this.hoverCanvasY;
     const panX = this.panX;
     const panZ = this.panZ;
-    const tooltipKey = `${Math.round(hx)}|${Math.round(hy)}|${panX.toFixed(2)}|${panZ.toFixed(2)}|${scale.toFixed(4)}|${state.store.version}`;
+    const matchState = state.matchState;
+    const isCompetitiveArena =
+      matchState?.mode === 'capture_the_flag' || matchState?.mode === 'stock_tournament';
+    const layersMask = isCompetitiveArena ? 31 : this.getLayersBitmask();
+    const tooltipKey = `${Math.round(hx)}|${Math.round(hy)}|${panX.toFixed(2)}|${panZ.toFixed(2)}|${scale.toFixed(4)}|${state.store.version}|${layersMask}`;
     const shouldRecompute =
       tooltipKey !== this.lastTooltipKey || state.elapsedSec - this.lastTooltipEvalSec >= 0.2;
     if (!shouldRecompute) {
@@ -1224,6 +1446,12 @@ export class WorldMapModal extends BaseModal {
     }
     this.lastTooltipKey = tooltipKey;
     this.lastTooltipEvalSec = state.elapsedSec;
+
+    const showPilots = isCompetitiveArena || this.layers.pilots;
+    const showObjectives = !isCompetitiveArena && this.layers.objectives;
+    const showRelics = !isCompetitiveArena && this.layers.relics;
+    const showGates = !isCompetitiveArena && this.layers.gates;
+    const showTerrain = !isCompetitiveArena && this.layers.terrain;
 
     const [wx, wz] = screenToWorld(hx, hy);
     const sx = worldToSectorCoord(wx);
@@ -1241,7 +1469,7 @@ export class WorldMapModal extends BaseModal {
 
     // Check remote / AI pilots first
     let html = '';
-    if (state.remotePilots && state.remotePilots.length > 0) {
+    if (showPilots && state.remotePilots && state.remotePilots.length > 0) {
       for (const pilot of state.remotePilots) {
         const rx = cx + (pilot.x - panX) * scale;
         const ry = cy + (pilot.z - panZ) * scale;
@@ -1265,8 +1493,7 @@ export class WorldMapModal extends BaseModal {
     }
 
     // Check Nexus Conduit Surge & live Border Checkpoints next
-    const matchState = state.matchState;
-    if (!html && matchState?.war.nexusSurge.active) {
+    if (!html && showObjectives && matchState?.war.nexusSurge.active) {
       const surge = matchState.war.nexusSurge;
       const sxSurge = cx + (surge.x - panX) * scale;
       const sySurge = cy + (surge.z - panZ) * scale;
@@ -1282,7 +1509,7 @@ export class WorldMapModal extends BaseModal {
           `<div style="color:var(--gvec-text-dim);">CENTRAL NEXUS (0, 0) · 45M CAPTURE ZONE</div>`;
       }
     }
-    if (!html && matchState?.war.checkpoints.length) {
+    if (!html && showObjectives && matchState?.war.checkpoints.length) {
       for (const cp of matchState.war.checkpoints) {
         const cpx = cx + (cp.x - panX) * scale;
         const cpy = cy + (cp.z - panZ) * scale;
@@ -1306,7 +1533,7 @@ export class WorldMapModal extends BaseModal {
     }
 
     // Check active Faction Signal waypoint next
-    const activeSig = state.store.getActiveSignalWaypoint();
+    const activeSig = showObjectives ? state.store.getActiveSignalWaypoint() : null;
     if (!html && activeSig) {
       const sgx = cx + (activeSig.x - panX) * scale;
       const sgy = cy + (activeSig.z - panZ) * scale;
@@ -1320,7 +1547,7 @@ export class WorldMapModal extends BaseModal {
     }
 
     // Check Grid Convergence Sovereign Cores next
-    if (!html && state.sovereignCores && state.sovereignCores.length > 0) {
+    if (!html && showObjectives && state.sovereignCores && state.sovereignCores.length > 0) {
       for (const core of state.sovereignCores) {
         const gx = cx + (core.x - panX) * scale;
         const gy = cy + (core.z - panZ) * scale;
@@ -1352,7 +1579,7 @@ export class WorldMapModal extends BaseModal {
         for (const m of s.markers) {
           const gx = cx + (m.x - panX) * scale;
           const gy = cy + (m.z - panZ) * scale;
-          if (m.kind === 'relic_shrine') {
+          if (m.kind === 'relic_shrine' && showRelics) {
             if (Math.hypot(gx - hx, gy - hy) <= 15) {
               const accent = m.rewardAccentCss ?? '#ff3ea5';
               const status = m.live ? 'UNCLAIMED · APPROACH TO ABSORB' : 'ABSORBED';
@@ -1363,7 +1590,7 @@ export class WorldMapModal extends BaseModal {
                 `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)} &middot; ELEV: ${elevLabel}</div>`;
               break;
             }
-          } else if (m.kind === 'blueprint_vault') {
+          } else if (m.kind === 'blueprint_vault' && showRelics) {
             if (Math.hypot(gx - hx, gy - hy) <= 15) {
               const def = m.factionId ? FACTION_DEFINITIONS[m.factionId] : undefined;
               const accent = m.rewardAccentCss ?? '#ffbe2e';
@@ -1375,7 +1602,7 @@ export class WorldMapModal extends BaseModal {
                 `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)} &middot; ELEV: ${elevLabel}</div>`;
               break;
             }
-          } else if (m.kind === 'grand_plan_site') {
+          } else if (m.kind === 'grand_plan_site' && showObjectives) {
             if (Math.hypot(gx - hx, gy - hy) <= 15) {
               const def = m.factionId ? FACTION_DEFINITIONS[m.factionId] : undefined;
               const accent = def?.cssColor ?? '#ffbe2e';
@@ -1389,7 +1616,7 @@ export class WorldMapModal extends BaseModal {
                 `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)} &middot; ELEV: ${elevLabel}</div>`;
               break;
             }
-          } else if (m.kind === 'relay_gate' && m.factionId) {
+          } else if (m.kind === 'relay_gate' && m.factionId && showGates) {
             if (Math.hypot(gx - hx, gy - hy) <= 14) {
               const def = FACTION_DEFINITIONS[m.factionId];
               const rt = liveGateMap.get(m.id);
@@ -1408,7 +1635,7 @@ export class WorldMapModal extends BaseModal {
                 `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)} &middot; ELEV: ${elevLabel}</div>`;
               break;
             }
-          } else if (m.kind === 'elastic_bumper') {
+          } else if (m.kind === 'elastic_bumper' && showTerrain) {
             if (Math.hypot(gx - hx, gy - hy) <= 14) {
               html =
                 `<div style="color:#24ff9e;font-weight:700;">KINETIC ELASTIC REPULSE BUMPER</div>` +
@@ -1416,7 +1643,7 @@ export class WorldMapModal extends BaseModal {
                 `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)} &middot; ELEV: ${elevLabel}</div>`;
               break;
             }
-          } else if (m.kind === 'mountain_tunnel') {
+          } else if (m.kind === 'mountain_tunnel' && showTerrain) {
             if (Math.hypot(gx - hx, gy - hy) <= 15) {
               const lenTxt = m.tunnelLength ? `${m.tunnelLength}M BORE PASSAGE` : 'MOUNTAIN BORE PASSAGE';
               html =
@@ -1425,7 +1652,7 @@ export class WorldMapModal extends BaseModal {
                 `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)} &middot; ELEV: ${elevLabel}</div>`;
               break;
             }
-          } else if (m.kind === 'regional_centerpiece') {
+          } else if (m.kind === 'regional_centerpiece' && showTerrain) {
             if (Math.hypot(gx - hx, gy - hy) <= 17) {
               const accent = m.rewardAccentCss ?? '#ff3ea5';
               const peakTxt = m.centerpiecePeakM ? `PEAK +${m.centerpiecePeakM}M` : 'COLOSSAL MONUMENT';
@@ -1435,7 +1662,7 @@ export class WorldMapModal extends BaseModal {
                 `<div style="color:var(--gvec-text-dim);">SECTOR [${s.sx}, ${s.sz}] &middot; X:${Math.round(m.x)} Z:${Math.round(m.z)} &middot; ELEV: ${elevLabel}</div>`;
               break;
             }
-          } else if (m.kind === 'megastructure_interior') {
+          } else if (m.kind === 'megastructure_interior' && showTerrain) {
             if (Math.hypot(gx - hx, gy - hy) <= 15) {
               const pal = BIOME_MAP_PALETTE[s.biomeId];
               const vaultTxt = m.vaultLabel ? `VAULT: ${m.vaultLabel}` : 'ENTERABLE INTERIOR';

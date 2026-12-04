@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.047';
+export const APP_VERSION = '0.048';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,17 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.048',
+    title: 'Approachable Start Screen & Progressive-Disclosure Modals (Tabbed Settings, War Room Drawer, 3-Tab Hangar & Map Filters)',
+    date: '2026-12-04',
+    highlights: [
+      'Cleaner, Approachable Start Screen: elevated `PLAY · NORMAL` as a clear primary action above calm `SANDBOX` and `ROGUE` options, replaced cryptic abbreviations with full readable names (`Weavers`, `Architects`, `Reclaimers`, `Archivists` and `Zen` through `Apex`), streamlined the Faction Card to its pitch, fleet strip, and coalition allies/enemies, and removed the duplicate `3D VIEW` button so one crisp `3D HANGAR` button opens the showroom.',
+      '4-Tab System Settings: organized Settings into `GAMEPLAY`, `HUD & CAMERA`, `AUDIO`, and `SYSTEM` tabs so difficulty, allegiance, HUD density presets, audio sliders + 1-click Mute, and Quick Access links (`3D Hangar`, `Field Guide`, `Saves`, `Release Notes`) are each 1 click away with zero mega-scroll.',
+      'Coalition War Room Quick-Launch & Collapsible Rules Drawer: kept the 2-column `HARMONIC PACT` vs `IRON CONCORD` roster, Mode selector, and prominent `LAUNCH` CTA front-and-center while tucking Arena Size, Target, Diplomacy, Unlocks, and AI settings inside a collapsible `CUSTOMIZE RULES` drawer with a live 1-line summary chip.',
+      '3-Tab 3D Vehicle Hangar & Filtered Tactical World Map: split the Hangar inspector into `OVERVIEW` (weapon, `[Q]` Signature Ability, and 4 rating bars), `TECH SPECS`, and `DOCTRINE` tabs with dev telemetry tucked away; added clickable open-world Map Layer Filter chips (`OBJECTIVES`, `RELICS`, `PILOTS`, `GATES` off by default to remove gate clutter, `TERRAIN`), a clean single-row filter-aware legend, pilot label de-confliction, and cleaner player-facing Release Notes.',
+    ],
+  },
   {
     version: '0.047',
     title: 'Calm Gameplay HUD, Progressive Disclosure & HUD Density Presets (Minimal · Standard · Tactical)',

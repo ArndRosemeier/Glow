@@ -550,7 +550,7 @@ const MULTIPLAYER_MODAL_CSS = /* css */ `
 }
 
 .gvec-mp-mode-blurb {
-  padding: 4px 9px;
+  padding: 5px 9px;
   background: rgba(3, 10, 22, 0.8);
   border: 1px solid rgba(44, 246, 255, 0.2);
   border-left: 2px solid var(--blurb-accent, var(--gvec-cyan));
@@ -560,6 +560,70 @@ const MULTIPLAYER_MODAL_CSS = /* css */ `
   line-height: 1.34;
   letter-spacing: 0.05em;
   color: rgba(218, 242, 255, 0.9);
+}
+
+.gvec-mp-drawer-toggle {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  background: rgba(6, 16, 32, 0.86);
+  border: 1px solid rgba(44, 246, 255, 0.3);
+  clip-path: var(--gvec-chamfer-sm);
+  color: #bceeff;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  cursor: pointer;
+  outline: none;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.gvec-mp-drawer-toggle:hover,
+.gvec-mp-drawer-toggle:focus-visible {
+  background: rgba(44, 246, 255, 0.14);
+  border-color: var(--gvec-cyan);
+  color: #ffffff;
+}
+
+.gvec-mp-summary-chip {
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: rgba(190, 228, 248, 0.86);
+  text-transform: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gvec-mp-rules-drawer {
+  padding-top: 4px;
+}
+
+.gvec-mp-rules-drawer.collapsed {
+  display: none;
+}
+
+.gvec-mp-launch-cta {
+  padding: 8px 20px;
+  border-color: #2cf6ff;
+  background: linear-gradient(125deg, rgba(44, 246, 255, 0.34), rgba(14, 92, 128, 0.7) 58%, rgba(6, 30, 52, 0.9));
+  color: #ffffff;
+  font-weight: 700;
+  box-shadow: 0 0 18px rgba(44, 246, 255, 0.28);
+}
+
+.gvec-mp-launch-cta:hover:not(:disabled) {
+  background: linear-gradient(125deg, rgba(44, 246, 255, 0.48), rgba(18, 114, 154, 0.82) 58%, rgba(10, 44, 72, 0.96));
+  box-shadow: 0 0 24px rgba(44, 246, 255, 0.44);
 }
 
 .gvec-mp-foot {
@@ -590,19 +654,23 @@ function escapeHtml(value: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function statusPillLabel(status: NetConnectionStatus, configured: boolean): string {
-  if (!configured) return 'SOLO OFFLINE';
+function statusPillLabel(
+  status: NetConnectionStatus,
+  configured: boolean,
+  roomCode?: string | null,
+): string {
+  if (!configured) return 'SOLO · OFFLINE';
   switch (status) {
     case 'in_room':
-      return 'GRID LINKED';
+      return roomCode ? `ONLINE · ${roomCode}` : 'ONLINE · LINKED';
     case 'connected':
-      return 'HUB ONLINE';
+      return 'ONLINE · HUB';
     case 'connecting':
       return 'LINKING...';
     case 'error':
       return 'LINK ERROR';
     case 'offline':
-      return 'OFFLINE';
+      return 'SOLO · OFFLINE';
   }
 }
 
@@ -610,6 +678,67 @@ function formatArenaSizeLabel(size?: ArenaSizeId): string {
   if (size === 'small') return '600M SMALL';
   if (size === 'large') return '2400M LARGE';
   return '1200M MEDIUM';
+}
+
+function formatArenaSpanShort(size?: ArenaSizeId): string {
+  if (size === 'small') return '600M';
+  if (size === 'large') return '2400M';
+  return '1200M';
+}
+
+function formatAiDifficultyTitle(diff?: AiDifficultyId): string {
+  switch (diff) {
+    case 'zen':
+      return 'Zen';
+    case 'calm':
+      return 'Calm';
+    case 'veteran':
+      return 'Veteran';
+    case 'apex':
+      return 'Apex';
+    default:
+      return 'Standard';
+  }
+}
+
+function formatAiBackfillShort(mode: AiBackfillMode): string {
+  switch (mode) {
+    case 'full_war':
+      return 'Full AI (8)';
+    case 'skirmish':
+      return 'Skirmish AI';
+    case 'humans_only':
+      return 'Humans Only';
+    default:
+      return 'Auto AI';
+  }
+}
+
+function formatActiveRulesSummary(rules: CoalitionRoomRules): string {
+  const aiDiff = formatAiDifficultyTitle(rules.aiDifficulty);
+  const aiFill = formatAiBackfillShort(rules.aiBackfill);
+  if (rules.campaignStyle === 'capture_the_flag') {
+    const capTarget = rules.scoreLimit ?? 3;
+    return `${formatArenaSpanShort(rules.arenaSize)} Arena · First to ${capTarget} · ${aiFill} · AI ${aiDiff}`;
+  }
+  if (rules.campaignStyle === 'stock_tournament') {
+    const lives = rules.stockLives ?? 3;
+    const fmt = rules.combatRule === 'free_for_all' ? 'FFA' : '2v2 Teams';
+    return `${formatArenaSpanShort(rules.arenaSize)} Arena · ${lives} Lives · ${fmt} · AI ${aiDiff}`;
+  }
+  const combatShort =
+    rules.combatRule === 'coalition_pvp'
+      ? '2v2 PvP'
+      : rules.combatRule === 'coop_alliance'
+        ? 'Co-Op'
+        : 'FFA';
+  const unlockShort =
+    rules.unlockRule === 'all_unlocked'
+      ? 'All Unlocked'
+      : rules.unlockRule === 'fast_match'
+        ? 'Fast Match'
+        : 'Keep Save';
+  return `${combatShort} · ${unlockShort} · ${aiFill} · ${aiDiff}`;
 }
 
 function formatCampaignTitle(style: CampaignStyleId): string {
@@ -626,12 +755,11 @@ function formatCampaignTitle(style: CampaignStyleId): string {
 }
 
 function describeRuleCombination(rules: CoalitionRoomRules): { text: string; accent: string } {
-  const aiDiff = (rules.aiDifficulty ?? 'standard').toUpperCase();
   const arenaLabel = formatArenaSizeLabel(rules.arenaSize);
   if (rules.campaignStyle === 'capture_the_flag') {
     const capTarget = rules.scoreLimit ?? 3;
     return {
-      text: `CAPTURE THE FLAG (${arenaLabel} Arena · 65m Ceiling · First to ${capTarget} Caps) · Opponents-Only Carry (-40% Spd · 30m Flyer Cap · No Self-Return) · Neutral Wardens · AI ${aiDiff}.`,
+      text: `Symmetrical ${arenaLabel} Arena · First coalition to ${capTarget} flag captures wins · Neutral Wardens patrol.`,
       accent: '#ff4270',
     };
   }
@@ -639,29 +767,19 @@ function describeRuleCombination(rules: CoalitionRoomRules): { text: string; acc
     const lives = rules.stockLives ?? 3;
     const fmt = rules.combatRule === 'free_for_all' ? 'Free-For-All' : '2v2 Coalition Teams';
     return {
-      text: `TOURNAMENT (${arenaLabel} Arena · 65m Ceiling · ${lives} Lives · ${fmt}) · Pure Neutral Ground · Last Contender Standing Wins · Neutral Warden Anti-Rampage · AI ${aiDiff}.`,
+      text: `Pure Neutral ${arenaLabel} Arena · ${lives} lives per pilot (${fmt}) · Last contender standing wins.`,
       accent: '#24ff9e',
     };
   }
-  const styleText =
-    rules.campaignStyle === 'citadel_assault'
-      ? 'CITADEL ASSAULT (12m · 3-Phase: Border Clash → Nexus Conduit Surge → Citadel Siege)'
-      : 'GRID WAR (Persistent 3.2 km Coalition Campaign · Capture 16 Checkpoints & Shatter 2 Enemy Citadels)';
-  const combatText =
-    rules.combatRule === 'coalition_pvp'
-      ? 'Lethal 2v2 PvP (Allies Protected)'
-      : rules.combatRule === 'coop_alliance'
-        ? 'Co-Op Humans vs Boosted Enemy Coalition'
-        : '4-Way Free-For-All';
-  const unlockText =
-    rules.unlockRule === 'all_unlocked'
-      ? 'All 4 Vehicles Unlocked'
-      : rules.unlockRule === 'fast_match'
-        ? 'Fast-Match War-Progress Unlocks'
-        : 'Keep Solo Save Unlocks';
+  if (rules.campaignStyle === 'citadel_assault') {
+    return {
+      text: 'Timed 12-minute 3-phase siege: Border Clash → Nexus Conduit Surge → Enemy Citadel Siege.',
+      accent: '#ffbe2e',
+    };
+  }
   return {
-    text: `${styleText} · ${combatText} · ${unlockText} · AI ${aiDiff}.`,
-    accent: rules.campaignStyle === 'citadel_assault' ? '#ffbe2e' : '#2ee6ff',
+    text: 'Persistent 3.2 km Coalition Campaign · Capture 16 Border Checkpoints & shatter 2 enemy Citadels.',
+    accent: '#2ee6ff',
   };
 }
 
@@ -698,6 +816,7 @@ export class MultiplayerModal extends BaseModal {
   private createMode: GameMode = 'normal';
   private selectedRules: CoalitionRoomRules = defaultCoalitionRoomRules('grid_war');
   private selectedPledgedFaction: FactionId = 'weavers';
+  private rulesDrawerOpen = false;
   private copyResetTimer: ReturnType<typeof setTimeout> | null = null;
 
   private statusBadgeEl: HTMLSpanElement | null = null;
@@ -721,6 +840,10 @@ export class MultiplayerModal extends BaseModal {
   private harmonicRosterEl: HTMLDivElement | null = null;
   private ironRosterEl: HTMLDivElement | null = null;
   private rulesRoleLabelEl: HTMLSpanElement | null = null;
+  private rulesDrawerToggleEl: HTMLButtonElement | null = null;
+  private rulesDrawerLabelEl: HTMLSpanElement | null = null;
+  private rulesSummaryChipEl: HTMLSpanElement | null = null;
+  private rulesDrawerBodyEl: HTMLDivElement | null = null;
   private modeBlurbEl: HTMLDivElement | null = null;
   private launchBtnEl: HTMLButtonElement | null = null;
 
@@ -759,7 +882,17 @@ export class MultiplayerModal extends BaseModal {
     return this.state;
   }
 
+  isRulesDrawerOpen(): boolean {
+    return this.rulesDrawerOpen;
+  }
+
+  setRulesDrawerOpen(open: boolean): void {
+    this.rulesDrawerOpen = Boolean(open);
+    this.syncRulesDrawer();
+  }
+
   override open(): void {
+    this.rulesDrawerOpen = false;
     this.adoptDefaultsFromState(this.state);
     this.renderState();
     super.open();
@@ -820,20 +953,17 @@ export class MultiplayerModal extends BaseModal {
         <div class="gvec-mp-head">
           <div>
             <div style="font-family:var(--font-sans);font-size:17px;font-weight:700;letter-spacing:0.24em;text-shadow:0 0 18px rgba(44,246,255,0.45);">COALITION WAR ROOM</div>
-            <div style="font-family:var(--font-mono);font-size:9px;letter-spacing:0.15em;color:var(--gvec-text-dim);margin-top:2px;">GRID WAR · CITADEL ASSAULT · CAPTURE THE FLAG · TOURNAMENT · AI-REPLACEABLE SLOTS</div>
+            <div style="font-family:var(--font-mono);font-size:9px;letter-spacing:0.15em;color:var(--gvec-text-dim);margin-top:2px;">GRID WAR · CITADEL ASSAULT · CAPTURE THE FLAG · TOURNAMENT</div>
           </div>
           <div class="gvec-mp-head-right">
             <button type="button" class="gvec-btn" style="padding:5px 10px;font-size:9.5px;" data-action="openHangar" data-ref="openHangarBtn">◈ 3D HANGAR</button>
-            <span class="gvec-badge" data-ref="statusBadge">SOLO OFFLINE</span>
+            <span class="gvec-status-chip" data-ref="statusBadge" aria-live="polite">SOLO · OFFLINE</span>
             <button type="button" class="gvec-icon-btn" data-action="close">ESC ✕</button>
           </div>
         </div>
 
         <div class="gvec-mp-body gvec-scroll">
-          <div class="gvec-mp-banner hidden" data-ref="offlineBanner">
-            <span>SOLO WAR ROOM READY OFFLINE · SET VITE_GAMEHUB_KEY FOR LIVE GAMEHUB CO-OP</span>
-            <span class="gvec-badge gvec-badge-latest">SOLO</span>
-          </div>
+          <div class="gvec-mp-banner hidden" data-ref="offlineBanner"></div>
 
           <div class="gvec-mp-error hidden" data-ref="errorBanner"></div>
 
@@ -932,97 +1062,110 @@ export class MultiplayerModal extends BaseModal {
             </div>
           </div>
 
-          <!-- Host-Selectable Rule Strips (4 Modes + Context-Smart Competitive Arena Strips) -->
+          <!-- Primary Mode Selector + Collapsible Customize Rules Drawer -->
           <div class="gvec-mp-rules-card" data-ref="rulesCard">
             <div class="gvec-mp-rules-head">
-              <span class="gvec-mp-card-title">Room Rules</span>
+              <span class="gvec-mp-card-title">Match Mode</span>
               <span class="gvec-mp-label" data-ref="rulesRoleLabel">HOST / SOLO SELECTABLE</span>
             </div>
 
-            <div class="gvec-mp-rules-grid">
-              <div class="gvec-mp-rule-strip is-full">
-                <span class="gvec-mp-label">MODE</span>
-                <div class="gvec-seg-group" data-seg="campaignStyle">
-                  <button type="button" class="gvec-seg-btn active" data-val="grid_war">GRID WAR</button>
-                  <button type="button" class="gvec-seg-btn" data-val="citadel_assault">CITADEL ASSAULT</button>
-                  <button type="button" class="gvec-seg-btn" data-val="capture_the_flag">CAPTURE THE FLAG</button>
-                  <button type="button" class="gvec-seg-btn" data-val="stock_tournament">TOURNAMENT</button>
-                </div>
-              </div>
-
-              <div class="gvec-mp-rule-strip hidden" data-ref="arenaSizeStrip">
-                <span class="gvec-mp-label">ARENA SIZE</span>
-                <div class="gvec-seg-group" data-seg="arenaSize">
-                  <button type="button" class="gvec-seg-btn" data-val="small">SMALL 600M</button>
-                  <button type="button" class="gvec-seg-btn active" data-val="medium">MED 1200M</button>
-                  <button type="button" class="gvec-seg-btn" data-val="large">LARGE 2400M</button>
-                </div>
-              </div>
-
-              <div class="gvec-mp-rule-strip hidden" data-ref="ctfTargetStrip">
-                <span class="gvec-mp-label">TARGET</span>
-                <div class="gvec-seg-group" data-seg="scoreLimit">
-                  <button type="button" class="gvec-seg-btn active" data-val="3">3 CAPS</button>
-                  <button type="button" class="gvec-seg-btn" data-val="5">5 CAPS</button>
-                </div>
-              </div>
-
-              <div class="gvec-mp-rule-strip hidden" data-ref="tournamentLivesStrip">
-                <span class="gvec-mp-label">TARGET</span>
-                <div class="gvec-seg-group" data-seg="stockLives">
-                  <button type="button" class="gvec-seg-btn active" data-val="3">3 LIVES</button>
-                  <button type="button" class="gvec-seg-btn" data-val="5">5 LIVES</button>
-                  <button type="button" class="gvec-seg-btn" data-val="7">7 LIVES</button>
-                </div>
-              </div>
-
-              <div class="gvec-mp-rule-strip">
-                <span class="gvec-mp-label">DIPLOMACY</span>
-                <div class="gvec-seg-group" data-seg="combatRule">
-                  <button type="button" class="gvec-seg-btn active" data-val="coalition_pvp">COALITION PVP</button>
-                  <button type="button" class="gvec-seg-btn" data-val="coop_alliance">CO-OP ALLIANCE</button>
-                  <button type="button" class="gvec-seg-btn" data-val="free_for_all">FREE-FOR-ALL</button>
-                </div>
-              </div>
-
-              <div class="gvec-mp-rule-strip">
-                <span class="gvec-mp-label">UNLOCKS</span>
-                <div class="gvec-seg-group" data-seg="unlockRule">
-                  <button type="button" class="gvec-seg-btn active" data-val="all_unlocked">ALL UNLOCKED</button>
-                  <button type="button" class="gvec-seg-btn" data-val="fast_match">FAST MATCH</button>
-                  <button type="button" class="gvec-seg-btn" data-val="keep_save">KEEP SAVE</button>
-                </div>
-              </div>
-
-              <div class="gvec-mp-rule-strip">
-                <span class="gvec-mp-label">AI BACKFILL</span>
-                <div class="gvec-seg-group" data-seg="aiBackfill">
-                  <button type="button" class="gvec-seg-btn active" data-val="auto_balance">AUTO</button>
-                  <button type="button" class="gvec-seg-btn" data-val="full_war">FULL (8)</button>
-                  <button type="button" class="gvec-seg-btn" data-val="skirmish">SKIRMISH (4)</button>
-                  <button type="button" class="gvec-seg-btn" data-val="humans_only">HUMANS</button>
-                </div>
-              </div>
-
-              <div class="gvec-mp-rule-strip">
-                <span class="gvec-mp-label">AI DIFFICULTY</span>
-                <div class="gvec-seg-group" data-seg="aiDifficulty">
-                  <button type="button" class="gvec-seg-btn" data-val="zen">ZEN</button>
-                  <button type="button" class="gvec-seg-btn" data-val="calm">CALM</button>
-                  <button type="button" class="gvec-seg-btn active" data-val="standard">STD</button>
-                  <button type="button" class="gvec-seg-btn" data-val="veteran">VET</button>
-                  <button type="button" class="gvec-seg-btn" data-val="apex">APEX</button>
-                </div>
+            <div class="gvec-mp-rule-strip is-full">
+              <span class="gvec-mp-label">MODE</span>
+              <div class="gvec-seg-group" data-seg="campaignStyle">
+                <button type="button" class="gvec-seg-btn active" data-val="grid_war">GRID WAR</button>
+                <button type="button" class="gvec-seg-btn" data-val="citadel_assault">CITADEL ASSAULT</button>
+                <button type="button" class="gvec-seg-btn" data-val="capture_the_flag">CAPTURE THE FLAG</button>
+                <button type="button" class="gvec-seg-btn" data-val="stock_tournament">TOURNAMENT</button>
               </div>
             </div>
 
             <div class="gvec-mp-mode-blurb" data-ref="modeBlurb"></div>
+
+            <button
+              type="button"
+              class="gvec-mp-drawer-toggle"
+              data-action="toggle-rules-drawer"
+              data-ref="rulesDrawerToggle"
+              aria-expanded="false"
+            >
+              <span data-ref="rulesDrawerLabel">CUSTOMIZE RULES &#9662;</span>
+              <span class="gvec-mp-summary-chip" data-ref="rulesSummaryChip">2v2 PvP &middot; All Unlocked &middot; Auto AI &middot; Standard</span>
+            </button>
+
+            <div class="gvec-mp-rules-drawer collapsed" data-ref="rulesDrawerBody">
+              <div class="gvec-mp-rules-grid">
+                <div class="gvec-mp-rule-strip hidden" data-ref="arenaSizeStrip">
+                  <span class="gvec-mp-label">ARENA SIZE</span>
+                  <div class="gvec-seg-group" data-seg="arenaSize">
+                    <button type="button" class="gvec-seg-btn" data-val="small">SMALL 600M</button>
+                    <button type="button" class="gvec-seg-btn active" data-val="medium">MED 1200M</button>
+                    <button type="button" class="gvec-seg-btn" data-val="large">LARGE 2400M</button>
+                  </div>
+                </div>
+
+                <div class="gvec-mp-rule-strip hidden" data-ref="ctfTargetStrip">
+                  <span class="gvec-mp-label">TARGET</span>
+                  <div class="gvec-seg-group" data-seg="scoreLimit">
+                    <button type="button" class="gvec-seg-btn active" data-val="3">3 CAPS</button>
+                    <button type="button" class="gvec-seg-btn" data-val="5">5 CAPS</button>
+                  </div>
+                </div>
+
+                <div class="gvec-mp-rule-strip hidden" data-ref="tournamentLivesStrip">
+                  <span class="gvec-mp-label">TARGET</span>
+                  <div class="gvec-seg-group" data-seg="stockLives">
+                    <button type="button" class="gvec-seg-btn active" data-val="3">3 LIVES</button>
+                    <button type="button" class="gvec-seg-btn" data-val="5">5 LIVES</button>
+                    <button type="button" class="gvec-seg-btn" data-val="7">7 LIVES</button>
+                  </div>
+                </div>
+
+                <div class="gvec-mp-rule-strip">
+                  <span class="gvec-mp-label">DIPLOMACY</span>
+                  <div class="gvec-seg-group" data-seg="combatRule">
+                    <button type="button" class="gvec-seg-btn active" data-val="coalition_pvp">COALITION PVP</button>
+                    <button type="button" class="gvec-seg-btn" data-val="coop_alliance">CO-OP ALLIANCE</button>
+                    <button type="button" class="gvec-seg-btn" data-val="free_for_all">FREE-FOR-ALL</button>
+                  </div>
+                </div>
+
+                <div class="gvec-mp-rule-strip">
+                  <span class="gvec-mp-label">UNLOCKS</span>
+                  <div class="gvec-seg-group" data-seg="unlockRule">
+                    <button type="button" class="gvec-seg-btn active" data-val="all_unlocked">ALL UNLOCKED</button>
+                    <button type="button" class="gvec-seg-btn" data-val="fast_match">FAST MATCH</button>
+                    <button type="button" class="gvec-seg-btn" data-val="keep_save">KEEP SAVE</button>
+                  </div>
+                </div>
+
+                <div class="gvec-mp-rule-strip">
+                  <span class="gvec-mp-label">AI BACKFILL</span>
+                  <div class="gvec-seg-group" data-seg="aiBackfill">
+                    <button type="button" class="gvec-seg-btn active" data-val="auto_balance">AUTO</button>
+                    <button type="button" class="gvec-seg-btn" data-val="full_war">FULL (8)</button>
+                    <button type="button" class="gvec-seg-btn" data-val="skirmish">SKIRMISH (4)</button>
+                    <button type="button" class="gvec-seg-btn" data-val="humans_only">HUMANS</button>
+                  </div>
+                </div>
+
+                <div class="gvec-mp-rule-strip">
+                  <span class="gvec-mp-label">AI DIFFICULTY</span>
+                  <div class="gvec-seg-group" data-seg="aiDifficulty">
+                    <button type="button" class="gvec-seg-btn" data-val="zen">ZEN</button>
+                    <button type="button" class="gvec-seg-btn" data-val="calm">CALM</button>
+                    <button type="button" class="gvec-seg-btn active" data-val="standard">STD</button>
+                    <button type="button" class="gvec-seg-btn" data-val="veteran">VET</button>
+                    <button type="button" class="gvec-seg-btn" data-val="apex">APEX</button>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 
         <div class="gvec-mp-foot">
           <span class="gvec-mp-foot-hint">P WAR ROOM · CLICK ANY FACTION TO SWAP LIVE 3D VEHICLE</span>
-          <button type="button" class="gvec-btn" style="padding:7px 18px;" data-action="launchMatch" data-ref="launchBtn">LAUNCH / DEPLOY</button>
+          <button type="button" class="gvec-btn gvec-mp-launch-cta" data-action="launchMatch" data-ref="launchBtn">LAUNCH / DEPLOY</button>
         </div>
       </div>
     `;
@@ -1052,8 +1195,25 @@ export class MultiplayerModal extends BaseModal {
     this.harmonicRosterEl = root.querySelector('[data-ref="harmonicRoster"]');
     this.ironRosterEl = root.querySelector('[data-ref="ironRoster"]');
     this.rulesRoleLabelEl = root.querySelector('[data-ref="rulesRoleLabel"]');
+    this.rulesDrawerToggleEl = root.querySelector('[data-ref="rulesDrawerToggle"]');
+    this.rulesDrawerLabelEl = root.querySelector('[data-ref="rulesDrawerLabel"]');
+    this.rulesSummaryChipEl = root.querySelector('[data-ref="rulesSummaryChip"]');
+    this.rulesDrawerBodyEl = root.querySelector('[data-ref="rulesDrawerBody"]');
     this.modeBlurbEl = root.querySelector('[data-ref="modeBlurb"]');
     this.launchBtnEl = root.querySelector('[data-ref="launchBtn"]');
+  }
+
+  private syncRulesDrawer(): void {
+    this.rulesDrawerBodyEl?.classList.toggle('collapsed', !this.rulesDrawerOpen);
+    this.rulesDrawerToggleEl?.setAttribute('aria-expanded', this.rulesDrawerOpen ? 'true' : 'false');
+    if (this.rulesDrawerLabelEl) {
+      this.rulesDrawerLabelEl.textContent = this.rulesDrawerOpen
+        ? 'HIDE RULES \u25b4'
+        : 'CUSTOMIZE RULES \u25be';
+    }
+    if (this.rulesSummaryChipEl) {
+      this.rulesSummaryChipEl.textContent = formatActiveRulesSummary(this.selectedRules);
+    }
   }
 
   private canEditRules(): boolean {
@@ -1182,6 +1342,9 @@ export class MultiplayerModal extends BaseModal {
       switch (action) {
         case 'close':
           this.close();
+          break;
+        case 'toggle-rules-drawer':
+          this.setRulesDrawerOpen(!this.rulesDrawerOpen);
           break;
         case 'openHangar':
           this.callbacks.onOpenHangar?.(this.selectedPledgedFaction);
@@ -1347,6 +1510,8 @@ export class MultiplayerModal extends BaseModal {
       this.modeBlurbEl.textContent = blurb.text;
       this.modeBlurbEl.style.setProperty('--blurb-accent', blurb.accent);
     }
+
+    this.syncRulesDrawer();
   }
 
   private renderCoalitionRosters(): void {
@@ -1456,11 +1621,11 @@ export class MultiplayerModal extends BaseModal {
     const netReady = s.configured;
 
     if (this.statusBadgeEl) {
-      this.statusBadgeEl.textContent = statusPillLabel(s.status, s.configured);
-      this.statusBadgeEl.classList.toggle('gvec-badge-latest', inRoom);
+      this.statusBadgeEl.textContent = statusPillLabel(s.status, s.configured, s.roomCode);
+      this.statusBadgeEl.classList.toggle('is-online', inRoom || s.status === 'connected');
     }
 
-    this.offlineBannerEl?.classList.toggle('hidden', netReady);
+    this.offlineBannerEl?.classList.add('hidden');
 
     if (this.errorBannerEl) {
       if (s.errorMessage) {

@@ -499,6 +499,90 @@ export const GLOW_DESIGN_SYSTEM_CSS = /* css */ `
 .gvec-changelog-list li::marker {
   color: var(--gvec-cyan);
 }
+
+.gvec-inline-key {
+  display: inline-block;
+  padding: 0 5px;
+  border: 1px solid rgba(44, 246, 255, 0.26);
+  background: rgba(8, 22, 40, 0.78);
+  color: #bceeff;
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  letter-spacing: 0.04em;
+}
+
+/* Shared Progressive-Disclosure Modal Tab Bar */
+.gvec-tabs {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 4px;
+  padding: 3px;
+  background: rgba(3, 8, 18, 0.86);
+  border: 1px solid rgba(44, 246, 255, 0.24);
+  clip-path: var(--gvec-chamfer-sm);
+  flex-shrink: 0;
+}
+
+.gvec-tab-btn {
+  appearance: none;
+  -webkit-appearance: none;
+  padding: 6px 8px;
+  background: transparent;
+  border: 1px solid transparent;
+  clip-path: var(--gvec-chamfer-sm);
+  color: var(--gvec-text-dim);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  text-align: center;
+  white-space: nowrap;
+  cursor: pointer;
+  outline: none;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.gvec-tab-btn:hover,
+.gvec-tab-btn:focus-visible {
+  color: var(--gvec-text);
+  background: rgba(44, 246, 255, 0.08);
+}
+
+.gvec-tab-btn.active {
+  background: linear-gradient(180deg, rgba(44, 246, 255, 0.24), rgba(44, 246, 255, 0.09));
+  border-color: var(--gvec-cyan);
+  color: #ffffff;
+  box-shadow: 0 0 12px rgba(44, 246, 255, 0.22);
+}
+
+.gvec-tab-panel.hidden {
+  display: none !important;
+}
+
+/* Subtle Non-Interactive Status Indicator Chip */
+.gvec-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  background: rgba(6, 14, 28, 0.62);
+  border: 1px solid rgba(148, 200, 232, 0.22);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  color: rgba(186, 222, 245, 0.78);
+  text-transform: uppercase;
+  user-select: none;
+}
+
+.gvec-status-chip.is-online {
+  border-color: rgba(36, 255, 158, 0.45);
+  background: rgba(12, 42, 34, 0.56);
+  color: #9effd3;
+}
 `;
 
 export function injectStyleOnce(id: string, css: string): void {

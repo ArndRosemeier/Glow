@@ -424,7 +424,7 @@ describe('Glow v0.034 — Interactive 3D Vehicle Hangar Modal', () => {
     expect(hudRoot.innerHTML).toContain('data-ref="modeHangarBtn"');
     expect(hudRoot.innerHTML).toContain('data-action="open-hangar"');
     expect(hudRoot.innerHTML).toContain('3D HANGAR');
-    expect(hudRoot.innerHTML).toContain('3D VIEW');
+    expect(hudRoot.innerHTML).not.toContain('3D VIEW');
 
     const modeHangarBtn = hudRoot.querySelector('[data-ref="modeHangarBtn"]')!;
     modeHangarBtn.dispatchClick();

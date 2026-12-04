@@ -22,6 +22,7 @@ import { BaseModal } from './baseModal.ts';
 import { GLOW_DESIGN_SYSTEM_CSS, GLOW_DESIGN_SYSTEM_STYLE_ID } from './designTokens.ts';
 
 export type VehicleHangarMode = 'showcase' | 'compare';
+export type VehicleHangarTabId = 'overview' | 'specs' | 'doctrine';
 
 export interface VehicleHangarOpenOptions {
   readonly factionId?: FactionId;
@@ -1409,6 +1410,7 @@ export class VehicleHangarModal extends BaseModal {
   private readonly callbacks: VehicleHangarModalCallbacks;
 
   private mode: VehicleHangarMode = 'showcase';
+  private activeTab: VehicleHangarTabId = 'overview';
   private factionId: FactionId = 'weavers';
   private slotFormId: PlayerFormId = 'cycle';
   private activeAllegiance: FactionId = 'weavers';
@@ -1467,7 +1469,6 @@ export class VehicleHangarModal extends BaseModal {
   private hudGlyphEl: HTMLSpanElement | null = null;
   private hudNameEl: HTMLSpanElement | null = null;
   private hudSubEl: HTMLDivElement | null = null;
-  private hudMeshMetaEl: HTMLDivElement | null = null;
   private btnRecoilEl: HTMLButtonElement | null = null;
   private hudQuickSlotsEl: HTMLDivElement | null = null;
   private rosterSectionEl: HTMLDivElement | null = null;
@@ -1486,6 +1487,7 @@ export class VehicleHangarModal extends BaseModal {
   private vRatingBarsEl: HTMLDivElement | null = null;
   private vTelemetryEl: HTMLDivElement | null = null;
   private vPartsListEl: HTMLDivElement | null = null;
+  private vMeshSpecEl: HTMLDivElement | null = null;
   private fGlyphEl: HTMLSpanElement | null = null;
   private fNameEl: HTMLSpanElement | null = null;
   private fCoalitionEl: HTMLSpanElement | null = null;
@@ -1535,7 +1537,6 @@ export class VehicleHangarModal extends BaseModal {
           <div class="gvec-vh-brand">
             <div class="gvec-vh-dot" data-ref="hdrDot"></div>
             <span class="gvec-vh-title">3D VEHICLE HANGAR</span>
-            <span class="gvec-vh-badge">16 REAL MESHES</span>
           </div>
           <div class="gvec-vh-toolbar">
             <div class="gvec-vh-mode-group">
@@ -1569,7 +1570,6 @@ export class VehicleHangarModal extends BaseModal {
                     <div class="gvec-vh-chip-sub" data-ref="hudSub">THE WEAVERS &middot; VELOCITY SKIFF</div>
                   </div>
                   <div class="gvec-vh-hud-stack">
-                    <div class="gvec-vh-chip" style="font-family:var(--font-mono);font-size:9px;" data-ref="hudMeshMeta">&mdash; tris</div>
                     <button type="button" class="gvec-vh-hud-btn recoil gvec-vh-hidden" data-action="test-recoil" data-ref="btnRecoil">Test Siege Recoil</button>
                   </div>
                 </div>
@@ -1594,7 +1594,7 @@ export class VehicleHangarModal extends BaseModal {
           </div>
 
           <div class="gvec-vh-side gvec-scroll" data-ref="sideCol">
-            <div class="gvec-vh-card">
+            <div class="gvec-vh-card" style="gap:9px;">
               <div class="gvec-vh-spec-head">
                 <div style="min-width:0;">
                   <h2 class="gvec-vh-vtitle" data-ref="vTitle">Silkblade Runner</h2>
@@ -1602,48 +1602,64 @@ export class VehicleHangarModal extends BaseModal {
                 </div>
                 <button type="button" class="gvec-vh-allegiance-btn" data-action="declare-allegiance" data-ref="btnAllegiance">&#9733; ACTIVE ALLEGIANCE</button>
               </div>
-              <p class="gvec-vh-tagline" data-ref="vTagline"></p>
-              <div class="gvec-vh-weapon-bar">
-                <div><span style="color:var(--gvec-text-dim);">ARMAMENT: </span><strong data-ref="vWeapon">&mdash;</strong></div>
-                <span class="gvec-vh-badge" data-ref="vWeaponKind">BOLT</span>
-              </div>
-              <div class="gvec-vh-ability-bar" data-ref="vAbilityBar">
-                <div class="gvec-vh-ability-head">
-                  <div><span class="gvec-vh-ability-key">[Q]</span><strong data-ref="vAbilityName" style="color:#eefcff;">&mdash;</strong></div>
-                  <span class="gvec-vh-badge" data-ref="vAbilityMeta">CD</span>
-                </div>
-                <p class="gvec-vh-ability-desc" data-ref="vAbilityDesc"></p>
-              </div>
-              <div class="gvec-vh-bars" data-ref="vRatingBars"></div>
-              <div class="gvec-vh-telemetry" data-ref="vTelemetry"></div>
-              <div style="padding-top:5px;border-top:1px solid rgba(148,200,232,0.14);">
-                <div style="font-family:var(--font-mono);font-size:8px;letter-spacing:0.12em;color:var(--gvec-text-dim);text-transform:uppercase;margin-bottom:4px;">Live Animated Sub-Parts</div>
-                <div class="gvec-vh-parts" data-ref="vPartsList"></div>
-              </div>
-            </div>
 
-            <div class="gvec-vh-card">
-              <div class="gvec-vh-faction-head">
-                <div style="display:flex;align-items:center;gap:7px;min-width:0;">
-                  <span style="font-size:16px;font-weight:700;" data-ref="fGlyph">&#9671;</span>
-                  <div style="min-width:0;">
-                    <div style="display:flex;align-items:center;gap:6px;">
-                      <span style="font-family:var(--font-mono);font-size:11px;font-weight:700;letter-spacing:0.1em;color:#fff;" data-ref="fName">THE WEAVERS</span>
-                      <span class="gvec-vh-badge" data-ref="fCoalition">HARMONIC PACT</span>
-                    </div>
-                    <div style="font-family:var(--font-mono);font-size:8.4px;color:var(--gvec-text-dim);letter-spacing:0.08em;" data-ref="fDoctrine">VELOCITY &amp; LIGHTCRAFT</div>
-                  </div>
+              <div class="gvec-tabs" role="tablist" aria-label="Vehicle Inspector Sections">
+                <button type="button" class="gvec-tab-btn active" role="tab" aria-selected="true" data-hangar-tab="overview">Overview</button>
+                <button type="button" class="gvec-tab-btn" role="tab" aria-selected="false" data-hangar-tab="specs">Tech Specs</button>
+                <button type="button" class="gvec-tab-btn" role="tab" aria-selected="false" data-hangar-tab="doctrine">Doctrine</button>
+              </div>
+
+              <!-- TAB 1: OVERVIEW -->
+              <div class="gvec-tab-panel" data-hangar-panel="overview" style="display:flex;flex-direction:column;gap:9px;">
+                <p class="gvec-vh-tagline" data-ref="vTagline"></p>
+                <div class="gvec-vh-weapon-bar">
+                  <div><span style="color:var(--gvec-text-dim);">PRIMARY WEAPON: </span><strong data-ref="vWeapon">&mdash;</strong></div>
+                  <span class="gvec-vh-badge" data-ref="vWeaponKind">BOLT</span>
                 </div>
-                <span class="gvec-vh-badge" data-ref="fQuad">NW</span>
+                <div class="gvec-vh-ability-bar" data-ref="vAbilityBar" style="padding:8px 10px;gap:5px;">
+                  <div class="gvec-vh-ability-head">
+                    <div><span class="gvec-vh-ability-key">[Q]</span><strong data-ref="vAbilityName" style="color:#eefcff;">&mdash;</strong></div>
+                    <span class="gvec-vh-badge" data-ref="vAbilityMeta">CD</span>
+                  </div>
+                  <p class="gvec-vh-ability-desc" data-ref="vAbilityDesc" style="font-size:10.2px;line-height:1.38;"></p>
+                </div>
+                <div class="gvec-vh-bars" data-ref="vRatingBars" style="gap:9px 14px;padding-top:2px;"></div>
               </div>
-              <p class="gvec-vh-faction-body" data-ref="fSummary"></p>
-              <div style="display:flex;flex-direction:column;gap:3px;padding-top:5px;border-top:1px solid rgba(148,200,232,0.14);font-size:9.5px;line-height:1.3;">
-                <div><strong style="color:#eefcff;">Architecture:</strong> <span style="color:var(--gvec-text-dim);" data-ref="fArch"></span></div>
-                <div><strong style="color:#eefcff;">Combat Doctrine:</strong> <span style="color:var(--gvec-text-dim);" data-ref="fCombat"></span></div>
+
+              <!-- TAB 2: TECH SPECS -->
+              <div class="gvec-tab-panel hidden" data-hangar-panel="specs" style="display:flex;flex-direction:column;gap:10px;">
+                <div class="gvec-vh-telemetry" data-ref="vTelemetry"></div>
+                <div style="padding-top:6px;border-top:1px solid rgba(148,200,232,0.14);">
+                  <div style="font-family:var(--font-mono);font-size:8.2px;letter-spacing:0.12em;color:var(--gvec-text-dim);text-transform:uppercase;margin-bottom:5px;">Animated Sub-Parts</div>
+                  <div class="gvec-vh-parts" data-ref="vPartsList"></div>
+                </div>
+                <div style="padding:6px 8px;background:rgba(3,8,18,0.82);border:1px solid rgba(148,200,232,0.16);clip-path:var(--gvec-chamfer-sm);font-family:var(--font-mono);font-size:8.6px;color:var(--gvec-text-dim);" data-ref="vMeshSpec"></div>
               </div>
-              <div class="gvec-vh-procon">
-                <div><strong style="color:#24ff9e;">STRENGTHS</strong><ul data-ref="fStrengths"></ul></div>
-                <div><strong style="color:#ffbe2e;">TRADE-OFFS</strong><ul data-ref="fWeaknesses"></ul></div>
+
+              <!-- TAB 3: DOCTRINE -->
+              <div class="gvec-tab-panel hidden" data-hangar-panel="doctrine" style="display:flex;flex-direction:column;gap:9px;">
+                <div class="gvec-vh-faction-head">
+                  <div style="display:flex;align-items:center;gap:7px;min-width:0;">
+                    <span style="font-size:16px;font-weight:700;" data-ref="fGlyph">&#9671;</span>
+                    <div style="min-width:0;">
+                      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                        <span style="font-family:var(--font-mono);font-size:11px;font-weight:700;letter-spacing:0.1em;color:#fff;" data-ref="fName">THE WEAVERS</span>
+                        <span class="gvec-vh-badge" data-ref="fCoalition">HARMONIC PACT</span>
+                      </div>
+                      <div style="font-family:var(--font-mono);font-size:8.4px;color:var(--gvec-text-dim);letter-spacing:0.08em;" data-ref="fDoctrine">VELOCITY &amp; LIGHTCRAFT</div>
+                    </div>
+                  </div>
+                  <span class="gvec-vh-badge" data-ref="fQuad">NW</span>
+                </div>
+                <p class="gvec-vh-faction-body" data-ref="fSummary" style="font-size:10.6px;line-height:1.42;"></p>
+                <div style="display:flex;flex-direction:column;gap:5px;padding-top:6px;border-top:1px solid rgba(148,200,232,0.14);font-size:10px;line-height:1.38;">
+                  <div><strong style="color:#eefcff;">Architecture:</strong> <span style="color:var(--gvec-text-dim);" data-ref="fArch"></span></div>
+                  <div><strong style="color:#eefcff;">Combat Doctrine:</strong> <span style="color:var(--gvec-text-dim);" data-ref="fCombat"></span></div>
+                </div>
+                <div class="gvec-vh-procon" style="font-size:10px;line-height:1.38;padding-top:7px;">
+                  <div><strong style="color:#24ff9e;">STRENGTHS</strong><ul data-ref="fStrengths"></ul></div>
+                  <div><strong style="color:#ffbe2e;">TRADE-OFFS</strong><ul data-ref="fWeaknesses"></ul></div>
+                </div>
               </div>
             </div>
           </div>
@@ -1697,7 +1713,6 @@ export class VehicleHangarModal extends BaseModal {
     this.hudGlyphEl = q<HTMLSpanElement>('hudGlyph');
     this.hudNameEl = q<HTMLSpanElement>('hudName');
     this.hudSubEl = q<HTMLDivElement>('hudSub');
-    this.hudMeshMetaEl = q<HTMLDivElement>('hudMeshMeta');
     this.btnRecoilEl = q<HTMLButtonElement>('btnRecoil');
     this.hudQuickSlotsEl = q<HTMLDivElement>('hudQuickSlots');
     this.rosterSectionEl = q<HTMLDivElement>('rosterSection');
@@ -1716,6 +1731,7 @@ export class VehicleHangarModal extends BaseModal {
     this.vRatingBarsEl = q<HTMLDivElement>('vRatingBars');
     this.vTelemetryEl = q<HTMLDivElement>('vTelemetry');
     this.vPartsListEl = q<HTMLDivElement>('vPartsList');
+    this.vMeshSpecEl = q<HTMLDivElement>('vMeshSpec');
     this.fGlyphEl = q<HTMLSpanElement>('fGlyph');
     this.fNameEl = q<HTMLSpanElement>('fName');
     this.fCoalitionEl = q<HTMLSpanElement>('fCoalition');
@@ -1762,10 +1778,19 @@ export class VehicleHangarModal extends BaseModal {
     this.bindAction('test-recoil', () => this.triggerRecoilTest(), this.callbacks.onUiInteract);
     this.bindAction('declare-allegiance', () => this.declareSelectedAllegiance(), this.callbacks.onUiInteract);
 
-    // Delegated clicks for 4×4 matrix, quick slots, compare slots, and inspect buttons/rows
+    // Delegated clicks for inspector tabs, 4×4 matrix, quick slots, compare slots, and inspect buttons/rows
     root.addEventListener('click', (e) => {
       const target = e.target as HTMLElement | null;
       if (!target || typeof target.closest !== 'function') return;
+      const tabEl = target.closest<HTMLButtonElement>('[data-hangar-tab]');
+      if (tabEl) {
+        const tab = tabEl.dataset['hangarTab'] as VehicleHangarTabId | undefined;
+        if (tab === 'overview' || tab === 'specs' || tab === 'doctrine') {
+          this.callbacks.onUiInteract?.();
+          this.setActiveTab(tab);
+        }
+        return;
+      }
       const el = target.closest<HTMLElement>('[data-fi],[data-qslot],[data-cslot],[data-inspect]');
       if (!el) return;
       const fi = el.dataset['fi'] as FactionId | undefined;
@@ -2031,6 +2056,33 @@ export class VehicleHangarModal extends BaseModal {
     }
   }
 
+  getActiveTab(): VehicleHangarTabId {
+    return this.activeTab;
+  }
+
+  setActiveTab(tab: VehicleHangarTabId): void {
+    if (this.activeTab === tab) return;
+    this.activeTab = tab;
+    this.syncTabs();
+    if (this.sideColEl) {
+      this.sideColEl.scrollTop = 0;
+    }
+  }
+
+  private syncTabs(): void {
+    const root = this.backdrop;
+    if (!root) return;
+    root.querySelectorAll<HTMLButtonElement>('[data-hangar-tab]').forEach((btn) => {
+      const isActive = btn.dataset['hangarTab'] === this.activeTab;
+      btn.classList.toggle('active', isActive);
+      btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+    });
+    root.querySelectorAll<HTMLElement>('[data-hangar-panel]').forEach((panel) => {
+      const isActive = panel.dataset['hangarPanel'] === this.activeTab;
+      panel.classList.toggle('hidden', !isActive);
+    });
+  }
+
   setMode(mode: VehicleHangarMode): void {
     this.mode = mode;
     this.renderUI();
@@ -2045,10 +2097,12 @@ export class VehicleHangarModal extends BaseModal {
     else this.factionId = this.activeAllegiance;
     if (opts?.slotFormId) this.slotFormId = opts.slotFormId;
     if (opts?.mode) this.mode = opts.mode;
+    this.activeTab = 'overview';
 
     this.ensureAllVehiclesCached();
     super.open();
     this.ensureRendererInitialized();
+    this.syncTabs();
     this.renderUI();
     this.renderFrame();
     this.startLoop();
@@ -2393,9 +2447,6 @@ export class VehicleHangarModal extends BaseModal {
               </div>
               <button type="button" class="gvec-vh-hud-btn" data-inspect="${fid}">Inspect</button>
             </div>
-            <div class="gvec-vh-hud-row bottom">
-              <span class="gvec-vh-chip" style="font-family:var(--font-mono);font-size:8.4px;">${v.totalTris} tris</span>
-            </div>
           </div>`;
       }).join('');
     }
@@ -2444,10 +2495,7 @@ export class VehicleHangarModal extends BaseModal {
       this.hudNameEl.textContent = spec.displayName;
     }
     if (this.hudSubEl) {
-      this.hudSubEl.textContent = `${factionDisplayName.toUpperCase()} · ${spec.roleTag} · ${spec.silhouetteKey}`;
-    }
-    if (this.hudMeshMetaEl) {
-      this.hudMeshMetaEl.textContent = `${veh.totalTris} tris · ${veh.parts.length} animated part${veh.parts.length === 1 ? '' : 's'}`;
+      this.hudSubEl.textContent = `${factionDisplayName.toUpperCase()} · ${spec.roleTag}`;
     }
     this.btnRecoilEl?.classList.toggle('gvec-vh-hidden', !veh.layout.turretPivot);
 
@@ -2583,6 +2631,9 @@ export class VehicleHangarModal extends BaseModal {
             `<span class="gvec-vh-part-chip">${formatPartLabel(p.name)} <span>&middot; ${describeMotion(p.motion)}</span></span>`,
         )
         .join('');
+    }
+    if (this.vMeshSpecEl) {
+      this.vMeshSpecEl.textContent = `Geometry: ${veh.totalTris} triangles · ${veh.parts.length} animated sub-part${veh.parts.length === 1 ? '' : 's'}`;
     }
 
     if (this.fGlyphEl) {

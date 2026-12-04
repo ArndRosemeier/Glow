@@ -1493,12 +1493,12 @@ body.glow-touch-active .glow-hud-form-meta,
 .glow-hud-card.mode-select {
   position: relative;
   z-index: 2;
-  width: min(548px, calc(100vw - 56px));
+  width: min(528px, calc(100vw - 56px));
   max-height: calc(100vh - 68px);
   overflow-y: auto;
-  padding: 10px 16px 10px;
+  padding: 12px 16px 12px;
   text-align: left;
-  background: linear-gradient(155deg, rgba(6, 16, 32, 0.8), rgba(3, 7, 16, 0.74) 62%);
+  background: linear-gradient(155deg, rgba(6, 16, 32, 0.84), rgba(3, 7, 16, 0.78) 62%);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   border: 1px solid rgba(44, 246, 255, 0.44);
@@ -1590,7 +1590,7 @@ body.glow-touch-active .glow-hud-form-meta,
   text-shadow: 0 0 20px rgba(44, 246, 255, 0.82);
 }
 .glow-hud-card.mode-select .glow-hud-logo {
-  font-size: 25px;
+  font-size: 26px;
   letter-spacing: 0.3em;
   padding-left: 0;
   line-height: 1.0;
@@ -1605,8 +1605,8 @@ body.glow-touch-active .glow-hud-form-meta,
 }
 .glow-hud-card.mode-select .glow-hud-subtitle {
   margin-top: 3px;
-  margin-bottom: 6px;
-  padding-bottom: 5px;
+  margin-bottom: 8px;
+  padding-bottom: 6px;
   border-bottom: 1px solid rgba(44, 246, 255, 0.18);
   display: flex;
   align-items: center;
@@ -1619,9 +1619,9 @@ body.glow-touch-active .glow-hud-form-meta,
 .glow-title-setup {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  margin-bottom: 7px;
-  padding: 7px 9px;
+  gap: 6px;
+  margin-bottom: 9px;
+  padding: 8px 10px;
   border: 1px solid rgba(44, 246, 255, 0.24);
   background: rgba(3, 9, 20, 0.72);
   clip-path: var(--gvec-chamfer-sm);
@@ -1636,7 +1636,7 @@ body.glow-touch-active .glow-hud-form-meta,
   font-family: var(--font-mono);
   font-size: 8.5px;
   font-weight: 700;
-  letter-spacing: 0.11em;
+  letter-spacing: 0.1em;
   color: rgba(164, 214, 238, 0.78);
   text-transform: uppercase;
   white-space: nowrap;
@@ -1655,18 +1655,19 @@ body.glow-touch-active .glow-hud-form-meta,
 .glow-title-pill {
   appearance: none;
   -webkit-appearance: none;
-  padding: 3px 2px;
+  padding: 4px 2px;
   border: 1px solid rgba(148, 200, 232, 0.24);
   background: rgba(8, 18, 34, 0.72);
   clip-path: var(--gvec-chamfer-sm);
-  color: rgba(196, 228, 245, 0.78);
+  color: rgba(196, 228, 245, 0.82);
   font-family: var(--font-mono);
-  font-size: 8.5px;
+  font-size: 8.4px;
   font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
+  letter-spacing: 0.03em;
   text-align: center;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   cursor: pointer;
   outline: none;
   transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
@@ -1680,7 +1681,7 @@ body.glow-touch-active .glow-hud-form-meta,
   display: flex;
   flex-direction: column;
   gap: 5px;
-  padding: 7px 9px;
+  padding: 8px 10px;
   border: 1px solid color-mix(in srgb, var(--fac-accent, #2ee6ff) 36%, rgba(148, 200, 232, 0.22));
   border-left: 3px solid var(--fac-accent, #2ee6ff);
   background: linear-gradient(
@@ -1702,7 +1703,7 @@ body.glow-touch-active .glow-hud-form-meta,
 .glow-title-pitch-id {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   min-width: 0;
   overflow: hidden;
 }
@@ -1717,12 +1718,12 @@ body.glow-touch-active .glow-hud-form-meta,
   text-shadow: 0 0 10px color-mix(in srgb, var(--fac-accent, #2ee6ff) 45%, transparent);
 }
 .glow-title-pitch-doctrine {
-  padding: 1px 5px;
+  padding: 1px 6px;
   border: 1px solid color-mix(in srgb, var(--fac-accent, #2ee6ff) 52%, transparent);
   background: color-mix(in srgb, var(--fac-accent, #2ee6ff) 14%, rgba(4, 12, 24, 0.8));
   clip-path: var(--gvec-chamfer-sm);
   font-family: var(--font-mono);
-  font-size: 7.6px;
+  font-size: 7.8px;
   font-weight: 700;
   letter-spacing: 0.07em;
   color: #eefcff;
@@ -1731,130 +1732,47 @@ body.glow-touch-active .glow-hud-form-meta,
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.glow-title-pitch-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
 .glow-title-pitch-biome {
   font-family: var(--font-mono);
-  font-size: 7.6px;
+  font-size: 8px;
   letter-spacing: 0.06em;
   color: rgba(186, 224, 244, 0.78);
   text-transform: uppercase;
   white-space: nowrap;
-  max-width: 112px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.glow-title-pitch-3d-btn {
-  appearance: none;
-  -webkit-appearance: none;
-  pointer-events: auto;
-  padding: 2px 6px;
-  border: 1px solid color-mix(in srgb, var(--fac-accent, #2ee6ff) 72%, rgba(255, 255, 255, 0.25));
-  background: color-mix(in srgb, var(--fac-accent, #2ee6ff) 18%, rgba(4, 12, 24, 0.92));
-  clip-path: var(--gvec-chamfer-sm);
-  color: #f4feff;
-  font-family: var(--font-mono);
-  font-size: 7.8px;
-  font-weight: 700;
-  letter-spacing: 0.09em;
-  text-transform: uppercase;
-  white-space: nowrap;
-  cursor: pointer;
-  outline: none;
-  transition: background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
-}
-.glow-title-pitch-3d-btn:hover,
-.glow-title-pitch-3d-btn:focus-visible {
-  background: color-mix(in srgb, var(--fac-accent, #2ee6ff) 34%, rgba(8, 22, 42, 0.96));
-  border-color: #ffffff;
-  box-shadow: 0 0 10px color-mix(in srgb, var(--fac-accent, #2ee6ff) 45%, transparent);
+  flex-shrink: 0;
 }
 .glow-title-pitch-summary {
   margin: 0;
   font-family: var(--font-sans);
-  font-size: 9.8px;
-  line-height: 1.3;
+  font-size: 10.2px;
+  line-height: 1.36;
   color: rgba(226, 244, 255, 0.92);
 }
 .glow-title-pitch-summary strong {
   color: #ffffff;
   font-weight: 600;
 }
-.glow-title-fleet {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px;
-}
-.glow-title-fleet-item {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  padding: 3px 6px;
-  background: rgba(5, 13, 26, 0.78);
-  border: 1px solid color-mix(in srgb, var(--fac-accent, #2ee6ff) 24%, rgba(148, 200, 232, 0.16));
-  border-left: 2px solid var(--fac-accent, #2ee6ff);
-  clip-path: var(--gvec-chamfer-sm);
-  min-width: 0;
-}
-.glow-title-fleet-top {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-.glow-title-fleet-slot {
+.glow-title-fleet-strip {
   font-family: var(--font-mono);
-  font-size: 8.2px;
-  font-weight: 700;
-  color: var(--fac-accent, #2ee6ff);
-  flex-shrink: 0;
-}
-.glow-title-fleet-name {
-  font-family: var(--font-mono);
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  color: #f4feff;
-  text-transform: uppercase;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.glow-title-fleet-role {
-  font-family: var(--font-mono);
-  font-size: 7.6px;
-  letter-spacing: 0.05em;
-  color: rgba(178, 218, 240, 0.8);
-  text-transform: uppercase;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.glow-title-pitch-tradeoff {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
-  font-family: var(--font-sans);
-  font-size: 8.6px;
-  line-height: 1.24;
-  padding-top: 2px;
+  font-size: 8.4px;
+  letter-spacing: 0.04em;
+  color: rgba(196, 232, 248, 0.82);
+  padding-top: 4px;
   border-top: 1px solid rgba(148, 200, 232, 0.14);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.glow-title-pro {
-  color: rgba(164, 255, 214, 0.9);
-}
-.glow-title-con {
-  color: rgba(255, 198, 170, 0.88);
+.glow-title-fleet-strip strong {
+  color: var(--fac-accent, #2ee6ff);
+  font-weight: 700;
+  margin-right: 4px;
 }
 .glow-title-diplomacy {
   font-family: var(--font-mono);
-  font-size: 8.5px;
+  font-size: 8.4px;
   font-weight: 700;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.05em;
   color: rgba(214, 236, 248, 0.92);
   padding-top: 4px;
   margin-top: 1px;
@@ -1877,14 +1795,15 @@ body.glow-touch-active .glow-hud-form-meta,
   margin-top: 12px;
 }
 .glow-hud-actions.mode-rail-stack {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
   margin-top: 0;
 }
 .glow-hud-btn {
   padding: 12px 11px;
   border: 1px solid rgba(44, 246, 255, 0.65);
   background: rgba(12, 34, 52, 0.55);
+  clip-path: var(--gvec-chamfer-sm);
   color: #e8fdff;
   font-family: var(--font-mono);
   font-size: 12px;
@@ -1892,15 +1811,33 @@ body.glow-touch-active .glow-hud-form-meta,
   letter-spacing: 0.14em;
   text-transform: uppercase;
   cursor: pointer;
-  transition: background 0.15s ease, box-shadow 0.15s ease, transform 0.1s ease;
+  transition: background 0.15s ease, box-shadow 0.15s ease, transform 0.1s ease, border-color 0.15s ease;
 }
 .glow-hud-actions.mode-rail-stack .glow-hud-btn {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   text-align: left;
-  padding: 7px 9px;
+  padding: 8px 11px;
   border-left-width: 3px;
+}
+.glow-hud-actions.mode-rail-stack .glow-hud-btn.primary-cta {
+  grid-column: 1 / -1;
+  padding: 11px 14px;
+  border: 1px solid #2cf6ff;
+  border-left: 4px solid #7efbff;
+  background: linear-gradient(125deg, rgba(44, 246, 255, 0.34), rgba(14, 92, 128, 0.68) 54%, rgba(6, 30, 52, 0.88));
+  color: #ffffff;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45), 0 0 22px rgba(44, 246, 255, 0.28), inset 0 0 18px rgba(44, 246, 255, 0.14);
+}
+.glow-hud-actions.mode-rail-stack .glow-hud-btn.primary-cta .glow-hud-btn-title {
+  font-size: 13px;
+  letter-spacing: 0.18em;
+  text-shadow: 0 0 12px rgba(44, 246, 255, 0.65);
+}
+.glow-hud-actions.mode-rail-stack .glow-hud-btn.primary-cta:hover:not(:disabled) {
+  background: linear-gradient(125deg, rgba(44, 246, 255, 0.48), rgba(18, 114, 154, 0.78) 54%, rgba(10, 44, 72, 0.94));
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.52), 0 0 28px rgba(44, 246, 255, 0.46);
 }
 .glow-hud-btn-head {
   width: 100%;
@@ -1908,12 +1845,12 @@ body.glow-touch-active .glow-hud-form-meta,
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 5px;
 }
 .glow-hud-btn-title {
-  font-size: 11px;
+  font-size: 10.8px;
   font-weight: 700;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.13em;
 }
 .glow-hud-btn:hover:not(:disabled) {
   background: rgba(44, 246, 255, 0.2);
@@ -1925,30 +1862,34 @@ body.glow-touch-active .glow-hud-form-meta,
   cursor: not-allowed;
 }
 .glow-hud-btn.sandbox {
-  border-color: rgba(36, 255, 158, 0.72);
-  background: rgba(8, 44, 30, 0.56);
+  border-color: rgba(36, 255, 158, 0.42);
+  border-left-color: #24ff9e;
+  background: rgba(8, 28, 24, 0.68);
   color: #d8ffec;
 }
 .glow-hud-btn.sandbox:hover:not(:disabled) {
-  background: rgba(36, 255, 158, 0.22);
-  box-shadow: 0 0 18px rgba(36, 255, 158, 0.48);
+  border-color: rgba(36, 255, 158, 0.82);
+  background: rgba(16, 62, 44, 0.78);
+  box-shadow: 0 0 16px rgba(36, 255, 158, 0.34);
 }
 .glow-hud-btn.rogue {
-  border-color: rgba(255, 72, 152, 0.72);
-  background: rgba(48, 10, 32, 0.55);
+  border-color: rgba(255, 72, 152, 0.42);
+  border-left-color: #ff4fa2;
+  background: rgba(30, 10, 24, 0.68);
   color: #ffdce9;
 }
 .glow-hud-btn.rogue:hover:not(:disabled) {
-  background: rgba(255, 46, 151, 0.24);
-  box-shadow: 0 0 18px rgba(255, 46, 151, 0.5);
+  border-color: rgba(255, 72, 152, 0.82);
+  background: rgba(62, 16, 42, 0.78);
+  box-shadow: 0 0 16px rgba(255, 46, 151, 0.36);
 }
 .glow-hud-btn-desc {
   display: block;
   margin-top: 3px;
   font-family: var(--font-sans);
-  font-size: 9.2px;
+  font-size: 9.4px;
   font-weight: 400;
-  line-height: 1.24;
+  line-height: 1.28;
   letter-spacing: 0.015em;
   text-transform: none;
   color: rgba(212, 236, 248, 0.84);
@@ -2735,28 +2676,25 @@ function ensureStylesInjected(): void {
   }
 }
 
-const FACTION_ARCH_TAG: Readonly<Record<FactionId, string>> = Object.freeze({
-  weavers: 'Origami Reach · Folded Crystal',
-  architects: 'The Lattice · Brutalist Cubes',
-  reclaimers: 'Overclock Forge · Sloped Iron',
-  archivists: 'Alabaster Archive · Gold Obelisks',
+const FACTION_BIOME_LABEL: Readonly<Record<FactionId, string>> = Object.freeze({
+  weavers: 'Origami Reach',
+  architects: 'The Lattice',
+  reclaimers: 'Overclock Forge',
+  archivists: 'Alabaster Archive',
 });
+
+function formatTitleCase(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1).toLowerCase();
+}
+
+function formatReadableFactionName(factionId: FactionId): string {
+  return FACTION_DEFINITIONS[factionId].displayName.replace(/^The\s+/i, '');
+}
 
 function buildTitleFactionPitchInnerHtml(factionId: FactionId): string {
   const pitch = getFactionPitchCard(factionId);
   const def = FACTION_DEFINITIONS[factionId];
-  const fleetHtml = pitch.vehicles
-    .map(
-      (v) => `
-        <div class="glow-title-fleet-item" data-vehicle-slot="${v.slot}" title="${v.displayName} — ${v.tagline}">
-          <span class="glow-title-fleet-top">
-            <span class="glow-title-fleet-slot">[${v.slot}]</span>
-            <span class="glow-title-fleet-name">${v.displayName}</span>
-          </span>
-          <span class="glow-title-fleet-role">${v.roleTag} &middot; ${v.weaponLabel}</span>
-        </div>`,
-    )
-    .join('');
+  const fleetNames = pitch.vehicles.map((v) => v.displayName).join(' \u00b7 ');
 
   return `
     <div class="glow-title-pitch-head">
@@ -2764,17 +2702,10 @@ function buildTitleFactionPitchInnerHtml(factionId: FactionId): string {
         <span class="glow-title-pitch-name">${pitch.glyph} ${def.displayName.toUpperCase()}</span>
         <span class="glow-title-pitch-doctrine">${pitch.doctrineTitle}</span>
       </span>
-      <span class="glow-title-pitch-right">
-        <span class="glow-title-pitch-biome">${FACTION_ARCH_TAG[factionId]}</span>
-        <button type="button" class="glow-title-pitch-3d-btn" data-action="open-hangar" data-ref="titlePitchHangarBtn" data-hangar-faction="${factionId}" title="Inspect ${def.displayName} 4-vehicle fleet in interactive 3D Hangar">3D VIEW &#8599;</button>
-      </span>
+      <span class="glow-title-pitch-biome">${FACTION_BIOME_LABEL[factionId]}</span>
     </div>
     <p class="glow-title-pitch-summary" data-ref="titleFactionSummary"><strong>${pitch.pitchSummary}</strong> ${pitch.combatStyleBlurb}</p>
-    <div class="glow-title-fleet" data-ref="titleFactionFleet">${fleetHtml}</div>
-    <div class="glow-title-pitch-tradeoff" data-ref="titleFactionTradeoff">
-      <span class="glow-title-pro"><strong>+</strong> ${pitch.strengths[0] ?? ''}</span>
-      <span class="glow-title-con"><strong>&minus;</strong> ${pitch.weaknesses[0] ?? ''}</span>
-    </div>
+    <div class="glow-title-fleet-strip" data-ref="titleFactionFleet" title="${fleetNames}"><strong>FLEET</strong>${fleetNames}</div>
   `;
 }
 
@@ -3162,7 +3093,7 @@ export class GlowHud {
                 ${DIFFICULTY_ORDER.map((id) => {
                   const p = DIFFICULTY_PRESETS[id];
                   const active = id === 'standard' ? ' active' : '';
-                  return `<button type="button" class="glow-title-pill${active}" data-difficulty="${id}" style="--pill-accent:${p.accentColor}" title="${p.label}: ${p.summary}">${p.shortLabel}</button>`;
+                  return `<button type="button" class="glow-title-pill${active}" data-difficulty="${id}" style="--pill-accent:${p.accentColor}" title="${p.label}: ${p.summary}">${formatTitleCase(p.label)}</button>`;
                 }).join('')}
               </div>
             </div>
@@ -3174,7 +3105,7 @@ export class GlowHud {
                     const def = FACTION_DEFINITIONS[fid];
                     const ident = FACTION_IDENTITIES[fid];
                     const active = fid === 'weavers' ? ' active' : '';
-                    return `<button type="button" class="glow-title-pill${active}" data-allegiance="${fid}" style="--pill-accent:${def.cssColor}" title="${ident.coalitionName} · ${def.displayName} — Friendly fire blocked">${ident.glyph} ${def.shortCode}</button>`;
+                    return `<button type="button" class="glow-title-pill${active}" data-allegiance="${fid}" style="--pill-accent:${def.cssColor}" title="${ident.coalitionName} · ${def.displayName} — Friendly fire blocked">${ident.glyph} ${formatReadableFactionName(fid)}</button>`;
                   })
                   .join('')}
               </div>
@@ -3182,12 +3113,12 @@ export class GlowHud {
             <div class="glow-title-pitch-card" data-ref="titleFactionPitch" style="--fac-accent:${FACTION_IDENTITIES.weavers.primaryHex}">
               ${buildTitleFactionPitchInnerHtml('weavers')}
             </div>
-            <div class="glow-title-diplomacy" data-ref="titleDiplomacyPreview">HARMONIC PACT · ALLY: ◎ ARV · ENEMIES: ▣ ARC, ▲ REC</div>
+            <div class="glow-title-diplomacy" data-ref="titleDiplomacyPreview">HARMONIC PACT · ALLY: ◎ ARCHIVISTS · ENEMIES: ▣ ARCHITECTS, ▲ RECLAIMERS</div>
           </div>
           <div class="glow-hud-actions mode-rail-stack">
-            <button type="button" class="glow-hud-btn" data-ref="normalBtn" data-mode="normal">
+            <button type="button" class="glow-hud-btn primary-cta" data-ref="normalBtn" data-mode="normal">
               <span class="glow-hud-btn-head">
-                <span class="glow-hud-btn-title">NORMAL</span>
+                <span class="glow-hud-btn-title">&#9654; PLAY &middot; NORMAL</span>
                 <span class="glow-hud-resume-badge normal-resume" data-ref="normalResumeBadge">CONTINUE RUN</span>
               </span>
               <span class="glow-hud-btn-desc" data-ref="normalDesc">Unlock all 4 forms &middot; harvest Quanta &middot; safe base respawn</span>
@@ -3196,14 +3127,14 @@ export class GlowHud {
               <span class="glow-hud-btn-head">
                 <span class="glow-hud-btn-title">SANDBOX</span>
               </span>
-              <span class="glow-hud-btn-desc">All 4 forms unlocked &middot; limitless power &middot; open exploration</span>
+              <span class="glow-hud-btn-desc">All 4 forms unlocked &middot; open exploration</span>
             </button>
             <button type="button" class="glow-hud-btn rogue" data-ref="rogueBtn" data-mode="rogue">
               <span class="glow-hud-btn-head">
                 <span class="glow-hud-btn-title">ROGUE</span>
                 <span class="glow-hud-resume-badge" data-ref="rogueResumeBadge">RESUME IRONMAN RUN</span>
               </span>
-              <span class="glow-hud-btn-desc" data-ref="rogueDesc">High-stakes Ironman &middot; single save &middot; permadeath at 0 HP</span>
+              <span class="glow-hud-btn-desc" data-ref="rogueDesc">Ironman &middot; single save &middot; permadeath at 0 HP</span>
             </button>
           </div>
           <div class="glow-hud-feature-cards">
@@ -3891,11 +3822,15 @@ export class GlowHud {
     }
     if (this.titleDiplomacyPreviewEl) {
       const preview = formatDiplomacyPreview(allegianceFaction);
-      const ally = FACTION_IDENTITIES[getCoalitionAlly(allegianceFaction)];
+      const allyId = getCoalitionAlly(allegianceFaction);
+      const ally = FACTION_IDENTITIES[allyId];
       const [enemyAId, enemyBId] = getCoalitionEnemies(allegianceFaction);
       const enemyA = FACTION_IDENTITIES[enemyAId];
       const enemyB = FACTION_IDENTITIES[enemyBId];
-      this.titleDiplomacyPreviewEl.textContent = `${preview.coalitionLabel} · ALLY: ${ally.glyph} ${ally.shortCode} · ENEMIES: ${enemyA.glyph} ${enemyA.shortCode}, ${enemyB.glyph} ${enemyB.shortCode}`;
+      const allyLabel = formatReadableFactionName(allyId).toUpperCase();
+      const enemyALabel = formatReadableFactionName(enemyAId).toUpperCase();
+      const enemyBLabel = formatReadableFactionName(enemyBId).toUpperCase();
+      this.titleDiplomacyPreviewEl.textContent = `${preview.coalitionLabel} · ALLY: ${ally.glyph} ${allyLabel} · ENEMIES: ${enemyA.glyph} ${enemyALabel}, ${enemyB.glyph} ${enemyBLabel}`;
       this.titleDiplomacyPreviewEl.title = `${preview.homeLine} | ${preview.allyLine} | ${preview.enemyLine}`;
       this.titleDiplomacyPreviewEl.style.color = home.primaryHex;
     }

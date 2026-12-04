@@ -1840,6 +1840,8 @@ export interface RemotePilotSymbolOptions {
   readonly isWingman?: boolean;
   readonly hasCrown?: boolean;
   readonly elapsedSec?: number;
+  readonly labelOffsetX?: number;
+  readonly labelOffsetY?: number;
 }
 
 export interface RimClampBounds {
@@ -1930,13 +1932,24 @@ export function drawRemotePilotSymbol(
   if (label) {
     const taggedLabel =
       options.isAi && !label.includes('[AI]') ? `${label} [AI]` : label;
+    const offX = options.labelOffsetX ?? 0;
+    const offY = options.labelOffsetY ?? 0;
     ctx.font = `700 ${Math.max(8, Math.round(9 * scale))}px monospace`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'bottom';
-    const textY = -r * (options.hasCrown || options.isWingman ? 1.95 : 1.6);
+    const baseTextY = -r * (options.hasCrown || options.isWingman ? 1.95 : 1.6);
+    const textY = baseTextY + offY;
     const width = ctx.measureText(taggedLabel).width + 6;
+    if (Math.abs(offY) > 6 || Math.abs(offX) > 6) {
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(offX, textY - 4);
+      ctx.strokeStyle = 'rgba(186, 222, 245, 0.36)';
+      ctx.lineWidth = 0.85;
+      ctx.stroke();
+    }
     ctx.fillStyle = 'rgba(2, 6, 14, 0.85)';
-    ctx.fillRect(-width * 0.5, textY - 10, width, 11);
+    ctx.fillRect(offX - width * 0.5, textY - 10, width, 11);
     ctx.fillStyle = options.hasCrown
       ? '#ffd978'
       : options.isWingman
@@ -1944,7 +1957,7 @@ export function drawRemotePilotSymbol(
         : isHost
           ? '#ffe39a'
           : accent;
-    ctx.fillText(taggedLabel, 0, textY);
+    ctx.fillText(taggedLabel, offX, textY);
   }
 
   ctx.restore();

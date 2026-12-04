@@ -14,12 +14,41 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
+/**
+ * Strips raw internal source-file citations (e.g. `(`src/foo.ts`, `tests/bar.ts`)`) and formats
+ * markdown-style inline backticks into sleek key/term spans with a bold lead-in label so the
+ * in-game What's New modal stays clean and player-friendly across both new and historical releases.
+ */
+export function formatChangelogHighlight(raw: string): string {
+  // Remove parenthetical blocks that consist primarily of source file paths (.ts/.js/.py/.md)
+  const withoutFileCitations = raw
+    .replace(/\s*\((?:`?(?:src|tests|scripts|docs|tools)\/[^)]+|`?AGENTS\.md`?[^)]*)\)/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  const escaped = escapeHtml(withoutFileCitations);
+  // Render backticked terms cleanly as styled inline highlights without literal backticks
+  const withInlineCode = escaped.replace(
+    /`([^`]+)`/g,
+    '<span class="gvec-inline-key">$1</span>',
+  );
+
+  // Emphasize the lead-in phrase before the first colon when short and title-like
+  const colonIdx = withInlineCode.indexOf(': ');
+  if (colonIdx > 0 && colonIdx <= 96) {
+    const lead = withInlineCode.slice(0, colonIdx);
+    const body = withInlineCode.slice(colonIdx + 2);
+    return `<strong style="color:var(--gvec-text);font-weight:700;">${lead}:</strong> ${body}`;
+  }
+  return withInlineCode;
+}
+
 function renderEntryMarkup(entry: ChangelogEntry, isLatest: boolean): string {
   const latestBadge = isLatest
     ? '<span class="gvec-badge gvec-badge-latest">LATEST</span>'
     : '';
   const items = entry.highlights
-    .map((item) => `<li>${escapeHtml(item)}</li>`)
+    .map((item) => `<li>${formatChangelogHighlight(item)}</li>`)
     .join('');
 
   return /* html */ `

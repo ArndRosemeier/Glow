@@ -464,3 +464,31 @@ Healthy StarCraft-style asymmetric rock-paper-scissors triangle without any auto
   - `python3 scripts/verify-visual.py`: exit `0` — `54/54` screenshots captured (`1280×720` + `1024×768`), `0` console/page errors, `v0.047`, `4` canonical shaders, `0` runtime compiles, `0` budget violations.
   - `python3 scripts/playtest-session.py`: exit `0` — `8/8` scenarios verified, `11/11` screenshots captured, `0` console/page errors, `4` canonical shaders, `0` runtime compiles, `v0.047`.
 
+---
+
+## 22. Glow v0.048 — Phase 2: Approachable Start Screen & Progressive-Disclosure Modals
+
+- [x] **Cleaner, Approachable Start Screen (`src/ui/hud.ts`)**:
+  - Elevated `▶ PLAY · NORMAL` (`data-ref="normalBtn"`) as a full-width dominant accent primary CTA above calm side-by-side `SANDBOX` and `ROGUE` secondary buttons while preserving all existing `data-ref` / `data-mode` hooks and resume badges.
+  - Replaced cryptic abbreviations with full readable labels for all 5 difficulty tiers (`Zen`, `Standard`, `Veteran`, `Overclock`, `Apex`) and all 4 faction allegiances (`◇ Weavers`, `▣ Architects`, `▲ Reclaimers`, `◎ Archivists`).
+  - Streamlined the Start Screen Faction Card to its header, 2-line pitch summary, 1-line dot-separated vehicle fleet strip, and unclipped Coalition ally/enemy line; removed the dense 2×2 role/weapon grid, Strengths/Trade-offs wall, and duplicate `3D VIEW ↗` button (keeping one crisp `◈ 3D HANGAR` button), preserving `rightVistaClearRatio >= 0.50`, `cardScrollOverflow <= 2`, and `cardBottom <= barTop + 1` at `1280×720` and `1024×768`.
+- [x] **4-Tab System Settings Modal (`src/ui/settingsModal.ts`, `src/ui/designTokens.ts`)**:
+  - Split System Settings into 4 top tabs (`GAMEPLAY`, `HUD & CAMERA`, `AUDIO`, `SYSTEM`) with shared `.gvec-tabs` / `.gvec-tab-btn` / `.gvec-tab-panel` tokens.
+  - `GAMEPLAY` (default) fits cleanly without scrolling (Difficulty, Allegiance + concise doctrine/coalition/fleet summary, Targeting Mode, Target Acquisition); `HUD & CAMERA` houses HUD Density Presets (`Minimal` | `Standard` | `Tactical`), Minimap, Keybind Hints, Camera/Flight toggles, and grouped World Marker toggles; `AUDIO` exposes Master + 1-click Mute, Music, FX, Engine Synth, and Soundtrack immediately without scrolling; `SYSTEM` houses the 2×2 Quick Access cards (`3D Vehicle Hangar [I]`, `Field Guide [H]`, `Saves [K]`, `Release Notes`) and diagnostics.
+- [x] **Coalition War Room Quick-Launch & Collapsible Rules Drawer (`src/ui/multiplayerModal.ts`)**:
+  - Preserved the 2-column `HARMONIC PACT` vs `IRON CONCORD` roster, `◈ 3D HANGAR` shortcut, visible Mode selector (`GRID WAR | CITADEL ASSAULT | CAPTURE THE FLAG | TOURNAMENT`) + 1-line mode summary, and prominent `LAUNCH` CTA.
+  - Tucked secondary room controls (`ARENA SIZE`, `TARGET`, `DIPLOMACY`, `UNLOCKS`, `AI BACKFILL`, `AI DIFFICULTY`) into a collapsible `CUSTOMIZE RULES ▾` drawer (collapsed by default) displaying a live 1-line active rules summary chip, and calmed the top status indicator to a subtle non-button `.gvec-status-chip` (`SOLO · OFFLINE` / `ONLINE · CODE`).
+- [x] **3-Tab 3D Vehicle Hangar Inspector (`src/ui/vehicleHangarModal.ts`)**:
+  - Split the right-hand Showcase inspector into `OVERVIEW` (default: tagline, Primary Weapon, `[Q]` Signature Ability card, 4 rating bars, `★ DECLARE ALLEGIANCE` — hiding raw internal `silhouetteKey`, triangle counts, and `16 REAL MESHES` dev text), `TECH SPECS` (9-tile numeric telemetry grid, animated sub-part tags, geometry counts), and `DOCTRINE` (full faction pitch, architecture, combat doctrine, strengths, and trade-offs with zero bottom clipping).
+- [x] **Filtered Tactical World Map & Clean Release Notes (`src/ui/worldMapModal.ts`, `src/ui/worldMapData.ts`, `src/ui/changelogModal.ts`, `src/version.ts`)**:
+  - Added clickable open-world Layer Filter chips (`OBJECTIVES`, `RELICS`, `PILOTS`, `GATES` OFF by default to eliminate 104-gate noise, `TERRAIN`) with cached `staticCanvas` invalidation and hover-tooltip gating, replaced the 3-row legend with a clean single-row filter-aware legend, fixed header stat truncation, and added 2D bounding-box label de-confliction for overlapping AI pilot callsigns (`AI-KORA`, `AI-VEX`).
+  - Added `formatChangelogHighlight` in `src/ui/changelogModal.ts` to strip parenthetical developer source-file paths and render clean bold lead-ins and `.gvec-inline-key` highlights, alongside player-friendly `v0.048` Release Notes.
+- [x] **Unit Tests, Visual Inspection & 4-Gate Release Verification (`v0.048`)**:
+  - Added `tests/phase2ModalUx.test.ts` (6 tests covering Start Screen, 4-tab Settings, War Room rules drawer, 3-tab Hangar, World Map layer filters, and Release Notes formatting) and synchronized `tests/vehicleHangarModal.test.ts`, `tests/hudClutterAndPresets.test.ts`, `scripts/verify-visual.py`, and `scripts/playtest-session.py`.
+  - Visually inspected all 6 updated screens (`reports/visual/01_boot_overlay.png`, `10_settings_modal.png`, `13_tactical_world_map.png`, `32_multiplayer_lobby_modal.png`, `51_vehicle_hangar_showcase.png`, `09_whats_new_modal.png`): calm, legible, properly spaced, and completely unclipped.
+  - `npm run check`: exit `0` (`tsc --noEmit`, Vitest `62/62` files / `460/460` tests, `test:tools` `50/50` tests, `dup:candidates`, `repeated:code`, `vite build`).
+  - `npm run balance:sim`: exit `0` (all 4 balance gates passing across `3,640` deterministic battles: `2,880` 1v1 + `600` 4v4 + `160` 2v2).
+  - `python3 scripts/verify-visual.py`: exit `0` — `54/54` screenshots captured (`1280×720` + `1024×768`), `0` console/page errors, `v0.048`, `4` canonical shaders, `0` runtime compiles, `0` budget violations.
+  - `python3 scripts/playtest-session.py`: exit `0` — `8/8` scenarios verified, `11/11` screenshots captured, `0` console/page errors, `4` canonical shaders, `0` runtime compiles, `v0.048`.
+
+

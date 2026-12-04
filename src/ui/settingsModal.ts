@@ -88,22 +88,34 @@ const ALLEGIANCE_ORDER: readonly FactionId[] = Object.freeze([
   'archivists',
 ]);
 
+export type SettingsTabId = 'gameplay' | 'hud' | 'audio' | 'system';
+
+const SETTINGS_TABS: readonly { readonly id: SettingsTabId; readonly label: string }[] = Object.freeze([
+  { id: 'gameplay', label: 'Gameplay' },
+  { id: 'hud', label: 'HUD & Camera' },
+  { id: 'audio', label: 'Audio' },
+  { id: 'system', label: 'System' },
+]);
+
 /**
- * Vector-styled Settings Modal adhering strictly to the Glow Design Language
+ * Vector-styled 4-Tab Settings Modal adhering strictly to the Glow Design Language
  * (chamfered obsidian glass, segmented pills, diamond sliders, geometric toggles — zero native controls).
  */
 export class SettingsModal extends BaseModal {
   private readonly store: SettingsStore;
   private readonly callbacks: SettingsModalCallbacks;
+  private activeTab: SettingsTabId = 'gameplay';
   private inActiveRun = false;
   private gameMode: GameMode = 'normal';
   private activeTrackLabel = 'Ares Pulse';
+  private lastNonZeroMasterVolume = 0.85;
   private difficultyDescEl: HTMLDivElement | null = null;
   private allegianceDescEl: HTMLDivElement | null = null;
   private targetingDescEl: HTMLDivElement | null = null;
   private hudPresetDescEl: HTMLDivElement | null = null;
   private musicThemeDescEl: HTMLDivElement | null = null;
   private trackPillEl: HTMLButtonElement | null = null;
+  private audioMuteBtnEl: HTMLButtonElement | null = null;
   private returnTitleBtnEl: HTMLButtonElement | null = null;
   private volFillEl: HTMLDivElement | null = null;
   private volValEl: HTMLSpanElement | null = null;
@@ -117,6 +129,7 @@ export class SettingsModal extends BaseModal {
   private shakeFillEl: HTMLDivElement | null = null;
   private shakeValEl: HTMLSpanElement | null = null;
   private shakeInputEl: HTMLInputElement | null = null;
+  private scrollBodyEl: HTMLDivElement | null = null;
 
   private readonly unsub: () => void;
 
@@ -135,10 +148,24 @@ export class SettingsModal extends BaseModal {
       })
     ) {
       this.bindEvents();
+      this.syncTabs();
       this.syncControls(this.store.get());
     }
 
     this.unsub = this.store.subscribe((next) => this.syncControls(next));
+  }
+
+  getActiveTab(): SettingsTabId {
+    return this.activeTab;
+  }
+
+  setActiveTab(tab: SettingsTabId): void {
+    if (this.activeTab === tab) return;
+    this.activeTab = tab;
+    this.syncTabs();
+    if (this.scrollBodyEl) {
+      this.scrollBodyEl.scrollTop = 0;
+    }
   }
 
   private isAllegianceLocked(): boolean {
@@ -167,21 +194,45 @@ export class SettingsModal extends BaseModal {
   }
 
   override open(): void {
+    this.activeTab = 'gameplay';
+    this.syncTabs();
+    if (this.scrollBodyEl) {
+      this.scrollBodyEl.scrollTop = 0;
+    }
     this.syncControls(this.store.get());
     super.open();
   }
 
+  private syncTabs(): void {
+    const root = this.backdrop;
+    if (!root) return;
+    root.querySelectorAll<HTMLButtonElement>('[data-settings-tab]').forEach((btn) => {
+      const isActive = btn.dataset['settingsTab'] === this.activeTab;
+      btn.classList.toggle('active', isActive);
+      btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+    });
+    root.querySelectorAll<HTMLElement>('[data-settings-panel]').forEach((panel) => {
+      const isActive = panel.dataset['settingsPanel'] === this.activeTab;
+      panel.classList.toggle('hidden', !isActive);
+    });
+  }
+
   private buildMarkup(): string {
+    const tabsHtml = SETTINGS_TABS.map(
+      (t) =>
+        `<button type="button" class="gvec-tab-btn${t.id === 'gameplay' ? ' active' : ''}" role="tab" aria-selected="${t.id === 'gameplay' ? 'true' : 'false'}" data-settings-tab="${t.id}">${t.label}</button>`,
+    ).join('');
+
     const difficultyBtnsHtml = DIFFICULTY_ORDER.map((id) => {
       const preset = DIFFICULTY_PRESETS[id];
-      return `<button type="button" class="gvec-seg-btn" data-val="${id}" data-accent="${preset.accentColor}" title="${preset.label}: ${preset.summary}" style="padding:5px 4px;font-size:9.5px;text-align:center;">${preset.label}</button>`;
+      return `<button type="button" class="gvec-seg-btn" data-val="${id}" data-accent="${preset.accentColor}" title="${preset.label}: ${preset.summary}" style="padding:6px 4px;font-size:9.5px;text-align:center;">${preset.label}</button>`;
     }).join('');
 
     const allegianceBtnsHtml = ALLEGIANCE_ORDER.map((fid) => {
       const def = FACTION_DEFINITIONS[fid];
       const ident = FACTION_IDENTITIES[fid];
       const shortName = def.displayName.replace(/^The\s+/i, '').toUpperCase();
-      return `<button type="button" class="gvec-seg-btn" data-val="${fid}" data-accent="${def.cssColor}" title="${ident.coalitionName} · ${def.displayName} — Friendly fire blocked" style="padding:5px 4px;font-size:9.5px;text-align:center;">${ident.glyph} ${shortName}</button>`;
+      return `<button type="button" class="gvec-seg-btn" data-val="${fid}" data-accent="${def.cssColor}" title="${ident.coalitionName} · ${def.displayName} — Friendly fire blocked" style="padding:6px 4px;font-size:9.5px;text-align:center;">${ident.glyph} ${shortName}</button>`;
     }).join('');
 
     const poiTogglesHtml = POI_HUD_CATEGORY_META.map((meta) => {
@@ -196,7 +247,7 @@ export class SettingsModal extends BaseModal {
           >
             <span style="display:inline-flex;align-items:center;gap:6px;min-width:0;overflow:hidden;">
               <span style="color:${meta.accentCss};text-shadow:0 0 8px ${meta.accentCss};font-size:11px;line-height:1;flex-shrink:0;">${meta.glyph}</span>
-              <span style="font-size:9.5px;letter-spacing:0.09em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${shortName} · ${meta.rangeM}M</span>
+              <span style="font-size:9.2px;letter-spacing:0.08em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${shortName} &middot; ${meta.rangeM}M</span>
             </span>
             <span style="display:inline-flex;align-items:center;gap:5px;flex-shrink:0;">
               <span data-label style="font-size:9px;">${meta.defaultEnabled ? 'ON' : 'OFF'}</span>
@@ -207,277 +258,314 @@ export class SettingsModal extends BaseModal {
 
     return /* html */ `
       <div class="gvec-panel" style="width:min(680px,94vw);max-height:90vh;display:flex;flex-direction:column;padding:16px 24px;">
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;flex-shrink:0;">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;flex-shrink:0;">
           <div>
             <div style="display:flex;align-items:center;gap:8px;">
               <span style="font-family:var(--font-sans);font-size:18px;font-weight:700;letter-spacing:0.26em;text-shadow:0 0 18px rgba(44,246,255,0.45);">SYSTEM SETTINGS</span>
               <span class="gvec-badge gvec-badge-latest" data-ref="settingsVersionBadge">v${APP_VERSION}</span>
             </div>
-            <div style="font-family:var(--font-mono);font-size:9.5px;letter-spacing:0.18em;color:var(--gvec-text-dim);margin-top:1px;">DIFFICULTY · ALLEGIANCE · HUD DENSITY · FIRE-CONTROL · AUDIO</div>
+            <div style="font-family:var(--font-mono);font-size:9.5px;letter-spacing:0.16em;color:var(--gvec-text-dim);margin-top:2px;">GAMEPLAY &middot; HUD &amp; CAMERA &middot; AUDIO &middot; SYSTEM</div>
           </div>
-          <button type="button" class="gvec-icon-btn" data-action="close">ESC ✕</button>
+          <button type="button" class="gvec-icon-btn" data-action="close">ESC &#10005;</button>
         </div>
 
-        <div data-ref="settingsQuickAccess" style="display:grid;grid-template-columns:1.52fr 1.04fr 0.78fr 0.84fr;gap:5px;margin-bottom:8px;flex-shrink:0;">
-          <button type="button" class="gvec-icon-btn" data-action="open-hangar" data-ref="openHangarBtn" style="justify-content:center;padding:5px 6px;font-size:8.6px;white-space:nowrap;border-color:rgba(46,230,255,0.62);color:#aef9ff;" title="Inspect all 16 Faction Vehicles in interactive 3D (I)">&#9672; 3D VEHICLE HANGAR [I]</button>
-          <button type="button" class="gvec-icon-btn" data-action="open-field-guide" data-ref="openFieldGuideBtn" style="justify-content:center;padding:5px 6px;font-size:8.6px;white-space:nowrap;border-color:rgba(36,255,158,0.52);color:#a6ffda;" title="Animated Field Manual &amp; Controls (H)">FIELD GUIDE [H]</button>
-          <button type="button" class="gvec-icon-btn" data-action="open-saves" data-ref="openSavesQuickBtn" style="justify-content:center;padding:5px 6px;font-size:8.6px;white-space:nowrap;border-color:rgba(44,246,255,0.48);color:#cefaff;" title="Grid Archives — Save &amp; Load (K)">SAVES [K]</button>
-          <button type="button" class="gvec-icon-btn" data-action="open-changelog" data-ref="openChangelogBtn" style="justify-content:center;padding:5px 6px;font-size:8.6px;white-space:nowrap;border-color:rgba(255,190,46,0.52);color:#ffe28a;" title="Release Notes — What's New">WHAT&apos;S NEW</button>
+        <div class="gvec-tabs" role="tablist" aria-label="Settings Sections" style="margin-bottom:10px;">
+          ${tabsHtml}
         </div>
 
-        <div class="gvec-scroll" style="flex:1;min-height:0;overflow-y:auto;padding-right:6px;">
-        <div class="gvec-section-title" style="margin-top:2px;">Difficulty &amp; Allegiance</div>
-        <div class="gvec-row" style="flex-direction:column;align-items:stretch;gap:5px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-            <div class="gvec-row-label">Difficulty</div>
-            <div class="gvec-row-desc" data-ref="difficultyDesc" style="margin:0;text-align:right;"></div>
-          </div>
-          <div class="gvec-seg-group" data-seg="difficulty" style="width:100%;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;">
-            ${difficultyBtnsHtml}
-          </div>
-        </div>
-        <div class="gvec-row" style="flex-direction:column;align-items:stretch;gap:6px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-            <div class="gvec-row-label">Faction Allegiance</div>
-          </div>
-          <div class="gvec-seg-group" data-seg="allegianceFaction" style="width:100%;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;">
-            ${allegianceBtnsHtml}
-          </div>
-          <div class="gvec-row-desc" data-ref="allegianceDesc" style="margin:0;padding:7px 10px;border:1px solid rgba(148,200,232,0.22);border-left:3px solid #2ee6ff;background:rgba(4,12,24,0.72);clip-path:var(--gvec-chamfer-sm);text-align:left;line-height:1.35;"></div>
-        </div>
+        <div class="gvec-scroll" data-ref="settingsScrollBody" style="flex:1;min-height:0;overflow-y:auto;padding-right:6px;">
+          <!-- TAB 1: GAMEPLAY -->
+          <div class="gvec-tab-panel" data-settings-panel="gameplay">
+            <div class="gvec-section-title" style="margin-top:2px;">Difficulty &amp; Allegiance</div>
+            <div class="gvec-row" style="flex-direction:column;align-items:stretch;gap:6px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                <div class="gvec-row-label">Difficulty</div>
+                <div class="gvec-row-desc" data-ref="difficultyDesc" style="margin:0;text-align:right;"></div>
+              </div>
+              <div class="gvec-seg-group" data-seg="difficulty" style="width:100%;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;">
+                ${difficultyBtnsHtml}
+              </div>
+            </div>
+            <div class="gvec-row" style="flex-direction:column;align-items:stretch;gap:6px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                <div class="gvec-row-label">Faction Allegiance</div>
+              </div>
+              <div class="gvec-seg-group" data-seg="allegianceFaction" style="width:100%;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;">
+                ${allegianceBtnsHtml}
+              </div>
+              <div class="gvec-row-desc" data-ref="allegianceDesc" style="margin:0;padding:8px 11px;border:1px solid rgba(148,200,232,0.22);border-left:3px solid #2ee6ff;background:rgba(4,12,24,0.74);clip-path:var(--gvec-chamfer-sm);text-align:left;line-height:1.38;"></div>
+            </div>
 
-        <div class="gvec-section-title">Targeting &amp; Fire Control</div>
-        <div class="gvec-row">
-          <div class="gvec-row-meta">
-            <div class="gvec-row-label">Targeting Mode</div>
-            <div class="gvec-row-desc" data-ref="targetingDesc"></div>
+            <div class="gvec-section-title">Targeting &amp; Fire Control</div>
+            <div class="gvec-row">
+              <div class="gvec-row-meta">
+                <div class="gvec-row-label">Targeting Mode</div>
+                <div class="gvec-row-desc" data-ref="targetingDesc"></div>
+              </div>
+              <div class="gvec-seg-group" data-seg="targetingMode">
+                <button type="button" class="gvec-seg-btn" data-val="homing">Homing</button>
+                <button type="button" class="gvec-seg-btn" data-val="predictive">Predictive</button>
+                <button type="button" class="gvec-seg-btn" data-val="manual">Manual</button>
+              </div>
+            </div>
+            <div class="gvec-row">
+              <div class="gvec-row-meta">
+                <div class="gvec-row-label">Target Acquisition</div>
+                <div class="gvec-row-desc">Auto-lock threats inside reticle cone, or lock exclusively via TAB.</div>
+              </div>
+              <div class="gvec-seg-group" data-seg="autoLockMode">
+                <button type="button" class="gvec-seg-btn" data-val="autoCone">Auto + Tab</button>
+                <button type="button" class="gvec-seg-btn" data-val="tabOnly">Tab Only</button>
+              </div>
+            </div>
           </div>
-          <div class="gvec-seg-group" data-seg="targetingMode">
-            <button type="button" class="gvec-seg-btn" data-val="homing">Homing Arc</button>
-            <button type="button" class="gvec-seg-btn" data-val="predictive">Intercept Lead</button>
-            <button type="button" class="gvec-seg-btn" data-val="manual">Manual</button>
-          </div>
-        </div>
-        <div class="gvec-row">
-          <div class="gvec-row-meta">
-            <div class="gvec-row-label">Target Acquisition</div>
-            <div class="gvec-row-desc">Auto-lock threats inside reticle cone, or lock exclusively via TAB.</div>
-          </div>
-          <div class="gvec-seg-group" data-seg="autoLockMode">
-            <button type="button" class="gvec-seg-btn" data-val="autoCone">Auto + Tab</button>
-            <button type="button" class="gvec-seg-btn" data-val="tabOnly">Tab Only</button>
-          </div>
-        </div>
 
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin:10px 0 5px;">
-          <div class="gvec-section-title" style="margin:0;flex:1;">HUD World Markers</div>
-          <div style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0;">
-            <button type="button" class="gvec-seg-btn" data-poi-preset="all_on" style="padding:3px 7px;font-size:8.5px;letter-spacing:0.12em;">ALL ON</button>
-            <button type="button" class="gvec-seg-btn" data-poi-preset="defaults" style="padding:3px 7px;font-size:8.5px;letter-spacing:0.12em;">DEFAULTS</button>
-            <button type="button" class="gvec-seg-btn" data-poi-preset="all_off" style="padding:3px 7px;font-size:8.5px;letter-spacing:0.12em;">ALL OFF</button>
-          </div>
-        </div>
-        <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding:2px 0 6px;">
-          ${poiTogglesHtml}
-        </div>
+          <!-- TAB 2: HUD & CAMERA -->
+          <div class="gvec-tab-panel hidden" data-settings-panel="hud">
+            <div class="gvec-section-title" style="margin-top:2px;">HUD &amp; Display</div>
+            <div class="gvec-row">
+              <div class="gvec-row-meta">
+                <div class="gvec-row-label">HUD Density</div>
+                <div class="gvec-row-desc" data-ref="hudPresetDesc"></div>
+              </div>
+              <div class="gvec-seg-group" data-seg="hudPreset">
+                <button type="button" class="gvec-seg-btn" data-val="minimal">MINIMAL</button>
+                <button type="button" class="gvec-seg-btn" data-val="standard">STANDARD</button>
+                <button type="button" class="gvec-seg-btn" data-val="tactical">TACTICAL</button>
+              </div>
+            </div>
+            <div class="gvec-row">
+              <div class="gvec-row-meta">
+                <div class="gvec-row-label">Tactical Minimap</div>
+                <div class="gvec-row-desc">Show corner radar (click or press M for full World Map).</div>
+              </div>
+              <button type="button" class="gvec-toggle" data-toggle="showMinimap">
+                <span data-label>ON</span><span class="gvec-toggle-pip"></span>
+              </button>
+            </div>
+            <div class="gvec-row">
+              <div class="gvec-row-meta">
+                <div class="gvec-row-label">Minimap Orientation</div>
+                <div class="gvec-row-desc">Rotate radar with Cycle heading or lock North at top.</div>
+              </div>
+              <div class="gvec-seg-group" data-seg="minimapOrientation">
+                <button type="button" class="gvec-seg-btn" data-val="headingUp">Heading-Up</button>
+                <button type="button" class="gvec-seg-btn" data-val="northUp">North-Up</button>
+              </div>
+            </div>
+            <div class="gvec-row">
+              <div class="gvec-row-meta">
+                <div class="gvec-row-label">Keybind Hints</div>
+                <div class="gvec-row-desc">Show compact control strip at bottom-left (all controls live in [H] Field Guide).</div>
+              </div>
+              <button type="button" class="gvec-toggle" data-toggle="showHints">
+                <span data-label>OFF</span><span class="gvec-toggle-pip"></span>
+              </button>
+            </div>
 
-        <div class="gvec-section-title">Audio &amp; Synth</div>
-        <div class="gvec-row">
-          <div class="gvec-row-meta">
-            <div class="gvec-row-label">Master Volume</div>
-            <div class="gvec-row-desc">Overall gain scaling both Music and FX channels together.</div>
-          </div>
-          <div class="gvec-slider-wrap">
-            <div class="gvec-slider-track">
-              <div class="gvec-slider-rail"></div>
-              <div class="gvec-slider-fill" data-ref="volFill"></div>
-              <input type="range" min="0" max="100" step="1" class="gvec-slider" data-ref="volInput" aria-label="Master Volume" />
+            <div class="gvec-section-title">Camera &amp; Controls</div>
+            <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:5px 0;border-bottom:1px solid rgba(148,200,232,0.08);">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;">
+                <div class="gvec-row-meta">
+                  <div class="gvec-row-label">Invert Look Y</div>
+                  <div class="gvec-row-desc">Vertical orbit / mouse-look.</div>
+                </div>
+                <button type="button" class="gvec-toggle" data-toggle="invertLookY" style="min-width:66px;padding:5px 8px;">
+                  <span data-label>OFF</span><span class="gvec-toggle-pip"></span>
+                </button>
+              </div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;">
+                <div class="gvec-row-meta">
+                  <div class="gvec-row-label">Invert Flight Pitch</div>
+                  <div class="gvec-row-desc">Delta Wing RMB pitch axis.</div>
+                </div>
+                <button type="button" class="gvec-toggle" data-toggle="invertFlightPitch" style="min-width:66px;padding:5px 8px;">
+                  <span data-label>OFF</span><span class="gvec-toggle-pip"></span>
+                </button>
+              </div>
             </div>
-            <span class="gvec-slider-val" data-ref="volVal">85%</span>
-          </div>
-        </div>
-        <div class="gvec-row">
-          <div class="gvec-row-meta">
-            <div class="gvec-row-label">Music Volume</div>
-            <div class="gvec-row-desc">Independent level for the 5-track adaptive Lyria soundtrack.</div>
-          </div>
-          <div class="gvec-slider-wrap">
-            <div class="gvec-slider-track">
-              <div class="gvec-slider-rail"></div>
-              <div class="gvec-slider-fill" data-ref="musicVolFill"></div>
-              <input type="range" min="0" max="100" step="1" class="gvec-slider" data-ref="musicVolInput" aria-label="Music Volume" />
+            <div class="gvec-row">
+              <div class="gvec-row-meta">
+                <div class="gvec-row-label">Camera Shake</div>
+                <div class="gvec-row-desc">Impulse trauma on spire collapses and close impacts.</div>
+              </div>
+              <div class="gvec-slider-wrap">
+                <div class="gvec-slider-track">
+                  <div class="gvec-slider-rail"></div>
+                  <div class="gvec-slider-fill" data-ref="shakeFill"></div>
+                  <input type="range" min="0" max="100" step="1" class="gvec-slider" data-ref="shakeInput" aria-label="Camera Shake" />
+                </div>
+                <span class="gvec-slider-val" data-ref="shakeVal">100%</span>
+              </div>
             </div>
-            <span class="gvec-slider-val" data-ref="musicVolVal">75%</span>
-          </div>
-        </div>
-        <div class="gvec-row">
-          <div class="gvec-row-meta">
-            <div class="gvec-row-label">FX Volume</div>
-            <div class="gvec-row-desc">Independent level for weapons, collapses, chimes &amp; 4-form vehicle synths.</div>
-          </div>
-          <div class="gvec-slider-wrap">
-            <div class="gvec-slider-track">
-              <div class="gvec-slider-rail"></div>
-              <div class="gvec-slider-fill" data-ref="sfxVolFill"></div>
-              <input type="range" min="0" max="100" step="1" class="gvec-slider" data-ref="sfxVolInput" aria-label="FX Volume" />
+            <div class="gvec-row">
+              <div class="gvec-row-meta">
+                <div class="gvec-row-label">HDR Bloom</div>
+                <div class="gvec-row-desc">Scales selective neon edge &amp; energy glow live.</div>
+              </div>
+              <div class="gvec-seg-group" data-seg="bloomPreset">
+                <button type="button" class="gvec-seg-btn" data-val="low">Low</button>
+                <button type="button" class="gvec-seg-btn" data-val="medium">Med</button>
+                <button type="button" class="gvec-seg-btn" data-val="high">High</button>
+              </div>
             </div>
-            <span class="gvec-slider-val" data-ref="sfxVolVal">85%</span>
-          </div>
-        </div>
-        <div class="gvec-row">
-          <div class="gvec-row-meta">
-            <div class="gvec-row-label">Ambient Soundtrack</div>
-            <div class="gvec-row-desc">5-track streaming Lyria crossfading score. Click track pill to cycle.</div>
-          </div>
-          <div style="display:inline-flex;align-items:center;gap:8px;flex-shrink:0;">
-            <button type="button" class="gvec-icon-btn" data-action="cycle-track" data-ref="activeTrackPill" title="Click to cycle soundtrack theme" style="padding:4px 9px;font-size:9px;letter-spacing:0.12em;color:#ffd978;border-color:rgba(255,190,46,0.48);">&#9834; ARES PULSE</button>
-            <button type="button" class="gvec-toggle" data-toggle="musicEnabled">
-              <span data-label>ON</span><span class="gvec-toggle-pip"></span>
-            </button>
-          </div>
-        </div>
-        <div class="gvec-row" style="flex-direction:column;align-items:stretch;gap:6px;">
-          <div class="gvec-row-meta">
-            <div class="gvec-row-label">Soundtrack Theme</div>
-            <div class="gvec-row-desc" data-ref="musicThemeDesc">${AUTO_MUSIC_DESC}</div>
-          </div>
-          <div class="gvec-seg-group" data-seg="musicTheme" style="width:100%;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;">
-            <button type="button" class="gvec-seg-btn" data-val="auto" style="padding:5px 4px;font-size:9.5px;text-align:center;">Auto</button>
-            <button type="button" class="gvec-seg-btn" data-val="ares_pulse" style="padding:5px 4px;font-size:9.5px;text-align:center;">Ares</button>
-            <button type="button" class="gvec-seg-btn" data-val="origami_horizon" style="padding:5px 4px;font-size:9.5px;text-align:center;">Origami</button>
-            <button type="button" class="gvec-seg-btn" data-val="alabaster_sanctuary" style="padding:5px 4px;font-size:9.5px;text-align:center;">Alabaster</button>
-            <button type="button" class="gvec-seg-btn" data-val="forge_overdrive" style="padding:5px 4px;font-size:9.5px;text-align:center;">Forge</button>
-            <button type="button" class="gvec-seg-btn" data-val="ambient_grid" style="padding:5px 4px;font-size:9.5px;text-align:center;">Drift</button>
-          </div>
-        </div>
-        <div class="gvec-row">
-          <div class="gvec-row-meta">
-            <div class="gvec-row-label">Vehicle Synth Hum</div>
-            <div class="gvec-row-desc">4-form pure Web Audio Tron turbine, prism chord, jet wind &amp; anti-gravity voices.</div>
-          </div>
-          <button type="button" class="gvec-toggle" data-toggle="engineHumEnabled">
-            <span data-label>ON</span><span class="gvec-toggle-pip"></span>
-          </button>
-        </div>
+            <div class="gvec-row">
+              <div class="gvec-row-meta">
+                <div class="gvec-row-label">Touch Controls</div>
+                <div class="gvec-row-desc">Tablet virtual thumbstick, touch look/pinch &amp; action pads.</div>
+              </div>
+              <div class="gvec-seg-group" data-seg="touchControls">
+                <button type="button" class="gvec-seg-btn" data-val="auto">Auto</button>
+                <button type="button" class="gvec-seg-btn" data-val="on">On</button>
+                <button type="button" class="gvec-seg-btn" data-val="off">Off</button>
+              </div>
+            </div>
 
-        <div class="gvec-section-title">HUD &amp; Camera</div>
-        <div class="gvec-row">
-          <div class="gvec-row-meta">
-            <div class="gvec-row-label">HUD Density</div>
-            <div class="gvec-row-desc" data-ref="hudPresetDesc"></div>
-          </div>
-          <div class="gvec-seg-group" data-seg="hudPreset">
-            <button type="button" class="gvec-seg-btn" data-val="minimal">MINIMAL</button>
-            <button type="button" class="gvec-seg-btn" data-val="standard">STANDARD</button>
-            <button type="button" class="gvec-seg-btn" data-val="tactical">TACTICAL</button>
-          </div>
-        </div>
-        <div class="gvec-row">
-          <div class="gvec-row-meta">
-            <div class="gvec-row-label">HDR Bloom</div>
-            <div class="gvec-row-desc">Scales selective neon edge &amp; energy bloom live (0 shader compiles).</div>
-          </div>
-          <div class="gvec-seg-group" data-seg="bloomPreset">
-            <button type="button" class="gvec-seg-btn" data-val="low">Low</button>
-            <button type="button" class="gvec-seg-btn" data-val="medium">Med</button>
-            <button type="button" class="gvec-seg-btn" data-val="high">High</button>
-          </div>
-        </div>
-        <div class="gvec-row">
-          <div class="gvec-row-meta">
-            <div class="gvec-row-label">Camera Shake</div>
-            <div class="gvec-row-desc">Impulse trauma on spire collapses and close impacts.</div>
-          </div>
-          <div class="gvec-slider-wrap">
-            <div class="gvec-slider-track">
-              <div class="gvec-slider-rail"></div>
-              <div class="gvec-slider-fill" data-ref="shakeFill"></div>
-              <input type="range" min="0" max="100" step="1" class="gvec-slider" data-ref="shakeInput" aria-label="Camera Shake" />
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin:10px 0 5px;">
+              <div class="gvec-section-title" style="margin:0;flex:1;">HUD World Markers</div>
+              <div style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0;">
+                <button type="button" class="gvec-seg-btn" data-poi-preset="all_on" style="padding:3px 7px;font-size:8.5px;letter-spacing:0.12em;">ALL ON</button>
+                <button type="button" class="gvec-seg-btn" data-poi-preset="defaults" style="padding:3px 7px;font-size:8.5px;letter-spacing:0.12em;">DEFAULTS</button>
+                <button type="button" class="gvec-seg-btn" data-poi-preset="all_off" style="padding:3px 7px;font-size:8.5px;letter-spacing:0.12em;">ALL OFF</button>
+              </div>
             </div>
-            <span class="gvec-slider-val" data-ref="shakeVal">100%</span>
-          </div>
-        </div>
-        <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:5px 0;border-bottom:1px solid rgba(148,200,232,0.08);">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;">
-            <div class="gvec-row-meta">
-              <div class="gvec-row-label">Invert Look Y</div>
-              <div class="gvec-row-desc">Vertical orbit / mouse-look.</div>
+            <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding:2px 0 6px;">
+              ${poiTogglesHtml}
             </div>
-            <button type="button" class="gvec-toggle" data-toggle="invertLookY" style="min-width:66px;padding:5px 8px;">
-              <span data-label>OFF</span><span class="gvec-toggle-pip"></span>
-            </button>
           </div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;">
-            <div class="gvec-row-meta">
-              <div class="gvec-row-label">Invert Flight Pitch</div>
-              <div class="gvec-row-desc">Delta Wing RMB pitch axis.</div>
+
+          <!-- TAB 3: AUDIO -->
+          <div class="gvec-tab-panel hidden" data-settings-panel="audio">
+            <div class="gvec-section-title" style="margin-top:2px;">Levels &amp; Mute</div>
+            <div class="gvec-row">
+              <div class="gvec-row-meta">
+                <div class="gvec-row-label">Master Volume</div>
+                <div class="gvec-row-desc">Overall gain scaling both Music and FX channels together.</div>
+              </div>
+              <div style="display:inline-flex;align-items:center;gap:8px;flex-shrink:0;">
+                <button type="button" class="gvec-icon-btn" data-action="toggle-audio-mute" data-ref="audioMuteBtn" style="padding:4px 8px;font-size:8.8px;letter-spacing:0.1em;">MUTE</button>
+                <div class="gvec-slider-wrap" style="width:176px;">
+                  <div class="gvec-slider-track">
+                    <div class="gvec-slider-rail"></div>
+                    <div class="gvec-slider-fill" data-ref="volFill"></div>
+                    <input type="range" min="0" max="100" step="1" class="gvec-slider" data-ref="volInput" aria-label="Master Volume" />
+                  </div>
+                  <span class="gvec-slider-val" data-ref="volVal">85%</span>
+                </div>
+              </div>
             </div>
-            <button type="button" class="gvec-toggle" data-toggle="invertFlightPitch" style="min-width:66px;padding:5px 8px;">
-              <span data-label>OFF</span><span class="gvec-toggle-pip"></span>
-            </button>
+            <div class="gvec-row">
+              <div class="gvec-row-meta">
+                <div class="gvec-row-label">Music Volume</div>
+                <div class="gvec-row-desc">Independent level for the 5-track adaptive soundtrack.</div>
+              </div>
+              <div class="gvec-slider-wrap">
+                <div class="gvec-slider-track">
+                  <div class="gvec-slider-rail"></div>
+                  <div class="gvec-slider-fill" data-ref="musicVolFill"></div>
+                  <input type="range" min="0" max="100" step="1" class="gvec-slider" data-ref="musicVolInput" aria-label="Music Volume" />
+                </div>
+                <span class="gvec-slider-val" data-ref="musicVolVal">75%</span>
+              </div>
+            </div>
+            <div class="gvec-row">
+              <div class="gvec-row-meta">
+                <div class="gvec-row-label">FX Volume</div>
+                <div class="gvec-row-desc">Weapons, collapses, chimes &amp; 4-form vehicle synths.</div>
+              </div>
+              <div class="gvec-slider-wrap">
+                <div class="gvec-slider-track">
+                  <div class="gvec-slider-rail"></div>
+                  <div class="gvec-slider-fill" data-ref="sfxVolFill"></div>
+                  <input type="range" min="0" max="100" step="1" class="gvec-slider" data-ref="sfxVolInput" aria-label="FX Volume" />
+                </div>
+                <span class="gvec-slider-val" data-ref="sfxVolVal">85%</span>
+              </div>
+            </div>
+            <div class="gvec-row">
+              <div class="gvec-row-meta">
+                <div class="gvec-row-label">Vehicle Engine Synth</div>
+                <div class="gvec-row-desc">4-form turbine, prism chord, jet wind &amp; anti-gravity voices.</div>
+              </div>
+              <button type="button" class="gvec-toggle" data-toggle="engineHumEnabled">
+                <span data-label>ON</span><span class="gvec-toggle-pip"></span>
+              </button>
+            </div>
+
+            <div class="gvec-section-title">Soundtrack</div>
+            <div class="gvec-row">
+              <div class="gvec-row-meta">
+                <div class="gvec-row-label">Ambient Soundtrack</div>
+                <div class="gvec-row-desc">5-track streaming adaptive score. Click track pill to cycle.</div>
+              </div>
+              <div style="display:inline-flex;align-items:center;gap:8px;flex-shrink:0;">
+                <button type="button" class="gvec-icon-btn" data-action="cycle-track" data-ref="activeTrackPill" title="Click to cycle soundtrack theme" style="padding:4px 9px;font-size:9px;letter-spacing:0.12em;color:#ffd978;border-color:rgba(255,190,46,0.48);">&#9834; ARES PULSE</button>
+                <button type="button" class="gvec-toggle" data-toggle="musicEnabled">
+                  <span data-label>ON</span><span class="gvec-toggle-pip"></span>
+                </button>
+              </div>
+            </div>
+            <div class="gvec-row" style="flex-direction:column;align-items:stretch;gap:6px;">
+              <div class="gvec-row-meta">
+                <div class="gvec-row-label">Soundtrack Theme</div>
+                <div class="gvec-row-desc" data-ref="musicThemeDesc">${AUTO_MUSIC_DESC}</div>
+              </div>
+              <div class="gvec-seg-group" data-seg="musicTheme" style="width:100%;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;">
+                <button type="button" class="gvec-seg-btn" data-val="auto" style="padding:5px 4px;font-size:9.5px;text-align:center;">Auto</button>
+                <button type="button" class="gvec-seg-btn" data-val="ares_pulse" style="padding:5px 4px;font-size:9.5px;text-align:center;">Ares</button>
+                <button type="button" class="gvec-seg-btn" data-val="origami_horizon" style="padding:5px 4px;font-size:9.5px;text-align:center;">Origami</button>
+                <button type="button" class="gvec-seg-btn" data-val="alabaster_sanctuary" style="padding:5px 4px;font-size:9.5px;text-align:center;">Alabaster</button>
+                <button type="button" class="gvec-seg-btn" data-val="forge_overdrive" style="padding:5px 4px;font-size:9.5px;text-align:center;">Forge</button>
+                <button type="button" class="gvec-seg-btn" data-val="ambient_grid" style="padding:5px 4px;font-size:9.5px;text-align:center;">Drift</button>
+              </div>
+            </div>
           </div>
-        </div>
-        <div class="gvec-row">
-          <div class="gvec-row-meta">
-            <div class="gvec-row-label">Touch Controls</div>
-            <div class="gvec-row-desc">Tablet virtual thumbstick, touch look/pinch &amp; chamfered action pads.</div>
+
+          <!-- TAB 4: SYSTEM -->
+          <div class="gvec-tab-panel hidden" data-settings-panel="system">
+            <div class="gvec-section-title" style="margin-top:2px;">Quick Access</div>
+            <div data-ref="settingsQuickAccess" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:10px;">
+              <button type="button" class="gvec-btn gvec-btn-ghost" data-action="open-hangar" data-ref="openHangarBtn" style="align-items:flex-start;padding:10px 12px;border-color:rgba(46,230,255,0.52);color:#aef9ff;" title="Inspect all 16 Faction Vehicles in interactive 3D (I)">
+                <span>&#9672; 3D VEHICLE HANGAR [I]</span>
+                <span style="font-family:var(--font-sans);font-size:10px;font-weight:400;letter-spacing:0.01em;text-transform:none;color:var(--gvec-text-dim);">Inspect all 16 vehicles &amp; compare fleets</span>
+              </button>
+              <button type="button" class="gvec-btn gvec-btn-ghost" data-action="open-field-guide" data-ref="openFieldGuideBtn" style="align-items:flex-start;padding:10px 12px;border-color:rgba(36,255,158,0.48);color:#a6ffda;" title="Animated Field Manual &amp; Controls (H)">
+                <span>FIELD GUIDE [H]</span>
+                <span style="font-family:var(--font-sans);font-size:10px;font-weight:400;letter-spacing:0.01em;text-transform:none;color:var(--gvec-text-dim);">Controls, materials, forms &amp; codex</span>
+              </button>
+              <button type="button" class="gvec-btn gvec-btn-ghost" data-action="open-saves" data-ref="openSavesQuickBtn" style="align-items:flex-start;padding:10px 12px;border-color:rgba(44,246,255,0.44);color:#cefaff;" title="Grid Archives — Save &amp; Load (K)">
+                <span>SAVES [K]</span>
+                <span style="font-family:var(--font-sans);font-size:10px;font-weight:400;letter-spacing:0.01em;text-transform:none;color:var(--gvec-text-dim);">Manage Normal &amp; Rogue save slots</span>
+              </button>
+              <button type="button" class="gvec-btn gvec-btn-ghost" data-action="open-changelog" data-ref="openChangelogBtn" style="align-items:flex-start;padding:10px 12px;border-color:rgba(255,190,46,0.48);color:#ffe28a;" title="Release Notes — What's New">
+                <span>RELEASE NOTES</span>
+                <span style="font-family:var(--font-sans);font-size:10px;font-weight:400;letter-spacing:0.01em;text-transform:none;color:var(--gvec-text-dim);">See what&apos;s new in v${APP_VERSION}</span>
+              </button>
+            </div>
+
+            <div class="gvec-section-title">Diagnostics &amp; Hints</div>
+            <div class="gvec-row">
+              <div class="gvec-row-meta">
+                <div class="gvec-row-label">Spatial Onboarding Hints</div>
+                <div class="gvec-row-desc">Reset completed contextual cues and replay from step 1.</div>
+              </div>
+              <button type="button" class="gvec-icon-btn" data-action="replay-onboarding">REPLAY HINTS</button>
+            </div>
+            <div class="gvec-row">
+              <div class="gvec-row-meta">
+                <div class="gvec-row-label">F3 Engine Telemetry</div>
+                <div class="gvec-row-desc">Show live shader compile budget, draws, sectors &amp; actor stats.</div>
+              </div>
+              <button type="button" class="gvec-toggle" data-toggle="showTelemetry">
+                <span data-label>OFF</span><span class="gvec-toggle-pip"></span>
+              </button>
+            </div>
           </div>
-          <div class="gvec-seg-group" data-seg="touchControls">
-            <button type="button" class="gvec-seg-btn" data-val="auto">Auto</button>
-            <button type="button" class="gvec-seg-btn" data-val="on">On</button>
-            <button type="button" class="gvec-seg-btn" data-val="off">Off</button>
-          </div>
-        </div>
-        <div class="gvec-row">
-          <div class="gvec-row-meta">
-            <div class="gvec-row-label">Tactical Minimap</div>
-            <div class="gvec-row-desc">Show bottom-right radar (click or press M for full World Map).</div>
-          </div>
-          <button type="button" class="gvec-toggle" data-toggle="showMinimap">
-            <span data-label>ON</span><span class="gvec-toggle-pip"></span>
-          </button>
-        </div>
-        <div class="gvec-row">
-          <div class="gvec-row-meta">
-            <div class="gvec-row-label">Minimap Orientation</div>
-            <div class="gvec-row-desc">Rotate radar with Cycle heading or lock North at top.</div>
-          </div>
-          <div class="gvec-seg-group" data-seg="minimapOrientation">
-            <button type="button" class="gvec-seg-btn" data-val="headingUp">Heading-Up</button>
-            <button type="button" class="gvec-seg-btn" data-val="northUp">North-Up</button>
-          </div>
-        </div>
-        <div class="gvec-row">
-          <div class="gvec-row-meta">
-            <div class="gvec-row-label">Keybind Hints</div>
-            <div class="gvec-row-desc">Show compact control strip at bottom-left (all controls live in [H] Field Guide).</div>
-          </div>
-          <button type="button" class="gvec-toggle" data-toggle="showHints">
-            <span data-label>OFF</span><span class="gvec-toggle-pip"></span>
-          </button>
-        </div>
-        <div class="gvec-row">
-          <div class="gvec-row-meta">
-            <div class="gvec-row-label">Spatial Onboarding Hints</div>
-            <div class="gvec-row-desc">Reset completed contextual cues and replay from step 1 (Field Manual: H).</div>
-          </div>
-          <button type="button" class="gvec-icon-btn" data-action="replay-onboarding">REPLAY ONBOARDING HINTS</button>
-        </div>
-        <div class="gvec-row">
-          <div class="gvec-row-meta">
-            <div class="gvec-row-label">F3 Engine Telemetry</div>
-            <div class="gvec-row-desc">Show live shader compile budget, draws, sectors &amp; actor stats.</div>
-          </div>
-          <button type="button" class="gvec-toggle" data-toggle="showTelemetry">
-            <span data-label>OFF</span><span class="gvec-toggle-pip"></span>
-          </button>
-        </div>
         </div>
 
         <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;padding-top:10px;border-top:1px solid rgba(44,246,255,0.16);gap:8px;flex-shrink:0;">
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:nowrap;">
             <button type="button" class="gvec-btn gvec-btn-ghost" data-action="reset" style="padding:9px 11px;">Reset Defaults</button>
-            <button type="button" class="gvec-btn gvec-btn-ghost" data-action="open-saves" data-ref="openSavesBtn" style="padding:9px 11px;border-color:rgba(44,246,255,0.48);color:#aef9ff;">Save / Load</button>
             <button type="button" class="gvec-btn gvec-btn-danger" data-action="return-title" data-ref="returnTitleBtn" style="display:none;padding:9px 11px;">Return to Title</button>
           </div>
           <button type="button" class="gvec-btn" data-action="close" style="min-width:138px;padding:9px 14px;">Resume [ESC]</button>
@@ -490,12 +578,14 @@ export class SettingsModal extends BaseModal {
     const root = this.backdrop;
     if (!root) return;
 
+    this.scrollBodyEl = root.querySelector('[data-ref="settingsScrollBody"]');
     this.difficultyDescEl = root.querySelector('[data-ref="difficultyDesc"]');
     this.allegianceDescEl = root.querySelector('[data-ref="allegianceDesc"]');
     this.targetingDescEl = root.querySelector('[data-ref="targetingDesc"]');
     this.hudPresetDescEl = root.querySelector('[data-ref="hudPresetDesc"]');
     this.musicThemeDescEl = root.querySelector('[data-ref="musicThemeDesc"]');
     this.trackPillEl = root.querySelector('[data-ref="activeTrackPill"]');
+    this.audioMuteBtnEl = root.querySelector('[data-ref="audioMuteBtn"]');
     this.returnTitleBtnEl = root.querySelector('[data-ref="returnTitleBtn"]');
     this.volFillEl = root.querySelector('[data-ref="volFill"]');
     this.volValEl = root.querySelector('[data-ref="volVal"]');
@@ -510,6 +600,15 @@ export class SettingsModal extends BaseModal {
     this.shakeValEl = root.querySelector('[data-ref="shakeVal"]');
     this.shakeInputEl = root.querySelector('[data-ref="shakeInput"]');
 
+    root.querySelectorAll<HTMLButtonElement>('[data-settings-tab]').forEach((btn) => {
+      const tabId = btn.dataset['settingsTab'] as SettingsTabId | undefined;
+      if (!tabId) return;
+      btn.addEventListener('click', () => {
+        this.callbacks.onUiInteract?.();
+        this.setActiveTab(tabId);
+      });
+    });
+
     this.bindAction('reset', () => this.store.resetDefaults(), this.callbacks.onUiInteract);
     this.bindAction('open-saves', () => this.callbacks.onOpenSaves?.(), this.callbacks.onUiInteract);
     this.bindAction('open-hangar', () => this.callbacks.onOpenHangar?.(), this.callbacks.onUiInteract);
@@ -518,6 +617,19 @@ export class SettingsModal extends BaseModal {
     this.bindAction('return-title', () => this.callbacks.onReturnToTitle?.(), this.callbacks.onUiInteract);
     this.bindAction('cycle-track', () => this.callbacks.onCycleMusicTheme?.(), this.callbacks.onUiInteract);
     this.bindAction('replay-onboarding', () => this.callbacks.onReplayOnboarding?.(), this.callbacks.onUiInteract);
+    this.bindAction(
+      'toggle-audio-mute',
+      () => {
+        const cur = this.store.get().masterVolume;
+        if (cur > 0.005) {
+          this.lastNonZeroMasterVolume = cur;
+          this.store.update({ masterVolume: 0 });
+        } else {
+          this.store.update({ masterVolume: Math.max(0.2, this.lastNonZeroMasterVolume) });
+        }
+      },
+      this.callbacks.onUiInteract,
+    );
 
     root.querySelectorAll<HTMLElement>('[data-seg]').forEach((group) => {
       const key = group.dataset['seg'] as
@@ -625,34 +737,28 @@ export class SettingsModal extends BaseModal {
     }
     const facDef = FACTION_DEFINITIONS[s.allegianceFaction];
     const facIdent = FACTION_IDENTITIES[s.allegianceFaction];
-    const allyIdent = FACTION_IDENTITIES[getCoalitionAlly(s.allegianceFaction)];
+    const allyId = getCoalitionAlly(s.allegianceFaction);
+    const allyIdent = FACTION_IDENTITIES[allyId];
+    const allyName = FACTION_DEFINITIONS[allyId].displayName.replace(/^The\s+/i, '').toUpperCase();
     const pitch = getFactionPitchCard(s.allegianceFaction);
     const allegianceLocked = this.isAllegianceLocked();
     if (this.allegianceDescEl) {
       const statusText = allegianceLocked
-        ? `${facIdent.coalitionName} · LOCKED FOR RUN · START NEW RUN OR SANDBOX TO SWITCH`
-        : `${facIdent.coalitionName} · ALLY: ${allyIdent.glyph} ${allyIdent.shortCode} · FRIENDLY FIRE BLOCKED`;
+        ? `${facIdent.coalitionName} · LOCKED FOR RUN`
+        : `${facIdent.coalitionName} · ALLY: ${allyIdent.glyph} ${allyName} · FRIENDLY FIRE BLOCKED`;
       const accent = allegianceLocked ? '#f5d061' : facDef.cssColor;
-      const fleetHtml = pitch.vehicles
-        .map(
-          (v) =>
-            `<div style="padding:3px 6px;background:rgba(6,16,30,0.82);border:1px solid rgba(148,200,232,0.16);border-left:2px solid ${facDef.cssColor};min-width:0;">` +
-            `<div style="font-family:var(--font-mono);font-size:8.6px;font-weight:700;color:#f0fcff;letter-spacing:0.06em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">` +
-            `<span style="color:${facDef.cssColor};">[${v.slot}]</span> ${v.displayName.toUpperCase()}</div>` +
-            `<div style="font-family:var(--font-mono);font-size:7.6px;color:rgba(182,216,238,0.78);letter-spacing:0.05em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${v.roleTag}</div>` +
-            `</div>`,
-        )
-        .join('');
+      const fleetLine = pitch.vehicles.map((v) => v.displayName.toUpperCase()).join(' · ');
       this.allegianceDescEl.style.borderLeftColor = accent;
       this.allegianceDescEl.style.color = '#d8f1ff';
       this.allegianceDescEl.innerHTML =
-        `<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 8px;margin-bottom:3px;">` +
+        `<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 8px;margin-bottom:4px;">` +
         `<span style="font-family:var(--font-mono);font-size:9.2px;font-weight:700;letter-spacing:0.1em;color:${facDef.cssColor};">${pitch.glyph} ${facDef.displayName.toUpperCase()} · ${pitch.doctrineTitle}</span>` +
         `<span style="font-family:var(--font-mono);font-size:8.2px;font-weight:700;letter-spacing:0.08em;color:${accent};">${statusText}</span>` +
         `</div>` +
-        `<div style="font-family:var(--font-sans);font-size:10px;color:rgba(220,242,255,0.9);margin-bottom:5px;">` +
+        `<div style="font-family:var(--font-sans);font-size:10.4px;color:rgba(220,242,255,0.9);margin-bottom:4px;">` +
         `<strong style="color:#ffffff;">${pitch.pitchSummary}</strong> ${pitch.combatStyleBlurb}</div>` +
-        `<div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;">${fleetHtml}</div>`;
+        `<div style="font-family:var(--font-mono);font-size:8.2px;letter-spacing:0.05em;color:rgba(182,218,240,0.78);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">` +
+        `<strong style="color:${facDef.cssColor};">FLEET:</strong> ${fleetLine}</div>`;
     }
 
     if (this.targetingDescEl) {
@@ -673,6 +779,15 @@ export class SettingsModal extends BaseModal {
           ? this.activeTrackLabel
           : getMusicTrackMeta(s.musicTheme).label;
       this.trackPillEl.textContent = `\u266a ${label.toUpperCase()}`;
+    }
+    if (s.masterVolume > 0.005) {
+      this.lastNonZeroMasterVolume = s.masterVolume;
+    }
+    if (this.audioMuteBtnEl) {
+      const muted = s.masterVolume <= 0.005;
+      this.audioMuteBtnEl.textContent = muted ? 'UNMUTE' : 'MUTE';
+      this.audioMuteBtnEl.style.borderColor = muted ? '#ff4fa2' : '';
+      this.audioMuteBtnEl.style.color = muted ? '#ffd8ea' : '';
     }
     if (this.returnTitleBtnEl) {
       this.returnTitleBtnEl.style.display = this.inActiveRun ? 'inline-flex' : 'none';
