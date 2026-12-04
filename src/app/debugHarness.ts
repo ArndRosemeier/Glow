@@ -207,6 +207,8 @@ export interface GlowDebugStats {
   settingsOpen: boolean;
   changelogOpen: boolean;
   worldMapOpen: boolean;
+  worldMapZoom: number;
+  worldMapPan: { x: number; z: number };
   fieldGuideOpen: boolean;
   vehicleHangarOpen: boolean;
   signalModalOpen: boolean;
@@ -3380,6 +3382,8 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
         settingsOpen: settingsModal.isOpen,
         changelogOpen: changelogModal.isOpen,
         worldMapOpen: worldMapModal.isOpen,
+        worldMapZoom: worldMapModal.getZoom(),
+        worldMapPan: worldMapModal.getPan(),
         fieldGuideOpen: fieldGuideModal.isOpen,
         vehicleHangarOpen: vehicleHangarModal.isOpen,
         signalModalOpen: signalModal.isOpen,

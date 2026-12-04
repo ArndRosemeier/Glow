@@ -588,6 +588,45 @@ export const GLOW_DESIGN_SYSTEM_CSS = /* css */ `
   background: rgba(12, 42, 34, 0.56);
   color: #9effd3;
 }
+
+/* Tablet / Touch Ergonomic Hit Targets */
+body.glow-touch-active .gvec-seg-btn {
+  min-height: 38px;
+  padding: 8px 11px;
+}
+
+body.glow-touch-active .gvec-tab-btn {
+  min-height: 40px;
+  padding: 8px 10px;
+}
+
+body.glow-touch-active .gvec-toggle {
+  min-height: 40px;
+  padding: 8px 11px;
+}
+
+body.glow-touch-active .gvec-icon-btn {
+  min-height: 38px;
+  padding: 7px 11px;
+}
+
+body.glow-touch-active .gvec-slider-track {
+  height: 36px;
+}
+
+body.glow-touch-active .gvec-slider {
+  height: 36px;
+}
+
+body.glow-touch-active .gvec-slider::-webkit-slider-thumb {
+  width: 24px;
+  height: 24px;
+}
+
+body.glow-touch-active .gvec-slider::-moz-range-thumb {
+  width: 24px;
+  height: 24px;
+}
 `;
 
 export function injectStyleOnce(id: string, css: string): void {
@@ -661,9 +700,9 @@ function getMouseEventButton(event: Event): number {
 
 /**
  * Installs capture-phase listeners on `window` (or a custom EventTarget) that suppress
- * browser context menus, middle-click autoscroll, and right/middle-click focus rings
- * everywhere across canvas, HUD buttons, and overlays — while preserving native copy/paste
- * on editable `<input>` / `<textarea>` fields.
+ * browser context menus, middle-click autoscroll, right/middle-click focus rings, and
+ * iPadOS Safari pinch-zoom gesture events everywhere across canvas, HUD buttons, and
+ * overlays — while preserving native copy/paste on editable `<input>` / `<textarea>` fields.
  */
 export function installGlobalMouseCapture(
   target: EventTarget | null | undefined = typeof window !== 'undefined' ? window : null,
@@ -685,20 +724,32 @@ export function installGlobalMouseCapture(
     }
   };
 
+  const onSafariGesture: EventListener = (event) => {
+    if (isEditableTextTarget(event.target)) return;
+    event.preventDefault();
+  };
+
   // Note: intentionally do NOT call preventDefault() on `pointerdown` because the Pointer Events
   // spec suppresses compatibility `mousedown`/`mousemove` events in Chromium when `pointerdown`
   // is canceled, which would block RMB steering and MMB free-look. Canceling `mousedown` +
   // `auxclick` + `contextmenu` prevents focus rings, autoscroll, and browser menus while keeping
   // `mousedown`/`mousemove`/`mouseup` intact across canvas and HUD elements.
   const captureOpts: AddEventListenerOptions = { capture: true };
+  const gestureOpts: AddEventListenerOptions = { capture: true, passive: false };
   target.addEventListener('contextmenu', onContextMenu, captureOpts);
   target.addEventListener('auxclick', onNonPrimaryButton, captureOpts);
   target.addEventListener('mousedown', onNonPrimaryButton, captureOpts);
+  target.addEventListener('gesturestart', onSafariGesture, gestureOpts);
+  target.addEventListener('gesturechange', onSafariGesture, gestureOpts);
+  target.addEventListener('gestureend', onSafariGesture, gestureOpts);
 
   return () => {
     target.removeEventListener('contextmenu', onContextMenu, captureOpts);
     target.removeEventListener('auxclick', onNonPrimaryButton, captureOpts);
     target.removeEventListener('mousedown', onNonPrimaryButton, captureOpts);
+    target.removeEventListener('gesturestart', onSafariGesture, gestureOpts);
+    target.removeEventListener('gesturechange', onSafariGesture, gestureOpts);
+    target.removeEventListener('gestureend', onSafariGesture, gestureOpts);
   };
 }
 

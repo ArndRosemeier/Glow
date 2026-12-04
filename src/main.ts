@@ -21,7 +21,12 @@ import type {
   GlowDebugStats,
   ModalKey,
 } from './app/debugHarness.ts';
-import { installInputBindings, type InputBindingHandle } from './app/inputBindings.ts';
+import {
+  MOUSE_STEER_PITCH_SENS,
+  MOUSE_STEER_YAW_SENS,
+  installInputBindings,
+  type InputBindingHandle,
+} from './app/inputBindings.ts';
 import { collectPoiHudCandidates } from './app/poiHudCollector.ts';
 import { SaveController } from './app/saveController.ts';
 import { resolveSafeSurfacePose } from './app/surfacePose.ts';
@@ -1200,6 +1205,25 @@ function bootstrap(): void {
         audio.unlock();
         cycleTabLockTarget();
       },
+      onClearLock: () => {
+        if (!playing || isAnyModalOpen()) return;
+        audio.unlock();
+        targetingSystem.clearLock();
+        playUiChime(0.42, 0.85);
+      },
+      onTriggerAbility: () => {
+        if (!playing || isAnyModalOpen()) return;
+        audio.unlock();
+        triggerActiveVehicleAbilityRef?.();
+      },
+      onToggleAutoRun: () => {
+        if (!playing || isAnyModalOpen()) return;
+        audio.unlock();
+        inputBindingsRef?.toggleAutoRun();
+      },
+      onCancelAutoRun: () => {
+        inputBindingsRef?.setAutoRun(false);
+      },
       onToggleMap: () => {
         if (!playing) return;
         audio.unlock();
@@ -1284,6 +1308,11 @@ function bootstrap(): void {
       if (!playing || isAnyModalOpen()) return;
       audio.unlock();
       triggerActiveVehicleAbilityRef?.();
+    },
+    onExecuteSync: () => {
+      if (!playing || isAnyModalOpen()) return;
+      audio.unlock();
+      tryExecuteSyncRef?.();
     },
   });
   let onTitleNextVistaRef: (() => void) | null = null;
@@ -6580,11 +6609,21 @@ function bootstrap(): void {
     smoothFps = 1000 / Math.max(1, smoothFrameMs);
 
     const activePlay = playing && !controller.isGameOver && !isAnyModalOpen();
+    const touchActiveNow = touchControls.isActive();
+    const touchAbilitySnap =
+      activePlay && touchActiveNow
+        ? vehicleAbilitySystem.getHudSnapshot(
+            getFactionVehicle(activeVehicleFaction, controller.activeFormId),
+            energyPool.energy,
+          )
+        : null;
     touchControls.updateContext({
       activeFormId: controller.activeFormId,
       modalOpen: !activePlay,
       syncAvailable: activePlay && Boolean(latestSyncCandidate),
       syncLabel: latestSyncCandidate?.label,
+      autoRunActive: inputBindingsRef?.isAutoRunActive() ?? false,
+      ability: touchAbilitySnap,
     });
     syncTouchUiState();
     const touch = touchControls.consumeSnapshot();
@@ -6594,17 +6633,28 @@ function bootstrap(): void {
     const freeLookActive = inputBindingsRef?.isFreeLookActive() ?? false;
     const mouseFireHeld = inputBindingsRef?.isMouseFireHeld() ?? false;
 
+    const kbThrottleActive = input.forward || input.backward;
+    const kbSteerActive = input.left || input.right;
+    const touchYawDelta = activePlay && touch.lookDeltaX !== 0 ? -touch.lookDeltaX * MOUSE_STEER_YAW_SENS : 0;
+    const touchDeltaWingPitchDelta =
+      activePlay && controller.activeFormId === 'delta_wing' && touch.lookDeltaY !== 0
+        ? -touch.lookDeltaY * MOUSE_STEER_PITCH_SENS
+        : 0;
+    const totalPitchDelta = steer.pitchDelta + touchDeltaWingPitchDelta;
+
     mergedInput.forward = input.forward || touch.forward;
     mergedInput.backward = input.backward || touch.backward;
     mergedInput.left = input.left || touch.turnLeft;
     mergedInput.right = input.right || touch.turnRight;
+    mergedInput.analogThrottle = !kbThrottleActive && touch.stickY !== 0 ? -touch.stickY : undefined;
+    mergedInput.analogSteer = !kbSteerActive && touch.stickX !== 0 ? -touch.stickX : undefined;
     mergedInput.boost = input.boost || touch.boost || dockBoostHeld;
     mergedInput.jump = input.jump || touch.jump;
     mergedInput.descend = Boolean(input.descend) || touch.descend;
     mergedInput.fire = input.fire || touch.fire;
-    mergedInput.steerYawDelta = activePlay ? steer.yawDelta : 0;
-    mergedInput.steerPitchDelta = activePlay ? steer.pitchDelta : 0;
-    mergedInput.mouseSteerActive = activePlay && rmbSteeringHeld;
+    mergedInput.steerYawDelta = activePlay ? steer.yawDelta + touchYawDelta : 0;
+    mergedInput.steerPitchDelta = activePlay ? totalPitchDelta : 0;
+    mergedInput.mouseSteerActive = activePlay && (rmbSteeringHeld || touch.lookDragging);
     mergedInput.cameraPitch = undefined;
 
     prismSplitCooldown = Math.max(0, prismSplitCooldown - dt);
@@ -6623,33 +6673,46 @@ function bootstrap(): void {
         touch.backward ||
         touch.turnLeft ||
         touch.turnRight ||
+        touch.stickX !== 0 ||
+        touch.stickY !== 0 ||
         touch.boost ||
         touch.jump ||
         touch.descend ||
         touch.fire ||
+        touch.lookDragging ||
         touch.lookDeltaX !== 0 ||
         touch.lookDeltaY !== 0 ||
         touch.pinchZoomDelta !== 0;
       if (anyTouchInput) {
         audio.unlock();
       }
-      if (touch.forward || touch.backward || touch.turnLeft || touch.turnRight) {
+      if (touchActiveNow && (anyTouchInput || inputBindingsRef?.isRecentTouchInput())) {
+        cameraRig.centerReticle();
+      }
+      if (
+        touch.forward ||
+        touch.backward ||
+        touch.turnLeft ||
+        touch.turnRight ||
+        touch.lookDeltaX !== 0
+      ) {
         debugForcedSpeed = null;
       }
-      if (touch.lookDeltaX !== 0 || touch.lookDeltaY !== 0) {
-        cameraRig.applyLookDelta(touch.lookDeltaX, touch.lookDeltaY);
+      // Touch right-side drag steers heading smoothly (via touchYawDelta above) and pitches camera/flyer vertically
+      if (touch.lookDeltaY !== 0 && controller.activeFormId !== 'delta_wing') {
+        cameraRig.applyLookDelta(0, touch.lookDeltaY);
       }
       if (touch.pinchZoomDelta !== 0) {
         cameraRig.applyZoomWheel(touch.pinchZoomDelta);
         cameraZoomChanged = true;
       }
-      if (rmbSteeringHeld) {
+      if (rmbSteeringHeld || touch.lookDragging || touch.lookDeltaX !== 0) {
         cameraRig.decayLookYawOffset(dt);
       }
-      // Keep Delta Wing RMB flight pitch & keyboard Space/C trim cleanly synchronized with CameraRig pitch
+      // Keep Delta Wing RMB / touch flight pitch & keyboard Space/C trim cleanly synchronized with CameraRig pitch
       if (controller.activeFormId === 'delta_wing' && !freeLookActive) {
-        if (Math.abs(steer.pitchDelta) > 1e-6) {
-          const effPitchDelta = controller.invertFlightPitch ? -steer.pitchDelta : steer.pitchDelta;
+        if (Math.abs(totalPitchDelta) > 1e-6) {
+          const effPitchDelta = controller.invertFlightPitch ? -totalPitchDelta : totalPitchDelta;
           cameraRig.applyPitchRadians(effPitchDelta);
         } else if (mergedInput.jump || mergedInput.descend) {
           cameraRig.decayLookPitchOffset(dt, 8.0);

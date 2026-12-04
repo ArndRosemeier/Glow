@@ -489,12 +489,15 @@ describe('TouchControlsOverlay headless Node lifecycle', () => {
       backward: false,
       turnLeft: false,
       turnRight: false,
+      stickX: 0,
+      stickY: 0,
       boost: false,
       jump: false,
       descend: false,
       fire: false,
       lookDeltaX: 0,
       lookDeltaY: 0,
+      lookDragging: false,
       pinchZoomDelta: 0,
     });
 
@@ -539,10 +542,11 @@ describe('TouchControlsOverlay multi-touch pointer interactions & DOM integratio
 
     const onSync = vi.fn();
     const onCycleLock = vi.fn();
-    const onToggleMap = vi.fn();
+    const onTriggerAbility = vi.fn();
+    const onToggleAutoRun = vi.fn();
     const overlay = new TouchControlsOverlay(
       container as unknown as HTMLElement,
-      { onSync, onCycleLock, onToggleMap },
+      { onSync, onCycleLock, onTriggerAbility, onToggleAutoRun },
       'auto',
     );
 
@@ -556,13 +560,14 @@ describe('TouchControlsOverlay multi-touch pointer interactions & DOM integratio
     const lookZone = root.querySelector<MockElement>('[data-ref="lookZone"]')!;
     const fireBtn = root.querySelector<MockElement>('[data-ref="fireBtn"]')!;
     const boostBtn = root.querySelector<MockElement>('[data-ref="boostBtn"]')!;
+    const abilityBtn = root.querySelector<MockElement>('[data-ref="abilityBtn"]')!;
+    const autoRunBtn = root.querySelector<MockElement>('[data-ref="autoRunBtn"]')!;
     const jumpBtn = root.querySelector<MockElement>('[data-ref="jumpBtn"]')!;
     const jumpLabel = root.querySelector<MockElement>('[data-ref="jumpLabel"]')!;
     const descendBtn = root.querySelector<MockElement>('[data-ref="descendBtn"]')!;
     const lockBtn = root.querySelector<MockElement>('[data-ref="lockBtn"]')!;
     const syncBtn = root.querySelector<MockElement>('[data-ref="syncBtn"]')!;
     const syncSub = root.querySelector<MockElement>('[data-ref="syncSub"]')!;
-    const mapBtn = root.querySelector<MockElement>('[data-ref="mapBtn"]')!;
 
     // Stick centered at (68, 68) via MockElement default rect { left: 0, top: 0, width: 136, height: 136 }
     // Pointer 1: thumbstick forward + left
@@ -577,16 +582,19 @@ describe('TouchControlsOverlay multi-touch pointer interactions & DOM integratio
     fireBtn.dispatch('pointerdown', { pointerId: 3 });
     boostBtn.dispatch('pointerdown', { pointerId: 4 });
 
-    // Frame 1 snapshot captures continuous holds AND accumulated look deltas
+    // Frame 1 snapshot captures continuous holds, analog stick, AND accumulated look deltas
     const frame1 = overlay.consumeSnapshot();
     expect(frame1.forward).toBe(true);
     expect(frame1.turnLeft).toBe(true);
     expect(frame1.backward).toBe(false);
     expect(frame1.turnRight).toBe(false);
+    expect(frame1.stickX).toBeLessThan(0);
+    expect(frame1.stickY).toBeLessThan(0);
     expect(frame1.fire).toBe(true);
     expect(frame1.boost).toBe(true);
     expect(frame1.lookDeltaX).toBe(32);
     expect(frame1.lookDeltaY).toBe(-16);
+    expect(frame1.lookDragging).toBe(true);
     expect(frame1.pinchZoomDelta).toBe(0);
 
     // Frame 2 snapshot keeps held buttons/stick active but zeroes one-frame look deltas!
@@ -597,6 +605,7 @@ describe('TouchControlsOverlay multi-touch pointer interactions & DOM integratio
     expect(frame2.boost).toBe(true);
     expect(frame2.lookDeltaX).toBe(0);
     expect(frame2.lookDeltaY).toBe(0);
+    expect(frame2.lookDragging).toBe(true);
 
     // Add second finger (Pointer 5) to look zone for two-finger pinch-out (zoom in)
     lookZone.dispatch('pointerdown', { pointerId: 5, clientX: 732, clientY: 284 }); // initial dist = 100
@@ -607,20 +616,24 @@ describe('TouchControlsOverlay multi-touch pointer interactions & DOM integratio
     expect(pinchFrame.pinchZoomDelta).toBeCloseTo(-20 * DEFAULT_PINCH_ZOOM_SENSITIVITY, 6);
     expect(pinchFrame.lookDeltaX).toBe(0);
     expect(pinchFrame.lookDeltaY).toBe(0);
+    expect(pinchFrame.lookDragging).toBe(false);
 
     // Next frame zeroes pinchZoomDelta cleanly
     expect(overlay.consumeSnapshot().pinchZoomDelta).toBe(0);
 
-    // Edge-triggered callbacks (LOCK, SYNC, MAP)
+    // Edge-triggered callbacks (LOCK, SYNC, ABILITY, AUTO)
     lockBtn.dispatch('pointerdown', { pointerId: 6 });
     lockBtn.dispatch('pointerup', { pointerId: 6 });
     syncBtn.dispatch('pointerdown', { pointerId: 7 });
     syncBtn.dispatch('pointerup', { pointerId: 7 });
-    mapBtn.dispatch('pointerdown', { pointerId: 8 });
-    mapBtn.dispatch('pointerup', { pointerId: 8 });
+    abilityBtn.dispatch('pointerdown', { pointerId: 8 });
+    abilityBtn.dispatch('pointerup', { pointerId: 8 });
+    autoRunBtn.dispatch('pointerdown', { pointerId: 10 });
+    autoRunBtn.dispatch('pointerup', { pointerId: 10 });
     expect(onCycleLock).toHaveBeenCalledTimes(1);
     expect(onSync).toHaveBeenCalledTimes(1);
-    expect(onToggleMap).toHaveBeenCalledTimes(1);
+    expect(onTriggerAbility).toHaveBeenCalledTimes(1);
+    expect(onToggleAutoRun).toHaveBeenCalledTimes(1);
 
     // Form-adaptive labels & DOWN visibility
     expect(jumpLabel.textContent).toBe('JUMP');

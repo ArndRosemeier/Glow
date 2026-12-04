@@ -190,6 +190,10 @@ const WORLD_MAP_CSS = /* css */ `
   background: #02060f;
   overflow: hidden;
   cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 .glow-worldmap-viewport.dragging {
   cursor: grabbing;
@@ -198,6 +202,29 @@ const WORLD_MAP_CSS = /* css */ `
   width: 100%;
   height: 100%;
   display: block;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.glow-worldmap-hint-touch {
+  display: none;
+}
+body.glow-touch-active .glow-worldmap-hint-desktop {
+  display: none;
+}
+body.glow-touch-active .glow-worldmap-hint-touch {
+  display: inline;
+}
+body.glow-touch-active .glow-worldmap-controls .gvec-icon-btn {
+  min-height: 40px;
+  min-width: 40px;
+  padding: 6px 11px;
+  justify-content: center;
+}
+body.glow-touch-active .glow-worldmap-chip {
+  min-height: 36px;
+  padding: 6px 10px;
 }
 .glow-worldmap-tooltip {
   position: absolute;
@@ -254,6 +281,28 @@ const WORLD_MAP_CSS = /* css */ `
   height: 8px;
   display: inline-block;
   flex-shrink: 0;
+}
+@media (max-width: 820px) {
+  .glow-worldmap-panel {
+    width: min(980px, 95vw);
+    height: min(88vh, 88dvh);
+    padding: 12px 14px;
+  }
+  .glow-worldmap-head {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .glow-worldmap-controls {
+    flex-wrap: wrap;
+  }
+  .glow-worldmap-legend {
+    flex-wrap: wrap;
+    gap: 6px 10px;
+  }
+  .glow-worldmap-legend-items {
+    flex-wrap: wrap;
+    overflow: visible;
+  }
 }
 `;
 
@@ -338,6 +387,17 @@ export class WorldMapModal extends BaseModal {
   private dragStartY = 0;
   private dragPanX = 0;
   private dragPanZ = 0;
+  private readonly activePointers = new Map<number, { x: number; y: number }>();
+  private lastPinchDist = 0;
+  private tapCandidate: {
+    pointerId: number;
+    startX: number;
+    startY: number;
+    maxTravel: number;
+    pointerType: string;
+  } | null = null;
+  private tappedTooltipPinned = false;
+  private dirtyRafId: number | null = null;
   private hoverCanvasX: number | null = null;
   private hoverCanvasY: number | null = null;
   private renderDirty = true;
@@ -377,8 +437,8 @@ export class WorldMapModal extends BaseModal {
       bindCloseButtons: true,
       onUiInteract: callbacks.onUiInteract,
       onBeforeClose: () => {
-        this.dragging = false;
-        this.viewportEl?.classList.remove('dragging');
+        this.resetPointerInteractionState();
+        this.cancelScheduledRender();
         this.hideTooltip();
       },
       onClose: callbacks.onClose,
@@ -395,7 +455,7 @@ export class WorldMapModal extends BaseModal {
             <button type="button" class="gvec-icon-btn" data-action="zoomOut" title="Zoom Out">&minus;</button>
             <button type="button" class="gvec-icon-btn" data-action="zoomIn" title="Zoom In">+</button>
             <button type="button" class="gvec-icon-btn" data-action="center">CENTER ON CYCLE</button>
-            <button type="button" class="gvec-icon-btn" data-action="close">M / ESC &#10005;</button>
+            <button type="button" class="gvec-icon-btn" data-action="close"><span class="glow-kbd-hint">M / ESC </span>&#10005;</button>
           </div>
         </div>
 
@@ -404,7 +464,10 @@ export class WorldMapModal extends BaseModal {
             <span class="glow-worldmap-layer-label">LAYERS</span>
             ${layerChipsHtml}
           </div>
-          <span style="font-family:var(--font-mono);font-size:8.5px;letter-spacing:0.1em;color:var(--gvec-text-dim);text-transform:uppercase;">DRAG PAN &middot; SCROLL ZOOM</span>
+          <span style="font-family:var(--font-mono);font-size:8.5px;letter-spacing:0.1em;color:var(--gvec-text-dim);text-transform:uppercase;">
+            <span class="glow-worldmap-hint-desktop">DRAG PAN &middot; SCROLL ZOOM</span>
+            <span class="glow-worldmap-hint-touch">DRAG PAN &middot; PINCH ZOOM &middot; TAP INSPECT</span>
+          </span>
         </div>
 
         <div class="glow-worldmap-viewport" data-ref="viewport">
@@ -535,6 +598,15 @@ export class WorldMapModal extends BaseModal {
     this.panX = x;
     this.panZ = z;
     this.renderDirty = true;
+    this.scheduleDirtyRender();
+  }
+
+  getPan(): { x: number; z: number } {
+    return { x: this.panX, z: this.panZ };
+  }
+
+  isTooltipVisible(): boolean {
+    return this.lastTooltipVisible;
   }
 
   setZoom(pxPerMeter: number): void {
@@ -542,11 +614,64 @@ export class WorldMapModal extends BaseModal {
     if (clamped !== this.zoomPxPerMeter) {
       this.zoomPxPerMeter = clamped;
       this.renderDirty = true;
+      this.scheduleDirtyRender();
     }
   }
 
   getZoom(): number {
     return this.zoomPxPerMeter;
+  }
+
+  private resetPointerInteractionState(): void {
+    this.dragging = false;
+    this.activePointers.clear();
+    this.lastPinchDist = 0;
+    this.tapCandidate = null;
+    this.tappedTooltipPinned = false;
+    this.hoverCanvasX = null;
+    this.hoverCanvasY = null;
+    this.viewportEl?.classList.remove('dragging');
+  }
+
+  private scheduleDirtyRender(): void {
+    if (
+      this.dirtyRafId !== null ||
+      !this.isOpen ||
+      !this.lastState ||
+      typeof window === 'undefined' ||
+      typeof window.requestAnimationFrame !== 'function'
+    ) {
+      return;
+    }
+    this.dirtyRafId = window.requestAnimationFrame(() => {
+      this.dirtyRafId = null;
+      if (this.isOpen && this.lastState && (this.renderDirty || this.tappedTooltipPinned)) {
+        this.render(this.lastState);
+      }
+    });
+  }
+
+  private cancelScheduledRender(): void {
+    if (
+      this.dirtyRafId !== null &&
+      typeof window !== 'undefined' &&
+      typeof window.cancelAnimationFrame === 'function'
+    ) {
+      window.cancelAnimationFrame(this.dirtyRafId);
+    }
+    this.dirtyRafId = null;
+  }
+
+  private getTwoPointerMetrics(): { dist: number; midX: number; midY: number } | null {
+    const iter = this.activePointers.values();
+    const first = iter.next().value as { x: number; y: number } | undefined;
+    const second = iter.next().value as { x: number; y: number } | undefined;
+    if (!first || !second) return null;
+    return {
+      dist: Math.hypot(second.x - first.x, second.y - first.y),
+      midX: (first.x + second.x) * 0.5,
+      midY: (first.y + second.y) * 0.5,
+    };
   }
 
   private bindEvents(): void {
@@ -598,6 +723,7 @@ export class WorldMapModal extends BaseModal {
         if (this.isOpen) {
           this.refreshViewportMetrics();
           this.renderDirty = true;
+          this.scheduleDirtyRender();
         } else {
           this.vpMetricsValid = false;
         }
@@ -605,53 +731,222 @@ export class WorldMapModal extends BaseModal {
       this.resizeObserver.observe(vp);
     }
 
-    window.addEventListener('resize', () => {
-      if (this.isOpen) {
-        this.refreshViewportMetrics();
-        this.renderDirty = true;
-      } else {
-        this.vpMetricsValid = false;
-      }
-    });
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('resize', () => {
+        if (this.isOpen) {
+          this.refreshViewportMetrics();
+          this.renderDirty = true;
+          this.scheduleDirtyRender();
+        } else {
+          this.vpMetricsValid = false;
+        }
+      });
+    }
 
-    vp.addEventListener('mousedown', (e) => {
-      if (e.button !== 0) return;
-      this.dragging = true;
-      this.dragStartX = e.clientX;
-      this.dragStartY = e.clientY;
-      this.dragPanX = this.panX;
-      this.dragPanZ = this.panZ;
-      vp.classList.add('dragging');
-    });
+    const preventGesture = (e: Event): void => {
+      e.preventDefault();
+    };
+    vp.addEventListener('gesturestart', preventGesture, { passive: false });
+    vp.addEventListener('gesturechange', preventGesture, { passive: false });
+    vp.addEventListener('gestureend', preventGesture, { passive: false });
 
-    window.addEventListener('mousemove', (e) => {
+    vp.addEventListener('pointerdown', (event: Event) => {
+      const e = event as PointerEvent;
       if (!this.isOpen) return;
-      if (this.dragging) {
-        const dxPx = e.clientX - this.dragStartX;
-        const dyPx = e.clientY - this.dragStartY;
-        this.panX = this.dragPanX - dxPx / this.zoomPxPerMeter;
-        this.panZ = this.dragPanZ - dyPx / this.zoomPxPerMeter;
-        this.renderDirty = true;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+      e.preventDefault();
+      if (typeof vp.setPointerCapture === 'function') {
+        try {
+          vp.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore capture rejections in synthetic/test environments.
+        }
       }
       if (!this.vpMetricsValid) {
         this.refreshViewportMetrics();
       }
-      const relX = e.clientX - this.vpLeft;
-      const relY = e.clientY - this.vpTop;
-      if (relX >= 0 && relX <= this.vpWidth && relY >= 0 && relY <= this.vpHeight) {
-        this.hoverCanvasX = relX;
-        this.hoverCanvasY = relY;
+
+      this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (this.activePointers.size === 1) {
+        this.dragging = true;
+        this.dragStartX = e.clientX;
+        this.dragStartY = e.clientY;
+        this.dragPanX = this.panX;
+        this.dragPanZ = this.panZ;
+        this.lastPinchDist = 0;
+        this.tapCandidate = {
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          maxTravel: 0,
+          pointerType: e.pointerType || 'mouse',
+        };
+        vp.classList.add('dragging');
+      } else if (this.activePointers.size === 2) {
+        this.tapCandidate = null;
+        this.tappedTooltipPinned = false;
+        this.hideTooltip();
+        const metrics = this.getTwoPointerMetrics();
+        this.lastPinchDist = metrics ? metrics.dist : 0;
+      }
+    });
+
+    vp.addEventListener('pointermove', (event: Event) => {
+      const e = event as PointerEvent;
+      if (!this.isOpen) return;
+      if (!this.vpMetricsValid) {
+        this.refreshViewportMetrics();
+      }
+
+      if (this.activePointers.has(e.pointerId)) {
+        this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (this.tapCandidate && this.tapCandidate.pointerId === e.pointerId) {
+          const travel = Math.hypot(
+            e.clientX - this.tapCandidate.startX,
+            e.clientY - this.tapCandidate.startY,
+          );
+          if (travel > this.tapCandidate.maxTravel) {
+            this.tapCandidate.maxTravel = travel;
+          }
+          if (travel >= 8 && this.tappedTooltipPinned) {
+            this.tappedTooltipPinned = false;
+            this.hoverCanvasX = null;
+            this.hoverCanvasY = null;
+            this.hideTooltip();
+          }
+        }
+
+        if (this.activePointers.size === 1 && this.dragging) {
+          const dxPx = e.clientX - this.dragStartX;
+          const dyPx = e.clientY - this.dragStartY;
+          this.panX = this.dragPanX - dxPx / this.zoomPxPerMeter;
+          this.panZ = this.dragPanZ - dyPx / this.zoomPxPerMeter;
+          this.renderDirty = true;
+          this.scheduleDirtyRender();
+        } else if (this.activePointers.size >= 2) {
+          const metrics = this.getTwoPointerMetrics();
+          if (metrics && metrics.dist > 4) {
+            if (this.lastPinchDist > 4) {
+              const oldZoom = this.zoomPxPerMeter;
+              const nextZoom = Math.max(
+                MIN_ZOOM_PX_PER_M,
+                Math.min(MAX_ZOOM_PX_PER_M, oldZoom * (metrics.dist / this.lastPinchDist)),
+              );
+              if (nextZoom !== oldZoom) {
+                const midCanvasX = metrics.midX - this.vpLeft;
+                const midCanvasY = metrics.midY - this.vpTop;
+                const worldX = this.panX + (midCanvasX - this.vpWidth * 0.5) / oldZoom;
+                const worldZ = this.panZ + (midCanvasY - this.vpHeight * 0.5) / oldZoom;
+                this.zoomPxPerMeter = nextZoom;
+                this.panX = worldX - (midCanvasX - this.vpWidth * 0.5) / nextZoom;
+                this.panZ = worldZ - (midCanvasY - this.vpHeight * 0.5) / nextZoom;
+                this.renderDirty = true;
+                this.scheduleDirtyRender();
+              }
+            }
+            this.lastPinchDist = metrics.dist;
+          }
+        }
+      }
+
+      // Desktop mouse hover continuously updates hover tooltip
+      if (e.pointerType === 'mouse' || !e.pointerType) {
+        const relX = e.clientX - this.vpLeft;
+        const relY = e.clientY - this.vpTop;
+        if (relX >= 0 && relX <= this.vpWidth && relY >= 0 && relY <= this.vpHeight) {
+          this.hoverCanvasX = relX;
+          this.hoverCanvasY = relY;
+          this.tappedTooltipPinned = false;
+        } else {
+          this.hoverCanvasX = null;
+          this.hoverCanvasY = null;
+          this.hideTooltip();
+        }
+      }
+    });
+
+    const onPointerEnd = (event: Event): void => {
+      const e = event as PointerEvent;
+      if (!this.activePointers.has(e.pointerId)) return;
+
+      const isTap =
+        e.type === 'pointerup' &&
+        this.activePointers.size === 1 &&
+        this.tapCandidate !== null &&
+        this.tapCandidate.pointerId === e.pointerId &&
+        this.tapCandidate.maxTravel < 8;
+      const tapPointerType = this.tapCandidate?.pointerType ?? e.pointerType ?? 'mouse';
+
+      this.activePointers.delete(e.pointerId);
+      if (this.tapCandidate?.pointerId === e.pointerId) {
+        this.tapCandidate = null;
+      }
+
+      if (this.activePointers.size === 0) {
+        this.dragging = false;
+        this.lastPinchDist = 0;
+        vp.classList.remove('dragging');
+      } else if (this.activePointers.size === 1) {
+        // Lifting 1 finger from a 2-finger pinch re-anchors pan seamlessly with zero jump
+        this.lastPinchDist = 0;
+        const remaining = this.activePointers.values().next().value as { x: number; y: number };
+        this.dragging = true;
+        this.dragStartX = remaining.x;
+        this.dragStartY = remaining.y;
+        this.dragPanX = this.panX;
+        this.dragPanZ = this.panZ;
       } else {
+        const metrics = this.getTwoPointerMetrics();
+        this.lastPinchDist = metrics ? metrics.dist : 0;
+      }
+
+      if (isTap && (tapPointerType === 'touch' || tapPointerType === 'pen')) {
+        if (!this.vpMetricsValid) {
+          this.refreshViewportMetrics();
+        }
+        const relX = e.clientX - this.vpLeft;
+        const relY = e.clientY - this.vpTop;
+        const tappedSameSpot =
+          this.tappedTooltipPinned &&
+          this.hoverCanvasX !== null &&
+          this.hoverCanvasY !== null &&
+          Math.hypot(relX - this.hoverCanvasX, relY - this.hoverCanvasY) < 16;
+
+        if (
+          tappedSameSpot ||
+          relX < 0 ||
+          relX > this.vpWidth ||
+          relY < 0 ||
+          relY > this.vpHeight
+        ) {
+          this.tappedTooltipPinned = false;
+          this.hoverCanvasX = null;
+          this.hoverCanvasY = null;
+          this.hideTooltip();
+        } else {
+          this.hoverCanvasX = relX;
+          this.hoverCanvasY = relY;
+          this.tappedTooltipPinned = true;
+          this.lastTooltipKey = '';
+          this.renderDirty = true;
+          if (this.lastState) {
+            this.render(this.lastState);
+          }
+        }
+      }
+    };
+
+    vp.addEventListener('pointerup', onPointerEnd);
+    vp.addEventListener('pointercancel', onPointerEnd);
+    vp.addEventListener('lostpointercapture', onPointerEnd);
+    vp.addEventListener('pointerleave', (event: Event) => {
+      const e = event as PointerEvent;
+      if ((e.pointerType === 'mouse' || !e.pointerType) && !this.dragging && !this.tappedTooltipPinned) {
         this.hoverCanvasX = null;
         this.hoverCanvasY = null;
         this.hideTooltip();
       }
-    });
-
-    window.addEventListener('mouseup', () => {
-      if (!this.dragging) return;
-      this.dragging = false;
-      vp.classList.remove('dragging');
     });
   }
 
@@ -1689,6 +1984,7 @@ export class WorldMapModal extends BaseModal {
     }
 
     if (!html) {
+      this.tappedTooltipPinned = false;
       this.hideTooltip();
       return;
     }
@@ -1714,6 +2010,8 @@ export class WorldMapModal extends BaseModal {
   }
 
   override dispose(): void {
+    this.cancelScheduledRender();
+    this.resetPointerInteractionState();
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     super.dispose();

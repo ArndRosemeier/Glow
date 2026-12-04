@@ -134,6 +134,10 @@ export interface PlayerInputState {
    * in flying/hovering forms (`hover_prism`, `delta_wing`). Omitted while free-looking (`Alt`/`MMB`).
    */
   cameraPitch?: number;
+  /** Optional analog throttle in [-1..1] (+forward, -backward) from touch thumbstick; falls back to digital forward/backward when omitted. */
+  analogThrottle?: number;
+  /** Optional analog steering in [-1..1] (+left, -right) from touch thumbstick; falls back to digital left/right when omitted. */
+  analogSteer?: number;
 }
 
 /** Persistent telemetry metrics tracked during an active run. */

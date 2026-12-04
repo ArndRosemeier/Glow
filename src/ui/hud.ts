@@ -165,6 +165,7 @@ export interface GlowHudCallbacks {
   onSelectAllegiance?: (factionId: FactionId) => void;
   onSelectForm?: (formId: PlayerFormId) => void;
   onTriggerVehicleAbility?: () => void;
+  onExecuteSync?: () => void;
   onRebootRogue?: () => void;
   onSwitchToSandbox?: () => void;
   onOpenUpgrades?: () => void;
@@ -354,14 +355,14 @@ const HUD_CSS = /* css */ `
 }
 body.glow-touch-active .glow-kbd-hint,
 .glow-hud-root.glow-touch-active .glow-kbd-hint,
+body.glow-touch-active .glow-ability-key,
+.glow-hud-root.glow-touch-active .glow-ability-key,
 body.glow-touch-active .glow-hud-hints,
 .glow-hud-root.glow-touch-active .glow-hud-hints,
 body.glow-touch-active .glow-hud-form-hint,
 .glow-hud-root.glow-touch-active .glow-hud-form-hint,
 body.glow-touch-active .glow-form-slot-key,
-.glow-hud-root.glow-touch-active .glow-form-slot-key,
-body.glow-touch-active [data-ref="worldMapBtn"],
-.glow-hud-root.glow-touch-active [data-ref="worldMapBtn"] {
+.glow-hud-root.glow-touch-active .glow-form-slot-key {
   display: none !important;
 }
 body.glow-touch-active .glow-hud-form-meta,
@@ -405,8 +406,8 @@ body.glow-touch-active .glow-hud-form-meta,
 
 .glow-hud-left-stack {
   position: absolute;
-  top: 50px;
-  left: 18px;
+  top: calc(50px + env(safe-area-inset-top, 0px));
+  left: calc(18px + env(safe-area-inset-left, 0px));
   width: 196px;
   display: flex;
   flex-direction: column;
@@ -614,6 +615,15 @@ body.glow-touch-active .glow-hud-form-meta,
   opacity: 1;
   transform: translateX(-50%) translateY(0);
 }
+body.glow-touch-active .glow-hud-sync-prompt.visible,
+.glow-hud-root.glow-touch-active .glow-hud-sync-prompt.visible {
+  pointer-events: auto;
+  cursor: pointer;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  touch-action: manipulation;
+}
 @keyframes glowIntegrityCriticalPulse {
   0%, 100% {
     border-color: rgba(255, 58, 92, 0.95);
@@ -633,7 +643,7 @@ body.glow-touch-active .glow-hud-form-meta,
 .glow-hud-integrity {
   position: absolute;
   left: 50%;
-  bottom: 8px;
+  bottom: calc(8px + env(safe-area-inset-bottom, 0px));
   transform: translateX(-50%);
   width: 416px;
   max-width: calc(100vw - 440px);
@@ -839,7 +849,7 @@ body.glow-touch-active .glow-hud-form-meta,
 
 .glow-hud-toast {
   position: absolute;
-  top: 86px;
+  top: calc(86px + env(safe-area-inset-top, 0px));
   left: 50%;
   transform: translateX(-50%) translateY(-6px);
   padding: 5px 14px;
@@ -864,7 +874,7 @@ body.glow-touch-active .glow-hud-form-meta,
 
 .glow-hud-biome {
   position: absolute;
-  top: 12px;
+  top: calc(12px + env(safe-area-inset-top, 0px));
   left: 50%;
   transform: translateX(-50%);
   padding: 5px 18px 6px;
@@ -903,10 +913,14 @@ body.glow-touch-active .glow-hud-form-meta,
 }
 @media (max-width: 960px) {
   .glow-hud-biome {
-    top: 48px;
+    top: calc(60px + env(safe-area-inset-top, 0px));
   }
   .glow-hud-toast {
-    top: 116px;
+    top: calc(140px + env(safe-area-inset-top, 0px));
+  }
+  .glow-hud-left-stack {
+    top: calc(58px + env(safe-area-inset-top, 0px));
+    left: calc(12px + env(safe-area-inset-left, 0px));
   }
 }
 
@@ -1163,7 +1177,7 @@ body.glow-touch-active .glow-hud-form-meta,
 .glow-hud-form-strip {
   position: absolute;
   left: 50%;
-  bottom: 30px;
+  bottom: calc(30px + env(safe-area-inset-bottom, 0px));
   transform: translateX(-50%);
   width: 416px;
   max-width: calc(100vw - 440px);
@@ -1456,6 +1470,21 @@ body.glow-touch-active .glow-hud-form-meta,
 .glow-hud-root.hud-preset-minimal .glow-hud-integrity.is-full {
   display: none;
 }
+/* Safety hatch: never lock tablet/touch players out of Settings/Menu when HUD Density is MINIMAL */
+body.glow-touch-active .glow-hud-root.hud-preset-minimal:not(.title-active) .glow-hud-top-actions,
+.glow-hud-root.glow-touch-active.hud-preset-minimal:not(.title-active) .glow-hud-top-actions {
+  display: flex;
+}
+body.glow-touch-active .glow-hud-root.hud-preset-minimal .glow-hud-top-actions > :not([data-ref="settingsBtn"]),
+.glow-hud-root.glow-touch-active.hud-preset-minimal .glow-hud-top-actions > :not([data-ref="settingsBtn"]) {
+  display: none;
+}
+body.glow-touch-active .glow-hud-root.hud-preset-minimal [data-ref="settingsBtn"],
+.glow-hud-root.glow-touch-active.hud-preset-minimal [data-ref="settingsBtn"] {
+  min-width: 44px;
+  min-height: 44px;
+  opacity: 0.88;
+}
 .glow-hud-root.hud-preset-minimal .glow-hud-biome:not(.highlight) {
   opacity: 0;
   pointer-events: none;
@@ -1547,8 +1576,8 @@ body.glow-touch-active .glow-hud-form-meta,
 }
 .glow-title-feed-bar {
   position: absolute;
-  left: 28px;
-  bottom: 14px;
+  left: calc(28px + env(safe-area-inset-left, 0px));
+  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
   z-index: 2;
   display: inline-flex;
   align-items: center;
@@ -2033,16 +2062,16 @@ body.glow-touch-active .glow-hud-form-meta,
 /* 3D Projected Target-Lock Bracket, Predictive Lead Pip & Off-Screen Hostile Chevrons */
 .glow-hud-status-wrap {
   position: absolute;
-  top: 14px;
-  left: 16px;
+  top: calc(14px + env(safe-area-inset-top, 0px));
+  left: calc(16px + env(safe-area-inset-left, 0px));
   display: flex;
   align-items: center;
   gap: 8px;
 }
 .glow-hud-top-actions {
   position: absolute;
-  top: 14px;
-  right: 16px;
+  top: calc(14px + env(safe-area-inset-top, 0px));
+  right: calc(16px + env(safe-area-inset-right, 0px));
   display: flex;
   align-items: center;
   gap: 4px;
@@ -2432,8 +2461,8 @@ body.glow-touch-active .glow-hud-form-meta,
 }
 .glow-hud-autosave-pulse {
   position: absolute;
-  top: 46px;
-  right: 16px;
+  top: calc(46px + env(safe-area-inset-top, 0px));
+  right: calc(16px + env(safe-area-inset-right, 0px));
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -2473,7 +2502,7 @@ body.glow-touch-active .glow-hud-form-meta,
 @media (max-width: 1160px) {
   .glow-hud-top-actions {
     gap: 3px;
-    right: 12px;
+    right: calc(12px + env(safe-area-inset-right, 0px));
   }
   .glow-hud-top-actions .gvec-icon-btn {
     padding: 4px 6px;
@@ -2481,12 +2510,12 @@ body.glow-touch-active .glow-hud-form-meta,
     letter-spacing: 0.06em;
   }
   .glow-hud-autosave-pulse {
-    top: 44px;
-    right: 12px;
+    top: calc(56px + env(safe-area-inset-top, 0px));
+    right: calc(12px + env(safe-area-inset-right, 0px));
     font-size: 8.5px;
   }
   .glow-hud-status-wrap {
-    left: 12px;
+    left: calc(12px + env(safe-area-inset-left, 0px));
   }
   .glow-hud-status {
     padding: 4px 7px;
@@ -2498,7 +2527,7 @@ body.glow-touch-active .glow-hud-form-meta,
     display: none;
   }
   .glow-hud-toast {
-    top: 86px;
+    top: calc(86px + env(safe-area-inset-top, 0px));
   }
 }
 
@@ -2557,7 +2586,7 @@ body.glow-touch-active .glow-hud-form-meta,
 }
 .glow-hud-sovereign-bar {
   position: absolute;
-  top: 52px;
+  top: calc(52px + env(safe-area-inset-top, 0px));
   left: 50%;
   transform: translateX(-50%);
   width: min(468px, calc(100vw - 440px));
@@ -2593,7 +2622,16 @@ body.glow-touch-active .glow-hud-form-meta,
   display: none;
 }
 .glow-hud-root.sovereign-bar-active .glow-hud-toast {
-  top: 132px;
+  top: calc(132px + env(safe-area-inset-top, 0px));
+}
+@media (max-width: 960px) {
+  .glow-hud-sovereign-bar {
+    top: calc(138px + env(safe-area-inset-top, 0px));
+    width: min(468px, calc(100vw - 32px));
+  }
+  .glow-hud-root.sovereign-bar-active .glow-hud-toast {
+    top: calc(210px + env(safe-area-inset-top, 0px));
+  }
 }
 .glow-hud-sovereign-head {
   display: flex;
@@ -3353,6 +3391,8 @@ export class GlowHud {
     });
 
     const previewAllegianceFromEvent = (e: Event): void => {
+      const pe = e as PointerEvent;
+      if (pe.pointerType === 'touch') return;
       const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-allegiance]');
       const facId = btn?.dataset['allegiance'] as FactionId | undefined;
       if (!facId) return;
@@ -3360,7 +3400,8 @@ export class GlowHud {
     };
     this.titleAllegianceGroupEl?.addEventListener('pointerover', previewAllegianceFromEvent);
     this.titleAllegianceGroupEl?.addEventListener('focusin', previewAllegianceFromEvent);
-    this.titleAllegianceGroupEl?.addEventListener('pointerleave', () => {
+    this.titleAllegianceGroupEl?.addEventListener('pointerleave', (e) => {
+      if ((e as PointerEvent).pointerType === 'touch') return;
       this.renderTitleFactionPitch(this.selectedAllegiance);
     });
     this.titleAllegianceGroupEl?.addEventListener('focusout', () => {
@@ -3371,6 +3412,12 @@ export class GlowHud {
       e.stopPropagation();
       this.callbacks.onTitleInteract?.();
       this.callbacks.onNextTitleVista?.();
+    });
+
+    this.syncPromptEl?.addEventListener('click', (e) => {
+      if (!this.syncPromptEl?.classList.contains('visible')) return;
+      e.stopPropagation();
+      this.callbacks.onExecuteSync?.();
     });
 
     this.formSlotsEl?.addEventListener('click', (e) => {
@@ -3487,9 +3534,13 @@ export class GlowHud {
     if (this.rogueBtnEl) this.rogueBtnEl.disabled = !ready;
   }
 
-  /** Syncs tablet/touch active state onto the HUD root so keyboard keycaps & duplicate map pills hide cleanly. */
+  private touchActive = false;
+
+  /** Syncs tablet/touch active state onto the HUD root so keyboard keycaps hide cleanly. */
   setTouchActive(active: boolean): void {
-    this.root?.classList.toggle('glow-touch-active', active);
+    this.touchActive = Boolean(active);
+    this.root?.classList.toggle('glow-touch-active', this.touchActive);
+    this.lastSyncPromptText = '';
   }
 
   setRogueResumeAvailable(available: boolean): void {
@@ -4422,9 +4473,12 @@ export class GlowHud {
     if (this.syncPromptEl) {
       const cand = state.syncCandidate ?? null;
       if (cand) {
-        if (this.lastSyncPromptText !== cand.promptText) {
-          this.lastSyncPromptText = cand.promptText;
-          this.syncPromptEl.textContent = cand.promptText;
+        const displayPrompt = this.touchActive
+          ? cand.promptText.replace(/^\[E\]\s*/i, 'TAP · ')
+          : cand.promptText;
+        if (this.lastSyncPromptText !== displayPrompt) {
+          this.lastSyncPromptText = displayPrompt;
+          this.syncPromptEl.textContent = displayPrompt;
           const accent =
             cand.kind === 'signal_delivery'
               ? '#ffbe2e'

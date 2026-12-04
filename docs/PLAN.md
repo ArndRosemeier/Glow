@@ -556,3 +556,30 @@ Healthy StarCraft-style asymmetric rock-paper-scissors triangle without any auto
   - `npm run balance:sim`: exit `0` (all 4 balance gates passing across `3,640` deterministic battles: `2,880` 1v1 + `600` 4v4 + `160` 2v2).
   - `python3 scripts/verify-visual.py`: exit `0` — `54/54` screenshots captured (`1280×720` + `1024×768`), `0` console/page errors, `v0.051`, `4` canonical shaders, `0` runtime compiles, `0` budget violations.
   - `python3 scripts/playtest-session.py`: exit `0` — `8/8` scenarios verified, `11/11` screenshots captured, `0` console/page errors, `4` canonical shaders, `0` runtime compiles, `v0.051`.
+
+---
+
+## 26. Glow v0.052 — Full Tablet & Touch Usability Overhaul (iPadOS & Android, Portrait + Landscape)
+
+- [x] **Global Tablet Hygiene, Safari Gesture Lock & Safe Areas (`src/styles.css`, `src/ui/designTokens.ts`, `src/ui/hud.ts`, `src/ui/boostDock.ts`, `src/ui/minimap.ts`, `src/ui/onboardingGuide.ts`, `src/ui/touchControls.ts`)**:
+  - Locked `overscroll-behavior: none`, `-webkit-user-select: none`, `-webkit-touch-callout: none`, `-webkit-tap-highlight-color: transparent`, and `height: 100dvh` fallback on `html, body, #app` while keeping `<input>`/`<textarea>` selectable.
+  - Added capture-phase Safari `gesturestart`/`gesturechange`/`gestureend` suppression at `document` (`installGlobalMouseCapture`) and active touch overlay/modal canvases so page pinch-zoom never hijacks gameplay or map gestures.
+  - Applied `env(safe-area-inset-top/right/bottom/left)` offsets across pinned HUD edges, minimap, Boost Dock, Form Strip, Integrity Bar, and touch controls.
+- [x] **Tactical World Map Touch Pan, 2-Finger Pinch-Zoom & Tap-to-Inspect (`src/ui/worldMapModal.ts`)**:
+  - Added `touch-action: none` on `.glow-worldmap-viewport` / `.glow-worldmap-canvas` and migrated pan/zoom/inspect to multi-pointer Pointer Events (`pointerdown`/`pointermove`/`pointerup`/`pointercancel`/`lostpointercapture`) with RAF-coalesced dirty renders, smooth 2-finger midpoint pinch-zoom with zero jump on 2→1 finger release, tap (`< 8px`) POI inspection + empty-space dismissal, touch gesture subtitle (`DRAG PAN · PINCH ZOOM · TAP INSPECT`), and `<= 820px` wrapping header/legend.
+- [x] **Minimal HUD Safety Hatch & Centered Touch Reticle (`src/ui/hud.ts`, `src/app/inputBindings.ts`, `src/main.ts`)**:
+  - Kept a `>= 44×44px` `MENU` (`[data-ref="settingsBtn"]`) safety hatch accessible in `HUD Density: MINIMAL` under `body.glow-touch-active` so tablet players never lose Settings access without an `ESC` key.
+  - Guarded `onPointerNdc` inside `installInputBindings` during `TOUCH_COMPAT_MOUSE_GUARD_MS` (`800ms`) after touch/pen events and called `cameraRig.centerReticle()` during active touch input so HUD/dock taps never drag the aiming reticle off-center while desktop mouse aiming remains unchanged.
+- [x] **Thumb-Friendly Touch Controls, Analog Steering, Flight Pitch & Hybrid Devices (`src/ui/touchControls.ts`, `src/player/types.ts`, `src/player/cycleController.ts`, `src/main.ts`)**:
+  - Added dedicated `[Q]` Signature `ABILITY` pad (`data-ref="abilityBtn"`, live short label, cooldown fill bar & timer), dedicated `AUTO` cruise toggle (`data-ref="autoRunBtn"` above Left Stick, cancelling cleanly when pulling stick back), long-press `LOCK` (`>= 450ms`) to clear target lock (short tap cycles), directly tappable `SYNC` banner, enlarged touch hit targets across HUD/Dock/Form Strip/sliders, and removed redundant tiny `MAP` pad.
+  - Wired smooth analog `analogThrottle` & `analogSteer` (`[-1..1]`) from the virtual thumbstick into `CycleController`, routed right-side touch drag horizontal motion into vehicle yaw steering (`MOUSE_STEER_YAW_SENS` + `decayLookYawOffset`) and vertical motion into camera/Delta Wing pitch so flyer pitch stays aligned without drifting `yawOffset`, and restricted look-zone capture strictly to `touch`/`pen` so desktop mouse/trackpad input passes unobstructed on hybrid devices.
+- [x] **Zero-Overlap Portrait `768×1024` & Landscape `1024×768` Layouts + Modal Polish (`src/ui/touchControls.ts`, `src/ui/vehicleHangarModal.ts`, `src/ui/multiplayerModal.ts`, `src/ui/settingsModal.ts`, `src/ui/hud.ts`)**:
+  - Implemented a clean 2-tier bottom touch layout under `@media (max-width: 860px)` and stacked top banners (`biomeBanner` → `onboardingGuide` → `sovereignBar`) with zero pairwise overlaps at both `1024×768` and `768×1024`.
+  - Hardened `VehicleHangarModal` 2→1 pinch release + `lostpointercapture` cleanup + `@media (max-width: 860px)` 1-column portrait stacking, collapsed `MultiplayerModal` coalitions to 1 column at `<= 820px`, wrapped dense `SettingsModal` segmented grids at `<= 820px`, hid keyboard badges (`.glow-kbd-hint`) in touch mode, and disabled sticky touch hover previews on Start Screen allegiance pills.
+- [x] **Tests & 4-Gate Release Verification (`v0.052`)**:
+  - Added `tests/tabletTouchUsability.test.ts` and updated `tests/touchControls.test.ts`, `tests/phase2ModalUx.test.ts`, `tests/hudClutterAndPresets.test.ts`; enhanced Shot 30 (`1024×768`) and added Shot 55 (`55_tablet_portrait_touch.png`, `768×1024` with `has_touch=True`) in `scripts/verify-visual.py`.
+  - `npm run check`: exit `0` (`tsc --noEmit`, Vitest `64/64` files / `476/476` tests, `test:tools` `50/50` tests, `dup:candidates`, `repeated:code`, `vite build` `141` modules).
+  - `npm run balance:sim`: exit `0` (all 4 balance gates passing across `3,640` deterministic battles: `2,880` 1v1 + `600` 4v4 + `160` 2v2).
+  - `python3 scripts/verify-visual.py`: exit `0` — `55/55` screenshots captured (`1280×720`, `1024×768`, and `768×1024` `has_touch=True`), `0` console/page errors, `v0.052`, `4` canonical shaders, `0` runtime compiles, `0` budget violations (visually inspected `reports/visual/30_tablet_touch_controls.png` and `reports/visual/55_tablet_portrait_touch.png`: zero overlaps, crisp `AUTO`/`ABILITY`/`FIRE`/`BOOST`/`LOCK`/`SYNC`/Radar/Dock/Form/Integrity hierarchy).
+  - `python3 scripts/playtest-session.py`: exit `0` — `8/8` scenarios verified, `11/11` screenshots captured, `0` console/page errors, `4` canonical shaders, `0` runtime compiles, `v0.052`.
+

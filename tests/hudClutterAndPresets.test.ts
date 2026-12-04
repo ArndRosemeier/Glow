@@ -541,10 +541,11 @@ describe('Glow v0.047 Phase 1 — Calm Gameplay HUD, Progressive Disclosure & HU
       onOpenChangelog,
     });
     const modalRoot = dom.container.children[0]!;
+    const renderedText = modalRoot.innerHTML.replace(/<[^>]+>/g, '');
     expect(modalRoot.innerHTML).toContain(`v${APP_VERSION}`);
-    expect(modalRoot.innerHTML).toContain('3D VEHICLE HANGAR [I]');
-    expect(modalRoot.innerHTML).toContain('FIELD GUIDE [H]');
-    expect(modalRoot.innerHTML).toContain('SAVES [K]');
+    expect(renderedText).toContain('3D VEHICLE HANGAR [I]');
+    expect(renderedText).toContain('FIELD GUIDE [H]');
+    expect(renderedText).toContain('SAVES [K]');
     expect(modalRoot.innerHTML).toContain('RELEASE NOTES');
     expect(modalRoot.innerHTML).toContain('data-seg="hudPreset"');
     expect(modalRoot.innerHTML).toContain('MINIMAL');

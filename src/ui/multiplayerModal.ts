@@ -301,7 +301,15 @@ const MULTIPLAYER_MODAL_CSS = /* css */ `
   align-items: stretch;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 820px) {
+  .gvec-mp-panel {
+    max-height: min(92vh, 92dvh);
+    padding: 12px 14px;
+  }
+  .gvec-mp-head {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
   .gvec-mp-coalitions {
     grid-template-columns: minmax(0, 1fr);
   }

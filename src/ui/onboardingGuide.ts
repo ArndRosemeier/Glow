@@ -293,7 +293,7 @@ const ONBOARDING_STYLE_ID = 'glow-onboarding-guide-styles';
 const ONBOARDING_CSS = /* css */ `
 .gvec-onb-banner {
   position: fixed;
-  top: 52px;
+  top: calc(56px + env(safe-area-inset-top, 0px));
   left: 50%;
   transform: translateX(-50%);
   max-width: min(700px, calc(100vw - 400px));
@@ -335,6 +335,15 @@ body.glow-touch-active .gvec-onb-banner,
 body.glow-touch-active .gvec-onb-banner .glow-kbd-hint,
 .gvec-onb-banner.glow-touch-active .glow-kbd-hint {
   display: none !important;
+}
+
+@media (max-width: 960px) {
+  .gvec-onb-banner,
+  body.glow-touch-active .gvec-onb-banner,
+  .gvec-onb-banner.glow-touch-active {
+    top: calc(102px + env(safe-area-inset-top, 0px));
+    max-width: calc(100vw - 24px);
+  }
 }
 
 .gvec-onb-pill {

@@ -184,7 +184,7 @@ export function formatRepairBadge(
 export const BOOST_DOCK_CSS = /* css */ `
 .gvec-boost-dock {
   position: fixed;
-  bottom: 92px;
+  bottom: calc(92px + env(safe-area-inset-bottom, 0px));
   left: 50%;
   transform: translateX(-50%);
   box-sizing: border-box;
@@ -603,11 +603,19 @@ export const BOOST_DOCK_CSS = /* css */ `
 }
 
 body.glow-touch-active .gvec-boost-dock {
-  bottom: 102px;
-  max-width: calc(100vw - 548px);
+  bottom: calc(112px + env(safe-area-inset-bottom, 0px));
+  max-width: calc(100vw - 556px);
   flex-wrap: wrap;
-  padding: 4px 5px;
-  gap: 3px;
+  padding: 4px 6px;
+  gap: 4px;
+}
+
+body.glow-touch-active .gvec-boost-dock .gvec-bdock-pill {
+  min-height: 40px;
+  height: auto;
+  padding: 6px 8px;
+  font-size: 8.5px;
+  letter-spacing: 0.05em;
 }
 
 body.glow-touch-active .gvec-boost-dock .gvec-bdock-kbd,
@@ -617,9 +625,8 @@ body.glow-touch-active .gvec-boost-dock .gvec-bdock-divider-boost {
 }
 
 @media (max-width: 960px) {
-  .gvec-boost-dock,
-  body.glow-touch-active .gvec-boost-dock {
-    bottom: 100px;
+  .gvec-boost-dock {
+    bottom: calc(100px + env(safe-area-inset-bottom, 0px));
     max-width: calc(100vw - 420px);
     padding: 3px 5px;
     gap: 3px;
@@ -634,6 +641,22 @@ body.glow-touch-active .gvec-boost-dock .gvec-bdock-divider-boost {
 
   .gvec-bdock-divider {
     height: 14px;
+  }
+}
+
+@media (max-width: 860px) {
+  body.glow-touch-active .gvec-boost-dock {
+    bottom: calc(112px + env(safe-area-inset-bottom, 0px));
+    max-width: calc(100vw - 24px);
+    padding: 4px 6px;
+    gap: 4px;
+  }
+
+  body.glow-touch-active .gvec-boost-dock .gvec-bdock-pill {
+    min-height: 40px;
+    height: auto;
+    padding: 6px 8px;
+    font-size: 8.5px;
   }
 }
 `;

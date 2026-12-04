@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.051';
+export const APP_VERSION = '0.052';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,17 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.052',
+    title: 'Full Tablet & Touch Usability Overhaul (iPadOS & Android, Portrait + Landscape)',
+    date: '2026-12-04',
+    highlights: [
+      'Complete Thumb-Friendly Touch Controls: added a dedicated `[Q]` Signature Ability pad (showing your live ability name, cooldown bar, and timer right beside `FIRE`), an `AUTO` cruise toggle above the left stick (pulling back on the stick smoothly cancels Auto-Run), long-press `LOCK` to clear target lock (short tap cycles targets), a directly tappable `SYNC` banner, enlarged touch hit targets across HUD buttons, Boost Dock, Form Strip, and modal sliders, and smooth analog thumbstick steering & throttle.',
+      'Intuitive Touch Steering, Flight Pitch & Hybrid Devices: dragging the right side of the screen steers heading smoothly and pitches flying forms cleanly without drifting the camera off-axis, keeps your touch aiming reticle dead-center when tapping HUD buttons, and lets mouse clicks, RMB steering, and scroll-wheel zoom pass cleanly through on touchscreen laptops and iPads with trackpads.',
+      'Touch Tactical World Map & 3D Vehicle Hangar Polish: added smooth 1-finger drag panning, 2-finger pinch-zoom around the pinch midpoint (with zero jump when lifting a finger), and tap-to-inspect tooltips on the World Map; hardened 3D Hangar pinch-to-orbit transitions; and added clean `768×1024` portrait stacking across the HUD, Hangar, Settings, and War Room modals.',
+      'iPadOS / Android Hygiene & Minimal HUD Safety Hatch: locked overscroll bounce, accidental text selection, callouts, and Safari page-pinch gestures, added `env(safe-area-inset-*)` spacing for Home Indicators and rounded corners, and kept a `44×44px` `MENU` button reachable even in `HUD Density: MINIMAL` on touch devices.',
+    ],
+  },
   {
     version: '0.051',
     title: 'Auto-Run Cruise Control on [R] & Safe Respawn Moved to [F11]',

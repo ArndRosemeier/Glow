@@ -9,23 +9,43 @@ import {
 
 export type TouchControlsMode = 'auto' | 'on' | 'off';
 
+export interface TouchAbilityContext {
+  readonly shortLabel: string;
+  readonly ready: boolean;
+  readonly active: boolean;
+  readonly cooldownRemainingSec: number;
+  readonly cooldownTotalSec: number;
+  readonly activeRemainingSec: number;
+  readonly accentHex?: string;
+}
+
 export interface TouchInputSnapshot {
   forward: boolean;
   backward: boolean;
   turnLeft: boolean;
   turnRight: boolean;
+  /** Continuous normalized stick X in [-1..1] (-1 = left, +1 = right). */
+  stickX: number;
+  /** Continuous normalized stick Y in [-1..1] (-1 = forward/up, +1 = backward/down). */
+  stickY: number;
   boost: boolean;
   jump: boolean;
   descend: boolean;
   fire: boolean;
   lookDeltaX: number;
   lookDeltaY: number;
+  /** True while a single touch finger is actively dragging the look/steer viewport zone. */
+  lookDragging: boolean;
   pinchZoomDelta: number;
 }
 
 export interface TouchControlsCallbacks {
   onSync?: () => void;
   onCycleLock?: () => void;
+  onClearLock?: () => void;
+  onTriggerAbility?: () => void;
+  onToggleAutoRun?: () => void;
+  onCancelAutoRun?: () => void;
   onToggleMap?: () => void;
   onSelectForm?: (formId: PlayerFormId) => void;
 }
@@ -35,6 +55,8 @@ export interface TouchControlsContext {
   modalOpen: boolean;
   syncAvailable: boolean;
   syncLabel?: string;
+  autoRunActive?: boolean;
+  ability?: TouchAbilityContext | null;
 }
 
 export interface StickInputMapping {
@@ -56,6 +78,7 @@ interface TrackedPointer {
 export const DEFAULT_STICK_DEADZONE = 0.18;
 export const DEFAULT_PINCH_ZOOM_SENSITIVITY = 4.0;
 export const MAX_PINCH_ZOOM_DELTA = 240;
+export const LOCK_LONG_PRESS_MS = 450;
 
 const TOUCH_CONTROLS_STYLE_ID = 'glow-vector-touch-controls-styles';
 const TOUCH_ACTIVE_BODY_CLASS = 'glow-touch-active';
@@ -240,6 +263,7 @@ export function applyCanvasTouchLock(canvas: HTMLElement | null): () => void {
 
   canvas.addEventListener('gesturestart', preventGesture, { passive: false });
   canvas.addEventListener('gesturechange', preventGesture, { passive: false });
+  canvas.addEventListener('gestureend', preventGesture, { passive: false });
   canvas.addEventListener('contextmenu', preventGesture);
 
   return () => {
@@ -249,6 +273,7 @@ export function applyCanvasTouchLock(canvas: HTMLElement | null): () => void {
     style.webkitTouchCallout = prevWebkitTouchCallout;
     canvas.removeEventListener('gesturestart', preventGesture);
     canvas.removeEventListener('gesturechange', preventGesture);
+    canvas.removeEventListener('gestureend', preventGesture);
     canvas.removeEventListener('contextmenu', preventGesture);
   };
 }
@@ -269,12 +294,13 @@ const TOUCH_CONTROLS_CSS = /* css */ `
   pointer-events: none;
 }
 
-/* Full-viewport look & pinch catcher sits above WebGL canvas, below interactive HUD strips */
+/* Full-viewport look/pinch marker stays pointer-events: none so hybrid mouse/wheel events
+   pass unobstructed to #glow-canvas while touch/pen pointers are tracked on #glow-canvas. */
 .glow-touch-look-zone {
   position: fixed;
   inset: 0;
   z-index: 18;
-  pointer-events: auto;
+  pointer-events: none;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
@@ -282,11 +308,54 @@ const TOUCH_CONTROLS_CSS = /* css */ `
   background: transparent;
 }
 
+/* Dedicated AUTO (Auto-Run Cruise) Toggle Pad above Left Thumbstick */
+.glow-touch-pad.glow-touch-auto-pad {
+  position: fixed;
+  left: calc(18px + env(safe-area-inset-left, 0px));
+  bottom: calc(166px + env(safe-area-inset-bottom, 0px));
+  width: 88px;
+  height: 44px;
+  z-index: 24;
+  flex-direction: row;
+  gap: 5px;
+  font-size: 9.5px;
+  border-color: rgba(44, 246, 255, 0.36);
+  color: var(--gvec-text-dim, rgba(186, 222, 245, 0.8));
+}
+
+.glow-touch-pad.glow-touch-auto-pad.active {
+  border-color: var(--gvec-cyan, #2cf6ff);
+  background:
+    linear-gradient(180deg, rgba(44, 246, 255, 0.34), rgba(8, 28, 46, 0.92) 72%),
+    var(--gvec-bg-deep, rgba(3, 7, 15, 0.9));
+  color: #ffffff;
+  text-shadow: 0 0 10px rgba(44, 246, 255, 0.85);
+  box-shadow:
+    inset 0 0 14px rgba(44, 246, 255, 0.34),
+    0 0 20px rgba(44, 246, 255, 0.45);
+}
+
+.glow-touch-auto-dot {
+  width: 7px;
+  height: 7px;
+  transform: rotate(45deg);
+  border: 1px solid rgba(148, 200, 232, 0.65);
+  background: transparent;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+.glow-touch-auto-pad.active .glow-touch-auto-dot {
+  border-color: #ffffff;
+  background: var(--gvec-cyan, #2cf6ff);
+  box-shadow: 0 0 8px var(--gvec-cyan, #2cf6ff);
+}
+
 /* Left Virtual Thumbstick: 136x136 chamfered octagonal obsidian-glass reticle base */
 .glow-touch-stick-zone {
   position: fixed;
-  left: 22px;
-  bottom: 26px;
+  left: calc(18px + env(safe-area-inset-left, 0px));
+  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
   width: 136px;
   height: 136px;
   z-index: 24;
@@ -409,28 +478,28 @@ const TOUCH_CONTROLS_CSS = /* css */ `
 /* Right Ergonomic Tactile Action Cluster (left of & above bottom-right Minimap) */
 .glow-touch-primary-stack {
   position: fixed;
-  right: 182px;
-  bottom: 22px;
+  right: calc(176px + env(safe-area-inset-right, 0px));
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
   z-index: 24;
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 10px;
-  width: 84px;
+  gap: 8px;
+  width: 88px;
   pointer-events: none;
   touch-action: none;
 }
 
 .glow-touch-upper-stack {
   position: fixed;
-  right: 14px;
-  bottom: 192px;
+  right: calc(14px + env(safe-area-inset-right, 0px));
+  bottom: calc(188px + env(safe-area-inset-bottom, 0px));
   z-index: 24;
   display: flex;
   flex-direction: column;
   align-items: stretch;
   gap: 8px;
-  width: 156px;
+  width: 152px;
   pointer-events: none;
   touch-action: none;
 }
@@ -455,6 +524,7 @@ const TOUCH_CONTROLS_CSS = /* css */ `
   align-items: center;
   justify-content: center;
   gap: 3px;
+  min-height: 44px;
   padding: 6px 6px;
   margin: 0;
   background:
@@ -471,7 +541,7 @@ const TOUCH_CONTROLS_CSS = /* css */ `
   font-family: var(--font-mono);
   font-size: 10px;
   font-weight: 700;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
   cursor: pointer;
   outline: none;
@@ -480,6 +550,7 @@ const TOUCH_CONTROLS_CSS = /* css */ `
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
+  overflow: hidden;
   transition:
     transform 0.07s ease,
     border-color 0.12s ease,
@@ -497,27 +568,33 @@ const TOUCH_CONTROLS_CSS = /* css */ `
   height: 16px;
   pointer-events: none;
   opacity: 0.92;
+  position: relative;
+  z-index: 1;
 }
 
 .glow-touch-pad-label {
   pointer-events: none;
-  line-height: 1.05;
+  line-height: 1.08;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 100%;
+  position: relative;
+  z-index: 1;
 }
 
 .glow-touch-pad-sub {
   pointer-events: none;
   font-size: 8px;
-  letter-spacing: 0.12em;
-  color: var(--gvec-text-dim, rgba(186, 222, 245, 0.68));
+  letter-spacing: 0.1em;
+  color: var(--gvec-text-dim, rgba(186, 222, 245, 0.72));
+  position: relative;
+  z-index: 1;
 }
 
 /* Primary FIRE pad */
 .glow-touch-pad-fire {
-  height: 76px;
+  height: 74px;
   clip-path: var(--gvec-chamfer-md);
   background:
     linear-gradient(180deg, rgba(255, 159, 46, 0.24), rgba(14, 10, 22, 0.88) 66%),
@@ -546,9 +623,71 @@ const TOUCH_CONTROLS_CSS = /* css */ `
     0 0 26px rgba(255, 159, 46, 0.65);
 }
 
+/* Dedicated [Q] Signature ABILITY pad */
+.glow-touch-pad-ability {
+  --ability-accent: #2cf6ff;
+  height: 54px;
+  padding: 5px 6px;
+  border-color: color-mix(in srgb, var(--ability-accent) 72%, rgba(255, 255, 255, 0.18));
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--ability-accent) 22%, rgba(4, 12, 24, 0.88)), rgba(4, 10, 22, 0.9) 70%),
+    var(--gvec-bg-panel, rgba(5, 11, 22, 0.88));
+  color: #f0fdff;
+  font-size: 9px;
+  box-shadow:
+    inset 0 0 12px color-mix(in srgb, var(--ability-accent) 18%, transparent),
+    0 8px 22px rgba(0, 0, 0, 0.52),
+    0 0 14px color-mix(in srgb, var(--ability-accent) 22%, transparent);
+}
+
+.glow-touch-ability-fill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 100%;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--ability-accent) 28%, transparent), color-mix(in srgb, var(--ability-accent) 12%, transparent));
+  pointer-events: none;
+  z-index: 0;
+  transition: height 0.12s linear;
+}
+
+.glow-touch-pad-ability.is-ready .glow-touch-pad-sub {
+  color: #24ff9e;
+  font-weight: 700;
+}
+
+.glow-touch-pad-ability.is-active {
+  border-color: #ffffff;
+  box-shadow:
+    inset 0 0 16px color-mix(in srgb, var(--ability-accent) 44%, transparent),
+    0 0 22px color-mix(in srgb, var(--ability-accent) 72%, transparent);
+}
+
+.glow-touch-pad-ability.is-active .glow-touch-pad-sub {
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.glow-touch-pad-ability.is-cooldown {
+  opacity: 0.72;
+  border-color: rgba(148, 200, 232, 0.32);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.44);
+}
+
+.glow-touch-pad-ability.is-cooldown .glow-touch-pad-sub {
+  color: #ffbe2e;
+  font-weight: 700;
+}
+
+.glow-touch-pad-ability.pressed {
+  transform: scale(0.95);
+  border-color: #ffffff;
+}
+
 /* BOOST pad */
 .glow-touch-pad-boost {
-  height: 52px;
+  height: 48px;
   background:
     linear-gradient(180deg, rgba(36, 255, 158, 0.16), rgba(5, 16, 24, 0.86) 66%),
     var(--gvec-bg-panel, rgba(5, 11, 22, 0.84));
@@ -581,7 +720,7 @@ const TOUCH_CONTROLS_CSS = /* css */ `
 
 .glow-touch-pad-vertical.pressed,
 .glow-touch-pad-lock.pressed,
-.glow-touch-pad-map.pressed {
+.glow-touch-auto-pad.pressed {
   transform: scale(0.95);
   border-color: #ffffff;
   background: linear-gradient(180deg, rgba(44, 246, 255, 0.34), rgba(44, 246, 255, 0.14));
@@ -593,12 +732,17 @@ const TOUCH_CONTROLS_CSS = /* css */ `
 /* Utility LOCK & SYNC pads */
 .glow-touch-pad-lock,
 .glow-touch-pad-sync {
-  height: 42px;
+  height: 44px;
   font-size: 9.5px;
 }
 
 .glow-touch-pad-lock .glow-touch-pad-icon {
   color: var(--gvec-cyan, #2cf6ff);
+}
+
+.glow-touch-pad-lock.lock-cleared {
+  border-color: #ffbe2e;
+  box-shadow: 0 0 18px rgba(255, 190, 46, 0.56);
 }
 
 /* SYNC idle vs active pulsing gold/cyan */
@@ -640,15 +784,6 @@ const TOUCH_CONTROLS_CSS = /* css */ `
   box-shadow: 0 0 24px rgba(255, 190, 46, 0.68);
 }
 
-.glow-touch-pad-map {
-  height: 30px;
-  flex-direction: row;
-  gap: 6px;
-  font-size: 9px;
-  border-color: rgba(44, 246, 255, 0.3);
-  color: var(--gvec-cyan, #2cf6ff);
-}
-
 /* Responsive tablet HUD adjustments: hide keyboard hints, harmonize Form Strip & Minimap */
 @media (pointer: coarse) {
   .glow-hud-hints {
@@ -661,16 +796,16 @@ body.${TOUCH_ACTIVE_BODY_CLASS} .glow-hud-hints {
 }
 
 body.${TOUCH_ACTIVE_BODY_CLASS} .glow-minimap-widget {
-  width: 156px;
-  height: 168px;
-  right: 14px;
-  bottom: 14px;
+  width: 152px;
+  height: 164px;
+  right: calc(14px + env(safe-area-inset-right, 0px));
+  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
   padding: 5px 7px 5px;
 }
 
 body.${TOUCH_ACTIVE_BODY_CLASS} .glow-minimap-canvas {
-  width: 140px;
-  height: 140px;
+  width: 136px;
+  height: 136px;
 }
 
 body.${TOUCH_ACTIVE_BODY_CLASS} .glow-minimap-foot {
@@ -678,68 +813,92 @@ body.${TOUCH_ACTIVE_BODY_CLASS} .glow-minimap-foot {
 }
 
 body.${TOUCH_ACTIVE_BODY_CLASS} .glow-hud-sync-prompt {
-  bottom: 146px;
+  bottom: calc(214px + env(safe-area-inset-bottom, 0px));
 }
 
 body.${TOUCH_ACTIVE_BODY_CLASS} .glow-hud-integrity {
-  width: 372px;
-  max-width: calc(100vw - 540px);
-  bottom: 8px;
+  width: 430px;
+  max-width: calc(100vw - 556px);
+  bottom: calc(8px + env(safe-area-inset-bottom, 0px));
 }
 
 body.${TOUCH_ACTIVE_BODY_CLASS} .glow-hud-form-strip {
-  width: 372px;
-  max-width: calc(100vw - 540px);
-  bottom: 32px;
-  padding: 6px 7px 5px;
+  width: 430px;
+  max-width: calc(100vw - 556px);
+  bottom: calc(32px + env(safe-area-inset-bottom, 0px));
+  padding: 5px 7px 4px;
 }
 
 body.${TOUCH_ACTIVE_BODY_CLASS} .glow-form-slot {
-  min-height: 34px;
-  padding: 6px 5px;
+  min-height: 44px;
+  padding: 6px 4px;
 }
 
 body.${TOUCH_ACTIVE_BODY_CLASS} .glow-hud-top-actions .gvec-icon-btn {
-  padding: 5px 8px;
+  min-height: 40px;
+  min-width: 44px;
+  padding: 6px 9px;
+  justify-content: center;
 }
 
-@media (max-width: 960px) {
+/* Portrait Tablet / Narrow Viewport (e.g. 768x1024): Two-tier bottom architecture with ZERO overlap */
+@media (max-width: 860px) {
   .glow-touch-stick-zone {
-    left: 14px;
-    bottom: 18px;
+    left: calc(16px + env(safe-area-inset-left, 0px));
+    bottom: calc(174px + env(safe-area-inset-bottom, 0px));
+    width: 132px;
+    height: 132px;
+  }
+  .glow-touch-pad.glow-touch-auto-pad {
+    left: calc(16px + env(safe-area-inset-left, 0px));
+    bottom: calc(316px + env(safe-area-inset-bottom, 0px));
+    width: 88px;
+    height: 44px;
   }
   .glow-touch-primary-stack {
-    right: 168px;
-    bottom: 16px;
-    width: 76px;
+    right: calc(168px + env(safe-area-inset-right, 0px));
+    bottom: calc(174px + env(safe-area-inset-bottom, 0px));
+    width: 86px;
+  }
+  .glow-touch-pad-fire {
+    height: 70px;
+  }
+  .glow-touch-pad-ability {
+    height: 52px;
+  }
+  .glow-touch-pad-boost {
+    height: 46px;
   }
   .glow-touch-upper-stack {
-    right: 12px;
-    bottom: 198px;
-    width: 146px;
+    right: calc(14px + env(safe-area-inset-right, 0px));
+    bottom: calc(340px + env(safe-area-inset-bottom, 0px));
+    width: 144px;
   }
   body.${TOUCH_ACTIVE_BODY_CLASS} .glow-minimap-widget {
-    width: 146px;
-    height: 172px;
-    right: 12px;
-    bottom: 12px;
+    width: 144px;
+    height: 156px;
+    right: calc(14px + env(safe-area-inset-right, 0px));
+    bottom: calc(174px + env(safe-area-inset-bottom, 0px));
   }
   body.${TOUCH_ACTIVE_BODY_CLASS} .glow-minimap-canvas {
-    width: 130px;
-    height: 130px;
+    width: 128px;
+    height: 128px;
   }
   body.${TOUCH_ACTIVE_BODY_CLASS} .glow-hud-integrity {
-    width: 280px;
-    max-width: calc(100vw - 440px);
-    bottom: 8px;
+    width: 460px;
+    max-width: calc(100vw - 28px);
+    bottom: calc(8px + env(safe-area-inset-bottom, 0px));
   }
   body.${TOUCH_ACTIVE_BODY_CLASS} .glow-hud-form-strip {
-    width: 280px;
-    max-width: calc(100vw - 440px);
-    bottom: 32px;
+    width: 460px;
+    max-width: calc(100vw - 28px);
+    bottom: calc(32px + env(safe-area-inset-bottom, 0px));
+  }
+  body.${TOUCH_ACTIVE_BODY_CLASS} .glow-hud-sync-prompt {
+    bottom: calc(368px + env(safe-area-inset-bottom, 0px));
   }
   body.${TOUCH_ACTIVE_BODY_CLASS} .gvec-onb-banner {
-    max-width: calc(100vw - 480px);
+    max-width: calc(100vw - 24px);
   }
 }
 `;
@@ -750,12 +909,15 @@ function createNeutralSnapshot(): TouchInputSnapshot {
     backward: false,
     turnLeft: false,
     turnRight: false,
+    stickX: 0,
+    stickY: 0,
     boost: false,
     jump: false,
     descend: false,
     fire: false,
     lookDeltaX: 0,
     lookDeltaY: 0,
+    lookDragging: false,
     pinchZoomDelta: 0,
   };
 }
@@ -776,13 +938,17 @@ export class TouchControlsOverlay {
     modalOpen: false,
     syncAvailable: false,
     syncLabel: undefined,
+    autoRunActive: false,
+    ability: null,
   };
 
-  // Current digital input state
+  // Current digital & analog input state
   private forward = false;
   private backward = false;
   private turnLeft = false;
   private turnRight = false;
+  private stickX = 0;
+  private stickY = 0;
   private boost = false;
   private jump = false;
   private descend = false;
@@ -806,14 +972,23 @@ export class TouchControlsOverlay {
     descend: new Set<number>(),
   };
   private readonly triggerPointerSets: Set<number>[] = [];
+  private lockPressPointerId: number | null = null;
+  private lockLongPressTimer: ReturnType<typeof setTimeout> | null = null;
+  private lockLongPressFired = false;
 
   // DOM references (null in headless Node)
   private readonly root: HTMLDivElement | null = null;
+  private readonly mountParent: HTMLElement | null = null;
   private lookZoneEl: HTMLDivElement | null = null;
+  private autoRunBtnEl: HTMLButtonElement | null = null;
   private stickZoneEl: HTMLDivElement | null = null;
   private stickPuckEl: HTMLDivElement | null = null;
   private verticalRowEl: HTMLDivElement | null = null;
   private fireBtnEl: HTMLButtonElement | null = null;
+  private abilityBtnEl: HTMLButtonElement | null = null;
+  private abilityLabelEl: HTMLSpanElement | null = null;
+  private abilitySubEl: HTMLSpanElement | null = null;
+  private abilityFillEl: HTMLDivElement | null = null;
   private boostBtnEl: HTMLButtonElement | null = null;
   private jumpBtnEl: HTMLButtonElement | null = null;
   private jumpLabelEl: HTMLSpanElement | null = null;
@@ -821,7 +996,10 @@ export class TouchControlsOverlay {
   private lockBtnEl: HTMLButtonElement | null = null;
   private syncBtnEl: HTMLButtonElement | null = null;
   private syncSubEl: HTMLSpanElement | null = null;
-  private mapBtnEl: HTMLButtonElement | null = null;
+
+  // Dirty-check caches for zero per-frame DOM thrash
+  private lastAbilitySig = '';
+  private lastAutoRunRendered: boolean | null = null;
 
   private readonly cleanups: Array<() => void> = [];
 
@@ -844,6 +1022,7 @@ export class TouchControlsOverlay {
     if (!mountParent) {
       return;
     }
+    this.mountParent = mountParent;
 
     this.root = document.createElement('div');
     this.root.className = 'glow-touch-root hidden';
@@ -887,6 +1066,8 @@ export class TouchControlsOverlay {
       modalOpen: Boolean(ctx.modalOpen),
       syncAvailable: Boolean(ctx.syncAvailable),
       syncLabel: ctx.syncLabel,
+      autoRunActive: Boolean(ctx.autoRunActive),
+      ability: ctx.ability ?? null,
     };
 
     if (!prevModalOpen && this.context.modalOpen) {
@@ -928,12 +1109,15 @@ export class TouchControlsOverlay {
       backward: this.backward,
       turnLeft: this.turnLeft,
       turnRight: this.turnRight,
+      stickX: this.stickX,
+      stickY: this.stickY,
       boost: this.boost,
       jump: this.jump,
       descend: this.descend,
       fire: this.fire,
       lookDeltaX: this.lookDeltaX,
       lookDeltaY: this.lookDeltaY,
+      lookDragging: this.lookPointers.size === 1,
       pinchZoomDelta: this.pinchZoomDelta,
     };
 
@@ -949,6 +1133,8 @@ export class TouchControlsOverlay {
     this.backward = false;
     this.turnLeft = false;
     this.turnRight = false;
+    this.stickX = 0;
+    this.stickY = 0;
     this.boost = false;
     this.jump = false;
     this.descend = false;
@@ -960,6 +1146,7 @@ export class TouchControlsOverlay {
     this.stickPointerId = null;
     this.lookPointers.clear();
     this.lastPinchDist = 0;
+    this.clearLockPressState();
     this.heldButtonPointers.fire.clear();
     this.heldButtonPointers.boost.clear();
     this.heldButtonPointers.jump.clear();
@@ -969,13 +1156,14 @@ export class TouchControlsOverlay {
     }
 
     this.resetStickVisual();
+    this.autoRunBtnEl?.classList.remove('pressed');
     this.fireBtnEl?.classList.remove('pressed');
+    this.abilityBtnEl?.classList.remove('pressed');
     this.boostBtnEl?.classList.remove('pressed');
     this.jumpBtnEl?.classList.remove('pressed');
     this.descendBtnEl?.classList.remove('pressed');
-    this.lockBtnEl?.classList.remove('pressed');
+    this.lockBtnEl?.classList.remove('pressed', 'lock-cleared');
     this.syncBtnEl?.classList.remove('pressed');
-    this.mapBtnEl?.classList.remove('pressed');
   }
 
   dispose(): void {
@@ -995,9 +1183,29 @@ export class TouchControlsOverlay {
     }
   }
 
+  private clearLockPressState(): void {
+    if (this.lockLongPressTimer !== null) {
+      clearTimeout(this.lockLongPressTimer);
+      this.lockLongPressTimer = null;
+    }
+    this.lockPressPointerId = null;
+    this.lockLongPressFired = false;
+  }
+
   private buildMarkup(): string {
     return /* html */ `
       <div class="glow-touch-look-zone" data-ref="lookZone" aria-hidden="true"></div>
+
+      <button
+        type="button"
+        class="glow-touch-pad glow-touch-auto-pad"
+        data-ref="autoRunBtn"
+        aria-label="Toggle Auto-Run Cruise"
+        aria-pressed="false"
+      >
+        <span class="glow-touch-auto-dot" aria-hidden="true"></span>
+        <span class="glow-touch-pad-label">AUTO</span>
+      </button>
 
       <div
         class="glow-touch-stick-zone"
@@ -1036,6 +1244,17 @@ export class TouchControlsOverlay {
 
         <button
           type="button"
+          class="glow-touch-pad glow-touch-pad-ability is-ready"
+          data-ref="abilityBtn"
+          aria-label="Signature Ability"
+        >
+          <div class="glow-touch-ability-fill" data-ref="abilityFill" style="height:100%"></div>
+          <span class="glow-touch-pad-label" data-ref="abilityLabel">ABILITY</span>
+          <span class="glow-touch-pad-sub" data-ref="abilitySub">READY</span>
+        </button>
+
+        <button
+          type="button"
           class="glow-touch-pad glow-touch-pad-fire"
           data-ref="fireBtn"
           aria-label="Fire Weapon"
@@ -1053,26 +1272,12 @@ export class TouchControlsOverlay {
       </div>
 
       <div class="glow-touch-upper-stack">
-        <button
-          type="button"
-          class="glow-touch-pad glow-touch-pad-map hidden"
-          data-ref="mapBtn"
-          aria-label="Toggle World Map"
-        >
-          <svg class="glow-touch-pad-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-            <polygon points="3,5 8,3 12,5 17,3 17,15 12,17 8,15 3,17" />
-            <line x1="8" y1="3" x2="8" y2="15" />
-            <line x1="12" y1="5" x2="12" y2="17" />
-          </svg>
-          <span class="glow-touch-pad-label">MAP</span>
-        </button>
-
         <div class="glow-touch-row">
           <button
             type="button"
             class="glow-touch-pad glow-touch-pad-lock"
             data-ref="lockBtn"
-            aria-label="Cycle Target Lock"
+            aria-label="Cycle Target Lock (Hold to Clear)"
           >
             <svg class="glow-touch-pad-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
               <polygon points="10,2 18,10 10,18 2,10" />
@@ -1125,10 +1330,15 @@ export class TouchControlsOverlay {
     if (!this.root) return;
 
     this.lookZoneEl = this.root.querySelector<HTMLDivElement>('[data-ref="lookZone"]');
+    this.autoRunBtnEl = this.root.querySelector<HTMLButtonElement>('[data-ref="autoRunBtn"]');
     this.stickZoneEl = this.root.querySelector<HTMLDivElement>('[data-ref="stickZone"]');
     this.stickPuckEl = this.root.querySelector<HTMLDivElement>('[data-ref="stickPuck"]');
     this.verticalRowEl = this.root.querySelector<HTMLDivElement>('[data-ref="verticalRow"]');
     this.fireBtnEl = this.root.querySelector<HTMLButtonElement>('[data-ref="fireBtn"]');
+    this.abilityBtnEl = this.root.querySelector<HTMLButtonElement>('[data-ref="abilityBtn"]');
+    this.abilityLabelEl = this.root.querySelector<HTMLSpanElement>('[data-ref="abilityLabel"]');
+    this.abilitySubEl = this.root.querySelector<HTMLSpanElement>('[data-ref="abilitySub"]');
+    this.abilityFillEl = this.root.querySelector<HTMLDivElement>('[data-ref="abilityFill"]');
     this.boostBtnEl = this.root.querySelector<HTMLButtonElement>('[data-ref="boostBtn"]');
     this.jumpBtnEl = this.root.querySelector<HTMLButtonElement>('[data-ref="jumpBtn"]');
     this.jumpLabelEl = this.root.querySelector<HTMLSpanElement>('[data-ref="jumpLabel"]');
@@ -1136,11 +1346,6 @@ export class TouchControlsOverlay {
     this.lockBtnEl = this.root.querySelector<HTMLButtonElement>('[data-ref="lockBtn"]');
     this.syncBtnEl = this.root.querySelector<HTMLButtonElement>('[data-ref="syncBtn"]');
     this.syncSubEl = this.root.querySelector<HTMLSpanElement>('[data-ref="syncSub"]');
-    this.mapBtnEl = this.root.querySelector<HTMLButtonElement>('[data-ref="mapBtn"]');
-
-    if (this.mapBtnEl && this.callbacks.onToggleMap) {
-      this.mapBtnEl.classList.remove('hidden');
-    }
 
     this.bindStickEvents();
     this.bindLookAndPinchEvents();
@@ -1148,14 +1353,18 @@ export class TouchControlsOverlay {
     this.bindHoldPad(this.boostBtnEl, 'boost');
     this.bindHoldPad(this.jumpBtnEl, 'jump');
     this.bindHoldPad(this.descendBtnEl, 'descend');
-    this.bindTriggerPad(this.lockBtnEl, () => this.callbacks.onCycleLock?.());
+    this.bindLockPad(this.lockBtnEl);
+    this.bindTriggerPad(this.abilityBtnEl, () => this.callbacks.onTriggerAbility?.());
+    this.bindTriggerPad(this.autoRunBtnEl, () => this.callbacks.onToggleAutoRun?.());
     this.bindTriggerPad(this.syncBtnEl, () => this.callbacks.onSync?.());
-    this.bindTriggerPad(this.mapBtnEl, () => this.callbacks.onToggleMap?.());
 
-    const preventContext = (event: Event): void => {
+    const preventDefaultEvent = (event: Event): void => {
       event.preventDefault();
     };
-    this.addCleanupListener(this.root, 'contextmenu', preventContext);
+    this.addCleanupListener(this.root, 'contextmenu', preventDefaultEvent);
+    this.addCleanupListener(this.root, 'gesturestart', preventDefaultEvent, { passive: false });
+    this.addCleanupListener(this.root, 'gesturechange', preventDefaultEvent, { passive: false });
+    this.addCleanupListener(this.root, 'gestureend', preventDefaultEvent, { passive: false });
 
     if (typeof window !== 'undefined') {
       const onBlur = (): void => this.resetInputs();
@@ -1214,6 +1423,8 @@ export class TouchControlsOverlay {
       this.backward = false;
       this.turnLeft = false;
       this.turnRight = false;
+      this.stickX = 0;
+      this.stickY = 0;
       this.resetStickVisual();
     };
 
@@ -1233,6 +1444,13 @@ export class TouchControlsOverlay {
     this.backward = mapped.backward;
     this.turnLeft = mapped.turnLeft;
     this.turnRight = mapped.turnRight;
+    this.stickX = mapped.normX;
+    this.stickY = mapped.normY;
+
+    // Pulling thumbstick backward cancels Auto-Run cruise cleanly, mirroring S / ArrowDown
+    if (mapped.backward && this.context.autoRunActive) {
+      this.callbacks.onCancelAutoRun?.();
+    }
 
     const dist = Math.hypot(dx, dy);
     let puckX = dx;
@@ -1268,8 +1486,23 @@ export class TouchControlsOverlay {
   }
 
   private bindLookAndPinchEvents(): void {
-    const zone = this.lookZoneEl;
-    if (!zone) return;
+    const targets: HTMLElement[] = [];
+    if (this.lookZoneEl) {
+      targets.push(this.lookZoneEl);
+    }
+    // Attach touch/pen look & pinch directly to #glow-canvas as well so hybrid mouse/trackpad
+    // clicks, RMB steering, and wheel zoom pass straight through without any blocking overlay.
+    const canvasEl =
+      (this.mountParent && typeof this.mountParent.querySelector === 'function'
+        ? this.mountParent.querySelector<HTMLElement>('#glow-canvas')
+        : null) ??
+      (typeof document !== 'undefined' && typeof document.getElementById === 'function'
+        ? document.getElementById('glow-canvas')
+        : null);
+    if (canvasEl && !targets.includes(canvasEl)) {
+      targets.push(canvasEl);
+    }
+    if (targets.length === 0) return;
 
     const getTwoPointerDist = (): number => {
       const iter = this.lookPointers.values();
@@ -1279,64 +1512,124 @@ export class TouchControlsOverlay {
       return Math.hypot(second.x - first.x, second.y - first.y);
     };
 
+    const bindTarget = (target: HTMLElement): void => {
+      const onDown = (event: Event): void => {
+        if (!this.isActive() || this.context.modalOpen) return;
+        const e = event as PointerEvent;
+        // Hybrid device guarantee: NEVER capture or preventDefault mouse pointers on the look zone!
+        if (e.pointerType !== 'touch' && e.pointerType !== 'pen') return;
+        if (e.pointerId === this.stickPointerId) return;
+        if (this.lookPointers.has(e.pointerId)) return;
+
+        e.preventDefault();
+        if (typeof target.setPointerCapture === 'function') {
+          try {
+            target.setPointerCapture(e.pointerId);
+          } catch {
+            // Ignore capture rejections in synthetic environments.
+          }
+        }
+
+        this.lookPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (this.lookPointers.size === 2) {
+          this.lastPinchDist = getTwoPointerDist();
+        }
+      };
+
+      const onMove = (event: Event): void => {
+        const e = event as PointerEvent;
+        const prev = this.lookPointers.get(e.pointerId);
+        if (!prev) return;
+
+        e.preventDefault();
+        const dx = e.clientX - prev.x;
+        const dy = e.clientY - prev.y;
+        prev.x = e.clientX;
+        prev.y = e.clientY;
+
+        if (this.lookPointers.size === 1) {
+          this.lookDeltaX += dx;
+          this.lookDeltaY += dy;
+        } else if (this.lookPointers.size >= 2) {
+          const nextDist = getTwoPointerDist();
+          if (this.lastPinchDist > 0 && nextDist > 0) {
+            this.pinchZoomDelta += computePinchZoomDelta(this.lastPinchDist, nextDist);
+          }
+          this.lastPinchDist = nextDist;
+        }
+      };
+
+      const onEnd = (event: Event): void => {
+        const e = event as PointerEvent;
+        if (!this.lookPointers.has(e.pointerId)) return;
+
+        this.lookPointers.delete(e.pointerId);
+        if (this.lookPointers.size < 2) {
+          this.lastPinchDist = 0;
+        } else {
+          this.lastPinchDist = getTwoPointerDist();
+        }
+      };
+
+      this.addCleanupListener(target, 'pointerdown', onDown);
+      this.addCleanupListener(target, 'pointermove', onMove);
+      this.addCleanupListener(target, 'pointerup', onEnd);
+      this.addCleanupListener(target, 'pointercancel', onEnd);
+      this.addCleanupListener(target, 'lostpointercapture', onEnd);
+    };
+
+    for (const target of targets) {
+      bindTarget(target);
+    }
+  }
+
+  private bindLockPad(button: HTMLButtonElement | null): void {
+    if (!button) return;
+
     const onDown = (event: Event): void => {
       const e = event as PointerEvent;
       if (e.pointerType === 'mouse' && e.button !== 0) return;
-      if (e.pointerId === this.stickPointerId) return;
+      if (this.lockPressPointerId !== null) return;
 
       e.preventDefault();
+      e.stopPropagation();
       try {
-        zone.setPointerCapture(e.pointerId);
+        button.setPointerCapture(e.pointerId);
       } catch {
         // Ignore capture rejections in synthetic environments.
       }
+      this.lockPressPointerId = e.pointerId;
+      this.lockLongPressFired = false;
+      button.classList.add('pressed');
+      button.classList.remove('lock-cleared');
 
-      this.lookPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      if (this.lookPointers.size === 2) {
-        this.lastPinchDist = getTwoPointerDist();
-      }
+      this.lockLongPressTimer = setTimeout(() => {
+        this.lockLongPressTimer = null;
+        if (this.lockPressPointerId === null) return;
+        this.lockLongPressFired = true;
+        button.classList.add('lock-cleared');
+        this.callbacks.onClearLock?.();
+      }, LOCK_LONG_PRESS_MS);
     };
 
-    const onMove = (event: Event): void => {
+    const onUp = (event: Event): void => {
       const e = event as PointerEvent;
-      const prev = this.lookPointers.get(e.pointerId);
-      if (!prev) return;
+      if (e.pointerId !== this.lockPressPointerId) return;
 
       e.preventDefault();
-      const dx = e.clientX - prev.x;
-      const dy = e.clientY - prev.y;
-      prev.x = e.clientX;
-      prev.y = e.clientY;
-
-      if (this.lookPointers.size === 1) {
-        this.lookDeltaX += dx;
-        this.lookDeltaY += dy;
-      } else if (this.lookPointers.size >= 2) {
-        const nextDist = getTwoPointerDist();
-        if (this.lastPinchDist > 0 && nextDist > 0) {
-          this.pinchZoomDelta += computePinchZoomDelta(this.lastPinchDist, nextDist);
-        }
-        this.lastPinchDist = nextDist;
+      e.stopPropagation();
+      const shouldCycle = e.type === 'pointerup' && !this.lockLongPressFired;
+      this.clearLockPressState();
+      button.classList.remove('pressed', 'lock-cleared');
+      if (shouldCycle) {
+        this.callbacks.onCycleLock?.();
       }
     };
 
-    const onEnd = (event: Event): void => {
-      const e = event as PointerEvent;
-      if (!this.lookPointers.has(e.pointerId)) return;
-
-      this.lookPointers.delete(e.pointerId);
-      if (this.lookPointers.size < 2) {
-        this.lastPinchDist = 0;
-      } else {
-        this.lastPinchDist = getTwoPointerDist();
-      }
-    };
-
-    this.addCleanupListener(zone, 'pointerdown', onDown);
-    this.addCleanupListener(zone, 'pointermove', onMove);
-    this.addCleanupListener(zone, 'pointerup', onEnd);
-    this.addCleanupListener(zone, 'pointercancel', onEnd);
-    this.addCleanupListener(zone, 'lostpointercapture', onEnd);
+    this.addCleanupListener(button, 'pointerdown', onDown);
+    this.addCleanupListener(button, 'pointerup', onUp);
+    this.addCleanupListener(button, 'pointercancel', onUp);
+    this.addCleanupListener(button, 'lostpointercapture', onUp);
   }
 
   private bindHoldPad(button: HTMLButtonElement | null, action: HoldActionKey): void {
@@ -1453,6 +1746,51 @@ export class TouchControlsOverlay {
         this.syncSubEl.textContent = label;
       }
     }
+
+    const autoActive = Boolean(this.context.autoRunActive);
+    if (this.autoRunBtnEl && this.lastAutoRunRendered !== autoActive) {
+      this.lastAutoRunRendered = autoActive;
+      this.autoRunBtnEl.classList.toggle('active', autoActive);
+      this.autoRunBtnEl.setAttribute('aria-pressed', autoActive ? 'true' : 'false');
+    }
+
+    if (this.abilityBtnEl) {
+      const ab = this.context.ability;
+      const label = ab?.shortLabel?.trim() || 'ABILITY';
+      const isActive = Boolean(ab?.active);
+      const cdRem = ab ? Math.max(0, ab.cooldownRemainingSec) : 0;
+      const cdTotal = ab ? Math.max(0.1, ab.cooldownTotalSec) : 1;
+      const isReady = ab ? ab.ready : true;
+      const subText = isActive
+        ? `${Math.max(1, Math.ceil(ab!.activeRemainingSec))}S`
+        : cdRem > 0.05
+          ? `${cdRem < 10 ? cdRem.toFixed(1) : Math.ceil(cdRem)}S`
+          : isReady
+            ? 'READY'
+            : 'LOW E';
+      const fillPct = isActive
+        ? 100
+        : cdRem > 0.05
+          ? Math.round(clampScalar(1 - cdRem / cdTotal, 0, 1) * 100)
+          : isReady
+            ? 100
+            : 35;
+      const accent = ab?.accentHex || '#2cf6ff';
+      const sig = `${label}|${subText}|${isActive ? 1 : 0}|${isReady ? 1 : 0}|${cdRem > 0.05 ? 1 : 0}|${fillPct}|${accent}`;
+      if (sig !== this.lastAbilitySig) {
+        this.lastAbilitySig = sig;
+        if (this.abilityLabelEl) this.abilityLabelEl.textContent = label;
+        if (this.abilitySubEl) this.abilitySubEl.textContent = subText;
+        if (this.abilityFillEl) this.abilityFillEl.style.height = `${fillPct}%`;
+        this.abilityBtnEl.classList.toggle('is-active', isActive);
+        this.abilityBtnEl.classList.toggle('is-ready', !isActive && isReady && cdRem <= 0.05);
+        this.abilityBtnEl.classList.toggle('is-cooldown', !isActive && (!isReady || cdRem > 0.05));
+        if (typeof this.abilityBtnEl.style.setProperty === 'function') {
+          this.abilityBtnEl.style.setProperty('--ability-accent', accent);
+        }
+        this.abilityBtnEl.setAttribute('aria-label', `${label} (${subText})`);
+      }
+    }
   }
 
   private syncVisibilityAndBodyClass(): void {
@@ -1471,8 +1809,9 @@ export class TouchControlsOverlay {
     target: EventTarget,
     type: string,
     listener: EventListener,
+    options?: AddEventListenerOptions,
   ): void {
-    target.addEventListener(type, listener);
-    this.cleanups.push(() => target.removeEventListener(type, listener));
+    target.addEventListener(type, listener, options);
+    this.cleanups.push(() => target.removeEventListener(type, listener, options));
   }
 }

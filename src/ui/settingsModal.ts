@@ -98,6 +98,65 @@ const SETTINGS_TABS: readonly { readonly id: SettingsTabId; readonly label: stri
   { id: 'system', label: 'System' },
 ]);
 
+const SETTINGS_MODAL_STYLE_ID = 'glow-settings-modal-styles';
+
+const SETTINGS_MODAL_CSS = /* css */ `
+.gvec-settings-panel {
+  width: min(680px, 94vw);
+  max-height: min(90vh, 90dvh);
+  display: flex;
+  flex-direction: column;
+  padding: 16px 24px;
+}
+
+.gvec-settings-grid-5 {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.gvec-settings-grid-4 {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.gvec-settings-grid-6 {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+}
+
+@media (max-width: 820px) {
+  .gvec-settings-panel {
+    width: min(680px, 95vw);
+    padding: 14px 16px;
+  }
+  .gvec-settings-panel .gvec-row {
+    flex-wrap: wrap;
+    gap: 8px 12px;
+  }
+  .gvec-settings-grid-6 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .gvec-settings-grid-5 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+}
+
+@media (max-width: 560px) {
+  .gvec-settings-grid-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+}
+`;
+
 /**
  * Vector-styled 4-Tab Settings Modal adhering strictly to the Glow Design Language
  * (chamfered obsidian glass, segmented pills, diamond sliders, geometric toggles — zero native controls).
@@ -143,6 +202,7 @@ export class SettingsModal extends BaseModal {
     if (
       this.mountModal(container, {
         ref: 'settingsModal',
+        styles: [[SETTINGS_MODAL_STYLE_ID, SETTINGS_MODAL_CSS]],
         markup: this.buildMarkup(),
         bindCloseButtons: true,
         onClose: callbacks.onClose,
@@ -259,7 +319,7 @@ export class SettingsModal extends BaseModal {
     }).join('');
 
     return /* html */ `
-      <div class="gvec-panel" style="width:min(680px,94vw);max-height:90vh;display:flex;flex-direction:column;padding:16px 24px;">
+      <div class="gvec-panel gvec-settings-panel">
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;flex-shrink:0;">
           <div>
             <div style="display:flex;align-items:center;gap:8px;">
@@ -268,7 +328,7 @@ export class SettingsModal extends BaseModal {
             </div>
             <div style="font-family:var(--font-mono);font-size:9.5px;letter-spacing:0.16em;color:var(--gvec-text-dim);margin-top:2px;">GAMEPLAY &middot; HUD &amp; CAMERA &middot; AUDIO &middot; SYSTEM</div>
           </div>
-          <button type="button" class="gvec-icon-btn" data-action="close">ESC &#10005;</button>
+          <button type="button" class="gvec-icon-btn" data-action="close"><span class="glow-kbd-hint">ESC </span>&#10005;</button>
         </div>
 
         <div class="gvec-tabs" role="tablist" aria-label="Settings Sections" style="margin-bottom:10px;">
@@ -284,7 +344,7 @@ export class SettingsModal extends BaseModal {
                 <div class="gvec-row-label">Difficulty</div>
                 <div class="gvec-row-desc" data-ref="difficultyDesc" style="margin:0;text-align:right;"></div>
               </div>
-              <div class="gvec-seg-group" data-seg="difficulty" style="width:100%;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;">
+              <div class="gvec-seg-group gvec-settings-grid-5" data-seg="difficulty">
                 ${difficultyBtnsHtml}
               </div>
             </div>
@@ -292,7 +352,7 @@ export class SettingsModal extends BaseModal {
               <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
                 <div class="gvec-row-label">Faction Allegiance</div>
               </div>
-              <div class="gvec-seg-group" data-seg="allegianceFaction" style="width:100%;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;">
+              <div class="gvec-seg-group gvec-settings-grid-4" data-seg="allegianceFaction">
                 ${allegianceBtnsHtml}
               </div>
               <div class="gvec-row-desc" data-ref="allegianceDesc" style="margin:0;padding:8px 11px;border:1px solid rgba(148,200,232,0.22);border-left:3px solid #2ee6ff;background:rgba(4,12,24,0.74);clip-path:var(--gvec-chamfer-sm);text-align:left;line-height:1.38;"></div>
@@ -512,7 +572,7 @@ export class SettingsModal extends BaseModal {
                 <div class="gvec-row-label">Soundtrack Theme</div>
                 <div class="gvec-row-desc" data-ref="musicThemeDesc">${AUTO_MUSIC_DESC}</div>
               </div>
-              <div class="gvec-seg-group" data-seg="musicTheme" style="width:100%;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;">
+              <div class="gvec-seg-group gvec-settings-grid-6" data-seg="musicTheme">
                 <button type="button" class="gvec-seg-btn" data-val="auto" style="padding:5px 4px;font-size:9.5px;text-align:center;">Auto</button>
                 <button type="button" class="gvec-seg-btn" data-val="ares_pulse" style="padding:5px 4px;font-size:9.5px;text-align:center;">Ares</button>
                 <button type="button" class="gvec-seg-btn" data-val="origami_horizon" style="padding:5px 4px;font-size:9.5px;text-align:center;">Origami</button>
@@ -528,15 +588,15 @@ export class SettingsModal extends BaseModal {
             <div class="gvec-section-title" style="margin-top:2px;">Quick Access</div>
             <div data-ref="settingsQuickAccess" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:10px;">
               <button type="button" class="gvec-btn gvec-btn-ghost" data-action="open-hangar" data-ref="openHangarBtn" style="align-items:flex-start;padding:10px 12px;border-color:rgba(46,230,255,0.52);color:#aef9ff;" title="Inspect all 16 Faction Vehicles in interactive 3D (I)">
-                <span>&#9672; 3D VEHICLE HANGAR [I]</span>
+                <span>&#9672; 3D VEHICLE HANGAR <span class="glow-kbd-hint">[I]</span></span>
                 <span style="font-family:var(--font-sans);font-size:10px;font-weight:400;letter-spacing:0.01em;text-transform:none;color:var(--gvec-text-dim);">Inspect all 16 vehicles &amp; compare fleets</span>
               </button>
               <button type="button" class="gvec-btn gvec-btn-ghost" data-action="open-field-guide" data-ref="openFieldGuideBtn" style="align-items:flex-start;padding:10px 12px;border-color:rgba(36,255,158,0.48);color:#a6ffda;" title="Animated Field Manual &amp; Controls (H)">
-                <span>FIELD GUIDE [H]</span>
+                <span>FIELD GUIDE <span class="glow-kbd-hint">[H]</span></span>
                 <span style="font-family:var(--font-sans);font-size:10px;font-weight:400;letter-spacing:0.01em;text-transform:none;color:var(--gvec-text-dim);">Controls, materials, forms &amp; codex</span>
               </button>
               <button type="button" class="gvec-btn gvec-btn-ghost" data-action="open-saves" data-ref="openSavesQuickBtn" style="align-items:flex-start;padding:10px 12px;border-color:rgba(44,246,255,0.44);color:#cefaff;" title="Grid Archives — Save &amp; Load (K)">
-                <span>SAVES [K]</span>
+                <span>SAVES <span class="glow-kbd-hint">[K]</span></span>
                 <span style="font-family:var(--font-sans);font-size:10px;font-weight:400;letter-spacing:0.01em;text-transform:none;color:var(--gvec-text-dim);">Manage Normal &amp; Rogue save slots</span>
               </button>
               <button type="button" class="gvec-btn gvec-btn-ghost" data-action="open-changelog" data-ref="openChangelogBtn" style="align-items:flex-start;padding:10px 12px;border-color:rgba(255,190,46,0.48);color:#ffe28a;" title="Release Notes — What's New">
@@ -551,7 +611,7 @@ export class SettingsModal extends BaseModal {
                 <div class="gvec-row-label">Safe Respawn Anchor</div>
                 <div class="gvec-row-desc">Recompile at nearest clear base &amp; purge heat (F11 &middot; unavailable in Rogue).</div>
               </div>
-              <button type="button" class="gvec-icon-btn" data-action="safe-respawn" data-ref="safeRespawnBtn" style="border-color:rgba(36,255,158,0.52);color:#a6ffda;">SAFE RESPAWN [F11]</button>
+              <button type="button" class="gvec-icon-btn" data-action="safe-respawn" data-ref="safeRespawnBtn" style="border-color:rgba(36,255,158,0.52);color:#a6ffda;">SAFE RESPAWN <span class="glow-kbd-hint">[F11]</span></button>
             </div>
             <div class="gvec-row">
               <div class="gvec-row-meta">
@@ -577,7 +637,7 @@ export class SettingsModal extends BaseModal {
             <button type="button" class="gvec-btn gvec-btn-ghost" data-action="reset" style="padding:9px 11px;">Reset Defaults</button>
             <button type="button" class="gvec-btn gvec-btn-danger" data-action="return-title" data-ref="returnTitleBtn" style="display:none;padding:9px 11px;">Return to Title</button>
           </div>
-          <button type="button" class="gvec-btn" data-action="close" style="min-width:138px;padding:9px 14px;">Resume [ESC]</button>
+          <button type="button" class="gvec-btn" data-action="close" style="min-width:138px;padding:9px 14px;">Resume <span class="glow-kbd-hint">[ESC]</span></button>
         </div>
       </div>
     `;

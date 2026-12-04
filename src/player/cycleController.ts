@@ -267,6 +267,22 @@ function resolveFlyerCameraPitch(cameraPitch: number | undefined): number {
   return clamped - Math.sign(clamped) * FLYER_CAMERA_PITCH_DEADZONE;
 }
 
+/** Resolves continuous analog throttle in [-1..1] when provided, falling back cleanly to digital forward/backward. */
+function resolveThrottleInput(input: PlayerInputState): number {
+  if (typeof input.analogThrottle === 'number' && Number.isFinite(input.analogThrottle)) {
+    return clampScalar(input.analogThrottle, -1, 1);
+  }
+  return (input.forward ? 1 : 0) - (input.backward ? 1 : 0);
+}
+
+/** Resolves continuous analog steering in [-1..1] (+left, -right) when provided, falling back cleanly to digital left/right. */
+function resolveSteerInput(input: PlayerInputState): number {
+  if (typeof input.analogSteer === 'number' && Number.isFinite(input.analogSteer)) {
+    return clampScalar(input.analogSteer, -1, 1);
+  }
+  return (input.left ? 1 : 0) - (input.right ? 1 : 0);
+}
+
 /**
  * Multi-form physics controller supporting on-the-fly morphing across all 4 autonomous forms:
  * Vector Cycle (ground/ramp), Hover Prism (6-DOF hover), Delta Wing (3D flight),
@@ -1603,12 +1619,12 @@ export class CycleController {
   ): void {
     const spec = this.getActiveFactionVehicle();
     const wasGrounded = this._grounded;
-    const throttle = (input.forward ? 1 : 0) - (input.backward ? 1 : 0);
-    const steer = (input.left ? 1 : 0) - (input.right ? 1 : 0);
+    const throttle = resolveThrottleInput(input);
+    const steer = resolveSteerInput(input);
 
     // 1. Boost handling
     const wasBoosting = this._boosting;
-    const wantsBoost = input.boost && (input.forward || this._forwardSpeed > 4);
+    const wantsBoost = input.boost && (throttle > 0 || input.forward || this._forwardSpeed > 4);
     if (wantsBoost) {
       this._boosting = this.energyPool.drainContinuous(
         t.boostEnergyRate * this._boostDrainMultiplier,
@@ -1676,15 +1692,18 @@ export class CycleController {
       );
       this._forwardSpeed = Math.min(maxForward, this._forwardSpeed + boostAccel * safeDt);
     } else if (throttle > 0) {
-      if (this._forwardSpeed > cruiseCap) {
-        this._forwardSpeed = Math.max(cruiseCap, this._forwardSpeed - 18 * safeDt);
+      const desiredCruise = throttle >= 0.98 ? cruiseCap : cruiseCap * clampScalar(throttle, 0.25, 1);
+      if (this._forwardSpeed > desiredCruise) {
+        this._forwardSpeed = Math.max(desiredCruise, this._forwardSpeed - 18 * safeDt);
       } else {
-        const climbAccel = Math.max(12, t.cruiseAccel - grade * t.gradeAccelPenalty);
-        this._forwardSpeed = Math.min(cruiseCap, this._forwardSpeed + climbAccel * safeDt);
+        const climbAccel = Math.max(12, t.cruiseAccel - grade * t.gradeAccelPenalty) * clampScalar(throttle, 0.35, 1);
+        this._forwardSpeed = Math.min(desiredCruise, this._forwardSpeed + climbAccel * safeDt);
       }
     } else if (throttle < 0) {
-      const decel = this._forwardSpeed > 0 ? t.brakeDecel : t.cruiseAccel * 0.7;
-      this._forwardSpeed = Math.max(-t.reverseMax, this._forwardSpeed - decel * safeDt);
+      const mag = clampScalar(-throttle, 0.35, 1);
+      const decel = (this._forwardSpeed > 0 ? t.brakeDecel : t.cruiseAccel * 0.7) * mag;
+      const revCap = t.reverseMax * mag;
+      this._forwardSpeed = Math.max(-revCap, this._forwardSpeed - decel * safeDt);
     } else if (!this._abyssSlingshotActive) {
       const drag = (this._overspeedTimer > 0 ? t.coastDrag * 0.35 : t.coastDrag) * safeDt;
       if (Math.abs(this._forwardSpeed) <= drag) {
@@ -2129,8 +2148,8 @@ export class CycleController {
   /** Form 2 (Hover Prism): omnidirectional 6-DOF hover gliding cleanly over abyss chasms. */
   private updateHoverPrism(safeDt: number, input: PlayerInputState, world: WorldQuery): void {
     const spec = this.getActiveFactionVehicle();
-    const throttle = (input.forward ? 1 : 0) - (input.backward ? 1 : 0);
-    const steer = (input.left ? 1 : 0) - (input.right ? 1 : 0);
+    const throttle = resolveThrottleInput(input);
+    const steer = resolveSteerInput(input);
     const verticalInput = (input.jump ? 1 : 0) - (input.descend ? 1 : 0);
 
     const wasBoosting = this._boosting;
@@ -2178,7 +2197,11 @@ export class CycleController {
       this._boosting ? hoverBoostCap : hoverBaseCruise * this._topSpeedMultiplier,
     );
     const targetSpeed =
-      throttle > 0 ? maxFwd : throttle < 0 ? -HOVER_REVERSE_SPEED * flagSpeedMult : 0;
+      throttle > 0
+        ? maxFwd * (this._boosting ? 1 : throttle)
+        : throttle < 0
+          ? HOVER_REVERSE_SPEED * flagSpeedMult * throttle
+          : 0;
     const accelLambda =
       this._overspeedTimer > 0 && this._forwardSpeed > hoverBoostCap
         ? 1.4
@@ -2347,15 +2370,15 @@ export class CycleController {
    */
   private updateDeltaWing(safeDt: number, input: PlayerInputState, world: WorldQuery): void {
     const spec = this.getActiveFactionVehicle();
-    const throttle = (input.forward ? 1 : 0) - (input.backward ? 1 : 0);
+    const throttle = resolveThrottleInput(input);
     const climb = input.jump;
     const dive = Boolean(input.descend);
     const pitchInput = (climb ? 1 : 0) - (dive ? 1 : 0);
-    const steer = (input.left ? 1 : 0) - (input.right ? 1 : 0);
+    const steer = resolveSteerInput(input);
 
     // Afterburner surge (56 -> 92 m/s * Kinetic Overdrive, 22 E/s); airbrake S overrides boost cleanly
     const wasBoosting = this._boosting;
-    const wantsBoost = input.boost && !input.backward;
+    const wantsBoost = input.boost && throttle >= 0 && !input.backward;
     if (wantsBoost) {
       this._boosting = this.energyPool.drainContinuous(
         DELTA_BOOST_ENERGY_RATE * this._boostDrainMultiplier,
@@ -2380,12 +2403,13 @@ export class CycleController {
       : DELTA_GLIDE_SPEED * flagSpeedMult;
     const deltaBoostCap = deltaBaseBoost * this._boostSpeedMultiplier;
     const deltaMaxCap = this.resolveOverspeedCap(deltaBoostCap);
+    const fullCruise = deltaBaseCruise * this._topSpeedMultiplier;
     const baseTargetSpeed = this._boosting
       ? deltaBoostCap
       : throttle > 0
-        ? deltaBaseCruise * this._topSpeedMultiplier
+        ? deltaGlide + (fullCruise - deltaGlide) * throttle
         : airbraking
-          ? effectiveAirbrakeSpeed
+          ? deltaGlide + (effectiveAirbrakeSpeed - deltaGlide) * Math.min(1, -throttle)
           : deltaGlide;
     const targetSpeed = airbraking ? baseTargetSpeed : this.resolveOverspeedCap(baseTargetSpeed);
     const speedLambda =

@@ -1100,8 +1100,8 @@ def main() -> int:
             )
 
             # Shot 30: iPad/Tablet Landscape Viewport (1024x768) with Full Touch Controls Active in Hover-Prism
-            # (verifies virtual thumbstick, Fire/Boost/Ascend/Down/Lock/Sync/Map cluster, Boost Dock, Form Strip,
-            # Integrity Bar, Corner Minimap, and clean top HUD with zero overlap or clipping)
+            # (verifies virtual thumbstick, AUTO toggle, Fire/Ability/Boost/Ascend/Down/Lock/Sync cluster,
+            # Boost Dock, Form Strip, Integrity Bar, Corner Minimap, and clean top HUD with zero overlap or clipping)
             page.set_viewport_size({"width": 1024, "height": 768})
             page.evaluate(
                 """() => {
@@ -1115,13 +1115,19 @@ def main() -> int:
                     d.setTouchControlsMode('on');
                 }"""
             )
+            wait_frames(page, 2)
             s30_layout = page.evaluate(
                 """() => {
                     const rect = (sel) => {
                         const el = document.querySelector(sel);
                         if (!el) return null;
+                        const cs = getComputedStyle(el);
+                        if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) <= 0.01) {
+                            return null;
+                        }
                         const r = el.getBoundingClientRect();
-                        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+                        if (r.width <= 0 || r.height <= 0) return null;
+                        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
                     };
                     const dockBoostBtn = document.querySelector('[data-ref="boostDock"] .gvec-bdock-boost');
                     const dockBoostStyle = dockBoostBtn ? getComputedStyle(dockBoostBtn) : null;
@@ -1134,7 +1140,13 @@ def main() -> int:
                         integrityBar: rect('[data-ref="integrityBox"]'),
                         onboarding: rect('[data-ref="onboardingGuide"]'),
                         leftStick: rect('.glow-touch-stick-zone'),
+                        autoRunBtn: rect('[data-ref="autoRunBtn"]'),
                         primaryStack: rect('.glow-touch-primary-stack'),
+                        abilityBtn: rect('[data-ref="abilityBtn"]'),
+                        upperStack: rect('.glow-touch-upper-stack'),
+                        minimap: rect('.glow-minimap-widget'),
+                        topActions: rect('.glow-hud-top-actions'),
+                        biomeBanner: rect('[data-ref="biomeBanner"]'),
                     };
                 }"""
             )
@@ -2226,6 +2238,196 @@ def main() -> int:
             )
 
             context.close()
+
+            # Shot 55: Glow v0.052 — Portrait Tablet (768x1024) with real `has_touch=True` auto-detection,
+            # zero-overlap 2-tier bottom controls, HUD Density MINIMAL MENU safety hatch, and World Map touch pan/pinch
+            touch_ctx = browser.new_context(
+                viewport={"width": 768, "height": 1024},
+                device_scale_factor=1,
+                has_touch=True,
+            )
+            touch_page = touch_ctx.new_page()
+            touch_page.add_init_script(
+                """(() => {
+                    const origRaf = window.requestAnimationFrame.bind(window);
+                    const origCancel = window.cancelAnimationFrame.bind(window);
+                    let nextHandle = 1;
+                    const queued = new Map();
+                    const liveRafs = new Map();
+                    window.__GLOW_STEP_MODE__ = false;
+                    window.requestAnimationFrame = (cb) => {
+                        const handle = nextHandle++;
+                        if (window.__GLOW_STEP_MODE__) {
+                            queued.set(handle, cb);
+                            return handle;
+                        }
+                        const rid = origRaf((ts) => {
+                            liveRafs.delete(handle);
+                            cb(ts);
+                        });
+                        liveRafs.set(handle, rid);
+                        return handle;
+                    };
+                    window.cancelAnimationFrame = (handle) => {
+                        queued.delete(handle);
+                        const rid = liveRafs.get(handle);
+                        if (rid !== undefined) {
+                            origCancel(rid);
+                            liveRafs.delete(handle);
+                        }
+                    };
+                    window.__GLOW_STEP_FRAME__ = () =>
+                        new Promise((resolve) => {
+                            origRaf((ts) => {
+                                const batch = Array.from(queued.entries());
+                                queued.clear();
+                                for (const [, cb] of batch) {
+                                    cb(ts);
+                                }
+                                resolve(true);
+                            });
+                        });
+                })();"""
+            )
+            touch_cdp = touch_ctx.new_cdp_session(touch_page)
+            touch_page.on("console", on_console)
+            touch_page.on("pageerror", lambda err: page_errors.append(str(err)))
+            touch_page.route(
+                "https://fonts.googleapis.com/**",
+                lambda route: route.fulfill(status=200, content_type="text/css", body=""),
+            )
+            touch_page.route(
+                "https://fonts.gstatic.com/**",
+                lambda route: route.fulfill(status=200, content_type="font/woff2", body=b""),
+            )
+            touch_page.goto(PREVIEW_URL, wait_until="domcontentloaded", timeout=30_000)
+            touch_page.wait_for_function(
+                "() => Boolean(window.__GLOW_DEBUG__ && window.__GLOW_DEBUG__.getStats().bootReady)",
+                timeout=30_000,
+            )
+            touch_page.evaluate("() => { window.__GLOW_STEP_MODE__ = true; }")
+            touch_page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.startMode('sandbox');
+                    d.setFieldGuideOpen(false);
+                    d.setTelemetryVisible(false);
+                    d.morphForm('hover_prism', true);
+                    d.teleportTo(0, 36, 0);
+                    d.setZoom(0.76);
+                    d.setForwardSpeed(0);
+                }"""
+            )
+            wait_frames(touch_page, 4)
+            s55_path = OUT_DIR / "55_tablet_portrait_touch.png"
+            capture_png(touch_cdp, touch_page, s55_path)
+            s55_stats = touch_page.evaluate("() => window.__GLOW_DEBUG__.getStats()")
+            s55_layout = touch_page.evaluate(
+                """() => {
+                    const rect = (sel) => {
+                        const el = document.querySelector(sel);
+                        if (!el) return null;
+                        const cs = getComputedStyle(el);
+                        if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) <= 0.01) {
+                            return null;
+                        }
+                        const r = el.getBoundingClientRect();
+                        if (r.width <= 0 || r.height <= 0) return null;
+                        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
+                    };
+                    return {
+                        vw: window.innerWidth,
+                        vh: window.innerHeight,
+                        touchActiveBodyClass: document.body.classList.contains('glow-touch-active'),
+                        leftStick: rect('.glow-touch-stick-zone'),
+                        autoRunBtn: rect('[data-ref="autoRunBtn"]'),
+                        primaryStack: rect('.glow-touch-primary-stack'),
+                        abilityBtn: rect('[data-ref="abilityBtn"]'),
+                        upperStack: rect('.glow-touch-upper-stack'),
+                        minimap: rect('.glow-minimap-widget'),
+                        boostDock: rect('[data-ref="boostDock"]'),
+                        formStrip: rect('[data-ref="formStrip"]'),
+                        integrityBar: rect('[data-ref="integrityBox"]'),
+                        statusWrap: rect('.glow-hud-status-wrap'),
+                        topActions: rect('.glow-hud-top-actions'),
+                        biomeBanner: rect('[data-ref="biomeBanner"]'),
+                        onboarding: rect('[data-ref="onboardingGuide"]'),
+                    };
+                }"""
+            )
+            # Verify HUD Density: MINIMAL still keeps >=44x44 MENU button accessible on touch devices
+            s55_minimal_menu = touch_page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    d.setHudPreset('minimal');
+                    const btn = document.querySelector('[data-ref="settingsBtn"]');
+                    const cs = btn ? getComputedStyle(btn) : null;
+                    const r = btn ? btn.getBoundingClientRect() : null;
+                    const result = {
+                        visible: Boolean(btn && cs && cs.display !== 'none' && cs.visibility !== 'hidden' && Number(cs.opacity) > 0.2),
+                        width: r ? r.width : 0,
+                        height: r ? r.height : 0,
+                    };
+                    d.setHudPreset('standard');
+                    return result;
+                }"""
+            )
+            # Verify World Map touch PointerEvent 1-finger pan + 2-finger pinch zoom in portrait
+            touch_page.evaluate("() => window.__GLOW_DEBUG__.setWorldMapOpen(true)")
+            wait_frames(touch_page, 2)
+            s55_map_touch = touch_page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    const vp = document.querySelector('[data-ref="viewport"]');
+                    if (!vp) return { ok: false };
+                    const before = d.getStats();
+                    const r = vp.getBoundingClientRect();
+                    const cx = r.left + r.width * 0.5;
+                    const cy = r.top + r.height * 0.5;
+                    const fire = (type, id, x, y) => {
+                        vp.dispatchEvent(new PointerEvent(type, {
+                            pointerId: id,
+                            pointerType: 'touch',
+                            button: 0,
+                            buttons: type === 'pointerup' ? 0 : 1,
+                            clientX: x,
+                            clientY: y,
+                            bubbles: true,
+                            cancelable: true,
+                        }));
+                    };
+                    fire('pointerdown', 1, cx, cy);
+                    fire('pointermove', 1, cx - 70, cy - 50);
+                    fire('pointerup', 1, cx - 70, cy - 50);
+                    const afterPan = d.getStats();
+                    fire('pointerdown', 2, cx - 50, cy);
+                    fire('pointerdown', 3, cx + 50, cy);
+                    fire('pointermove', 3, cx + 130, cy);
+                    fire('pointerup', 3, cx + 130, cy);
+                    fire('pointerup', 2, cx - 50, cy);
+                    const afterPinch = d.getStats();
+                    d.setWorldMapOpen(false);
+                    return {
+                        ok: true,
+                        panBefore: before.worldMapPan,
+                        panAfter: afterPan.worldMapPan,
+                        zoomBefore: before.worldMapZoom,
+                        zoomAfter: afterPinch.worldMapZoom,
+                    };
+                }"""
+            )
+            shot_reports.append(
+                {
+                    "shot": "55_tablet_portrait_touch",
+                    "png": inspect_png(s55_path, expected_size=(768, 1024)),
+                    "stats": s55_stats,
+                    "layout": s55_layout,
+                    "minimalMenu": s55_minimal_menu,
+                    "worldMapTouch": s55_map_touch,
+                }
+            )
+
+            touch_ctx.close()
             browser.close()
 
         summary = {
@@ -2239,9 +2441,25 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.051", (
-            f"Expected version === '0.051', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.052", (
+            f"Expected version === '0.052', got {final_stats.get('version')}"
         )
+
+        def find_rect_overlaps(layout: dict[str, Any], keys: list[str], tol: float = 1.0) -> list[str]:
+            overlaps: list[str] = []
+            present = [(k, layout.get(k)) for k in keys if layout.get(k) is not None]
+            for i in range(len(present)):
+                k1, r1 = present[i]
+                for j in range(i + 1, len(present)):
+                    k2, r2 = present[j]
+                    if (
+                        r1["left"] < r2["right"] - tol
+                        and r1["right"] > r2["left"] + tol
+                        and r1["top"] < r2["bottom"] - tol
+                        and r1["bottom"] > r2["top"] + tol
+                    ):
+                        overlaps.append(f"{k1} <-> {k2}")
+            return overlaps
         assert (
             s1_stats.get("activeMusicTrack") == "ares_pulse"
             and s1_stats.get("gameplaySfxMuted") is True
@@ -2476,6 +2694,22 @@ def main() -> int:
             and s29_stats.get("settingsOpen") is False
             and s29_stats.get("worldMapOpen") is False
         ), f"Expected Field Guide modal open exclusively in Shot 29: {s29_stats}"
+        s30_overlaps = find_rect_overlaps(
+            s30_layout,
+            [
+                "leftStick",
+                "autoRunBtn",
+                "primaryStack",
+                "upperStack",
+                "minimap",
+                "boostDock",
+                "formStrip",
+                "integrityBar",
+                "topActions",
+                "biomeBanner",
+                "onboarding",
+            ],
+        )
         assert (
             s30_stats.get("touchControlsActive") is True
             and s30_stats.get("activeFormId") == "hover_prism"
@@ -2485,7 +2719,14 @@ def main() -> int:
             and s30_layout.get("formStrip") is not None
             and s30_layout.get("integrityBar") is not None
             and s30_layout.get("leftStick") is not None
+            and s30_layout.get("autoRunBtn") is not None
+            and s30_layout["autoRunBtn"]["top"] >= 0
+            and s30_layout["autoRunBtn"]["bottom"] <= s30_layout["leftStick"]["top"]
             and s30_layout.get("primaryStack") is not None
+            and s30_layout.get("abilityBtn") is not None
+            and s30_layout.get("minimap") is not None
+            and s30_layout["autoRunBtn"]["height"] >= 44
+            and s30_layout["abilityBtn"]["height"] >= 44
             and s30_layout.get("boostDockBoostHidden") is True
             and s30_layout["boostDock"]["bottom"] <= s30_layout["formStrip"]["top"]
             and s30_layout["formStrip"]["bottom"] <= s30_layout["integrityBar"]["top"]
@@ -2494,7 +2735,8 @@ def main() -> int:
             and s30_layout["boostDock"]["right"] <= s30_layout["primaryStack"]["left"]
             and s30_layout["integrityBar"]["left"] >= s30_layout["leftStick"]["right"]
             and s30_layout["integrityBar"]["right"] <= s30_layout["primaryStack"]["left"]
-        ), f"Expected Tablet Touch Controls active in Hover-Prism with zero Boost Dock / Integrity Bar overlap in Shot 30: {s30_layout} / {s30_stats}"
+            and len(s30_overlaps) == 0
+        ), f"Expected Tablet Touch Controls active in Hover-Prism with zero overlaps in Shot 30 ({s30_overlaps}): {s30_layout} / {s30_stats}"
         assert (
             s31_demo.get("remotePilotCount") == 3
             and s31_demo.get("visibleLabels", 0) >= 3
@@ -2828,13 +3070,73 @@ def main() -> int:
             and final_stats.get("runtimeCompiles") == 0
             and final_stats.get("budgetViolations") == 0
         ), f"Expected Shot 54 Competitive CTF Arena (±600m shrunk barrier, 65m ceiling, flag carrier -40% speed, 4 Neutral Wardens, 0 faction NPCs, CTF HUD & Carrier Banner, suppressed open-world chrome, 4 shaders, 0 compiles): {s54_demo} / {s54_layout} / {final_stats}"
-        assert len(shot_reports) == 54, f"Expected 54 screenshots, got {len(shot_reports)}"
+        s55_overlaps = find_rect_overlaps(
+            s55_layout,
+            [
+                "leftStick",
+                "autoRunBtn",
+                "primaryStack",
+                "upperStack",
+                "minimap",
+                "boostDock",
+                "formStrip",
+                "integrityBar",
+                "statusWrap",
+                "topActions",
+                "biomeBanner",
+                "onboarding",
+            ],
+        )
+        s55_in_bounds = all(
+            s55_layout[k]["left"] >= -1
+            and s55_layout[k]["right"] <= s55_layout["vw"] + 1
+            and s55_layout[k]["top"] >= -1
+            and s55_layout[k]["bottom"] <= s55_layout["vh"] + 1
+            for k in (
+                "leftStick",
+                "autoRunBtn",
+                "primaryStack",
+                "upperStack",
+                "minimap",
+                "boostDock",
+                "formStrip",
+                "integrityBar",
+                "statusWrap",
+                "topActions",
+            )
+            if s55_layout.get(k) is not None
+        )
+        assert (
+            s55_stats.get("touchControlsActive") is True
+            and s55_stats.get("version") == "0.052"
+            and s55_stats.get("registeredShaders") == 4
+            and s55_stats.get("runtimeCompiles") == 0
+            and s55_stats.get("budgetViolations") == 0
+            and s55_layout.get("touchActiveBodyClass") is True
+            and s55_layout.get("vw") == 768
+            and s55_layout.get("vh") == 1024
+            and s55_layout.get("leftStick") is not None
+            and s55_layout.get("autoRunBtn") is not None
+            and s55_layout.get("primaryStack") is not None
+            and s55_layout.get("abilityBtn") is not None
+            and s55_layout["autoRunBtn"]["height"] >= 44
+            and s55_layout["abilityBtn"]["height"] >= 44
+            and s55_in_bounds
+            and len(s55_overlaps) == 0
+            and s55_minimal_menu.get("visible") is True
+            and s55_minimal_menu.get("width", 0) >= 44
+            and s55_minimal_menu.get("height", 0) >= 44
+            and s55_map_touch.get("ok") is True
+            and abs(s55_map_touch["panAfter"]["x"] - s55_map_touch["panBefore"]["x"]) > 40
+            and s55_map_touch["zoomAfter"] > s55_map_touch["zoomBefore"] * 1.2
+        ), f"Expected Shot 55 Portrait Tablet Touch Controls (768x1024, auto touch, zero overlaps={s55_overlaps}, inBounds={s55_in_bounds}, MINIMAL MENU >=44px, World Map touch pan/pinch): {s55_layout} / {s55_minimal_menu} / {s55_map_touch} / {s55_stats}"
+        assert len(shot_reports) == 55, f"Expected 55 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 54/54 screenshots captured, 0 errors, v0.051, 4 shaders, "
-            "0 runtime compiles, Approachable Start Screen, 4-Tab Settings (zero modal overlap), Collapsible War Room Rules Drawer, "
-            "3-Tab 3D Vehicle Hangar, Filtered Tactical World Map, Calm HUD Density Presets (Minimal/Standard/Tactical), "
-            "Competitive CTF Arena + Overhead Ceiling & World Perimeter Barrier verified."
+            "\nVISUAL VERIFICATION PASSED: 55/55 screenshots captured, 0 errors, v0.052, 4 shaders, "
+            "0 runtime compiles, Full Tablet & Touch Usability (1024x768 Landscape + 768x1024 Portrait zero-overlap, "
+            "World Map Touch Pan/Pinch, MINIMAL HUD MENU Hatch), Approachable Start Screen, 4-Tab Settings, "
+            "3-Tab 3D Vehicle Hangar, Competitive CTF Arena + World Perimeter Barrier verified."
         )
         return 0
     finally:

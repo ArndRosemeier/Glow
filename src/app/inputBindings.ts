@@ -4,6 +4,7 @@ import { installGlobalMouseCapture, isEditableTextTarget } from '../ui/index.ts'
 export const MOUSE_STEER_YAW_SENS = 0.0042;
 export const MOUSE_STEER_PITCH_SENS = 0.0036;
 export const MMB_WHEEL_ZOOM_GUARD_MS = 220;
+export const TOUCH_COMPAT_MOUSE_GUARD_MS = 800;
 
 const DIGIT_TO_FORM: Readonly<Record<string, PlayerFormId>> = {
   Digit1: 'cycle',
@@ -62,6 +63,9 @@ export interface InputBindingHandle {
   isFreeLookActive(): boolean;
   isRmbSteeringHeld(): boolean;
   isAutoRunActive(): boolean;
+  setAutoRun(active: boolean): void;
+  toggleAutoRun(): boolean;
+  isRecentTouchInput(): boolean;
   consumePendingSteerDeltas(): { yawDelta: number; pitchDelta: number };
   resetTransientState(): void;
   dispose(): void;
@@ -69,7 +73,8 @@ export interface InputBindingHandle {
 
 /**
  * Installs Glow's keyboard, mouse, wheel, global right/middle-click capture, and resize listeners,
- * encapsulating RMB steering, MMB + Alt free-look, Auto-Run cruise toggle, and the 220ms MMB wheel-zoom guard behind a disposable handle.
+ * encapsulating RMB steering, MMB + Alt free-look, Auto-Run cruise toggle, touch-compatibility
+ * mousemove guarding, and the 220ms MMB wheel-zoom guard behind a disposable handle.
  */
 export function installInputBindings(ctx: InputBindingsContext): InputBindingHandle {
   const now =
@@ -81,11 +86,14 @@ export function installInputBindings(ctx: InputBindingsContext): InputBindingHan
   let altFreeLookHeld = false;
   let altMouseDragging = false;
   let mmbWheelGuardUntilMs = 0;
+  let lastTouchEventMs = -Infinity;
   let rmbSteeringHeld = false;
   let physicalForwardHeld = false;
   let autoRunActive = false;
   let pendingSteerYawDelta = 0;
   let pendingSteerPitchDelta = 0;
+
+  const isRecentTouchInput = (): boolean => now() - lastTouchEventMs < TOUCH_COMPAT_MOUSE_GUARD_MS;
 
   const syncForwardInput = (): void => {
     ctx.input.forward = physicalForwardHeld || autoRunActive;
@@ -387,16 +395,34 @@ export function installInputBindings(ctx: InputBindingsContext): InputBindingHan
     }
   };
 
+  const onWindowPointerTouchTrack = (e: Event): void => {
+    const ptr = e as { pointerType?: unknown };
+    if (ptr.pointerType === 'touch' || ptr.pointerType === 'pen') {
+      lastTouchEventMs = now();
+    }
+  };
+
+  const onWindowTouchTrack = (): void => {
+    lastTouchEventMs = now();
+  };
+
   const onWindowMouseMove = (e: MouseEvent): void => {
     if (ctx.isAnyModalOpen()) return;
     if (e.altKey === false) {
       altFreeLookHeld = false;
     }
-    const rect = ctx.canvas.getBoundingClientRect();
-    if (rect.width > 0 && rect.height > 0) {
-      const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      const ndcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-      ctx.onPointerNdc(ndcX, ndcY);
+    const firesTouchEvents = Boolean(
+      (e as MouseEvent & { sourceCapabilities?: { firesTouchEvents?: boolean } }).sourceCapabilities
+        ?.firesTouchEvents,
+    );
+    const ignoreTouchCompatMouse = firesTouchEvents || isRecentTouchInput();
+    if (!ignoreTouchCompatMouse) {
+      const rect = ctx.canvas.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        const ndcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+        ctx.onPointerNdc(ndcX, ndcY);
+      }
     }
 
     const pointerLocked = document.pointerLockElement === ctx.canvas;
@@ -422,6 +448,7 @@ export function installInputBindings(ctx: InputBindingsContext): InputBindingHan
     ctx.onWindowResize();
   };
 
+  const capturePassiveOpts: AddEventListenerOptions = { capture: true, passive: true };
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keyup', onKeyUp);
   window.addEventListener('blur', onBlur);
@@ -431,6 +458,10 @@ export function installInputBindings(ctx: InputBindingsContext): InputBindingHan
   // right/middle-click focus rings across canvas, HUD buttons, and overlays (preserving text inputs).
   const disposeMouseCapture = installGlobalMouseCapture(window);
 
+  window.addEventListener('pointerdown', onWindowPointerTouchTrack, capturePassiveOpts);
+  window.addEventListener('pointermove', onWindowPointerTouchTrack, capturePassiveOpts);
+  window.addEventListener('touchstart', onWindowTouchTrack, capturePassiveOpts);
+  window.addEventListener('touchend', onWindowTouchTrack, capturePassiveOpts);
   ctx.canvas.addEventListener('mousedown', onCanvasMouseDown);
   window.addEventListener('mousedown', onWindowMouseDown);
   window.addEventListener('mouseup', onWindowMouseUp);
@@ -443,6 +474,18 @@ export function installInputBindings(ctx: InputBindingsContext): InputBindingHan
     isFreeLookActive: () => middleDragging || altFreeLookHeld || altMouseDragging,
     isRmbSteeringHeld: () => rmbSteeringHeld,
     isAutoRunActive: () => autoRunActive,
+    setAutoRun: (active: boolean) => {
+      if (active) {
+        ctx.clearDebugForcedSpeed();
+      }
+      setAutoRun(Boolean(active));
+    },
+    toggleAutoRun: () => {
+      ctx.clearDebugForcedSpeed();
+      setAutoRun(!autoRunActive);
+      return autoRunActive;
+    },
+    isRecentTouchInput,
     consumePendingSteerDeltas: () => {
       const yawDelta = pendingSteerYawDelta;
       const pitchDelta = pendingSteerPitchDelta;
@@ -458,6 +501,10 @@ export function installInputBindings(ctx: InputBindingsContext): InputBindingHan
       window.removeEventListener('blur', onBlur);
       ctx.canvas.removeEventListener('wheel', onCanvasWheel);
       disposeMouseCapture();
+      window.removeEventListener('pointerdown', onWindowPointerTouchTrack, capturePassiveOpts);
+      window.removeEventListener('pointermove', onWindowPointerTouchTrack, capturePassiveOpts);
+      window.removeEventListener('touchstart', onWindowTouchTrack, capturePassiveOpts);
+      window.removeEventListener('touchend', onWindowTouchTrack, capturePassiveOpts);
       ctx.canvas.removeEventListener('mousedown', onCanvasMouseDown);
       window.removeEventListener('mousedown', onWindowMouseDown);
       window.removeEventListener('mouseup', onWindowMouseUp);

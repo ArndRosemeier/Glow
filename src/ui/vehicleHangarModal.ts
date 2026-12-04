@@ -1398,6 +1398,51 @@ const VEHICLE_HANGAR_CSS = /* css */ `
     gap: 8px;
   }
 }
+
+@media (max-width: 860px) {
+  .gvec-vh-panel {
+    height: min(94vh, 94dvh);
+    padding: 10px 12px;
+  }
+  .gvec-vh-header {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .gvec-vh-toolbar {
+    flex-wrap: wrap;
+    width: 100%;
+    justify-content: flex-start;
+  }
+  .gvec-vh-workspace {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(250px, 46%) minmax(0, 1fr);
+    overflow-y: auto;
+  }
+  .gvec-vh-viewport {
+    min-height: 200px;
+  }
+  .gvec-vh-compare-bar {
+    flex-wrap: wrap;
+  }
+  .gvec-vh-compare-slots {
+    flex-wrap: wrap;
+  }
+}
+
+body.glow-touch-active .gvec-vh-ctl,
+body.glow-touch-active .gvec-vh-hud-btn {
+  min-height: 36px;
+  padding: 6px 10px;
+}
+
+body.glow-touch-active .gvec-vh-slot-btn {
+  min-height: 34px;
+  padding: 6px 6px;
+}
+
+body.glow-touch-active .gvec-vh-ability-key {
+  display: none;
+}
 `;
 
 /**
@@ -1828,7 +1873,17 @@ export class VehicleHangarModal extends BaseModal {
     const canvas = this.canvasEl;
     if (!canvas || typeof canvas.addEventListener !== 'function') return;
 
+    const preventGesture = (e: Event): void => {
+      e.preventDefault();
+    };
+    canvas.addEventListener('gesturestart', preventGesture, { passive: false });
+    canvas.addEventListener('gesturechange', preventGesture, { passive: false });
+    canvas.addEventListener('gestureend', preventGesture, { passive: false });
+
     canvas.addEventListener('pointerdown', (e: PointerEvent) => {
+      if (e.pointerType !== 'mouse') {
+        e.preventDefault();
+      }
       if (typeof canvas.setPointerCapture === 'function') {
         try {
           canvas.setPointerCapture(e.pointerId);
@@ -1839,6 +1894,7 @@ export class VehicleHangarModal extends BaseModal {
       this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (this.pointers.size === 1) {
         this.dragging = true;
+        this.lastPinchDist = 0;
       } else if (this.pointers.size === 2) {
         const pts = Array.from(this.pointers.values());
         this.lastPinchDist = Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y);
@@ -1848,6 +1904,9 @@ export class VehicleHangarModal extends BaseModal {
     canvas.addEventListener('pointermove', (e: PointerEvent) => {
       const prev = this.pointers.get(e.pointerId);
       if (!prev) return;
+      if (e.pointerType !== 'mouse') {
+        e.preventDefault();
+      }
       const dx = e.clientX - prev.x;
       const dy = e.clientY - prev.y;
       this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -1856,11 +1915,11 @@ export class VehicleHangarModal extends BaseModal {
         this.yaw -= dx * 0.0085;
         this.pitch = Math.max(-0.04, Math.min(1.32, this.pitch + dy * 0.0075));
         this.renderFrame();
-      } else if (this.pointers.size === 2) {
+      } else if (this.pointers.size >= 2) {
         const pts = Array.from(this.pointers.values());
         const dist = Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y);
-        if (this.lastPinchDist > 4) {
-          this.zoom = Math.max(0.55, Math.min(2.2, this.zoom * (this.lastPinchDist / Math.max(dist, 4))));
+        if (this.lastPinchDist > 4 && dist > 4) {
+          this.zoom = Math.max(0.55, Math.min(2.2, this.zoom * (this.lastPinchDist / dist)));
           this.renderFrame();
         }
         this.lastPinchDist = dist;
@@ -1868,13 +1927,23 @@ export class VehicleHangarModal extends BaseModal {
     });
 
     const releasePointer = (e: PointerEvent): void => {
+      if (!this.pointers.has(e.pointerId)) return;
       this.pointers.delete(e.pointerId);
       if (this.pointers.size === 0) {
         this.dragging = false;
+        this.lastPinchDist = 0;
+      } else if (this.pointers.size === 1) {
+        // Drop cleanly from 2-finger pinch to 1-finger orbit without any yaw/pitch/zoom jump
+        this.lastPinchDist = 0;
+        this.dragging = true;
+      } else {
+        const pts = Array.from(this.pointers.values());
+        this.lastPinchDist = Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y);
       }
     };
     canvas.addEventListener('pointerup', releasePointer);
     canvas.addEventListener('pointercancel', releasePointer);
+    canvas.addEventListener('lostpointercapture', releasePointer);
 
     canvas.addEventListener(
       'wheel',
@@ -1889,6 +1958,15 @@ export class VehicleHangarModal extends BaseModal {
     canvas.addEventListener('dblclick', () => {
       this.resetCamera();
     });
+  }
+
+  getCameraOrbit(): { yaw: number; pitch: number; zoom: number; activePointers: number } {
+    return {
+      yaw: this.yaw,
+      pitch: this.pitch,
+      zoom: this.zoom,
+      activePointers: this.pointers.size,
+    };
   }
 
   private ensureAllVehiclesCached(): void {
@@ -2121,6 +2199,7 @@ export class VehicleHangarModal extends BaseModal {
     this.stopLoop();
     this.dragging = false;
     this.pointers.clear();
+    this.lastPinchDist = 0;
   }
 
   private startLoop(): void {

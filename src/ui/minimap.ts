@@ -62,8 +62,8 @@ const RADAR_RADIUS_METERS = 280;
 const MINIMAP_CSS = /* css */ `
 .glow-minimap-widget {
   position: fixed;
-  right: 18px;
-  bottom: 16px;
+  right: calc(18px + env(safe-area-inset-right, 0px));
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
   width: 196px;
   height: 224px;
   padding: 6px 8px 5px;
