@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.046';
+export const APP_VERSION = '0.047';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,16 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.047',
+    title: 'Calm Gameplay HUD, Progressive Disclosure & HUD Density Presets (Minimal · Standard · Tactical)',
+    date: '2026-12-04',
+    highlights: [
+      'Calm Live Gameplay HUD & 4-Button Top Nav: decluttered the top-left status pill to show just Mode, Quanta, and Sovereign Cores (hidden in Competitive Arenas), removed duplicate Quanta from the Faction Standing panel and clipped keybind text from the bottom Morph bar, defaulted bottom-left keybind hints to OFF (toggleable in Settings), and collapsed the 8-button top-right bar to 4 crisp actions (`MAP [M]`, `MODS [B]`, `NET [P]`, `MENU [ESC]`) while keeping every hotkey (`I`, `H`, `K`, `P`, `B`, `M`, `ESC`) active and adding Quick Access links (`3D Hangar`, `Field Guide`, `Saves`, `What\'s New`) inside Pause/Settings.',
+      '3-Preset HUD Density System (`MINIMAL` | `STANDARD` | `TACTICAL`): added a persisted HUD Density selector in Settings (`HUD & Camera`). `Standard` (default) auto-hides the Faction Standing panel until standing changes, a perk unlocks, or you hold `Tab`/open the World Map (`4.5s` peek) and hides locked Overclock placeholders in the Boost Dock; `Tactical` restores full permanent cockpit panels; `Minimal` strips all peripheral chrome down to the central Speed/Energy arc, brief zone transitions, and Integrity when damaged; and pure Competitive Arenas (`CTF` & `Stock Tournament`) always suppress open-world Faction, Signal, and Cores panels.',
+      'Zero Stacking Collisions, Central Arc Safe Zone & Copy/Contrast Fixes: auto-hid the onboarding `GUIDE` strip whenever Match Briefings, Sovereign Boss Bars, or Celebration/Status Banners are active; pushed 3D floating pilot nameplates & world markers clear of the central Speed/Energy arc; removed duplicate `BOOST` buttons on Tablet Touch controls; boosted Capture the Flag & Stock Tournament zone banner readability on a high-contrast dark pill; updated Field Manual Chapter 1 (`Q` Signature Ability, `TAB / SHIFT+TAB` Target Lock); and updated the Title Screen to advertise all `4 Match Modes`.',
+    ],
+  },
   {
     version: '0.046',
     title: 'Single Canonical Diplomacy & Friendly-Fire Protection Seam (Rule-Aware NPCs & Zero Duplicate Mirrors)',

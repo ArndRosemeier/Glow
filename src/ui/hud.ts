@@ -40,6 +40,8 @@ import type {
   SovereignRaidHudSnapshot,
 } from '../world/index.ts';
 import { GLOW_DESIGN_SYSTEM_CSS, GLOW_DESIGN_SYSTEM_STYLE_ID } from './designTokens.ts';
+import { computeCentralArcAvoidRects, doesRectIntersectAny } from './poiHudMarkers.ts';
+import type { HudDensityPreset } from './settingsStore.ts';
 import { APP_VERSION } from '../version.ts';
 
 export interface HudMultiplayerRoomState {
@@ -99,6 +101,9 @@ export type HitConfirmKind = 'normal' | 'crit' | 'kill' | 'armor';
 
 export interface HudUpdateState {
   dt?: number;
+  hudPreset?: HudDensityPreset;
+  competitiveArena?: boolean;
+  peekFactionsHeld?: boolean;
   speed: number;
   maxSpeed: number;
   boosting: boolean;
@@ -808,18 +813,21 @@ body.glow-touch-active .glow-hud-form-meta,
   color: #42ffb8;
   font-weight: 700;
 }
-.glow-hud-quanta-row {
-  display: flex;
-  justify-content: space-between;
-  margin-top: 5px;
-  padding-top: 4px;
-  border-top: 1px solid rgba(44, 246, 255, 0.18);
-  color: #9ad8ea;
+.glow-hud-factions.hud-hidden {
+  display: none;
 }
-.glow-hud-quanta-val {
-  color: #ffdd66;
-  font-weight: 700;
-  text-shadow: 0 0 7px rgba(255, 214, 70, 0.55);
+@keyframes glowFactionPeekIn {
+  from {
+    opacity: 0;
+    transform: translateX(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+.glow-hud-factions.peek-active {
+  animation: glowFactionPeekIn 0.22s ease-out;
 }
 
 .glow-hud-toast {
@@ -852,25 +860,33 @@ body.glow-touch-active .glow-hud-form-meta,
   top: 12px;
   left: 50%;
   transform: translateX(-50%);
-  padding: 4px 18px 6px;
+  padding: 5px 18px 6px;
   border-radius: 999px;
-  background: radial-gradient(ellipse at center, rgba(2, 6, 14, 0.78) 0%, rgba(2, 6, 14, 0.42) 68%, transparent 100%);
+  border: 1px solid color-mix(in srgb, var(--biome-accent, #2ee6ff) 56%, rgba(255, 255, 255, 0.22));
+  background: rgba(3, 8, 18, 0.86);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  box-shadow:
+    0 4px 18px rgba(0, 0, 0, 0.56),
+    0 0 14px color-mix(in srgb, var(--biome-accent, #2ee6ff) 24%, transparent);
   text-align: center;
-  opacity: 0.9;
+  opacity: 0.94;
   transition: opacity 0.6s ease, transform 0.45s ease;
   --biome-accent: #2ee6ff;
 }
 .glow-hud-biome.highlight {
   opacity: 1;
-  transform: translateX(-50%) scale(1.045);
+  transform: translateX(-50%) scale(1.04);
 }
 .glow-hud-biome-title {
   font-size: 10.5px;
   font-weight: 700;
   letter-spacing: 0.14em;
   white-space: nowrap;
-  color: var(--biome-accent, #ecfdff);
-  text-shadow: 0 1px 6px rgba(2, 5, 12, 0.96), 0 0 14px color-mix(in srgb, var(--biome-accent, #2ee6ff) 55%, transparent);
+  color: color-mix(in srgb, var(--biome-accent, #2ee6ff) 28%, #ffffff 72%);
+  text-shadow:
+    0 1px 4px rgba(2, 5, 12, 0.98),
+    0 0 12px color-mix(in srgb, var(--biome-accent, #2ee6ff) 62%, transparent);
 }
 .glow-hud-biome-line {
   width: 164px;
@@ -1402,6 +1418,28 @@ body.glow-touch-active .glow-hud-form-meta,
 .glow-hud-root.title-active .glow-hud-integrity,
 .glow-hud-root.title-active .glow-target-layer {
   display: none;
+}
+
+.glow-hud-root.hud-preset-minimal .glow-hud-status-wrap,
+.glow-hud-root.hud-preset-minimal .glow-hud-top-actions,
+.glow-hud-root.hud-preset-minimal .glow-hud-factions,
+.glow-hud-root.hud-preset-minimal .glow-hud-signal-card,
+.glow-hud-root.hud-preset-minimal .glow-hud-form-strip,
+.glow-hud-root.hud-preset-minimal .glow-hud-hints,
+.glow-hud-root.hud-preset-minimal .glow-hud-integrity.is-full {
+  display: none;
+}
+.glow-hud-root.hud-preset-minimal .glow-hud-biome:not(.highlight) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.glow-hud-root.competitive-arena .glow-hud-factions,
+.glow-hud-root.competitive-arena .glow-hud-signal-card,
+.glow-hud-root.competitive-arena .glow-hud-cores-pill,
+.glow-hud-root.competitive-arena [data-ref="campaignCoresSep"],
+.glow-hud-root.competitive-arena .glow-hud-heat-pill {
+  display: none !important;
 }
 
 .glow-hud-modal {
@@ -2283,6 +2321,9 @@ body.glow-touch-active .glow-hud-form-meta,
 .glow-remote-label.visible {
   display: inline-flex;
 }
+.glow-remote-label.arc-dimmed {
+  opacity: 0.28;
+}
 .glow-remote-label-host {
   color: #ffd978;
   font-size: 8.5px;
@@ -2751,10 +2792,8 @@ export class GlowHud {
   private lowHpVignetteEl: HTMLDivElement | null = null;
   private overdriveAuraEl: HTMLDivElement | null = null;
   private statusModeEl: HTMLSpanElement | null = null;
-  private statusCamEl: HTMLSpanElement | null = null;
-  private statusAudioEl: HTMLSpanElement | null = null;
-  private statusTargetEl: HTMLSpanElement | null = null;
   private statusQuantaEl: HTMLSpanElement | null = null;
+  private campaignCoresSepEl: HTMLSpanElement | null = null;
   private campaignCoresPillEl: HTMLSpanElement | null = null;
   private sovereignBossBarEl: HTMLDivElement | null = null;
   private sovereignNameEl: HTMLSpanElement | null = null;
@@ -2791,8 +2830,8 @@ export class GlowHud {
   private integrityFillEl: HTMLDivElement | null = null;
   private sanctuaryPillEl: HTMLDivElement | null = null;
   private gridHeatPillEl: HTMLDivElement | null = null;
+  private factionsPanelEl: HTMLDivElement | null = null;
   private factionRowsEl: HTMLDivElement | null = null;
-  private quantaValEl: HTMLSpanElement | null = null;
   private alliedPerksStripEl: HTMLDivElement | null = null;
   private signalCardEl: HTMLDivElement | null = null;
   private signalFactionEl: HTMLSpanElement | null = null;
@@ -2827,7 +2866,6 @@ export class GlowHud {
   private hintsEl: HTMLDivElement | null = null;
   private formSlotsEl: HTMLDivElement | null = null;
   private formWeaponEl: HTMLSpanElement | null = null;
-  private formHintEl: HTMLSpanElement | null = null;
   private vehicleAbilityBtnEl: HTMLButtonElement | null = null;
   private vehicleAbilityLabelEl: HTMLSpanElement | null = null;
   private vehicleAbilityStateEl: HTMLSpanElement | null = null;
@@ -2856,7 +2894,14 @@ export class GlowHud {
   private gameOverStatsEl: HTMLDivElement | null = null;
 
   private telemetryVisible = false;
-  private hintsVisible = true;
+  private hintsVisible = false;
+  private hudPreset: HudDensityPreset = 'standard';
+  private competitiveArena = false;
+  private factionPeekRemainingSec = 0;
+  private factionPeekHeld = false;
+  private initializedFactionStandings = false;
+  private initializedAlliedPerks = false;
+  private lastFactionValuesSig = '';
   private lastBiomeId = '';
   private lastFactionSignature = '';
   private lastSanctuarySig = '';
@@ -2885,11 +2930,12 @@ export class GlowHud {
     const mountParent = container ?? document.getElementById('app') ?? document.body;
 
     this.root = document.createElement('div');
-    this.root.className = 'glow-hud-root title-active';
+    this.root.className = 'glow-hud-root title-active hud-preset-standard';
     this.root.innerHTML = this.buildMarkup();
     mountParent.appendChild(this.root);
 
     this.bindElements();
+    this.syncFactionsPanelVisibility();
   }
 
   private buildMarkup(): string {
@@ -2915,30 +2961,18 @@ export class GlowHud {
       <div class="glow-hud-status-wrap">
         <div class="glow-hud-status">
           <span class="mode-sandbox" data-ref="statusMode">SANDBOX</span>
-          <span class="sep glow-hud-status-extra">|</span>
-          <span class="glow-hud-status-extra" data-ref="statusCam">3P</span>
-          <span class="sep">|</span>
-          <span data-ref="statusTarget">HOMING</span>
-          <span class="sep">|</span>
-          <span data-ref="statusAudio" style="pointer-events:auto;cursor:pointer;" title="Toggle Audio Mute (U)">SFX</span>
           <span class="sep">|</span>
           <span class="glow-hud-status-quanta" data-ref="statusQuanta" title="Open Core Subroutines &amp; Overclocks (B)">&#9672; 0 Q</span>
-          <span class="sep">|</span>
+          <span class="sep" data-ref="campaignCoresSep">|</span>
           <span class="glow-hud-cores-pill" data-ref="campaignCoresPill" title="Grid Convergence — Liberated Sovereign Cores">CORES 0/4</span>
-          <span class="sep glow-hud-status-extra">|</span>
-          <span class="glow-hud-status-extra" style="color:#ffd978;font-weight:700;">v${APP_VERSION}</span>
         </div>
       </div>
 
       <div class="glow-hud-top-actions">
-        <button type="button" class="gvec-icon-btn" data-ref="multiplayerBtn" data-open-mp="true" title="Online Multiplayer &amp; Modes (P)">NET <span class="glow-kbd-hint">[P]</span></button>
-        <button type="button" class="gvec-icon-btn" data-ref="hudHangarBtn" data-action="open-hangar" title="3D Vehicle Hangar (I)">3D <span class="glow-kbd-hint">[I]</span></button>
-        <button type="button" class="gvec-icon-btn" data-ref="fieldGuideBtn" title="Animated Field Manual (H)">GUIDE <span class="glow-kbd-hint">[H]</span></button>
-        <button type="button" class="gvec-icon-btn" data-ref="upgradesBtn" title="Core Subroutines &amp; Overclocks (B)">MODS <span class="glow-kbd-hint">[B]</span></button>
         <button type="button" class="gvec-icon-btn" data-ref="worldMapBtn" title="Tactical World Map (M)">MAP <span class="glow-kbd-hint">[M]</span></button>
-        <button type="button" class="gvec-icon-btn" data-ref="whatsNewBtn" title="Release Changelog — What's New">NEW</button>
-        <button type="button" class="gvec-icon-btn" data-ref="hudSavesBtn" title="Grid Archives — Save &amp; Load (K)">SAVES <span class="glow-kbd-hint">[K]</span></button>
-        <button type="button" class="gvec-icon-btn" data-ref="settingsBtn" title="System Settings (ESC)" aria-label="System Settings">&#9881;</button>
+        <button type="button" class="gvec-icon-btn" data-ref="upgradesBtn" title="Core Subroutines &amp; Overclocks (B)">MODS <span class="glow-kbd-hint">[B]</span></button>
+        <button type="button" class="gvec-icon-btn" data-ref="multiplayerBtn" data-open-mp="true" title="Online Multiplayer &amp; Modes (P)">NET <span class="glow-kbd-hint">[P]</span></button>
+        <button type="button" class="gvec-icon-btn" data-ref="settingsBtn" title="Menu, Settings, Hangar, Guide &amp; Saves (ESC)" aria-label="Menu and Settings">MENU <span class="glow-kbd-hint">[ESC]</span></button>
       </div>
 
       <div class="glow-hud-autosave-pulse" data-ref="autosavePulse" aria-live="polite">&#9672; AUTOSAVED</div>
@@ -2958,12 +2992,8 @@ export class GlowHud {
           </div>
         </div>
 
-        <div class="glow-hud-factions" data-ref="factionsPanel">
+        <div class="glow-hud-factions hud-hidden" data-ref="factionsPanel">
           <div data-ref="factionRows"></div>
-          <div class="glow-hud-quanta-row">
-            <span>QUANTA</span>
-            <span class="glow-hud-quanta-val" data-ref="quantaVal">0 Q</span>
-          </div>
           <div class="glow-hud-allied-perks" data-ref="alliedPerksStrip"></div>
         </div>
 
@@ -3085,7 +3115,7 @@ export class GlowHud {
 
       <div class="glow-hud-sync-prompt" data-ref="syncPrompt"></div>
 
-      <div class="glow-hud-hints" data-ref="hints">
+      <div class="glow-hud-hints hidden" data-ref="hints">
         1-4 Morph &middot; Q Ability &middot; V Overdrive &middot; G Repair &middot; Z/X/B Mods &middot; RMB Steer &middot; MMB/Alt Look &middot; E Sync &middot; K Saves &middot; M Map &middot; I Hangar &middot; H Guide &middot; ESC
       </div>
 
@@ -3098,11 +3128,10 @@ export class GlowHud {
             <span class="glow-ability-label" data-ref="vehicleAbilityLabel">PHASE DASH</span>
             <span class="glow-ability-state" data-ref="vehicleAbilityState">READY</span>
           </button>
-          <span class="glow-hud-form-hint" data-ref="formHint">WASD Drive &middot; SHIFT Boost &middot; SPACE Jump &middot; LMB Bolt</span>
         </div>
       </div>
 
-      <div class="glow-hud-integrity" data-ref="integrityBox" role="meter" aria-label="Player Integrity" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100">
+      <div class="glow-hud-integrity is-full" data-ref="integrityBox" role="meter" aria-label="Player Integrity" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100">
         <span class="glow-hud-integrity-label">INTEGRITY</span>
         <div class="glow-hud-integrity-track">
           <div class="glow-hud-integrity-fill" data-ref="integrityFill" style="width:100%"></div>
@@ -3180,7 +3209,7 @@ export class GlowHud {
           <div class="glow-hud-feature-cards">
             <button type="button" class="glow-hud-feature-card mp" data-ref="modeMultiplayerBtn" data-open-mp="true">
               <span class="glow-hud-feature-title">&#9672; MULTIPLAYER <span class="glow-kbd-hint">[P]</span></span>
-              <span class="glow-hud-feature-sub">Co-Op Rooms, AI Pilots &amp; 3 Match Modes</span>
+              <span class="glow-hud-feature-sub">4 Match Modes: Grid War &middot; Citadel &middot; CTF &middot; Tournament</span>
             </button>
             <button type="button" class="glow-hud-feature-card manual" data-ref="modeFieldGuideBtn" data-open-manual="true">
               <span class="glow-hud-feature-title">&#9672; FIELD MANUAL <span class="glow-kbd-hint">[H]</span></span>
@@ -3232,10 +3261,8 @@ export class GlowHud {
     this.overdriveAuraEl = q<HTMLDivElement>('overdriveAura');
     this.speedStreaksEl = q<HTMLDivElement>('speedStreaks');
     this.statusModeEl = q<HTMLSpanElement>('statusMode');
-    this.statusCamEl = q<HTMLSpanElement>('statusCam');
-    this.statusAudioEl = q<HTMLSpanElement>('statusAudio');
-    this.statusTargetEl = q<HTMLSpanElement>('statusTarget');
     this.statusQuantaEl = q<HTMLSpanElement>('statusQuanta');
+    this.campaignCoresSepEl = q<HTMLSpanElement>('campaignCoresSep');
     this.campaignCoresPillEl = q<HTMLSpanElement>('campaignCoresPill');
     this.sovereignBossBarEl = q<HTMLDivElement>('sovereignBossBar');
     this.sovereignNameEl = q<HTMLSpanElement>('sovereignName');
@@ -3256,8 +3283,8 @@ export class GlowHud {
     this.integrityFillEl = q<HTMLDivElement>('integrityFill');
     this.sanctuaryPillEl = q<HTMLDivElement>('sanctuaryPill');
     this.gridHeatPillEl = q<HTMLDivElement>('gridHeatPill');
+    this.factionsPanelEl = q<HTMLDivElement>('factionsPanel');
     this.factionRowsEl = q<HTMLDivElement>('factionRows');
-    this.quantaValEl = q<HTMLSpanElement>('quantaVal');
     this.alliedPerksStripEl = q<HTMLDivElement>('alliedPerksStrip');
     this.signalCardEl = q<HTMLDivElement>('signalCard');
     this.signalFactionEl = q<HTMLSpanElement>('signalFaction');
@@ -3310,7 +3337,6 @@ export class GlowHud {
     this.hintsEl = q<HTMLDivElement>('hints');
     this.formSlotsEl = q<HTMLDivElement>('formSlots');
     this.formWeaponEl = q<HTMLSpanElement>('formWeapon');
-    this.formHintEl = q<HTMLSpanElement>('formHint');
     this.vehicleAbilityBtnEl = q<HTMLButtonElement>('vehicleAbilityBtn');
     this.vehicleAbilityLabelEl = q<HTMLSpanElement>('vehicleAbilityLabel');
     this.vehicleAbilityStateEl = q<HTMLSpanElement>('vehicleAbilityState');
@@ -3438,10 +3464,6 @@ export class GlowHud {
       e.stopPropagation();
       this.callbacks.onOpenWorldMap?.();
     });
-    q<HTMLButtonElement>('fieldGuideBtn')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.callbacks.onOpenFieldGuide?.();
-    });
     q<HTMLButtonElement>('modeFieldGuideBtn')?.addEventListener('click', (e) => {
       e.stopPropagation();
       this.callbacks.onOpenFieldGuide?.();
@@ -3449,10 +3471,6 @@ export class GlowHud {
     q<HTMLButtonElement>('signalsBtn')?.addEventListener('click', (e) => {
       e.stopPropagation();
       this.callbacks.onOpenSignals?.();
-    });
-    this.statusAudioEl?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.callbacks.onToggleMute?.();
     });
     this.titleFactionPitchEl?.addEventListener('click', (e) => {
       const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-action="open-hangar"]');
@@ -3463,18 +3481,10 @@ export class GlowHud {
       this.callbacks.onOpenHangar?.(facId);
     });
 
-    q<HTMLButtonElement>('hudHangarBtn')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.callbacks.onOpenHangar?.();
-    });
     q<HTMLButtonElement>('modeHangarBtn')?.addEventListener('click', (e) => {
       e.stopPropagation();
       this.callbacks.onTitleInteract?.();
       this.callbacks.onOpenHangar?.(this.selectedAllegiance);
-    });
-    q<HTMLButtonElement>('hudSavesBtn')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.callbacks.onOpenSaves?.();
     });
     q<HTMLButtonElement>('modeSavesBtn')?.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -3487,10 +3497,6 @@ export class GlowHud {
     q<HTMLButtonElement>('modeSettingsBtn')?.addEventListener('click', (e) => {
       e.stopPropagation();
       this.callbacks.onOpenSettings?.();
-    });
-    q<HTMLButtonElement>('whatsNewBtn')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.callbacks.onOpenChangelog?.();
     });
     q<HTMLButtonElement>('modeWhatsNewBtn')?.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -3788,6 +3794,75 @@ export class GlowHud {
     return this.hintsVisible;
   }
 
+  getHudPreset(): HudDensityPreset {
+    return this.hudPreset;
+  }
+
+  setHudPreset(preset: HudDensityPreset): void {
+    if (this.hudPreset === preset) {
+      this.syncFactionsPanelVisibility();
+      return;
+    }
+    this.hudPreset = preset;
+    if (this.root) {
+      this.root.classList.toggle('hud-preset-minimal', preset === 'minimal');
+      this.root.classList.toggle('hud-preset-standard', preset === 'standard');
+      this.root.classList.toggle('hud-preset-tactical', preset === 'tactical');
+    }
+    this.syncFactionsPanelVisibility();
+  }
+
+  setCompetitiveArena(active: boolean): void {
+    const next = Boolean(active);
+    if (this.competitiveArena === next) return;
+    this.competitiveArena = next;
+    this.root?.classList.toggle('competitive-arena', next);
+    this.syncFactionsPanelVisibility();
+  }
+
+  /** Peeks the Faction Standing panel for `durationSec` (default 4.5s) in Standard HUD density. */
+  peekFactions(durationSec = 4.5): void {
+    if (this.competitiveArena || this.hudPreset === 'minimal') return;
+    const clamped = clampScalar(durationSec, 0.25, 20);
+    this.factionPeekRemainingSec = Math.max(this.factionPeekRemainingSec, clamped);
+    this.syncFactionsPanelVisibility();
+  }
+
+  setFactionPeekHeld(held: boolean): void {
+    const next = Boolean(held);
+    if (this.factionPeekHeld === next) return;
+    this.factionPeekHeld = next;
+    this.syncFactionsPanelVisibility();
+  }
+
+  resetFactionPeekState(): void {
+    this.factionPeekRemainingSec = 0;
+    this.factionPeekHeld = false;
+    this.initializedFactionStandings = false;
+    this.initializedAlliedPerks = false;
+    this.lastFactionValuesSig = '';
+    this.syncFactionsPanelVisibility();
+  }
+
+  isFactionsPanelVisible(): boolean {
+    if (this.competitiveArena) return false;
+    if (this.hudPreset === 'tactical') return true;
+    if (this.hudPreset === 'minimal') return false;
+    return this.factionPeekHeld || this.factionPeekRemainingSec > 0;
+  }
+
+  private syncFactionsPanelVisibility(): void {
+    if (!this.factionsPanelEl) return;
+    const visible = this.isFactionsPanelVisible();
+    const wasHidden = this.factionsPanelEl.classList.contains('hud-hidden');
+    this.factionsPanelEl.classList.toggle('hud-hidden', !visible);
+    if (visible && wasHidden && this.hudPreset === 'standard') {
+      this.factionsPanelEl.classList.add('peek-active');
+    } else if (!visible || this.hudPreset === 'tactical') {
+      this.factionsPanelEl.classList.remove('peek-active');
+    }
+  }
+
   /** Syncs the Title Screen Run Setup Strip pills, Faction Pitch Card & 2v2 diplomacy preview with SettingsStore. */
   setTitleRunSetup(difficulty: DifficultyId, allegianceFaction: FactionId): void {
     this.selectedAllegiance = allegianceFaction;
@@ -3830,6 +3905,17 @@ export class GlowHud {
     standings: readonly FactionStandingEntry[],
     allegianceFaction?: FactionId,
   ): void {
+    const valuesSig = standings.map((s) => `${s.factionId}:${s.standing}:${s.stance}`).join('|');
+    if (this.initializedFactionStandings) {
+      if (valuesSig !== this.lastFactionValuesSig) {
+        this.lastFactionValuesSig = valuesSig;
+        this.peekFactions(4.5);
+      }
+    } else {
+      this.initializedFactionStandings = true;
+      this.lastFactionValuesSig = valuesSig;
+    }
+
     if (!this.factionRowsEl) return;
     const sig = `${allegianceFaction ?? ''}|${standings.map((s) => `${s.shortCode}:${s.standing}:${s.stance}`).join('|')}`;
     if (sig === this.lastFactionSignature) return;
@@ -3867,11 +3953,6 @@ export class GlowHud {
   }
 
   private renderTargeting(t: TargetingHudSnapshot): void {
-    if (this.statusTargetEl) {
-      this.statusTargetEl.textContent =
-        t.mode === 'homing' ? 'HOMING' : t.mode === 'predictive' ? 'LEAD' : 'MANUAL';
-    }
-
     const locked = t.locked;
     if (this.targetBracketEl) {
       if (locked && locked.onScreen) {
@@ -4039,25 +4120,64 @@ export class GlowHud {
       .join('');
 
     const activeSlot = slots.find((s) => s.id === activeFormId) ?? slots[0];
-    if (activeSlot) {
-      if (this.formWeaponEl) {
-        this.formWeaponEl.textContent = activeSlot.weaponLabel;
-        this.formWeaponEl.title = activeSlot.displayName
-          ? `${activeSlot.displayName} · ${activeSlot.weaponLabel}`
-          : activeSlot.weaponLabel;
-        this.formWeaponEl.style.color = activeSlot.accentColor;
-      }
-      if (this.formHintEl) {
-        this.formHintEl.textContent = activeSlot.controlHint;
-      }
+    if (activeSlot && this.formWeaponEl) {
+      this.formWeaponEl.textContent = activeSlot.weaponLabel;
+      this.formWeaponEl.title = activeSlot.displayName
+        ? `${activeSlot.displayName} · ${activeSlot.weaponLabel}`
+        : activeSlot.weaponLabel;
+      this.formWeaponEl.style.color = activeSlot.accentColor;
     }
   }
 
   /** Refreshes arcs, status pill, faction strip, integrity bar, form strip, targeting overlay, reticle, biome banner, and F3 telemetry. */
   update(state: HudUpdateState): void {
-    if (state.dt !== undefined) {
-      this.tickFormHighlights(state.dt);
+    const safeDt = state.dt !== undefined && Number.isFinite(state.dt) ? clampScalar(state.dt, 0, 0.25) : 0;
+    if (safeDt > 0) {
+      this.tickFormHighlights(safeDt);
+      if (this.factionPeekRemainingSec > 0) {
+        this.factionPeekRemainingSec = Math.max(0, this.factionPeekRemainingSec - safeDt);
+        if (this.factionPeekRemainingSec === 0) {
+          this.syncFactionsPanelVisibility();
+        }
+      }
     }
+    if (state.hudPreset !== undefined) {
+      this.setHudPreset(state.hudPreset);
+    }
+    if (state.competitiveArena !== undefined) {
+      this.setCompetitiveArena(state.competitiveArena);
+    }
+    if (state.peekFactionsHeld !== undefined) {
+      this.setFactionPeekHeld(state.peekFactionsHeld);
+    }
+    if (state.factionStandings) {
+      this.renderFactions(state.factionStandings, state.allegianceFaction);
+    }
+    if (state.alliedPerkLabels !== undefined) {
+      const labels = state.alliedPerkLabels;
+      const perksSig = labels.join('|');
+      if (this.initializedAlliedPerks && perksSig !== this.lastAlliedPerksSig && labels.length > 0) {
+        this.peekFactions(4.5);
+      }
+      this.initializedAlliedPerks = true;
+      if (this.alliedPerksStripEl && perksSig !== this.lastAlliedPerksSig) {
+        this.lastAlliedPerksSig = perksSig;
+        if (labels.length > 0) {
+          const compact = labels.map((l) => l.replace(/:\s*/g, ' ')).join(' \u00b7 ');
+          this.alliedPerksStripEl.textContent = `PERKS: ${compact}`;
+          this.alliedPerksStripEl.title = `Active Allied Faction Perks: ${labels.join(' | ')}`;
+          this.alliedPerksStripEl.classList.add('visible');
+        } else {
+          this.alliedPerksStripEl.textContent = '';
+          this.alliedPerksStripEl.title = '';
+          this.alliedPerksStripEl.classList.remove('visible');
+        }
+      } else if (!this.alliedPerksStripEl) {
+        this.lastAlliedPerksSig = perksSig;
+      }
+    }
+    this.syncFactionsPanelVisibility();
+
     if (!this.root) return;
 
     const speedRatio = clampScalar(state.speed / Math.max(1, state.maxSpeed), 0, 1);
@@ -4125,12 +4245,6 @@ export class GlowHud {
         state.mode === 'rogue' ? 'ROGUE' : state.mode === 'sandbox' ? 'SANDBOX' : 'NORMAL';
       this.statusModeEl.className = `mode-${state.mode}`;
     }
-    if (this.statusCamEl) {
-      this.statusCamEl.textContent = state.isFirstPerson ? '1P' : '3P';
-    }
-    if (this.statusAudioEl) {
-      this.statusAudioEl.textContent = state.muted ? 'MUTE' : 'SFX';
-    }
     if (this.statusQuantaEl) {
       const qVal = Math.max(0, Math.floor(state.quantaBalance ?? state.quantaCollected ?? 0));
       const standby = Boolean(state.reactorStandby);
@@ -4139,8 +4253,12 @@ export class GlowHud {
     }
 
     if (this.campaignCoresPillEl) {
-      if (state.sovereignCampaign) {
-        this.campaignCoresPillEl.style.display = '';
+      const showCores = Boolean(state.sovereignCampaign) && !this.competitiveArena;
+      this.campaignCoresPillEl.style.display = showCores ? '' : 'none';
+      if (this.campaignCoresSepEl) {
+        this.campaignCoresSepEl.style.display = showCores ? '' : 'none';
+      }
+      if (showCores && state.sovereignCampaign) {
         const lib = state.sovereignCampaign.liberatedCount;
         const tot = state.sovereignCampaign.totalCores;
         const sig = `${lib}/${tot}`;
@@ -4149,8 +4267,6 @@ export class GlowHud {
           this.campaignCoresPillEl.textContent = `CORES ${lib}/${tot}`;
           this.campaignCoresPillEl.classList.toggle('all-liberated', state.sovereignCampaign.allLiberated);
         }
-      } else {
-        this.campaignCoresPillEl.style.display = 'none';
       }
     }
 
@@ -4235,6 +4351,7 @@ export class GlowHud {
       const pct = clampScalar(integrityRatio * 100, 0, 100);
       const curRounded = Math.round(rawIntegrity);
       const maxRounded = Math.round(rawMaxIntegrity);
+      this.integrityBoxEl.classList.toggle('is-full', curRounded >= maxRounded);
       this.integrityBoxEl.classList.toggle('state-caution', pct >= 30 && pct < 60);
       this.integrityBoxEl.classList.toggle('state-critical', pct < 30);
       this.integrityBoxEl.setAttribute('aria-valuemax', String(maxRounded));
@@ -4305,8 +4422,8 @@ export class GlowHud {
 
     if (this.gridHeatPillEl) {
       const heat = state.gridHeat;
-      const tier = heat ? heat.tier : 0;
-      const label = heat ? heat.label : '';
+      const tier = !this.competitiveArena && heat ? heat.tier : 0;
+      const label = !this.competitiveArena && heat ? heat.label : '';
       const heatSig = `${tier}|${label}`;
       if (heatSig !== this.lastGridHeatSig) {
         this.lastGridHeatSig = heatSig;
@@ -4320,37 +4437,6 @@ export class GlowHud {
       }
     }
 
-    if (state.factionStandings) {
-      this.renderFactions(state.factionStandings, state.allegianceFaction);
-    }
-    if (this.quantaValEl) {
-      const qBal = Math.max(0, Math.floor(state.quantaBalance ?? state.quantaCollected ?? 0));
-      const drain = state.reactorDrainPerSec ?? 0;
-      if (state.reactorStandby) {
-        this.quantaValEl.textContent = `${qBal} Q · STBY`;
-      } else if (drain > 0.05) {
-        this.quantaValEl.textContent = `${qBal} Q (-${drain.toFixed(1)}/S)`;
-      } else {
-        this.quantaValEl.textContent = `${qBal} Q`;
-      }
-    }
-    if (this.alliedPerksStripEl) {
-      const labels = state.alliedPerkLabels ?? [];
-      const perksSig = labels.join('|');
-      if (perksSig !== this.lastAlliedPerksSig) {
-        this.lastAlliedPerksSig = perksSig;
-        if (labels.length > 0) {
-          const compact = labels.map((l) => l.replace(/:\s*/g, ' ')).join(' \u00b7 ');
-          this.alliedPerksStripEl.textContent = `PERKS: ${compact}`;
-          this.alliedPerksStripEl.title = `Active Allied Faction Perks: ${labels.join(' | ')}`;
-          this.alliedPerksStripEl.classList.add('visible');
-        } else {
-          this.alliedPerksStripEl.textContent = '';
-          this.alliedPerksStripEl.title = '';
-          this.alliedPerksStripEl.classList.remove('visible');
-        }
-      }
-    }
     if (state.formSlots && state.formSlots.length > 0) {
       this.renderFormStrip(state.activeFormId ?? 'cycle', state.formSlots);
     }
@@ -4382,7 +4468,7 @@ export class GlowHud {
     }
 
     if (this.signalCardEl) {
-      const activeSig = state.signalHud?.active ?? null;
+      const activeSig = !this.competitiveArena ? (state.signalHud?.active ?? null) : null;
       if (activeSig) {
         const timerSec = activeSig.remainingSec !== null ? Math.ceil(activeSig.remainingSec) : -1;
         const sigKey = `${activeSig.id}|${activeSig.distanceMeters}|${activeSig.bearingCompass}|${timerSec}`;
@@ -4442,6 +4528,10 @@ export class GlowHud {
 
     if (this.remoteLabelPool.length > 0) {
       const labels = state.remotePilotLabels ?? [];
+      const arcRects =
+        typeof window !== 'undefined'
+          ? computeCentralArcAvoidRects(window.innerWidth, window.innerHeight)
+          : [];
       let slotIdx = 0;
       for (let i = 0; i < labels.length && slotIdx < this.remoteLabelPool.length; i++) {
         const lbl = labels[i]!;
@@ -4451,6 +4541,14 @@ export class GlowHud {
         const accent = lbl.hasCrown ? '#ffbe2e' : lbl.isWingman ? '#24ff9e' : lbl.accentCss;
         el.root.style.setProperty('--pilot-accent', accent);
         el.root.style.transform = `translate(${lbl.screenX.toFixed(1)}px, ${lbl.screenY.toFixed(1)}px) translate(-50%, -100%)`;
+
+        const overCentralArc =
+          arcRects.length > 0 &&
+          doesRectIntersectAny(
+            { x: lbl.screenX, y: lbl.screenY - 13, halfW: 60, halfH: 13 },
+            arcRects,
+          );
+        el.root.classList.toggle('arc-dimmed', overCentralArc);
 
         const tagParts: string[] = [];
         if (lbl.hasCrown) tagParts.push('★');
@@ -4471,7 +4569,7 @@ export class GlowHud {
         }
       }
       for (let i = slotIdx; i < this.remoteLabelPool.length; i++) {
-        this.remoteLabelPool[i]!.root.classList.remove('visible');
+        this.remoteLabelPool[i]!.root.classList.remove('visible', 'arc-dimmed');
       }
     }
 

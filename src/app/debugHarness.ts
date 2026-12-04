@@ -99,6 +99,7 @@ import {
   type FieldGuideChapterId,
   type FieldGuideModal,
   type GlowHud,
+  type HudDensityPreset,
   type HudMultiplayerRoomState,
   type MatchHud,
   type MatchHudWingmanInfo,
@@ -271,6 +272,7 @@ export interface GlowDebugStats {
   celebrationFxActive: boolean;
   visiblePoiHudMarkers: number;
   boostDockVisible: boolean;
+  hudPreset: HudDensityPreset;
   saveLoadModalOpen: boolean;
   overdriveActive: boolean;
   overdriveRemainingSec: number;
@@ -394,6 +396,7 @@ export interface GlowDebugHook {
   };
   setTargetingMode(mode: TargetingMode): void;
   setTouchControlsMode(mode: TouchControlsMode): void;
+  setHudPreset(preset: HudDensityPreset): void;
   cycleTargetLock(): string | null;
   getNearbyDestructible(maxDist?: number, preferWithChildren?: boolean): DebugDestructibleTarget | null;
   damageStructure(id: string, damage: number, hitDir?: [number, number, number]): DamageResult;
@@ -881,9 +884,14 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
     } else {
       modal.close();
     }
-    onboardingGuide.setVisible(!ctx.isAnyModalOpen());
+    const isMinimalHud = settingsStore.get().hudPreset === 'minimal';
+    onboardingGuide.setVisible(!ctx.isAnyModalOpen() && !isMinimalHud);
     boostDock.setVisible(
-      ctx.isPlaying() && !controller.isGameOver && !ctx.isAnyModalOpen() && !controller.isReassembling,
+      ctx.isPlaying() &&
+        !controller.isGameOver &&
+        !ctx.isAnyModalOpen() &&
+        !controller.isReassembling &&
+        !isMinimalHud,
     );
     ctx.updatePoiHudMarkers(controller.getState());
   };
@@ -1167,6 +1175,10 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
         syncAvailable: Boolean(candidate),
         syncLabel: candidate?.label,
       });
+      ctx.updateHudState(controller.getState());
+    },
+    setHudPreset: (preset: HudDensityPreset) => {
+      settingsStore.update({ hudPreset: preset });
       ctx.updateHudState(controller.getState());
     },
     cycleTargetLock: () => {
@@ -2866,9 +2878,14 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
       openExclusiveDebugModal('saveLoad', () => saveController.showModal(initialTab)),
     closeSaveLoadModal: () => {
       saveController.closeModal();
-      onboardingGuide.setVisible(!ctx.isAnyModalOpen());
+      const isMinimalHud = settingsStore.get().hudPreset === 'minimal';
+      onboardingGuide.setVisible(!ctx.isAnyModalOpen() && !isMinimalHud);
       boostDock.setVisible(
-        ctx.isPlaying() && !controller.isGameOver && !ctx.isAnyModalOpen() && !controller.isReassembling,
+        ctx.isPlaying() &&
+          !controller.isGameOver &&
+          !ctx.isAnyModalOpen() &&
+          !controller.isReassembling &&
+          !isMinimalHud,
       );
       ctx.updatePoiHudMarkers(controller.getState());
     },
@@ -3344,6 +3361,7 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
         celebrationFxActive: celebrationFx.isActive(),
         visiblePoiHudMarkers: poiHudOverlay.getActiveCount(),
         boostDockVisible: boostDock.isVisible(),
+        hudPreset: settingsStore.get().hudPreset,
         saveLoadModalOpen: saveController.isModalOpen(),
         overdriveActive: overdriveState.active,
         overdriveRemainingSec: overdriveState.remainingSec,

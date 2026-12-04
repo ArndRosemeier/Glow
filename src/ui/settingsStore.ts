@@ -20,6 +20,7 @@ export type TargetingMode = 'homing' | 'predictive' | 'manual';
 export type AutoLockMode = 'autoCone' | 'tabOnly';
 export type BloomPreset = 'low' | 'medium' | 'high';
 export type MinimapOrientation = 'headingUp' | 'northUp';
+export type HudDensityPreset = 'minimal' | 'standard' | 'tactical';
 
 export interface GlowSettings {
   difficulty: DifficultyId;
@@ -37,12 +38,15 @@ export interface GlowSettings {
   invertLookY: boolean;
   invertFlightPitch: boolean;
   touchControls: TouchControlsMode;
+  hudPreset: HudDensityPreset;
   showHints: boolean;
   showTelemetry: boolean;
   showMinimap: boolean;
   minimapOrientation: MinimapOrientation;
   poiHudMarkers: PoiHudSettings;
 }
+
+export type GameSettings = GlowSettings;
 
 export const DEFAULT_GLOW_SETTINGS: Readonly<GlowSettings> = Object.freeze({
   difficulty: DEFAULT_DIFFICULTY,
@@ -60,7 +64,8 @@ export const DEFAULT_GLOW_SETTINGS: Readonly<GlowSettings> = Object.freeze({
   invertLookY: false,
   invertFlightPitch: false,
   touchControls: 'auto',
-  showHints: true,
+  hudPreset: 'standard',
+  showHints: false,
   showTelemetry: false,
   showMinimap: true,
   minimapOrientation: 'headingUp',
@@ -114,6 +119,10 @@ function sanitizeSettings(raw: Partial<GlowSettings> | null | undefined): GlowSe
     s.touchControls === 'auto' || s.touchControls === 'on' || s.touchControls === 'off'
       ? s.touchControls
       : DEFAULT_GLOW_SETTINGS.touchControls;
+  const hudPreset: HudDensityPreset =
+    s.hudPreset === 'minimal' || s.hudPreset === 'standard' || s.hudPreset === 'tactical'
+      ? s.hudPreset
+      : DEFAULT_GLOW_SETTINGS.hudPreset;
   const musicTheme: MusicThemeMode = isMusicThemeMode(s.musicTheme)
     ? s.musicTheme
     : DEFAULT_GLOW_SETTINGS.musicTheme;
@@ -142,6 +151,7 @@ function sanitizeSettings(raw: Partial<GlowSettings> | null | undefined): GlowSe
         ? s.invertFlightPitch
         : DEFAULT_GLOW_SETTINGS.invertFlightPitch,
     touchControls,
+    hudPreset,
     showHints: typeof s.showHints === 'boolean' ? s.showHints : DEFAULT_GLOW_SETTINGS.showHints,
     showTelemetry:
       typeof s.showTelemetry === 'boolean' ? s.showTelemetry : DEFAULT_GLOW_SETTINGS.showTelemetry,

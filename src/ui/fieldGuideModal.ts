@@ -1713,10 +1713,11 @@ export class FieldGuideModal extends BaseModal {
           <div class="gvec-fg-cluster">
             <div class="gvec-fg-cluster-title">COMBAT &amp; MORPH</div>
             <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">LMB</span><span class="gvec-fg-key-label">Fire Active Weapon</span></div>
+            <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">Q</span><span class="gvec-fg-key-label">Vehicle Signature Ability</span></div>
             <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">1–4</span><span class="gvec-fg-key-label">Morph Active Form</span></div>
             <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">SPACE/C</span><span class="gvec-fg-key-label">Ascend / Descend</span></div>
-            <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">TAB/Q</span><span class="gvec-fg-key-label">Lock / Clear Target</span></div>
-            <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">Z/X/V·B</span><span class="gvec-fg-key-label">Boost Dock / All Mods</span></div>
+            <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">TAB / SHIFT+TAB</span><span class="gvec-fg-key-label">Lock / Clear Target</span></div>
+            <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">Z/X/V·G·B</span><span class="gvec-fg-key-label">Overclock / Repair / Mods</span></div>
           </div>
 
           <div class="gvec-fg-cluster">
@@ -1724,7 +1725,8 @@ export class FieldGuideModal extends BaseModal {
             <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">E</span><span class="gvec-fg-key-label">Direct Sync / Overcharge</span></div>
             <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">J / M</span><span class="gvec-fg-key-label">Signals / World Map</span></div>
             <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">P</span><span class="gvec-fg-key-label">GameHub Multiplayer</span></div>
-            <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">H / ESC</span><span class="gvec-fg-key-label">Codex / Settings</span></div>
+            <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">I / K</span><span class="gvec-fg-key-label">3D Hangar / Saves</span></div>
+            <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">H / ESC</span><span class="gvec-fg-key-label">Field Manual / Menu</span></div>
             <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">U</span><span class="gvec-fg-key-label">Toggle Audio Mute</span></div>
           </div>
         </div>

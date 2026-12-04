@@ -416,12 +416,24 @@ def main() -> int:
                         return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
                     };
                     const valEl = document.querySelector('[data-ref="integrityVal"]');
+                    const topNavBtns = Array.from(document.querySelectorAll('.glow-hud-top-actions > button'));
+                    const statusEl = document.querySelector('.glow-hud-status');
+                    const hintsEl = document.querySelector('[data-ref="hints"]');
+                    const factionsEl = document.querySelector('[data-ref="factionsPanel"]');
+                    const hintsStyle = hintsEl ? getComputedStyle(hintsEl) : null;
+                    const factionsStyle = factionsEl ? getComputedStyle(factionsEl) : null;
                     return {
                         vw: window.innerWidth,
                         vh: window.innerHeight,
                         formStrip: rect('[data-ref="formStrip"]'),
                         integrityBar: rect('[data-ref="integrityBox"]'),
                         integrityText: valEl ? (valEl.textContent || '').trim() : '',
+                        topNavCount: topNavBtns.length,
+                        topNavLabels: topNavBtns.map((b) => (b.textContent || '').trim()),
+                        statusText: statusEl ? (statusEl.textContent || '').trim() : '',
+                        hintsVisible: Boolean(hintsStyle && hintsStyle.display !== 'none'),
+                        factionsVisible: Boolean(factionsStyle && factionsStyle.display !== 'none'),
+                        hasFormHint: Boolean(document.querySelector('[data-ref="formHint"]')),
                     };
                 }"""
             )
@@ -594,9 +606,15 @@ def main() -> int:
                     const rect = modal.getBoundingClientRect();
                     const diffBtns = Array.from(modal.querySelectorAll('[data-seg="difficulty"] [data-val]'));
                     const facBtns = Array.from(modal.querySelectorAll('[data-seg="allegianceFaction"] [data-val]'));
+                    const hudPresetBtns = Array.from(modal.querySelectorAll('[data-seg="hudPreset"] [data-val]'));
+                    const quickBtns = Array.from(modal.querySelectorAll('[data-ref="settingsQuickAccess"] button'));
                     const pillsUnclipped = [...diffBtns, ...facBtns].every((el) => {
                         const pr = el.getBoundingClientRect();
                         return pr.width > 40 && pr.height > 16 && pr.left >= rect.left && pr.right <= rect.right && pr.top >= rect.top && pr.bottom <= rect.bottom;
+                    });
+                    const hudPresetPillsValid = hudPresetBtns.length === 3 && hudPresetBtns.every((el) => {
+                        const pr = el.getBoundingClientRect();
+                        return pr.width > 40 && pr.height > 16 && pr.left >= rect.left && pr.right <= rect.right;
                     });
                     const poiToggles = modal.querySelectorAll('[data-poi-toggle]').length;
                     const poiPresets = modal.querySelectorAll('[data-poi-preset]').length;
@@ -615,6 +633,9 @@ def main() -> int:
                         vh: window.innerHeight,
                         diffPillCount: diffBtns.length,
                         allegiancePillCount: facBtns.length,
+                        hudPresetPillCount: hudPresetBtns.length,
+                        hudPresetPillsValid,
+                        quickAccessCount: quickBtns.length,
                         pillsUnclipped,
                         poiToggles,
                         poiPresets,
@@ -633,9 +654,14 @@ def main() -> int:
                     const rect = modal.getBoundingClientRect();
                     const diffBtns = Array.from(modal.querySelectorAll('[data-seg="difficulty"] [data-val]'));
                     const facBtns = Array.from(modal.querySelectorAll('[data-seg="allegianceFaction"] [data-val]'));
+                    const hudPresetBtns = Array.from(modal.querySelectorAll('[data-seg="hudPreset"] [data-val]'));
                     const pillsUnclipped = [...diffBtns, ...facBtns].every((el) => {
                         const pr = el.getBoundingClientRect();
                         return pr.width > 40 && pr.height > 16 && pr.left >= rect.left && pr.right <= rect.right && pr.top >= rect.top && pr.bottom <= rect.bottom;
+                    });
+                    const hudPresetPillsValid = hudPresetBtns.length === 3 && hudPresetBtns.every((el) => {
+                        const pr = el.getBoundingClientRect();
+                        return pr.width > 40 && pr.height > 16 && pr.left >= rect.left && pr.right <= rect.right;
                     });
                     const footerBtn = modal.querySelector('[data-action="reset"]');
                     const fRect = footerBtn ? footerBtn.getBoundingClientRect() : null;
@@ -650,6 +676,8 @@ def main() -> int:
                         vh: window.innerHeight,
                         diffPillCount: diffBtns.length,
                         allegiancePillCount: facBtns.length,
+                        hudPresetPillCount: hudPresetBtns.length,
+                        hudPresetPillsValid,
                         pillsUnclipped,
                         footerBottom: fRect ? fRect.bottom : 0,
                     };
@@ -1062,10 +1090,13 @@ def main() -> int:
                         const r = el.getBoundingClientRect();
                         return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
                     };
+                    const dockBoostBtn = document.querySelector('[data-ref="boostDock"] .gvec-bdock-boost');
+                    const dockBoostStyle = dockBoostBtn ? getComputedStyle(dockBoostBtn) : null;
                     return {
                         vw: window.innerWidth,
                         vh: window.innerHeight,
                         boostDock: rect('[data-ref="boostDock"]'),
+                        boostDockBoostHidden: Boolean(dockBoostStyle && dockBoostStyle.display === 'none'),
                         formStrip: rect('[data-ref="formStrip"]'),
                         integrityBar: rect('[data-ref="integrityBox"]'),
                         onboarding: rect('[data-ref="onboardingGuide"]'),
@@ -1741,6 +1772,8 @@ def main() -> int:
                     const pillEl = document.querySelector('[data-ref="gridHeatPill"]');
                     const statusEl = document.querySelector('.glow-hud-status');
                     const factionsEl = document.querySelector('[data-ref="factionsPanel"]');
+                    const factionsHiddenInStandard = Boolean(factionsEl && getComputedStyle(factionsEl).display === 'none');
+                    d.setHudPreset('tactical');
                     const pillStyle = pillEl ? getComputedStyle(pillEl) : null;
                     const pillRect = pillEl ? pillEl.getBoundingClientRect() : null;
                     const statusRect = statusEl ? statusEl.getBoundingClientRect() : null;
@@ -1755,6 +1788,7 @@ def main() -> int:
                         ribbonStats,
                         vw: window.innerWidth,
                         vh: window.innerHeight,
+                        factionsHiddenInStandard,
                         pillVisible: Boolean(pillStyle && pillStyle.display !== 'none'),
                         pillText: pillEl ? (pillEl.textContent || '').trim() : '',
                         pillRect: pillRect ? { left: pillRect.left, right: pillRect.right, top: pillRect.top, bottom: pillRect.bottom } : null,
@@ -1798,6 +1832,7 @@ def main() -> int:
             s48_calm_check = page.evaluate(
                 """() => {
                     const d = window.__GLOW_DEBUG__;
+                    d.setHudPreset('standard');
                     const calm = d.setGridHeat(0);
                     const pillEl = document.querySelector('[data-ref="gridHeatPill"]');
                     const pillStyle = pillEl ? getComputedStyle(pillEl) : null;
@@ -2129,6 +2164,9 @@ def main() -> int:
                         matchHud: rect('[data-ref="matchHud"]'),
                         carrierBanner: rect('[data-ref="matchStatusBanner"]'),
                         onboardingGuide: rect('[data-ref="onboardingGuide"]'),
+                        factionsPanel: rect('[data-ref="factionsPanel"]'),
+                        campaignCoresPill: rect('[data-ref="campaignCoresPill"]'),
+                        biomeBanner: rect('[data-ref="biomeBanner"]'),
                     };
                 }"""
             )
@@ -2157,8 +2195,8 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.046", (
-            f"Expected version === '0.046', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.047", (
+            f"Expected version === '0.047', got {final_stats.get('version')}"
         )
         assert (
             s1_stats.get("activeMusicTrack") == "ares_pulse"
@@ -2195,7 +2233,14 @@ def main() -> int:
         assert (
             s2_stats.get("gameplaySfxMuted") is False
             and s2_stats.get("boostDockVisible") is True
+            and s2_stats.get("hudPreset") == "standard"
             and len(s2_stats.get("unlockedForms", [])) == 4
+            and s2_layout.get("topNavCount") == 4
+            and s2_layout.get("hintsVisible") is False
+            and s2_layout.get("factionsVisible") is False
+            and s2_layout.get("hasFormHint") is False
+            and "V0." not in s2_layout.get("statusText", "")
+            and "HOMING" not in s2_layout.get("statusText", "")
             and s2_layout.get("formStrip") is not None
             and s2_layout.get("integrityBar") is not None
             and s2_layout["integrityBar"]["top"] >= s2_layout["formStrip"]["bottom"]
@@ -2206,7 +2251,7 @@ def main() -> int:
             )
             <= 2.5
             and "/" in s2_layout.get("integrityText", "")
-        ), f"Expected active play to unmute gameplay SFX, show Boost Dock, unlock 4 forms & center Integrity Bar below Form Strip in Shot 2: {s2_stats} / {s2_layout}"
+        ), f"Expected active play to unmute gameplay SFX, show calm standard HUD (4-button nav, hidden hints/factions, no dev chrome), unlock 4 forms & center Integrity Bar below Form Strip in Shot 2: {s2_stats} / {s2_layout}"
         assert (
             s44_stats.get("playing") is False
             and s44_stats.get("gameplaySfxMuted") is True
@@ -2275,6 +2320,9 @@ def main() -> int:
             and s10_layout is not None
             and s10_layout.get("diffPillCount") == 5
             and s10_layout.get("allegiancePillCount") == 4
+            and s10_layout.get("hudPresetPillCount") == 3
+            and s10_layout.get("hudPresetPillsValid") is True
+            and s10_layout.get("quickAccessCount") == 4
             and s10_layout.get("pillsUnclipped") is True
             and s10_layout.get("poiToggles") == 8
             and s10_layout.get("poiPresets") == 3
@@ -2286,6 +2334,8 @@ def main() -> int:
             and s10_tablet_layout is not None
             and s10_tablet_layout.get("diffPillCount") == 5
             and s10_tablet_layout.get("allegiancePillCount") == 4
+            and s10_tablet_layout.get("hudPresetPillCount") == 3
+            and s10_tablet_layout.get("hudPresetPillsValid") is True
             and s10_tablet_layout.get("pillsUnclipped") is True
             and s10_tablet_layout.get("top", -1) >= 0
             and s10_tablet_layout.get("bottom", 9999) <= s10_tablet_layout.get("vh", 0)
@@ -2388,6 +2438,7 @@ def main() -> int:
             and s30_layout.get("integrityBar") is not None
             and s30_layout.get("leftStick") is not None
             and s30_layout.get("primaryStack") is not None
+            and s30_layout.get("boostDockBoostHidden") is True
             and s30_layout["boostDock"]["bottom"] <= s30_layout["formStrip"]["top"]
             and s30_layout["formStrip"]["bottom"] <= s30_layout["integrityBar"]["top"]
             and s30_layout["integrityBar"]["bottom"] <= s30_layout["vh"]
@@ -2591,6 +2642,7 @@ def main() -> int:
         assert (
             s48_setup.get("heat", {}).get("tier") == 4
             and "APEX HUNT" in s48_setup.get("heat", {}).get("label", "")
+            and s48_setup.get("factionsHiddenInStandard") is True
             and s48_setup.get("pillVisible") is True
             and "HEAT 4" in s48_setup.get("pillText", "")
             and s48_setup.get("pillRect") is not None
@@ -2714,18 +2766,23 @@ def main() -> int:
                 s54_layout.get("onboardingGuide") is None
                 or s54_layout["carrierBanner"]["top"] >= s54_layout["onboardingGuide"]["bottom"]
             )
+            and s54_layout.get("factionsPanel") is None
+            and s54_layout.get("campaignCoresPill") is None
+            and s54_layout.get("biomeBanner") is not None
+            and "CAPTURE THE FLAG" in s54_layout["biomeBanner"].get("text", "")
             and final_stats.get("arenaHalfExtent") == 600
             and final_stats.get("overheadCeilingAgl") == 65
             and final_stats.get("carryingFlag") is True
             and final_stats.get("registeredShaders") == 4
             and final_stats.get("runtimeCompiles") == 0
             and final_stats.get("budgetViolations") == 0
-        ), f"Expected Shot 54 Competitive CTF Arena (±600m shrunk barrier, 65m ceiling, flag carrier -40% speed, 4 Neutral Wardens, 0 faction NPCs, CTF HUD & Carrier Banner, 4 shaders, 0 compiles): {s54_demo} / {s54_layout} / {final_stats}"
+        ), f"Expected Shot 54 Competitive CTF Arena (±600m shrunk barrier, 65m ceiling, flag carrier -40% speed, 4 Neutral Wardens, 0 faction NPCs, CTF HUD & Carrier Banner, suppressed open-world chrome, 4 shaders, 0 compiles): {s54_demo} / {s54_layout} / {final_stats}"
         assert len(shot_reports) == 54, f"Expected 54 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 54/54 screenshots captured, 0 errors, v0.046, 4 shaders, "
-            "0 runtime compiles, 2-Column Coalition War Room, Competitive CTF Arena + Overhead Ceiling, "
+            "\nVISUAL VERIFICATION PASSED: 54/54 screenshots captured, 0 errors, v0.047, 4 shaders, "
+            "0 runtime compiles, Calm HUD Density Presets (Minimal/Standard/Tactical), "
+            "2-Column Coalition War Room, Competitive CTF Arena + Overhead Ceiling, "
             "Coalition Grid War Frontline, Citadel Assault Nexus Conduit Surge, World Perimeter Barrier "
             "& 3D Vehicle Hangar verified."
         )

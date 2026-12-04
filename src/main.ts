@@ -178,6 +178,7 @@ import {
   WorldMapModal,
   WorldMapStore,
   applyCanvasTouchLock,
+  computeCentralArcAvoidRects,
   createUpgradeModalViewState,
   getActiveFormOverclockSlots,
   projectPoiHudMarkers,
@@ -185,6 +186,7 @@ import {
   type CelebrationEvent,
   type FormStripSlotHud,
   type GlowSettings,
+  type HudDensityPreset,
   type HudMultiplayerRoomState,
   type MarkerCollisionCandidate,
   type MatchHudWingmanInfo,
@@ -614,6 +616,14 @@ function bootstrap(): void {
     onOpenHangar: () => {
       openVehicleHangarRef?.();
     },
+    onOpenFieldGuide: () => {
+      openFieldGuide();
+    },
+    onOpenChangelog: () => {
+      resetInputs();
+      closeOtherModals('changelog');
+      changelogModal.open();
+    },
     onReplayOnboarding: () => {
       replayOnboardingHints();
       settingsModal.close();
@@ -642,6 +652,9 @@ function bootstrap(): void {
     onUiInteract: () => playUiChime(0.45, 1.18),
     onClose: () => {
       resetInputs();
+      if (playing) {
+        hudRef?.peekFactions(4.5);
+      }
     },
   });
 
@@ -1314,8 +1327,11 @@ function bootstrap(): void {
     syncActiveFactionWeaponProfileRef?.();
   };
 
+  let activeHudPreset: HudDensityPreset = settingsStore.get().hudPreset;
+
   const applySettings = (s: Readonly<GlowSettings>): void => {
     activeDifficultyPreset = getDifficultyPreset(s.difficulty);
+    activeHudPreset = s.hudPreset;
     targetingSystem.setOptions(s.targetingMode, s.autoLockMode);
     audio.setMasterVolume(s.masterVolume);
     audio.setMusicVolume(s.musicVolume);
@@ -1350,11 +1366,21 @@ function bootstrap(): void {
     vehicleHangarModal.setActiveAllegiance(s.allegianceFaction);
     touchControls.setMode(s.touchControls);
     syncTouchUiState();
+    hud.setHudPreset(s.hudPreset);
     hud.setHintsVisible(s.showHints);
     hud.setTelemetryVisible(s.showTelemetry);
-    minimap.setVisible(playing && s.showMinimap);
+    minimap.setVisible(playing && s.showMinimap && s.hudPreset !== 'minimal');
     minimap.setOrientation(s.minimapOrientation);
     activePoiHudSettings = s.poiHudMarkers;
+    if (controllerRef) {
+      const dockAllowed =
+        playing &&
+        !controllerRef.isGameOver &&
+        !isAnyModalOpen() &&
+        !controllerRef.isReassembling &&
+        s.hudPreset !== 'minimal';
+      boostDock.setVisible(dockAllowed);
+    }
   };
   applySettings(settingsStore.get());
   settingsStore.subscribe(applySettings);
@@ -5269,13 +5295,20 @@ function bootstrap(): void {
 
   let latestPoiAvoidRects: ScreenMarkerRect[] = [];
 
+  const isTopBannerSuppressingGuide = (): boolean =>
+    latestSovereignRaidHud !== null ||
+    matchHud.getActiveBriefing() !== null ||
+    matchHud.isStatusBannerVisible() ||
+    matchHud.isVictoryVisible() ||
+    celebrationBanner.isActive();
+
   const resolvePilotLabelsAndAvoidRects = (
     rawLabels: readonly ProjectedRemoteLabel[],
     viewportW: number,
     viewportH: number,
     matchScoreboardVisible: boolean,
   ): { labels: ProjectedRemoteLabel[]; avoidRects: ScreenMarkerRect[] } => {
-    const fixedAvoid: ScreenMarkerRect[] = [];
+    const fixedAvoid: ScreenMarkerRect[] = computeCentralArcAvoidRects(viewportW, viewportH);
     const locked = latestTargetingHud.locked;
     if (locked && locked.onScreen) {
       fixedAvoid.push({
@@ -5352,7 +5385,7 @@ function bootstrap(): void {
       },
       avoidRects: fixedAvoid,
       gapPx: 6,
-      passes: 4,
+      passes: 5,
     });
 
     const avoidRects: ScreenMarkerRect[] = [...fixedAvoid];
@@ -5381,7 +5414,14 @@ function bootstrap(): void {
     avoidRects: readonly ScreenMarkerRect[] = latestPoiAvoidRects,
   ): void => {
     const isCompMode = isCompetitiveArenaMode(matchModeController.getRules().campaignStyle);
-    if (!playing || controller.isGameOver || isAnyModalOpen() || state.reassembling || isCompMode) {
+    if (
+      !playing ||
+      controller.isGameOver ||
+      isAnyModalOpen() ||
+      state.reassembling ||
+      isCompMode ||
+      activeHudPreset === 'minimal'
+    ) {
       poiHudOverlay.setVisible(false);
       return;
     }
@@ -5442,8 +5482,8 @@ function bootstrap(): void {
       }
     }
 
-    // Build avoid rects so on-screen objective markers (e.g. ENEMY FLAG) never sit on top of locked target brackets
-    const waypointAvoidRects: WaypointAvoidRect[] = [];
+    // Build avoid rects so on-screen objective markers never sit on top of locked target brackets or central Speed/Energy arcs
+    const waypointAvoidRects: WaypointAvoidRect[] = computeCentralArcAvoidRects(viewportW, viewportH);
     const locked = latestTargetingHud.locked;
     if (locked && locked.onScreen) {
       waypointAvoidRects.push({
@@ -5488,6 +5528,10 @@ function bootstrap(): void {
       viewportH,
     });
 
+    if (isTopBannerSuppressingGuide() || isCompMode || activeHudPreset === 'minimal') {
+      onboardingGuide.setVisible(false);
+    }
+
     const { labels: remoteLabels, avoidRects } = resolvePilotLabelsAndAvoidRects(
       rawRemoteLabels,
       viewportW,
@@ -5506,6 +5550,8 @@ function bootstrap(): void {
     const activeVehicleSpec = getFactionVehicle(activeVehicleFaction, controller.activeFormId);
     hud.update({
       dt: hudDt,
+      hudPreset: activeHudPreset,
+      competitiveArena: isCompMode,
       speed: state.speed,
       maxSpeed: state.maxSpeed,
       boosting: state.boosting,
@@ -5597,6 +5643,7 @@ function bootstrap(): void {
     }
     boostDock.update({
       visible: dockVisible,
+      hudPreset: activeHudPreset,
       activeFormId: controller.activeFormId,
       mode: state.mode,
       boosting: state.boosting,
@@ -5690,6 +5737,7 @@ function bootstrap(): void {
     celebrationBanner.clear();
     celebrationFx.reset();
     hud.clearFormSlotHighlights();
+    hud.resetFactionPeekState();
     settingsModal.setInActiveRun(false);
     vehicleHangarModal.setInActiveRun(false);
     onboardingGuide.setVisible(false);
@@ -5936,12 +5984,13 @@ function bootstrap(): void {
 
     saveController.onRunStarted(mode, snapshot);
 
+    hud.resetFactionPeekState();
     hud.hideModeSelect();
     hud.hideGameOver();
     playing = true;
     audio.setGameplaySfxMuted(false);
     audio.playSfx('ui_chime', { volume: 0.72 });
-    minimap.setVisible(settingsStore.get().showMinimap);
+    minimap.setVisible(settingsStore.get().showMinimap && activeHudPreset !== 'minimal');
     settingsModal.setInActiveRun(true);
     vehicleHangarModal.setInActiveRun(true, mode);
     syncUpgradeModifiers({ silent: true });
@@ -6124,6 +6173,9 @@ function bootstrap(): void {
       cycleTabLockTarget();
     },
     onClearTargetLock: () => targetingSystem.clearLock(),
+    onTabPeekChange: (held) => {
+      hud.setFactionPeekHeld(held);
+    },
     onTriggerVehicleAbility: () => {
       triggerActiveVehicleAbility();
     },
@@ -7350,7 +7402,8 @@ function bootstrap(): void {
           )
         : null;
 
-    if (playing && latestSovereignRaidHud === null && !isCompArenaNow) {
+    const topBannerActive = isTopBannerSuppressingGuide();
+    if (playing && !topBannerActive && !isCompArenaNow && activeHudPreset !== 'minimal') {
       onboardingGuide.setVisible(true);
       const px = state.position.x;
       const pz = state.position.z;
@@ -7382,6 +7435,7 @@ function bootstrap(): void {
         nearRelicShrine,
         nearFriendlyActorOrGate: latestSyncCandidate !== null,
         modalOpen: isAnyModalOpen(),
+        bannerActive: topBannerActive,
       });
     } else {
       onboardingGuide.setVisible(false);

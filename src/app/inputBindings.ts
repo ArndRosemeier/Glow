@@ -35,6 +35,7 @@ export interface InputBindingsContext {
   onToggleTelemetry: () => void;
   onCycleTabLock: () => void;
   onClearTargetLock: () => void;
+  onTabPeekChange?: (held: boolean) => void;
   onTriggerVehicleAbility?: () => void;
   onExecuteSync: () => void;
   onToggleOverclockSlot: (slotIndex: 0 | 1) => void;
@@ -129,6 +130,7 @@ export function installInputBindings(ctx: InputBindingsContext): InputBindingHan
     rmbSteeringHeld = false;
     pendingSteerYawDelta = 0;
     pendingSteerPitchDelta = 0;
+    ctx.onTabPeekChange?.(false);
   };
 
   const onKeyDown = (e: KeyboardEvent): void => {
@@ -193,6 +195,7 @@ export function installInputBindings(ctx: InputBindingsContext): InputBindingHan
     if (e.code === 'Tab') {
       e.preventDefault();
       if (!e.repeat && ctx.isPlaying() && !ctx.isAnyModalOpen()) {
+        ctx.onTabPeekChange?.(true);
         if (e.shiftKey) {
           ctx.onClearTargetLock();
         } else {
@@ -281,6 +284,10 @@ export function installInputBindings(ctx: InputBindingsContext): InputBindingHan
   };
 
   const onKeyUp = (e: KeyboardEvent): void => {
+    if (e.code === 'Tab') {
+      ctx.onTabPeekChange?.(false);
+      return;
+    }
     if (e.code === 'AltLeft' || e.code === 'AltRight') {
       altFreeLookHeld = false;
       altMouseDragging = false;

@@ -24,22 +24,32 @@ import type {
   AutoLockMode,
   BloomPreset,
   GlowSettings,
+  HudDensityPreset,
   MinimapOrientation,
   SettingsStore,
   TargetingMode,
 } from './settingsStore.ts';
 import type { TouchControlsMode } from './touchControls.ts';
 import { BaseModal } from './baseModal.ts';
+import { APP_VERSION } from '../version.ts';
 
 export interface SettingsModalCallbacks {
   onClose?: () => void;
   onOpenSaves?: () => void;
   onOpenHangar?: () => void;
+  onOpenFieldGuide?: () => void;
+  onOpenChangelog?: () => void;
   onReplayOnboarding?: () => void;
   onReturnToTitle?: () => void;
   onCycleMusicTheme?: () => void;
   onUiInteract?: () => void;
 }
+
+const HUD_PRESET_DESCRIPTIONS: Record<HudDensityPreset, string> = {
+  minimal: 'Cinematic view — center arc, brief zone banner, and Integrity only when damaged.',
+  standard: 'Calm default — hides Faction Standing (peeks 4.5s on change/TAB) & locked Overclocks.',
+  tactical: 'Full cockpit — keeps Faction Standing, Perks, and full Boost Dock always visible.',
+};
 
 const TARGETING_DESCRIPTIONS: Record<TargetingMode, string> = {
   homing: 'Locked Energy Bolts curve smoothly in a glowing Tron arc toward the locked target.',
@@ -91,6 +101,7 @@ export class SettingsModal extends BaseModal {
   private difficultyDescEl: HTMLDivElement | null = null;
   private allegianceDescEl: HTMLDivElement | null = null;
   private targetingDescEl: HTMLDivElement | null = null;
+  private hudPresetDescEl: HTMLDivElement | null = null;
   private musicThemeDescEl: HTMLDivElement | null = null;
   private trackPillEl: HTMLButtonElement | null = null;
   private returnTitleBtnEl: HTMLButtonElement | null = null;
@@ -196,16 +207,26 @@ export class SettingsModal extends BaseModal {
 
     return /* html */ `
       <div class="gvec-panel" style="width:min(680px,94vw);max-height:90vh;display:flex;flex-direction:column;padding:16px 24px;">
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;flex-shrink:0;">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;flex-shrink:0;">
           <div>
-            <div style="font-family:var(--font-sans);font-size:18px;font-weight:700;letter-spacing:0.26em;text-shadow:0 0 18px rgba(44,246,255,0.45);">SYSTEM SETTINGS</div>
-            <div style="font-family:var(--font-mono);font-size:9.5px;letter-spacing:0.18em;color:var(--gvec-text-dim);margin-top:1px;">DIFFICULTY · ALLEGIANCE · FIRE-CONTROL · HUD MARKERS · AUDIO</div>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span style="font-family:var(--font-sans);font-size:18px;font-weight:700;letter-spacing:0.26em;text-shadow:0 0 18px rgba(44,246,255,0.45);">SYSTEM SETTINGS</span>
+              <span class="gvec-badge gvec-badge-latest" data-ref="settingsVersionBadge">v${APP_VERSION}</span>
+            </div>
+            <div style="font-family:var(--font-mono);font-size:9.5px;letter-spacing:0.18em;color:var(--gvec-text-dim);margin-top:1px;">DIFFICULTY · ALLEGIANCE · HUD DENSITY · FIRE-CONTROL · AUDIO</div>
           </div>
           <button type="button" class="gvec-icon-btn" data-action="close">ESC ✕</button>
         </div>
 
+        <div data-ref="settingsQuickAccess" style="display:grid;grid-template-columns:1.52fr 1.04fr 0.78fr 0.84fr;gap:5px;margin-bottom:8px;flex-shrink:0;">
+          <button type="button" class="gvec-icon-btn" data-action="open-hangar" data-ref="openHangarBtn" style="justify-content:center;padding:5px 6px;font-size:8.6px;white-space:nowrap;border-color:rgba(46,230,255,0.62);color:#aef9ff;" title="Inspect all 16 Faction Vehicles in interactive 3D (I)">&#9672; 3D VEHICLE HANGAR [I]</button>
+          <button type="button" class="gvec-icon-btn" data-action="open-field-guide" data-ref="openFieldGuideBtn" style="justify-content:center;padding:5px 6px;font-size:8.6px;white-space:nowrap;border-color:rgba(36,255,158,0.52);color:#a6ffda;" title="Animated Field Manual &amp; Controls (H)">FIELD GUIDE [H]</button>
+          <button type="button" class="gvec-icon-btn" data-action="open-saves" data-ref="openSavesQuickBtn" style="justify-content:center;padding:5px 6px;font-size:8.6px;white-space:nowrap;border-color:rgba(44,246,255,0.48);color:#cefaff;" title="Grid Archives — Save &amp; Load (K)">SAVES [K]</button>
+          <button type="button" class="gvec-icon-btn" data-action="open-changelog" data-ref="openChangelogBtn" style="justify-content:center;padding:5px 6px;font-size:8.6px;white-space:nowrap;border-color:rgba(255,190,46,0.52);color:#ffe28a;" title="Release Notes — What's New">WHAT&apos;S NEW</button>
+        </div>
+
         <div class="gvec-scroll" style="flex:1;min-height:0;overflow-y:auto;padding-right:6px;">
-        <div class="gvec-section-title" style="margin-top:4px;">Difficulty &amp; Allegiance</div>
+        <div class="gvec-section-title" style="margin-top:2px;">Difficulty &amp; Allegiance</div>
         <div class="gvec-row" style="flex-direction:column;align-items:stretch;gap:5px;">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
             <div class="gvec-row-label">Difficulty</div>
@@ -218,7 +239,6 @@ export class SettingsModal extends BaseModal {
         <div class="gvec-row" style="flex-direction:column;align-items:stretch;gap:6px;">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
             <div class="gvec-row-label">Faction Allegiance</div>
-            <button type="button" class="gvec-icon-btn" data-action="open-hangar" data-ref="openHangarBtn" style="padding:3px 9px;font-size:9px;border-color:rgba(46,230,255,0.62);color:#aef9ff;" title="Inspect all 16 Faction Vehicles in interactive 3D (I)">&#9672; 3D VEHICLE HANGAR [I]</button>
           </div>
           <div class="gvec-seg-group" data-seg="allegianceFaction" style="width:100%;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;">
             ${allegianceBtnsHtml}
@@ -340,7 +360,18 @@ export class SettingsModal extends BaseModal {
           </button>
         </div>
 
-        <div class="gvec-section-title">Display &amp; Camera</div>
+        <div class="gvec-section-title">HUD &amp; Camera</div>
+        <div class="gvec-row">
+          <div class="gvec-row-meta">
+            <div class="gvec-row-label">HUD Density</div>
+            <div class="gvec-row-desc" data-ref="hudPresetDesc"></div>
+          </div>
+          <div class="gvec-seg-group" data-seg="hudPreset">
+            <button type="button" class="gvec-seg-btn" data-val="minimal">MINIMAL</button>
+            <button type="button" class="gvec-seg-btn" data-val="standard">STANDARD</button>
+            <button type="button" class="gvec-seg-btn" data-val="tactical">TACTICAL</button>
+          </div>
+        </div>
         <div class="gvec-row">
           <div class="gvec-row-meta">
             <div class="gvec-row-label">HDR Bloom</div>
@@ -419,10 +450,10 @@ export class SettingsModal extends BaseModal {
         <div class="gvec-row">
           <div class="gvec-row-meta">
             <div class="gvec-row-label">Keybind Hints</div>
-            <div class="gvec-row-desc">Show compact control strip at bottom-left.</div>
+            <div class="gvec-row-desc">Show compact control strip at bottom-left (all controls live in [H] Field Guide).</div>
           </div>
           <button type="button" class="gvec-toggle" data-toggle="showHints">
-            <span data-label>ON</span><span class="gvec-toggle-pip"></span>
+            <span data-label>OFF</span><span class="gvec-toggle-pip"></span>
           </button>
         </div>
         <div class="gvec-row">
@@ -462,6 +493,7 @@ export class SettingsModal extends BaseModal {
     this.difficultyDescEl = root.querySelector('[data-ref="difficultyDesc"]');
     this.allegianceDescEl = root.querySelector('[data-ref="allegianceDesc"]');
     this.targetingDescEl = root.querySelector('[data-ref="targetingDesc"]');
+    this.hudPresetDescEl = root.querySelector('[data-ref="hudPresetDesc"]');
     this.musicThemeDescEl = root.querySelector('[data-ref="musicThemeDesc"]');
     this.trackPillEl = root.querySelector('[data-ref="activeTrackPill"]');
     this.returnTitleBtnEl = root.querySelector('[data-ref="returnTitleBtn"]');
@@ -481,6 +513,8 @@ export class SettingsModal extends BaseModal {
     this.bindAction('reset', () => this.store.resetDefaults(), this.callbacks.onUiInteract);
     this.bindAction('open-saves', () => this.callbacks.onOpenSaves?.(), this.callbacks.onUiInteract);
     this.bindAction('open-hangar', () => this.callbacks.onOpenHangar?.(), this.callbacks.onUiInteract);
+    this.bindAction('open-field-guide', () => this.callbacks.onOpenFieldGuide?.(), this.callbacks.onUiInteract);
+    this.bindAction('open-changelog', () => this.callbacks.onOpenChangelog?.(), this.callbacks.onUiInteract);
     this.bindAction('return-title', () => this.callbacks.onReturnToTitle?.(), this.callbacks.onUiInteract);
     this.bindAction('cycle-track', () => this.callbacks.onCycleMusicTheme?.(), this.callbacks.onUiInteract);
     this.bindAction('replay-onboarding', () => this.callbacks.onReplayOnboarding?.(), this.callbacks.onUiInteract);
@@ -492,6 +526,7 @@ export class SettingsModal extends BaseModal {
         | 'targetingMode'
         | 'autoLockMode'
         | 'musicTheme'
+        | 'hudPreset'
         | 'bloomPreset'
         | 'minimapOrientation'
         | 'touchControls';
@@ -510,6 +545,8 @@ export class SettingsModal extends BaseModal {
             this.store.update({ autoLockMode: val as AutoLockMode });
           } else if (key === 'musicTheme' && val) {
             this.store.update({ musicTheme: val as MusicThemeMode });
+          } else if (key === 'hudPreset' && val) {
+            this.store.update({ hudPreset: val as HudDensityPreset });
           } else if (key === 'bloomPreset' && val) {
             this.store.update({ bloomPreset: val as BloomPreset });
           } else if (key === 'minimapOrientation' && val) {
@@ -621,6 +658,9 @@ export class SettingsModal extends BaseModal {
     if (this.targetingDescEl) {
       this.targetingDescEl.textContent = TARGETING_DESCRIPTIONS[s.targetingMode];
     }
+    if (this.hudPresetDescEl) {
+      this.hudPresetDescEl.textContent = HUD_PRESET_DESCRIPTIONS[s.hudPreset];
+    }
     if (this.musicThemeDescEl) {
       this.musicThemeDescEl.textContent =
         s.musicTheme === 'auto'
@@ -660,6 +700,7 @@ export class SettingsModal extends BaseModal {
     syncSeg('targetingMode', s.targetingMode);
     syncSeg('autoLockMode', s.autoLockMode);
     syncSeg('musicTheme', s.musicTheme);
+    syncSeg('hudPreset', s.hudPreset);
     syncSeg('bloomPreset', s.bloomPreset);
     syncSeg('minimapOrientation', s.minimapOrientation);
     syncSeg('touchControls', s.touchControls);

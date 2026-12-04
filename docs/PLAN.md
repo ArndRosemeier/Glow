@@ -444,3 +444,23 @@ Healthy StarCraft-style asymmetric rock-paper-scissors triangle without any auto
   - `npm run balance:sim`: exit `0` (all 4 balance gates passing across `3,640` deterministic battles: `2,880` 1v1 + `600` 4v4 + `160` 2v2).
   - `python3 scripts/verify-visual.py`: exit `0` — `54/54` screenshots captured, `0` console/page errors, `v0.046`, `4` canonical shaders, `0` runtime compiles, `0` budget violations.
   - `python3 scripts/playtest-session.py`: exit `0` — `8/8` scenarios verified, `11/11` screenshots captured, `0` console/page errors, `4` canonical shaders, `0` runtime compiles, `v0.046`.
+
+---
+
+## 21. Glow v0.047 — Calm Gameplay HUD, 3 HUD Density Presets & Progressive Disclosure
+
+- [x] **Calm Live Gameplay HUD & 4-Button Top Nav (`src/ui/hud.ts`, `src/ui/settingsModal.ts`, `src/app/inputBindings.ts`, `src/main.ts`)**:
+  - Decluttered the top-left status pill to show strictly Mode, Quanta, and Sovereign Cores (suppressing Cores in Competitive Arenas), removed duplicate Quanta from the Faction Standing panel and clipped keybind text from the bottom Morph strip, and defaulted bottom-left keybind hints (`showHints`) to `false` (toggleable in Settings).
+  - Collapsed the 8-button top-right action bar into 4 crisp buttons (`MAP [M]`, `MODS [B]`, `NET [P]`, `MENU [ESC]`) while keeping every direct hotkey (`I`, `H`, `K`, `P`, `B`, `M`, `ESC`) active and adding Quick Access shortcuts (`3D Hangar`, `Field Guide`, `Saves`, `What's New`) inside Pause/Settings.
+- [x] **3-Preset HUD Density System & Progressive Disclosure (`src/ui/settingsStore.ts`, `src/ui/settingsModal.ts`, `src/ui/hud.ts`, `src/ui/boostDock.ts`, `src/main.ts`, `src/app/debugHarness.ts`)**:
+  - Added persisted `hudPreset: 'minimal' | 'standard' | 'tactical'` (`standard` default) in Settings (`HUD & Camera`).
+  - `Standard` auto-hides the Faction Standing panel until standing changes, a perk unlocks, or the pilot holds `Tab`/opens the World Map (`4.5s` peek), and hides locked Overclock placeholders in the Boost Dock; `Tactical` restores full permanent cockpit panels; `Minimal` strips peripheral chrome down to the central Speed/Energy arc, brief zone transitions, and Integrity when damaged; pure Competitive Arenas (`capture_the_flag` & `stock_tournament`) always suppress open-world Faction, Signal, and Cores panels.
+- [x] **Zero Stacking Collisions, Central Arc Safe Zone & Copy/Contrast Fixes (`src/ui/onboardingGuide.ts`, `src/ui/matchHud.ts`, `src/ui/poiHudMarkers.ts`, `src/ui/fieldGuideModal.ts`, `src/ui/hud.ts`, `tests/hudClutterAndPresets.test.ts`, `tests/onboardingAndFieldGuide.test.ts`)**:
+  - Auto-hid the onboarding `GUIDE` strip whenever Match Briefings, Sovereign Boss Bars, or Celebration/Status Banners are active; pushed 3D floating pilot nameplates & world markers clear of the central Speed/Energy arc; removed duplicate `BOOST` buttons on Tablet Touch controls; boosted Capture the Flag & Stock Tournament zone banner readability on a high-contrast dark pill; updated Field Manual Chapter 1 (`Q` Signature Ability, `TAB / SHIFT+TAB` Target Lock) and Title Screen copy (`4 Match Modes`); and added `tests/hudClutterAndPresets.test.ts` + extended `scripts/verify-visual.py` layout assertions.
+- [x] **Visual Inspection & 4-Gate Release Verification (`v0.047`)**:
+  - Visually inspected `reports/visual/02_origami_3p_spawn.png` (calm open-world HUD, 4-button top nav, clean morph strip & boost dock, hidden keybind hints & auto-hidden faction panel) and `reports/playtest/pt11_tournament_spectator.png` (high-contrast Stock Tournament zone banner, zero stacking collisions, clean spectator orbit & scoreboard).
+  - `npm run check`: exit `0` (`tsc --noEmit`, Vitest `61/61` files / `454/454` tests, `test:tools` `50/50` tests, `dup:candidates`, `repeated:code`, `vite build`).
+  - `npm run balance:sim`: exit `0` (all 4 balance gates passing across `3,640` deterministic battles: `2,880` 1v1 + `600` 4v4 + `160` 2v2).
+  - `python3 scripts/verify-visual.py`: exit `0` — `54/54` screenshots captured (`1280×720` + `1024×768`), `0` console/page errors, `v0.047`, `4` canonical shaders, `0` runtime compiles, `0` budget violations.
+  - `python3 scripts/playtest-session.py`: exit `0` — `8/8` scenarios verified, `11/11` screenshots captured, `0` console/page errors, `4` canonical shaders, `0` runtime compiles, `v0.047`.
+

@@ -636,7 +636,7 @@ describe('FieldGuideModal', () => {
     expect(html).toContain('Ironman');
     expect(html).toContain('[AI] Wingmen');
 
-    for (const key of ['WASD', 'RMB', 'MMB', 'SHIFT', 'SPACE/C', 'LMB', 'TAB/Q', '1–4', 'E', 'M', 'P', 'H', 'U', 'ESC', 'SCROLL']) {
+    for (const key of ['WASD', 'RMB', 'MMB', 'SHIFT', 'SPACE/C', 'LMB', 'TAB / SHIFT+TAB', 'Q', '1–4', 'E', 'M', 'P', 'H', 'U', 'ESC', 'SCROLL']) {
       expect(html).toContain(key);
     }
 

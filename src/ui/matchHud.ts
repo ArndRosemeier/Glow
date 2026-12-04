@@ -743,6 +743,8 @@ export class MatchHud {
   private lastVictorySig = '';
   private lastBriefingSig = '';
   private lastWaypoint: ProjectedObjectiveWaypoint | null = null;
+  private statusBannerVisible = false;
+  private victoryVisible = false;
 
   private briefingMode: MatchModeId | null = null;
   private briefingTitle = '';
@@ -885,6 +887,14 @@ export class MatchHud {
     return this.lastWaypoint;
   }
 
+  isStatusBannerVisible(): boolean {
+    return this.statusBannerVisible;
+  }
+
+  isVictoryVisible(): boolean {
+    return this.victoryVisible;
+  }
+
   update(state: MatchHudUpdateState): void {
     const safeDt = Math.max(0, Math.min(0.25, state.dt ?? 0));
     if (this.briefingRemainingSec > 0) {
@@ -925,29 +935,30 @@ export class MatchHud {
     }
 
     // Top-center Competitive Status Banner (Flag Carrier / Eliminated Spectator / Warden Bounty Lock)
-    if (this.statusBannerEl) {
-      let bannerText = '';
-      let bannerAccent = '#ffbe2e';
-      if (state.visible && !state.telemetryOpen && snap.phase === 'active') {
-        const ctf = war.ctf;
-        const localCarrying =
-          ctf !== undefined &&
-          (ctf.flags.harmonic_pact.carrierPilotId === state.localPilotId ||
-            ctf.flags.iron_concord.carrierPilotId === state.localPilotId);
-        const localStock = war.tournament?.stocks.find((s) => s.pilotId === state.localPilotId);
-        const localBounty = war.wardenBounties?.find((b) => b.pilotId === state.localPilotId);
+    let bannerText = '';
+    let bannerAccent = '#ffbe2e';
+    if (state.visible && !state.telemetryOpen && snap.phase === 'active') {
+      const ctf = war.ctf;
+      const localCarrying =
+        ctf !== undefined &&
+        (ctf.flags.harmonic_pact.carrierPilotId === state.localPilotId ||
+          ctf.flags.iron_concord.carrierPilotId === state.localPilotId);
+      const localStock = war.tournament?.stocks.find((s) => s.pilotId === state.localPilotId);
+      const localBounty = war.wardenBounties?.find((b) => b.pilotId === state.localPilotId);
 
-        if (localStock?.eliminated) {
-          bannerText = '✕ ELIMINATED · SPECTATOR ORBIT · AWAITING MATCH CONCLUSION';
-          bannerAccent = '#ff4270';
-        } else if (localCarrying) {
-          bannerText = '⚑ CARRYING FLAG · -40% SPD · 30M CAP · RETURN TO STAND';
-          bannerAccent = '#ffbe2e';
-        } else if (localBounty && localBounty.remainingSec > 0) {
-          bannerText = `⚠ WARDEN BOUNTY LOCK (${Math.ceil(localBounty.remainingSec)}S) · NEUTRAL WARDENS HUNTING`;
-          bannerAccent = '#dceeff';
-        }
+      if (localStock?.eliminated) {
+        bannerText = '✕ ELIMINATED · SPECTATOR ORBIT · AWAITING MATCH CONCLUSION';
+        bannerAccent = '#ff4270';
+      } else if (localCarrying) {
+        bannerText = '⚑ CARRYING FLAG · -40% SPD · 30M CAP · RETURN TO STAND';
+        bannerAccent = '#ffbe2e';
+      } else if (localBounty && localBounty.remainingSec > 0) {
+        bannerText = `⚠ WARDEN BOUNTY LOCK (${Math.ceil(localBounty.remainingSec)}S) · NEUTRAL WARDENS HUNTING`;
+        bannerAccent = '#dceeff';
       }
+    }
+    this.statusBannerVisible = bannerText.length > 0;
+    if (this.statusBannerEl) {
       if (bannerText) {
         this.statusBannerEl.classList.remove('hidden');
         const sig = `${bannerAccent}|${bannerText}`;
@@ -963,8 +974,9 @@ export class MatchHud {
     }
 
     // Victory banner
+    this.victoryVisible = Boolean(state.visible && snap.phase === 'victory');
     if (this.victoryEl) {
-      if (state.visible && snap.phase === 'victory') {
+      if (this.victoryVisible) {
         this.victoryEl.classList.remove('hidden');
         const kicker =
           snap.victoryReason === 'ctf_cap_limit' || snap.victoryReason === 'ctf_timer'

@@ -94,6 +94,7 @@ export interface OnboardingContext {
   readonly nearRelicShrine: boolean;
   readonly nearFriendlyActorOrGate: boolean;
   readonly modalOpen: boolean;
+  readonly bannerActive?: boolean;
 }
 
 export interface OnboardingGuideCallbacks {
@@ -251,7 +252,7 @@ export function selectOnboardingStep(
   store: OnboardingStore,
   ctx: OnboardingContext,
 ): OnboardingStepId | null {
-  if (ctx.modalOpen || store.isDismissed() || store.isAllCompleted()) {
+  if (ctx.modalOpen || ctx.bannerActive || store.isDismissed() || store.isAllCompleted()) {
     return null;
   }
 

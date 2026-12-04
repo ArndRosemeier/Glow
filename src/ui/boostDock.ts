@@ -15,6 +15,7 @@ import {
   injectStyleOnce,
   resolveUiMountTarget,
 } from './designTokens.ts';
+import type { HudDensityPreset } from './settingsStore.ts';
 
 export const BOOST_DOCK_STYLE_ID = 'glow-boost-dock-styles';
 
@@ -49,6 +50,7 @@ export interface BoostDockState {
   readonly integrity?: number;
   readonly maxIntegrity?: number;
   readonly repairCooldownSec?: number;
+  readonly hudPreset?: HudDensityPreset;
   readonly visible: boolean;
 }
 
@@ -608,7 +610,9 @@ body.glow-touch-active .gvec-boost-dock {
   gap: 3px;
 }
 
-body.glow-touch-active .gvec-boost-dock .gvec-bdock-kbd {
+body.glow-touch-active .gvec-boost-dock .gvec-bdock-kbd,
+body.glow-touch-active .gvec-boost-dock .gvec-bdock-boost,
+body.glow-touch-active .gvec-boost-dock .gvec-bdock-divider-boost {
   display: none;
 }
 
@@ -706,6 +710,8 @@ export class BoostDockOverlay {
   private readonly root: HTMLDivElement | null = null;
   private readonly boostBtn: HTMLButtonElement | null = null;
   private readonly boostPipEl: HTMLSpanElement | null = null;
+  private readonly ocGroupEl: HTMLDivElement | null = null;
+  private readonly ocDividerEl: HTMLSpanElement | null = null;
   private readonly overclockSlots: OverclockSlotElements[] = [];
   private readonly overdriveBtn: HTMLButtonElement | null = null;
   private readonly overdriveLabelEl: HTMLSpanElement | null = null;
@@ -727,6 +733,7 @@ export class BoostDockOverlay {
 
   // Dirty-checking caches to prevent redundant per-frame DOM mutations
   private renderedVisible: boolean | null = null;
+  private renderedOcGroupVisible: boolean | null = null;
   private renderedBoosting: boolean | null = null;
   private renderedBoostPipGlyph = '';
   private renderedEnergyAvailable: boolean | null = null;
@@ -828,8 +835,10 @@ export class BoostDockOverlay {
       e.stopPropagation();
     });
 
-    // Divider between Boost and Overclocks
-    root.appendChild(this.createDivider());
+    // Divider between Boost and Overclocks (hidden on touch where touch pad provides BOOST)
+    const boostDivider = this.createDivider();
+    boostDivider.classList.add('gvec-bdock-divider-boost');
+    root.appendChild(boostDivider);
 
     // 2. Contextual [Z] & [X] Form Overclock pills (2 pre-allocated pooled slots)
     const ocGroup = document.createElement('div');
@@ -901,7 +910,8 @@ export class BoostDockOverlay {
     root.appendChild(ocGroup);
 
     // Divider between Overclocks and Active Quanta Abilities
-    root.appendChild(this.createDivider());
+    const ocDivider = this.createDivider();
+    root.appendChild(ocDivider);
 
     // 3. Clickable [V] OVERDRIVE Surge pill
     const overdriveBtn = document.createElement('button');
@@ -1031,6 +1041,8 @@ export class BoostDockOverlay {
     this.root = root;
     this.boostBtn = boostBtn;
     this.boostPipEl = boostPip;
+    this.ocGroupEl = ocGroup;
+    this.ocDividerEl = ocDivider;
     this.overdriveBtn = overdriveBtn;
     this.overdriveLabelEl = overdriveLabel;
     this.overdriveBadgeEl = overdriveBadge;
@@ -1071,7 +1083,8 @@ export class BoostDockOverlay {
       return;
     }
 
-    this.setVisible(state.visible);
+    const effectiveVisible = state.visible && state.hudPreset !== 'minimal';
+    this.setVisible(effectiveVisible);
 
     if (
       !this.root ||
@@ -1085,6 +1098,7 @@ export class BoostDockOverlay {
     }
 
     const isSandbox = state.mode === 'sandbox';
+    const hideLockedOverclocks = state.hudPreset === 'standard';
     const quanta = Math.max(0, Number.isFinite(state.quanta) ? state.quanta : 0);
 
     // 1. [SHIFT] BOOST pill state
@@ -1114,6 +1128,7 @@ export class BoostDockOverlay {
     const formSlots = getActiveFormOverclockSlots(state.activeFormId);
     const activeSet = state.activeOverclocks;
     const unlockedSet = state.unlockedOverclocks;
+    let visibleOverclockCount = 0;
 
     for (let i = 0; i < this.overclockSlots.length; i += 1) {
       const slotEl = this.overclockSlots[i];
@@ -1131,6 +1146,24 @@ export class BoostDockOverlay {
         continue;
       }
 
+      const isEnabled = activeSet.includes(meta.id);
+      const isUnlocked =
+        isSandbox ||
+        isEnabled ||
+        unlockedSet === undefined ||
+        unlockedSet.includes(meta.id);
+      const isLocked = !isUnlocked;
+
+      if (hideLockedOverclocks && isLocked) {
+        slotEl.currentId = meta.id;
+        if (slotEl.renderedVisible !== false) {
+          slotEl.renderedVisible = false;
+          slotEl.btn.style.display = 'none';
+        }
+        continue;
+      }
+
+      visibleOverclockCount += 1;
       slotEl.currentId = meta.id;
       if (slotEl.renderedVisible !== true) {
         slotEl.renderedVisible = true;
@@ -1149,13 +1182,6 @@ export class BoostDockOverlay {
         slotEl.btn.dataset['overclockId'] = meta.id;
       }
 
-      const isEnabled = activeSet.includes(meta.id);
-      const isUnlocked =
-        isSandbox ||
-        isEnabled ||
-        unlockedSet === undefined ||
-        unlockedSet.includes(meta.id);
-      const isLocked = !isUnlocked;
       const canUnlock = isLocked && quanta >= meta.unlockCost;
       const isDimmed = isLocked && !canUnlock;
 
@@ -1206,6 +1232,17 @@ export class BoostDockOverlay {
       const pressedAttr = isEnabled ? 'true' : 'false';
       if (slotEl.btn.getAttribute('aria-pressed') !== pressedAttr) {
         slotEl.btn.setAttribute('aria-pressed', pressedAttr);
+      }
+    }
+
+    const ocGroupVisible = visibleOverclockCount > 0;
+    if (this.renderedOcGroupVisible !== ocGroupVisible) {
+      this.renderedOcGroupVisible = ocGroupVisible;
+      if (this.ocGroupEl) {
+        this.ocGroupEl.style.display = ocGroupVisible ? '' : 'none';
+      }
+      if (this.ocDividerEl) {
+        this.ocDividerEl.style.display = ocGroupVisible ? '' : 'none';
       }
     }
 

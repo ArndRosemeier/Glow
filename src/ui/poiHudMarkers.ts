@@ -255,6 +255,55 @@ export function sanitizePoiHudSettings(raw: unknown): PoiHudSettings {
   return result;
 }
 
+/**
+ * Returns screen-space bounding boxes protecting the central diegetic Speed (`M/S`)
+ * and Energy (`ENERGY`) HUD arcs so projected 3D nameplates and world markers never
+ * cover the live speed or energy readouts.
+ */
+export function computeCentralArcAvoidRects(
+  viewportW: number,
+  viewportH: number,
+): ScreenMarkerRect[] {
+  if (viewportW < 320 || viewportH < 240) {
+    return [];
+  }
+  const svgSize = Math.min(Math.min(viewportW, viewportH) * 0.64, 480);
+  const scale = svgSize / 420;
+  const cx = viewportW * 0.5;
+  const cy = viewportH * 0.5;
+  return [
+    {
+      x: cx - 178 * scale,
+      y: cy,
+      halfW: 58 * scale,
+      halfH: 104 * scale,
+    },
+    {
+      x: cx + 186 * scale,
+      y: cy,
+      halfW: 66 * scale,
+      halfH: 104 * scale,
+    },
+  ];
+}
+
+export function doesRectIntersectAny(
+  rect: ScreenMarkerRect,
+  avoidRects: readonly ScreenMarkerRect[],
+  padPx = 0,
+): boolean {
+  for (let i = 0; i < avoidRects.length; i += 1) {
+    const a = avoidRects[i]!;
+    if (
+      Math.abs(rect.x - a.x) < rect.halfW + a.halfW + padPx &&
+      Math.abs(rect.y - a.y) < rect.halfH + a.halfH + padPx
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function formatPoiHudMarkerText(label: string, distanceM: number): string {
   const cleanLabel = label.trim().toUpperCase();
   const roundedM = Math.max(0, Math.round(distanceM));
