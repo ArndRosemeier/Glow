@@ -44,6 +44,7 @@ export interface InputBindingsContext {
   /** Legacy fallback for KeyV when `onTriggerOverdrive` is not provided. */
   onToggleCoreBoost?: () => void;
   onMorphForm: (formId: PlayerFormId) => void;
+  onAutoRunChange?: (active: boolean) => void;
   onRecompileSafeAnchor: () => void;
   onFireWeapon: () => void;
   onWheelZoom: (deltaY: number) => void;
@@ -60,6 +61,7 @@ export interface InputBindingHandle {
   isMiddleDragging(): boolean;
   isFreeLookActive(): boolean;
   isRmbSteeringHeld(): boolean;
+  isAutoRunActive(): boolean;
   consumePendingSteerDeltas(): { yawDelta: number; pitchDelta: number };
   resetTransientState(): void;
   dispose(): void;
@@ -67,7 +69,7 @@ export interface InputBindingHandle {
 
 /**
  * Installs Glow's keyboard, mouse, wheel, global right/middle-click capture, and resize listeners,
- * encapsulating RMB steering, MMB + Alt free-look, and the 220ms MMB wheel-zoom guard behind a disposable handle.
+ * encapsulating RMB steering, MMB + Alt free-look, Auto-Run cruise toggle, and the 220ms MMB wheel-zoom guard behind a disposable handle.
  */
 export function installInputBindings(ctx: InputBindingsContext): InputBindingHandle {
   const now =
@@ -80,18 +82,35 @@ export function installInputBindings(ctx: InputBindingsContext): InputBindingHan
   let altMouseDragging = false;
   let mmbWheelGuardUntilMs = 0;
   let rmbSteeringHeld = false;
+  let physicalForwardHeld = false;
+  let autoRunActive = false;
   let pendingSteerYawDelta = 0;
   let pendingSteerPitchDelta = 0;
+
+  const syncForwardInput = (): void => {
+    ctx.input.forward = physicalForwardHeld || autoRunActive;
+  };
+
+  const setAutoRun = (next: boolean): void => {
+    if (autoRunActive === next) return;
+    autoRunActive = next;
+    syncForwardInput();
+    ctx.onAutoRunChange?.(autoRunActive);
+  };
 
   const setKeyInput = (code: string, pressed: boolean): boolean => {
     switch (code) {
       case 'KeyW':
       case 'ArrowUp':
-        ctx.input.forward = pressed;
+        physicalForwardHeld = pressed;
+        syncForwardInput();
         return true;
       case 'KeyS':
       case 'ArrowDown':
         ctx.input.backward = pressed;
+        if (pressed && autoRunActive) {
+          setAutoRun(false);
+        }
         return true;
       case 'KeyA':
       case 'ArrowLeft':
@@ -128,6 +147,8 @@ export function installInputBindings(ctx: InputBindingsContext): InputBindingHan
     altMouseDragging = false;
     mmbWheelGuardUntilMs = 0;
     rmbSteeringHeld = false;
+    physicalForwardHeld = false;
+    setAutoRun(false);
     pendingSteerYawDelta = 0;
     pendingSteerPitchDelta = 0;
     ctx.onTabPeekChange?.(false);
@@ -264,7 +285,15 @@ export function installInputBindings(ctx: InputBindingsContext): InputBindingHan
       ctx.toggleMute();
       return;
     }
-    if (e.code === 'KeyR' && playing && ctx.getGameMode() !== 'rogue') {
+    if (e.code === 'KeyR' && playing) {
+      e.preventDefault();
+      ctx.clearDebugForcedSpeed();
+      ctx.unlockAudio();
+      setAutoRun(!autoRunActive);
+      return;
+    }
+    if (e.code === 'F11' && playing && ctx.getGameMode() !== 'rogue') {
+      e.preventDefault();
       ctx.onRecompileSafeAnchor();
       return;
     }
@@ -413,6 +442,7 @@ export function installInputBindings(ctx: InputBindingsContext): InputBindingHan
     isMiddleDragging: () => middleDragging,
     isFreeLookActive: () => middleDragging || altFreeLookHeld || altMouseDragging,
     isRmbSteeringHeld: () => rmbSteeringHeld,
+    isAutoRunActive: () => autoRunActive,
     consumePendingSteerDeltas: () => {
       const yawDelta = pendingSteerYawDelta;
       const pitchDelta = pendingSteerPitchDelta;

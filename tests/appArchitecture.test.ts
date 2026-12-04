@@ -372,6 +372,7 @@ describe('v0.024 — BaseModal, SaveController & InputBindings architecture', ()
 
   function createInputBindingsHarness(opts: {
     getActiveFormId?: () => PlayerFormId;
+    getGameMode?: () => GameMode;
     now?: () => number;
   } = {}) {
     const windowListeners = new Map<string, Array<(ev: any) => void>>();
@@ -422,6 +423,8 @@ describe('v0.024 — BaseModal, SaveController & InputBindings architecture', ()
     };
     const onEscapePressed = vi.fn();
     const onMorphForm = vi.fn();
+    const onAutoRunChange = vi.fn();
+    const onRecompileSafeAnchor = vi.fn();
     const onCameraLookMove = vi.fn();
     const onCameraPitchDelta = vi.fn();
     const onFireWeapon = vi.fn();
@@ -435,7 +438,7 @@ describe('v0.024 — BaseModal, SaveController & InputBindings architecture', ()
       isPlaying: () => true,
       isAnyModalOpen: () => false,
       getActiveFormId: opts.getActiveFormId ?? (() => 'delta_wing'),
-      getGameMode: () => 'normal',
+      getGameMode: opts.getGameMode ?? (() => 'normal'),
       getInvertLookY: () => false,
       unlockAudio: () => {},
       toggleMute: () => {},
@@ -456,7 +459,8 @@ describe('v0.024 — BaseModal, SaveController & InputBindings architecture', ()
       onToggleOverclockSlot: () => {},
       onToggleCoreBoost: () => {},
       onMorphForm,
-      onRecompileSafeAnchor: () => {},
+      onAutoRunChange,
+      onRecompileSafeAnchor,
       onFireWeapon,
       onWheelZoom,
       onPointerNdc: () => {},
@@ -473,6 +477,8 @@ describe('v0.024 — BaseModal, SaveController & InputBindings architecture', ()
       handle,
       onEscapePressed,
       onMorphForm,
+      onAutoRunChange,
+      onRecompileSafeAnchor,
       onCameraLookMove,
       onCameraPitchDelta,
       onFireWeapon,
@@ -603,6 +609,106 @@ describe('v0.024 — BaseModal, SaveController & InputBindings architecture', ()
     canvas.dispatch('wheel', { deltaY: 120 });
     expect(onWheelZoom).toHaveBeenCalledTimes(2);
     expect(onWheelZoom).toHaveBeenLastCalledWith(120);
+
+    handle.dispose();
+  });
+
+  it('toggles Auto-Run cruise on KeyR without triggering Safe Respawn, preserves forward on KeyW release, and cancels on KeyS/ArrowDown or reset', () => {
+    const { input, emitWindow, handle, onAutoRunChange, onRecompileSafeAnchor } =
+      createInputBindingsHarness();
+
+    expect(handle.isAutoRunActive()).toBe(false);
+    expect(input.forward).toBe(false);
+
+    // Pressing KeyR engages Auto-Run and sets forward=true without triggering Safe Respawn
+    const preventR = vi.fn();
+    emitWindow('keydown', { code: 'KeyR', preventDefault: preventR });
+    expect(preventR).toHaveBeenCalledTimes(1);
+    expect(handle.isAutoRunActive()).toBe(true);
+    expect(input.forward).toBe(true);
+    expect(onAutoRunChange).toHaveBeenLastCalledWith(true);
+    expect(onRecompileSafeAnchor).not.toHaveBeenCalled();
+
+    // Key repeat on KeyR does NOT flip auto-run off
+    emitWindow('keydown', { code: 'KeyR', repeat: true });
+    expect(handle.isAutoRunActive()).toBe(true);
+    expect(input.forward).toBe(true);
+
+    // Holding and releasing KeyW (or ArrowUp) while auto-run is ON keeps input.forward === true
+    emitWindow('keydown', { code: 'KeyW' });
+    expect(input.forward).toBe(true);
+    emitWindow('keyup', { code: 'KeyW' });
+    expect(handle.isAutoRunActive()).toBe(true);
+    expect(input.forward).toBe(true);
+
+    // Pressing KeyS immediately cancels auto-run and engages brake
+    emitWindow('keydown', { code: 'KeyS' });
+    expect(handle.isAutoRunActive()).toBe(false);
+    expect(input.forward).toBe(false);
+    expect(input.backward).toBe(true);
+    expect(onAutoRunChange).toHaveBeenLastCalledWith(false);
+    emitWindow('keyup', { code: 'KeyS' });
+    expect(input.backward).toBe(false);
+
+    // Re-enable with KeyR, then ArrowDown also cancels auto-run
+    emitWindow('keydown', { code: 'KeyR' });
+    expect(handle.isAutoRunActive()).toBe(true);
+    expect(input.forward).toBe(true);
+    emitWindow('keydown', { code: 'ArrowDown' });
+    expect(handle.isAutoRunActive()).toBe(false);
+    expect(input.forward).toBe(false);
+    emitWindow('keyup', { code: 'ArrowDown' });
+
+    // Pressing KeyR a second time toggles auto-run OFF (and respects physically held KeyW)
+    emitWindow('keydown', { code: 'KeyR' });
+    expect(handle.isAutoRunActive()).toBe(true);
+    emitWindow('keydown', { code: 'KeyR' });
+    expect(handle.isAutoRunActive()).toBe(false);
+    expect(input.forward).toBe(false);
+
+    // If KeyW is physically held when toggling KeyR OFF, forward remains true until KeyW is released
+    emitWindow('keydown', { code: 'KeyW' });
+    emitWindow('keydown', { code: 'KeyR' });
+    expect(handle.isAutoRunActive()).toBe(true);
+    emitWindow('keydown', { code: 'KeyR' });
+    expect(handle.isAutoRunActive()).toBe(false);
+    expect(input.forward).toBe(true);
+    emitWindow('keyup', { code: 'KeyW' });
+    expect(input.forward).toBe(false);
+
+    // resetTransientState cancels active auto-run cleanly
+    emitWindow('keydown', { code: 'KeyR' });
+    expect(handle.isAutoRunActive()).toBe(true);
+    handle.resetTransientState();
+    expect(handle.isAutoRunActive()).toBe(false);
+    expect(input.forward).toBe(false);
+
+    handle.dispose();
+  });
+
+  it('triggers Safe Respawn on F11 with preventDefault in Normal and Sandbox modes, and blocks F11 in Rogue mode', () => {
+    let mode: GameMode = 'normal';
+    const { emitWindow, handle, onRecompileSafeAnchor } = createInputBindingsHarness({
+      getGameMode: () => mode,
+    });
+
+    const preventNormal = vi.fn();
+    emitWindow('keydown', { code: 'F11', preventDefault: preventNormal });
+    expect(preventNormal).toHaveBeenCalledTimes(1);
+    expect(onRecompileSafeAnchor).toHaveBeenCalledTimes(1);
+
+    mode = 'sandbox';
+    const preventSandbox = vi.fn();
+    emitWindow('keydown', { code: 'F11', preventDefault: preventSandbox });
+    expect(preventSandbox).toHaveBeenCalledTimes(1);
+    expect(onRecompileSafeAnchor).toHaveBeenCalledTimes(2);
+
+    // Rogue Ironman forbids manual safe respawn
+    mode = 'rogue';
+    const preventRogue = vi.fn();
+    emitWindow('keydown', { code: 'F11', preventDefault: preventRogue });
+    expect(preventRogue).not.toHaveBeenCalled();
+    expect(onRecompileSafeAnchor).toHaveBeenCalledTimes(2);
 
     handle.dispose();
   });

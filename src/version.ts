@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.050';
+export const APP_VERSION = '0.051';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,16 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.051',
+    title: 'Auto-Run Cruise Control on [R] & Safe Respawn Moved to [F11]',
+    date: '2026-12-04',
+    highlights: [
+      'Auto-Run Cruise Control on `[R]`: pressing `R` while driving now toggles hands-free forward cruise (`AUTO` pill appears subtly below the `M/S` speed readout only while active). Holding or releasing `W` / `ArrowUp` stays in cruise smoothly, tapping `S` / `ArrowDown` brakes and immediately cancels Auto-Run, pressing `R` again toggles it off, and opening menus, derezzing, or respawning cancels it automatically.',
+      'Accidental-Trigger-Proof Safe Respawn on `[F11]`: moved manual Safe Respawn / Recompile to Safe Anchor off `R` onto `F11` (blocking browser fullscreen toggle while playing in Normal and Sandbox modes, and remaining disabled in Rogue Ironman and while eliminated in Stock Tournament).',
+      'System Menu Fallback & Updated Field Manual: added a `SAFE RESPAWN [F11]` action inside `SYSTEM SETTINGS` → `SYSTEM` (shown during active Normal/Sandbox runs as a one-click fallback) and updated Field Manual Chapter 01 controls and keybind hints.',
+    ],
+  },
   {
     version: '0.050',
     title: 'Real AI Pilot Derezzing, Shatter Explosions, Home-Base Respawns & Crisp Target Health Bars',

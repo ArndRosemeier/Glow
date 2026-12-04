@@ -537,5 +537,22 @@ Healthy StarCraft-style asymmetric rock-paper-scissors triangle without any auto
   - `python3 scripts/verify-visual.py`: exit `0` — `54/54` screenshots captured (`1280×720` + `1024×768`), `0` console/page errors, `v0.050`, `4` canonical shaders, `0` runtime compiles, `0` budget violations.
   - `python3 scripts/playtest-session.py`: exit `0` — `8/8` scenarios verified (including Normal-mode AI derez check), `11/11` screenshots captured, `0` console/page errors, `4` canonical shaders, `0` runtime compiles, `v0.050`.
 
+---
 
+## 25. Glow v0.051 — Auto-Run Cruise Control on `[R]` & Safe Respawn Moved to `[F11]`
 
+- [x] **Auto-Run Cruise Control on `[R]` (`src/app/inputBindings.ts`, `src/main.ts`, `src/ui/hud.ts`)**:
+  - Tracked `physicalForwardHeld` (`KeyW` / `ArrowUp`) separately from `autoRunActive` inside `installInputBindings` so `ctx.input.forward = physicalForwardHeld || autoRunActive`, keeping cruise smoothly engaged when holding or releasing `W` / `ArrowUp`, immediately cancelling on `S` / `ArrowDown` brake, toggling cleanly on a second `R` press (ignoring key repeat), and automatically cancelling on `resetTransientState()` / `resetInputs()` / modal open / title return / derez (Normal, Sandbox, Rogue) / Safe Respawn.
+  - Exposed `isAutoRunActive()` on `InputBindingHandle` and optional `onAutoRunChange?: (active: boolean) => void` on `InputBindingsContext`.
+  - Added a subtle, zero-clutter SVG `AUTO` pill (`data-ref="autoRunPill"`) directly below the center-arc `M/S` speed readout in `GlowHud` (strictly hidden with `display: none` when Auto-Run is OFF).
+- [x] **Safe Respawn Moved to `[F11]` + Settings System Fallback (`src/app/inputBindings.ts`, `src/ui/settingsModal.ts`, `src/main.ts`)**:
+  - Moved `ctx.onRecompileSafeAnchor()` off `KeyR` onto `F11` (with `e.preventDefault()`, blocked in Rogue mode, modals, and when `!isLocalCombatActionAllowed()` such as Stock Tournament elimination).
+  - Added a `SAFE RESPAWN [F11]` fallback row (`data-ref="safeRespawnRow"`) in `SettingsModal` → `SYSTEM` tab, visible only during active non-Rogue runs (hidden on Title Screen and in Rogue Ironman).
+- [x] **Controls Documentation & Unit Tests (`src/ui/fieldGuideModal.ts`, `src/ui/hud.ts`, `tests/appArchitecture.test.ts`, `tests/phase2ModalUx.test.ts`, `tests/hudClutterAndPresets.test.ts`)**:
+  - Updated Field Manual Chapter 01 controls (`R` Auto-Run Cruise Toggle, `F11 / U` Safe Respawn / Mute) and bottom-left keybind hints strip.
+  - Added unit tests covering `KeyR` Auto-Run toggle, `KeyW` release persistence, `KeyS` / `ArrowDown` cancellation, `resetTransientState` cancellation, `F11` Safe Respawn with `preventDefault` (Normal/Sandbox allowed, Rogue blocked), `SettingsModal` `SAFE RESPAWN [F11]` visibility/action, and Field Manual Chapter 01 controls.
+- [x] **4-Gate Release Verification (`v0.051`)**:
+  - `npm run check`: exit `0` (`tsc --noEmit`, Vitest `63/63` files / `471/471` tests, `test:tools` `50/50` tests, `dup:candidates`, `repeated:code`, `vite build` `141` modules).
+  - `npm run balance:sim`: exit `0` (all 4 balance gates passing across `3,640` deterministic battles: `2,880` 1v1 + `600` 4v4 + `160` 2v2).
+  - `python3 scripts/verify-visual.py`: exit `0` — `54/54` screenshots captured (`1280×720` + `1024×768`), `0` console/page errors, `v0.051`, `4` canonical shaders, `0` runtime compiles, `0` budget violations.
+  - `python3 scripts/playtest-session.py`: exit `0` — `8/8` scenarios verified, `11/11` screenshots captured, `0` console/page errors, `4` canonical shaders, `0` runtime compiles, `v0.051`.

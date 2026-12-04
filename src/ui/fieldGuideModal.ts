@@ -1704,6 +1704,7 @@ export class FieldGuideModal extends BaseModal {
           <div class="gvec-fg-cluster">
             <div class="gvec-fg-cluster-title">DRIVE &amp; CAMERA</div>
             <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">WASD</span><span class="gvec-fg-key-label">Drive / Steer / Strafe</span></div>
+            <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">R</span><span class="gvec-fg-key-label">Auto-Run (Cruise Toggle)</span></div>
             <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">RMB</span><span class="gvec-fg-key-label">Mouse Steer (+Fly Pitch)</span></div>
             <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">MMB</span><span class="gvec-fg-key-label">Free Mouse Look Orbit</span></div>
             <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">SHIFT</span><span class="gvec-fg-key-label">Overdrive Boost (or Click Dock)</span></div>
@@ -1727,7 +1728,7 @@ export class FieldGuideModal extends BaseModal {
             <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">P</span><span class="gvec-fg-key-label">GameHub Multiplayer</span></div>
             <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">I / K</span><span class="gvec-fg-key-label">3D Hangar / Saves</span></div>
             <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">H / ESC</span><span class="gvec-fg-key-label">Field Manual / Menu</span></div>
-            <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">U</span><span class="gvec-fg-key-label">Toggle Audio Mute</span></div>
+            <div class="gvec-fg-key-row"><span class="gvec-fg-kbd">F11 / U</span><span class="gvec-fg-key-label">Safe Respawn / Mute</span></div>
           </div>
         </div>
         <div class="gvec-fg-touch-note">

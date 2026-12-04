@@ -107,6 +107,7 @@ export interface HudUpdateState {
   speed: number;
   maxSpeed: number;
   boosting: boolean;
+  autoRun?: boolean;
   energy: number;
   maxEnergy: number;
   energyLockedOut: boolean;
@@ -994,6 +995,26 @@ body.glow-touch-active .glow-hud-form-meta,
 }
 .glow-arc-label.depleted {
   fill: #ff6c89;
+}
+.glow-arc-auto-pill {
+  display: none;
+  opacity: 0;
+}
+.glow-arc-auto-pill.active {
+  display: inline;
+  opacity: 1;
+}
+.glow-arc-auto-pill-bg {
+  fill: rgba(4, 18, 30, 0.88);
+  stroke: rgba(44, 246, 255, 0.78);
+  stroke-width: 1;
+}
+.glow-arc-auto-pill-text {
+  fill: #8ffbff;
+  font-family: var(--font-mono);
+  font-size: 7.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
 }
 .glow-arc-value {
   fill: #f0fdff;
@@ -2794,6 +2815,7 @@ export class GlowHud {
   private energyArcEl: SVGPathElement | null = null;
   private energyHoldDotEl: SVGCircleElement | null = null;
   private speedValueEl: SVGTextElement | null = null;
+  private autoRunPillEl: SVGGElement | null = null;
   private energyValueEl: SVGTextElement | null = null;
   private energyLabelEl: SVGTextElement | null = null;
   private crosshairEl: HTMLDivElement | null = null;
@@ -3015,6 +3037,10 @@ export class GlowHud {
             stroke-dasharray="${ARC_LENGTH.toFixed(2)}" stroke-dashoffset="${ARC_LENGTH.toFixed(2)}" />
           <text class="glow-arc-value" data-ref="speedValue" x="46" y="212" text-anchor="end">0</text>
           <text class="glow-arc-label" x="46" y="227" text-anchor="end">M/S</text>
+          <g class="glow-arc-auto-pill" data-ref="autoRunPill">
+            <rect class="glow-arc-auto-pill-bg" x="10" y="234" width="36" height="14" rx="3" />
+            <text class="glow-arc-auto-pill-text" x="28" y="244" text-anchor="middle">AUTO</text>
+          </g>
 
           <path class="glow-arc-track" d="${rightArc}" />
           <path class="glow-arc-energy" data-ref="energyArc" d="${rightArc}"
@@ -3053,7 +3079,7 @@ export class GlowHud {
       <div class="glow-hud-sync-prompt" data-ref="syncPrompt"></div>
 
       <div class="glow-hud-hints hidden" data-ref="hints">
-        1-4 Morph &middot; Q Ability &middot; V Overdrive &middot; G Repair &middot; Z/X/B Mods &middot; RMB Steer &middot; MMB/Alt Look &middot; E Sync &middot; K Saves &middot; M Map &middot; I Hangar &middot; H Guide &middot; ESC
+        R Auto-Run &middot; 1-4 Morph &middot; Q Ability &middot; V Overdrive &middot; G Repair &middot; Z/X/B Mods &middot; RMB Steer &middot; MMB/Alt Look &middot; E Sync &middot; K Saves &middot; M Map &middot; I Hangar &middot; H Guide &middot; F11 Respawn &middot; ESC
       </div>
 
       <div class="glow-hud-form-strip" data-ref="formStrip">
@@ -3265,6 +3291,7 @@ export class GlowHud {
     this.energyArcEl = q<SVGPathElement>('energyArc');
     this.energyHoldDotEl = q<SVGCircleElement>('energyHoldDot');
     this.speedValueEl = q<SVGTextElement>('speedValue');
+    this.autoRunPillEl = q<SVGGElement>('autoRunPill');
     this.energyValueEl = q<SVGTextElement>('energyValue');
     this.energyLabelEl = q<SVGTextElement>('energyLabel');
     this.crosshairEl = q<HTMLDivElement>('crosshair');
@@ -3631,6 +3658,12 @@ export class GlowHud {
         this.pulseTimers.delete(key);
       }, durationMs),
     );
+  }
+
+  setAutoRun(active: boolean): void {
+    if (this.autoRunPillEl) {
+      this.autoRunPillEl.classList.toggle('active', active);
+    }
   }
 
   triggerRespawnFlash(): void {
@@ -4131,6 +4164,7 @@ export class GlowHud {
     if (this.speedValueEl) {
       this.speedValueEl.textContent = String(Math.round(state.speed));
     }
+    this.setAutoRun(Boolean(state.autoRun));
     if (this.speedStreaksEl) {
       const streakIntensity =
         state.speed > 65 ? clampScalar((state.speed - 65) / 30, 0, 1) : 0;

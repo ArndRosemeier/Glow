@@ -40,6 +40,7 @@ export interface SettingsModalCallbacks {
   onOpenFieldGuide?: () => void;
   onOpenChangelog?: () => void;
   onReplayOnboarding?: () => void;
+  onTriggerSafeRespawn?: () => void;
   onReturnToTitle?: () => void;
   onCycleMusicTheme?: () => void;
   onUiInteract?: () => void;
@@ -117,6 +118,7 @@ export class SettingsModal extends BaseModal {
   private trackPillEl: HTMLButtonElement | null = null;
   private audioMuteBtnEl: HTMLButtonElement | null = null;
   private returnTitleBtnEl: HTMLButtonElement | null = null;
+  private safeRespawnRowEl: HTMLDivElement | null = null;
   private volFillEl: HTMLDivElement | null = null;
   private volValEl: HTMLSpanElement | null = null;
   private volInputEl: HTMLInputElement | null = null;
@@ -544,6 +546,13 @@ export class SettingsModal extends BaseModal {
             </div>
 
             <div class="gvec-section-title">Diagnostics &amp; Hints</div>
+            <div class="gvec-row" data-ref="safeRespawnRow" style="display:none;">
+              <div class="gvec-row-meta">
+                <div class="gvec-row-label">Safe Respawn Anchor</div>
+                <div class="gvec-row-desc">Recompile at nearest clear base &amp; purge heat (F11 &middot; unavailable in Rogue).</div>
+              </div>
+              <button type="button" class="gvec-icon-btn" data-action="safe-respawn" data-ref="safeRespawnBtn" style="border-color:rgba(36,255,158,0.52);color:#a6ffda;">SAFE RESPAWN [F11]</button>
+            </div>
             <div class="gvec-row">
               <div class="gvec-row-meta">
                 <div class="gvec-row-label">Spatial Onboarding Hints</div>
@@ -587,6 +596,7 @@ export class SettingsModal extends BaseModal {
     this.trackPillEl = root.querySelector('[data-ref="activeTrackPill"]');
     this.audioMuteBtnEl = root.querySelector('[data-ref="audioMuteBtn"]');
     this.returnTitleBtnEl = root.querySelector('[data-ref="returnTitleBtn"]');
+    this.safeRespawnRowEl = root.querySelector('[data-ref="safeRespawnRow"]');
     this.volFillEl = root.querySelector('[data-ref="volFill"]');
     this.volValEl = root.querySelector('[data-ref="volVal"]');
     this.volInputEl = root.querySelector('[data-ref="volInput"]');
@@ -617,6 +627,7 @@ export class SettingsModal extends BaseModal {
     this.bindAction('return-title', () => this.callbacks.onReturnToTitle?.(), this.callbacks.onUiInteract);
     this.bindAction('cycle-track', () => this.callbacks.onCycleMusicTheme?.(), this.callbacks.onUiInteract);
     this.bindAction('replay-onboarding', () => this.callbacks.onReplayOnboarding?.(), this.callbacks.onUiInteract);
+    this.bindAction('safe-respawn', () => this.callbacks.onTriggerSafeRespawn?.(), this.callbacks.onUiInteract);
     this.bindAction(
       'toggle-audio-mute',
       () => {
@@ -791,6 +802,10 @@ export class SettingsModal extends BaseModal {
     }
     if (this.returnTitleBtnEl) {
       this.returnTitleBtnEl.style.display = this.inActiveRun ? 'inline-flex' : 'none';
+    }
+    if (this.safeRespawnRowEl) {
+      this.safeRespawnRowEl.style.display =
+        this.inActiveRun && this.gameMode !== 'rogue' ? '' : 'none';
     }
 
     const syncSeg = (segKey: string, activeVal: string, tintAccent = false, locked = false): void => {

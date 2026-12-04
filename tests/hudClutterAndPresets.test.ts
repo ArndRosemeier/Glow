@@ -785,6 +785,9 @@ describe('Glow v0.047 Phase 1 — Calm Gameplay HUD, Progressive Disclosure & HU
     guide.open();
     const html = dom.container.children[0]!.innerHTML;
     expect(html).toContain('Vehicle Signature Ability');
+    expect(html).toContain('Auto-Run (Cruise Toggle)');
+    expect(html).toContain('F11 / U');
+    expect(html).toContain('Safe Respawn / Mute');
     expect(html).toContain('TAB / SHIFT+TAB');
     expect(html).toContain('Lock / Clear Target');
     expect(html).not.toContain('TAB / Q');

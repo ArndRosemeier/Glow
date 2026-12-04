@@ -631,6 +631,12 @@ function bootstrap(): void {
       replayOnboardingHints();
       settingsModal.close();
     },
+    onTriggerSafeRespawn: () => {
+      settingsModal.close();
+      if (controller.mode === 'rogue') return;
+      if (!isLocalCombatActionAllowed()) return;
+      triggerSafeRespawn();
+    },
     onReturnToTitle: () => {
       returnToTitleScreenRef?.();
     },
@@ -1712,6 +1718,7 @@ function bootstrap(): void {
             '#ff9f2e',
           );
         } else if (event.mode === 'sandbox') {
+          resetInputs();
           getActiveFormVisual().resetTrail();
           cameraRig.reset();
           applySafeRespawnSanctuary(event.respawnPosition, {
@@ -5689,6 +5696,7 @@ function bootstrap(): void {
       speed: state.speed,
       maxSpeed: state.maxSpeed,
       boosting: state.boosting,
+      autoRun: inputBindingsRef?.isAutoRunActive() ?? false,
       energy: energyPool.energy,
       maxEnergy: energyPool.maxEnergy,
       energyLockedOut: energyPool.isLockedOut,
@@ -6333,6 +6341,9 @@ function bootstrap(): void {
     onMorphForm: (formId) => {
       requestFormMorph(formId);
     },
+    onAutoRunChange: (active) => {
+      hud.setAutoRun(active);
+    },
     onRecompileSafeAnchor: () => {
       if (!isLocalCombatActionAllowed()) return;
       triggerSafeRespawn();
@@ -6375,6 +6386,7 @@ function bootstrap(): void {
     const safePose = resolveSafeRespawnPose(curPos);
     const ok = controller.recompileToSafeAnchor(safePose);
     if (ok) {
+      resetInputs();
       debugForcedSpeed = null;
       getActiveFormVisual().resetTrail();
       beamCutterSystem.reset();

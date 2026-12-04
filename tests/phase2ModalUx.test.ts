@@ -420,9 +420,9 @@ describe('Phase 2 Modal & Start Screen UX (v0.048)', () => {
     mapModal.dispose();
   });
 
-  it('formats Release Notes cleanly without raw .ts file path dumps and syncs APP_VERSION 0.050', () => {
-    expect(APP_VERSION).toBe('0.050');
-    expect(CHANGELOG[0]?.version).toBe('0.050');
+  it('formats Release Notes cleanly without raw .ts file path dumps and syncs APP_VERSION 0.051', () => {
+    expect(APP_VERSION).toBe('0.051');
+    expect(CHANGELOG[0]?.version).toBe('0.051');
     for (const item of CHANGELOG[0]!.highlights) {
       expect(item).not.toMatch(/src\/|tests\/|scripts\/|\.ts\b/);
     }
@@ -438,7 +438,7 @@ describe('Phase 2 Modal & Start Screen UX (v0.048)', () => {
     const { container } = installLightDom();
     const modal = new ChangelogModal(container as unknown as HTMLElement);
     const root = container.children[0]!;
-    expect(root.innerHTML).toContain('v0.050');
+    expect(root.innerHTML).toContain('v0.051');
     expect(root.innerHTML).not.toContain('src/factions/diplomacy.ts');
     modal.dispose();
   });
@@ -480,5 +480,44 @@ describe('Phase 2 Modal & Start Screen UX (v0.048)', () => {
 
     settingsModal.dispose();
     changelogModal.dispose();
+  });
+
+  it('shows SAFE RESPAWN [F11] in Settings SYSTEM tab during active Normal/Sandbox runs and hides it on Title Screen or Rogue mode', () => {
+    const { container } = installLightDom();
+    const store = new SettingsStore();
+    const onTriggerSafeRespawn = vi.fn();
+    const modal = new SettingsModal(container as unknown as HTMLElement, store, {
+      onTriggerSafeRespawn,
+    });
+    const root = container.children[0]!;
+    const row = root.querySelector('[data-ref="safeRespawnRow"]')!;
+    const btn = root.querySelector('[data-ref="safeRespawnBtn"]')!;
+
+    expect(root.innerHTML).toContain('SAFE RESPAWN [F11]');
+    expect(btn).not.toBeNull();
+    // Title screen (not in active run) -> hidden
+    expect(row.style['display']).toBe('none');
+
+    // Active Normal run -> visible and clickable
+    modal.setGameMode('normal');
+    modal.setInActiveRun(true);
+    expect(row.style['display']).toBe('');
+    btn.click();
+    expect(onTriggerSafeRespawn).toHaveBeenCalledTimes(1);
+
+    // Active Sandbox run -> visible
+    modal.setGameMode('sandbox');
+    expect(row.style['display']).toBe('');
+
+    // Active Rogue Ironman run -> hidden
+    modal.setGameMode('rogue');
+    expect(row.style['display']).toBe('none');
+
+    // Return to Title -> hidden
+    modal.setGameMode('normal');
+    modal.setInActiveRun(false);
+    expect(row.style['display']).toBe('none');
+
+    modal.dispose();
   });
 });
