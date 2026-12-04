@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.049';
+export const APP_VERSION = '0.050';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,16 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.050',
+    title: 'Real AI Pilot Derezzing, Shatter Explosions, Home-Base Respawns & Crisp Target Health Bars',
+    date: '2026-12-04',
+    highlights: [
+      'Real AI Pilot Derezzing in Every Mode: fixed an issue where rival AI pilots in Normal and open-world modes stayed alive at 0 HP or silently refilled in-place — downed AI pilots now genuinely explode in faction-colored vector shards, vanish immediately from the 3D scene and targeting radar, drop collectible Quanta shards when you score the kill, and respawn back at their faction home base (or furthest safe arena spawn in competitive modes) after a real respawn timer.',
+      'True Harmonic Shield & Hull Tracking for AI Pilots: AI pilots now track authoritative Harmonic Shield absorption and hull integrity, enabling damaged flag carriers to defensively morph into Siege Monolith under heavy fire and ensuring eliminated Stock Tournament AI contenders remain permanently out of the match at 0 lives.',
+      'Crisp Live Target Health Bars: fixed fractional sub-1% health bars rounding down to an empty 0% bar while a target is still alive, and eliminated 1-frame target-bar lag so every hit and kill updates the lock bracket immediately on the same frame.',
+    ],
+  },
   {
     version: '0.049',
     title: 'Faction-Distinct Tier 3 Salvo Audio, Full [Q] Ability Sound Design & Clean Modal Transitions',

@@ -514,5 +514,28 @@ Healthy StarCraft-style asymmetric rock-paper-scissors triangle without any auto
   - `python3 scripts/verify-visual.py`: exit `0` — `54/54` screenshots captured (`1280×720` + `1024×768`), `0` console/page errors, `v0.049`, `4` canonical shaders, `0` runtime compiles, `0` budget violations (`reports/visual/10_settings_modal.png` & `09_whats_new_modal.png` inspected visually: zero overlap).
   - `python3 scripts/playtest-session.py`: exit `0` — `8/8` scenarios verified, `11/11` screenshots captured, `0` console/page errors, `4` canonical shaders, `0` runtime compiles, `v0.049`.
 
+---
+
+## 24. Glow v0.050 — Authoritative AI Pilot Vitality, Real Derez/Respawn in All Modes & Crisp Live Target HP Bars
+
+- [x] **Authoritative AI Pilot Vitality & Derez/Respawn Lifecycle (`src/actors/aiPilotSystem.ts`, `AGENTS.md`)**:
+  - Eliminated the Immortal 0-HP AI Pilot bug by construction: made `AiPilotState` the single canonical owner of `hp`, `maxHp` (`100`), `shield`, `maxShield`, `integrityPct`, `derezzed`, `eliminated`, `respawnTimerSec`, and `pendingRespawn`, with explicit pointer comments and canonical methods `getPilotHealth()`, `applyPilotDamage()`, `markPilotEliminated()`, and `respawnPilotAt()`.
+  - `applyPilotDamage()` ignores hits while already derezzed/eliminated, absorbs into faction Harmonic Shield first (resetting shield regen delay via `notifyUnderFire`), updates `integrityPct` (unlocking `< 55` defensive Siege Monolith morphs for CTF flag carriers), and on `hp <= 0` sets `derezzed = true` with real respawn delay (`6.5s` open world / `3.5s` competitive arena) or permanent `eliminated = true` at `0` Stock Tournament lives.
+  - `AiPilotSystem.update()` skips movement, combat, firing, and objective capture (`alive: !p.derezzed && !p.eliminated`) while derezzed/eliminated, counts down `respawnTimerSec`, and respawns cleanly via `ctx.resolveAiRespawnPose?.(pilot)` with full HP and Harmonic Shield; `toPosePacket()` emits `isGameOver: pilot.derezzed || pilot.eliminated`.
+- [x] **Hide Derezzed & Eliminated 3D Meshes & Reset Trails on Respawn (`src/net/remotePlayers.ts`)**:
+  - Updated `RemotePlayerManager.applyFlagsFromPose()`, `setDirectLocalPose()`, `onPoseReceived()`, `onMorphReceived()`, and `update()` to call `hideAllVisuals(slot)` and skip visual/trail extrusion whenever `slot.isGameOver` is `true`, and re-show the active form with `resetTrail()` when `isGameOver` transitions `true -> false` on respawn. Added `isSlotVisible()` and `getActiveAiPlayerIds()`.
+- [x] **Real Shatter Explosion, Player-Only Quanta Drops & Home-Base / Arena Respawn in ALL Modes (`src/main.ts`, `src/app/debugHarness.ts`)**:
+  - Unified both `resolvePilotHitAuthority` and `onPeacekeeperHitPilot` onto canonical `applyNonLocalPilotDamage`, replacing `factionWarPilotHp` for AI pilots (`isAiPilotId`) with `aiPilotSystem.applyPilotDamage(...)` / `getPilotHealth(...)` and removing silent in-place HP refills.
+  - Downed AI pilots now trigger pooled faction-colored `destruction.spawnActorShatterBurst` + spatial `shard_shatter` SFX + `syncRingFx` overcharge (`0` new shaders, `0` runtime compiles), immediately sync `isGameOver: true` to hide 3D meshes on the same frame, immediately clear `targetingSystem` locks, drop collectible Quanta shards (`5` shards) + kill toast strictly when `attackerPilotId === localId` (`0` player rewards for Peacekeeper/AI kills), and respawn at `resolveFactionHomeSpawn` (open world) or `resolveCompetitiveArenaRespawn` (CTF / Stock Tournament).
+- [x] **Sub-1% Target HP Bar Rounding & Same-Frame Targeting Refresh (`src/ui/hud.ts`, `src/main.ts`)**:
+  - Exported `computeTargetHpBarPercent(hpRatio)` (`hpRatio <= 0 ? 0 : Math.min(100, Math.max(1, Math.ceil(hpRatio * 100)))`) so fractional living HP (`0.2 / 100`) never renders an empty `0%` bar.
+  - Refreshed `getAllTargetableEntities()` immediately before `targetingSystem.update(...)` after weapon, ability, and actor updates so the target bracket and HP bar update on the exact same frame with zero 1-frame lag.
+- [x] **Regression Tests & 4-Gate Release Verification (`v0.050`)**:
+  - Added `tests/aiPilotDeathAndRespawn.test.ts` (Harmonic Shield absorption, `integrityPct < 55` Siege morph unlock, derez/respawn lifecycle, `RemotePlayerManager` mesh hiding & respawn trail reset, `computeTargetHpBarPercent`, Stock Tournament 3-lives -> 0-lives permanent elimination), added AI pilot vitality seam guard in `tests/worldLaws.test.ts`, and added live Normal-mode AI derez verification (`AI-KORA` derezzed, `meshVisible: false`, `targetable: false`, `respawnTimerSec: 6.5`, `quantaShardsDropped: 5`) in `scripts/playtest-session.py`.
+  - `npm run check`: exit `0` (`tsc --noEmit`, Vitest `63/63` files / `468/468` tests, `test:tools` `50/50` tests, `dup:candidates`, `repeated:code`, `vite build`).
+  - `npm run balance:sim`: exit `0` (all 4 balance gates passing across `3,640` deterministic battles: `2,880` 1v1 + `600` 4v4 + `160` 2v2).
+  - `python3 scripts/verify-visual.py`: exit `0` — `54/54` screenshots captured (`1280×720` + `1024×768`), `0` console/page errors, `v0.050`, `4` canonical shaders, `0` runtime compiles, `0` budget violations.
+  - `python3 scripts/playtest-session.py`: exit `0` — `8/8` scenarios verified (including Normal-mode AI derez check), `11/11` screenshots captured, `0` console/page errors, `4` canonical shaders, `0` runtime compiles, `v0.050`.
+
 
 

@@ -225,6 +225,12 @@ function buildSpeedStreakLines(): string {
   return lines.join('');
 }
 
+/** Computes target HP fill bar percentage (`0` only when dead/zero; any live `hpRatio > 0` renders at least `1%`). */
+export function computeTargetHpBarPercent(hpRatio: number): number {
+  if (!Number.isFinite(hpRatio) || hpRatio <= 0) return 0;
+  return Math.min(100, Math.max(1, Math.ceil(hpRatio * 100)));
+}
+
 function formatDuration(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));
   const mins = Math.floor(s / 60);
@@ -3902,7 +3908,7 @@ export class GlowHud {
           this.targetLabelEl.style.color = col;
         }
         if (this.targetHpFillEl) {
-          this.targetHpFillEl.style.width = `${Math.round(locked.hpRatio * 100)}%`;
+          this.targetHpFillEl.style.width = `${computeTargetHpBarPercent(locked.hpRatio)}%`;
           this.targetHpFillEl.style.background = col;
         }
         if (this.targetDistEl) {

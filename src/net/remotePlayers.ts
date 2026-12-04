@@ -93,6 +93,7 @@ export interface RemotePlayerSnapshot {
   readonly isWingman: boolean;
   readonly hasCrown: boolean;
   readonly carryingFlag?: boolean;
+  readonly isGameOver: boolean;
   readonly formId: PlayerFormId;
   readonly position: THREE.Vector3;
   readonly speed: number;
@@ -390,12 +391,14 @@ export class RemotePlayerManager {
     slot.bankAngle = pose.bankAngle;
     this.applyFlagsFromPose(slot, pose);
 
-    if (!hadPose) {
+    if (slot.isGameOver) {
+      this.hideAllVisuals(slot);
+    } else if (!hadPose) {
       this.activateForm(slot, pose.formId, false);
     } else if (pose.formId !== slot.activeFormId) {
       this.activateForm(slot, pose.formId, true);
     }
-    if (shouldResetTrail) {
+    if (!slot.isGameOver && shouldResetTrail) {
       slot.visuals[slot.activeFormId].resetTrail();
     }
     return true;
@@ -445,8 +448,10 @@ export class RemotePlayerManager {
       slot.pitchAngle = pose.pitchAngle;
       slot.bankAngle = pose.bankAngle;
       this.applyFlagsFromPose(slot, pose);
-      this.activateForm(slot, pose.formId, false);
-    } else if (pose.formId !== slot.activeFormId) {
+      if (!slot.isGameOver) {
+        this.activateForm(slot, pose.formId, false);
+      }
+    } else if (!slot.isGameOver && !pose.isGameOver && pose.formId !== slot.activeFormId) {
       this.activateForm(slot, pose.formId, true);
     }
   }
@@ -456,6 +461,11 @@ export class RemotePlayerManager {
     if (!slot) return;
     if (pos) {
       slot.position.set(pos[0], pos[1], pos[2]);
+    }
+    if (slot.isGameOver) {
+      slot.activeFormId = formId;
+      this.hideAllVisuals(slot);
+      return;
     }
     if (slot.hasPose) {
       this.activateForm(slot, formId, true);
@@ -488,6 +498,11 @@ export class RemotePlayerManager {
       if (!slot.directLocal) {
         if (slot.samples.length === 0) continue;
         this.sampleSlotPose(slot, renderTimeMs, damp);
+      }
+
+      if (slot.isGameOver) {
+        this.hideAllVisuals(slot);
+        continue;
       }
 
       const sinY = Math.sin(slot.yaw);
@@ -538,6 +553,25 @@ export class RemotePlayerManager {
     }
   }
 
+  /** Returns `true` iff any of the 4 vehicle form meshes for `playerId` is currently visible in the 3D scene. */
+  isSlotVisible(playerId: number): boolean {
+    const slot = this.playerSlotMap.get(playerId);
+    if (!slot) return false;
+    for (const formId of ALL_PLAYER_FORM_IDS) {
+      if (slot.visuals[formId].group.visible) return true;
+    }
+    return false;
+  }
+
+  /** Returns all currently allocated AI pilot slot IDs (including derezzed/hidden slots) for clean roster shrinking. */
+  getActiveAiPlayerIds(): number[] {
+    const ids: number[] = [];
+    for (const slot of this.playerSlotMap.values()) {
+      if (slot.isAi) ids.push(slot.playerId);
+    }
+    return ids;
+  }
+
   getRemotePlayerState(playerId: number): RemotePlayerSnapshot | null {
     const slot = this.playerSlotMap.get(playerId);
     if (!slot || !slot.hasPose) return null;
@@ -550,6 +584,7 @@ export class RemotePlayerManager {
       isWingman: slot.isWingman,
       hasCrown: slot.hasCrown,
       carryingFlag: slot.carryingFlag,
+      isGameOver: slot.isGameOver,
       formId: slot.activeFormId,
       position: slot.position.clone(),
       speed: slot.velocity.length(),
@@ -758,6 +793,7 @@ export class RemotePlayerManager {
   }
 
   private applyFlagsFromPose(slot: RemoteSlot, pose: PosePacket): void {
+    const wasGameOver = slot.isGameOver;
     slot.grounded = pose.grounded;
     slot.boosting = pose.boosting;
     slot.firingBeam = pose.firingBeam;
@@ -767,6 +803,14 @@ export class RemotePlayerManager {
     if (pose.hasCrown !== undefined) slot.hasCrown = pose.hasCrown;
     if (pose.isWingman !== undefined) slot.isWingman = pose.isWingman;
     if (pose.carryingFlag !== undefined) slot.carryingFlag = pose.carryingFlag;
+
+    if (slot.isGameOver) {
+      this.hideAllVisuals(slot);
+      slot.morphFlash.reset();
+    } else if (wasGameOver) {
+      this.activateForm(slot, pose.formId, false);
+      slot.visuals[slot.activeFormId].resetTrail();
+    }
   }
 
   private activateForm(slot: RemoteSlot, nextFormId: PlayerFormId, triggerFlash: boolean): void {

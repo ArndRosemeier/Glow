@@ -125,6 +125,15 @@ describe('Glow World Laws — Canonical Seam Architectural Guards', () => {
     expect(actorSrc).toContain('this.diplomacy.areFactionsHostile(');
   });
 
+  it('enforces canonical AI Pilot Vitality & Derez/Respawn ownership in aiPilotSystem.ts', () => {
+    const aiPilotSrc = ACTOR_SOURCES['../src/actors/aiPilotSystem.ts']!;
+    expect(aiPilotSrc).toContain('getPilotHealth(');
+    expect(aiPilotSrc).toContain('applyPilotDamage(');
+    expect(aiPilotSrc).toContain('markPilotEliminated(');
+    expect(aiPilotSrc).toContain('respawnPilotAt(');
+    expect(aiPilotSrc).toContain('isGameOver: pilot.derezzed || pilot.eliminated');
+  });
+
   it('maintains AGENTS.md documenting every canonical World Law entrypoint', () => {
     for (const token of [
       'moveEntity',
@@ -137,6 +146,7 @@ describe('Glow World Laws — Canonical Seam Architectural Guards', () => {
       'FactionDiplomacyView',
       'diplomacy.ts',
       'beginGateDispatch',
+      'applyPilotDamage',
       'VehicleAbilitySystem',
       'shaderRegistry.ts',
       'DamageSource',

@@ -1124,6 +1124,63 @@ def main() -> int:
             page.click('[data-ref="normalBtn"]')
             run_live_sim(page, 0.3)
 
+            # v0.050: Verify enemy AI pilot in Normal mode genuinely derezzes (mesh hidden, untargetable,
+            # Quanta shards dropped, never stuck at 0 HP or silently refilled in-place!)
+            normal_ai_derez = page.evaluate(
+                """() => {
+                    const d = window.__GLOW_DEBUG__;
+                    const allegiance = d.getAllegiance();
+                    const before = d.getAiPilotStates();
+                    const enemy = before.find((p) => p.factionId !== allegiance && !p.derezzed && p.targetable);
+                    if (!enemy) return { found: false, before };
+                    const partial = d.damageAiPilot(enemy.pilotId, 50);
+                    const lethal = d.damageAiPilot(enemy.pilotId, 500);
+                    return {
+                        found: true,
+                        pilotId: enemy.pilotId,
+                        name: enemy.name,
+                        beforeHp: enemy.hp,
+                        beforeVisible: enemy.meshVisible,
+                        beforeTargetable: enemy.targetable,
+                        partial,
+                        lethal,
+                    };
+                }"""
+            )
+            assert normal_ai_derez["found"] is True, f"No hostile AI pilot found in Normal mode: {normal_ai_derez}"
+            assert normal_ai_derez["beforeVisible"] is True and normal_ai_derez["beforeTargetable"] is True, (
+                f"Hostile AI pilot not visible/targetable before hit: {normal_ai_derez}"
+            )
+            assert normal_ai_derez["partial"]["derezzed"] is False and normal_ai_derez["partial"]["hp"] < normal_ai_derez["beforeHp"], (
+                f"Partial hit did not reduce AI pilot HP: {normal_ai_derez}"
+            )
+            assert normal_ai_derez["lethal"]["derezzed"] is True and normal_ai_derez["lethal"]["hp"] == 0, (
+                f"v0.050 REGRESSION: AI pilot did not derez cleanly at 0 HP in Normal mode! {normal_ai_derez}"
+            )
+            assert normal_ai_derez["lethal"]["respawnTimerSec"] > 0, (
+                f"v0.050 REGRESSION: Derezzed AI pilot missing respawn timer! {normal_ai_derez}"
+            )
+            assert normal_ai_derez["lethal"]["meshVisible"] is False, (
+                f"v0.050 REGRESSION: Derezzed AI pilot 3D mesh stayed visible! {normal_ai_derez}"
+            )
+            assert normal_ai_derez["lethal"]["targetable"] is False, (
+                f"v0.050 REGRESSION: Derezzed AI pilot remained targetable! {normal_ai_derez}"
+            )
+            assert normal_ai_derez["lethal"]["activeQuantaShards"] > 0, (
+                f"v0.050 REGRESSION: Player kill on AI pilot dropped 0 Quanta shards! {normal_ai_derez}"
+            )
+            run_live_sim(page, 0.25)
+            normal_ai_post_tick = page.evaluate(
+                """(pid) => window.__GLOW_DEBUG__.getAiPilotStates().find((p) => p.pilotId === pid) || null""",
+                normal_ai_derez["pilotId"],
+            )
+            assert normal_ai_post_tick is not None and normal_ai_post_tick["derezzed"] is True, (
+                f"v0.050 REGRESSION: Derezzed AI pilot did not stay derezzed across live ticks! {normal_ai_post_tick}"
+            )
+            assert normal_ai_post_tick["meshVisible"] is False and normal_ai_post_tick["targetable"] is False, (
+                f"v0.050 REGRESSION: Derezzed AI pilot became visible/targetable before respawn timer expired! {normal_ai_post_tick}"
+            )
+
             autosave_before_match = page.evaluate(
                 """() => {
                     const d = window.__GLOW_DEBUG__;
@@ -1857,6 +1914,15 @@ def main() -> int:
             page.evaluate("() => window.__GLOW_DEBUG__.clearAllSaves()")
 
             report["scenarios"]["scenario6_faction_war_match"] = {
+                "normalModeAiDerezCheck": {
+                    "pilotId": normal_ai_derez["pilotId"],
+                    "name": normal_ai_derez["name"],
+                    "derezzed": normal_ai_derez["lethal"]["derezzed"],
+                    "meshVisible": normal_ai_derez["lethal"]["meshVisible"],
+                    "targetable": normal_ai_derez["lethal"]["targetable"],
+                    "respawnTimerSec": normal_ai_derez["lethal"]["respawnTimerSec"],
+                    "quantaShardsDropped": normal_ai_derez["lethal"]["activeQuantaShards"],
+                },
                 "autosaveBeforeMatch": autosave_before_match,
                 "autosaveDuringMatch": autosave_during_match,
                 "markerOverlaps": marker_overlaps,

@@ -420,9 +420,9 @@ describe('Phase 2 Modal & Start Screen UX (v0.048)', () => {
     mapModal.dispose();
   });
 
-  it('formats Release Notes cleanly without raw .ts file path dumps and syncs APP_VERSION 0.049', () => {
-    expect(APP_VERSION).toBe('0.049');
-    expect(CHANGELOG[0]?.version).toBe('0.049');
+  it('formats Release Notes cleanly without raw .ts file path dumps and syncs APP_VERSION 0.050', () => {
+    expect(APP_VERSION).toBe('0.050');
+    expect(CHANGELOG[0]?.version).toBe('0.050');
     for (const item of CHANGELOG[0]!.highlights) {
       expect(item).not.toMatch(/src\/|tests\/|scripts\/|\.ts\b/);
     }
@@ -438,7 +438,7 @@ describe('Phase 2 Modal & Start Screen UX (v0.048)', () => {
     const { container } = installLightDom();
     const modal = new ChangelogModal(container as unknown as HTMLElement);
     const root = container.children[0]!;
-    expect(root.innerHTML).toContain('v0.049');
+    expect(root.innerHTML).toContain('v0.050');
     expect(root.innerHTML).not.toContain('src/factions/diplomacy.ts');
     modal.dispose();
   });

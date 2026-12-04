@@ -608,6 +608,39 @@ export interface GlowDebugHook {
     factionNpcCount: number;
   };
   getMatchState(): MatchModeSnapshot;
+  getAiPilotStates(): Array<{
+    pilotId: number;
+    name: string;
+    factionId: FactionId;
+    hp: number;
+    maxHp: number;
+    shield: number;
+    maxShield: number;
+    integrityPct: number;
+    derezzed: boolean;
+    eliminated: boolean;
+    respawnTimerSec: number;
+    meshVisible: boolean;
+    targetable: boolean;
+    x: number;
+    y: number;
+    z: number;
+  }>;
+  damageAiPilot(
+    pilotId: number,
+    amount: number,
+  ): {
+    pilotId: number;
+    hp: number;
+    maxHp: number;
+    shield: number;
+    derezzed: boolean;
+    eliminated: boolean;
+    respawnTimerSec: number;
+    meshVisible: boolean;
+    targetable: boolean;
+    activeQuantaShards: number;
+  } | null;
   getStats(): GlowDebugStats;
 }
 
@@ -781,6 +814,15 @@ export interface GlowDebugContext {
     position: { x: number; y: number; z: number };
     protectionSec: number;
   };
+  resolvePilotHitAuthority: (
+    targetPilotId: number,
+    attackerPilotId: number,
+    weapon: PilotHitWeaponKind,
+    damage: number,
+    bankShot: boolean,
+    hitPoint: THREE.Vector3,
+    direction: THREE.Vector3,
+  ) => void;
 }
 
 /** Finds the nearest real fault-rift cell center around the origin for deterministic staging. */
@@ -3215,6 +3257,53 @@ export function installGlowDebugHarness(ctx: GlowDebugContext): void {
       };
     },
     getMatchState: () => matchModeController.exportSnapshot(),
+    getAiPilotStates: () => {
+      const targetIds = new Set(ctx.getAllTargetableEntities().map((t) => t.id));
+      return aiPilotSystem.getActivePilots().map((p) => ({
+        pilotId: p.pilotId,
+        name: p.name,
+        factionId: p.factionId,
+        hp: p.hp,
+        maxHp: p.maxHp,
+        shield: p.shield,
+        maxShield: p.maxShield,
+        integrityPct: p.integrityPct,
+        derezzed: p.derezzed,
+        eliminated: p.eliminated,
+        respawnTimerSec: p.respawnTimerSec,
+        meshVisible: remotePlayerManager.isSlotVisible(p.pilotId),
+        targetable: targetIds.has(`pilot:${p.pilotId}`),
+        x: p.x,
+        y: p.y,
+        z: p.z,
+      }));
+    },
+    damageAiPilot: (pilotId: number, amount: number) => {
+      const p = aiPilotSystem.getPilot(pilotId);
+      if (!p) return null;
+      ctx.resolvePilotHitAuthority(
+        pilotId,
+        ctx.getLocalPilotId(),
+        'bolt',
+        amount,
+        false,
+        new THREE.Vector3(p.x, p.y + 1.4, p.z),
+        new THREE.Vector3(0, 0, -1),
+      );
+      const targetIds = new Set(ctx.getAllTargetableEntities().map((t) => t.id));
+      return {
+        pilotId: p.pilotId,
+        hp: p.hp,
+        maxHp: p.maxHp,
+        shield: p.shield,
+        derezzed: p.derezzed,
+        eliminated: p.eliminated,
+        respawnTimerSec: p.respawnTimerSec,
+        meshVisible: remotePlayerManager.isSlotVisible(p.pilotId),
+        targetable: targetIds.has(`pilot:${p.pilotId}`),
+        activeQuantaShards: quantaSystem.activeCount,
+      };
+    },
     getStats: (): GlowDebugStats => {
       const state = controller.getState();
       const m = ctx.sampleEngineMetrics(state);

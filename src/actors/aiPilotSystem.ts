@@ -78,6 +78,46 @@ export const AI_DEFAULT_STRUCTURE_RADIUS = 6.5;
 /** Maximum combat engagement range (meters) for AI Faction War siege fire on structures and Relay Gates. */
 export const AI_STRUCTURE_ENGAGE_RANGE = 76.0;
 
+/** Canonical default hull HP for autonomous AI pilots (Harmonic Shield absorbs first). */
+export const AI_PILOT_DEFAULT_MAX_HP = 100;
+
+/** Default open-world respawn delay (seconds) after an AI pilot is derezzed. */
+export const AI_PILOT_DEFAULT_RESPAWN_DELAY_SEC = 6.5;
+
+export interface AiPilotHealthSnapshot {
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly shield: number;
+  readonly maxShield: number;
+  readonly derezzed: boolean;
+  readonly eliminated: boolean;
+}
+
+export interface AiPilotDamageOptions {
+  readonly respawnDelaySec?: number;
+  readonly eliminated?: boolean;
+  readonly attackerId?: number | null;
+}
+
+export interface AiPilotDamageResult {
+  readonly appliedDamage: number;
+  readonly shieldAbsorbed: number;
+  readonly hullDamage: number;
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly killed: boolean;
+  readonly position: THREE.Vector3;
+  readonly factionId: FactionId;
+  readonly callsign: string;
+}
+
+export interface AiPilotRespawnPose {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly yaw?: number;
+}
+
 export interface AiPilotRosterEntry {
   readonly pilotId: number;
   readonly name: string;
@@ -178,6 +218,8 @@ export interface AiUpdateContext {
     z: number,
     radius: number,
   ) => AiObstaclePushResult | null;
+  /** Optional resolver returning the respawn pose for a derezzed AI pilot when its timer expires. */
+  readonly resolveAiRespawnPose?: (pilot: AiPilotState) => AiPilotRespawnPose | null | undefined;
 }
 
 /** Alias for `AiUpdateContext`. */
@@ -250,7 +292,13 @@ interface AiGoal {
   readonly bumper?: ElasticBumperMeta;
 }
 
-/** Autonomous 4-form AI pilot state; per-frame motion MUST route through `SectorManager.moveEntity` and shots through `hasLineOfSight`. */
+/**
+ * Autonomous 4-form AI pilot state:
+ * - Per-frame motion MUST route through `SectorManager.moveEntity` and shots through `hasLineOfSight`.
+ * - Vitality (`hp`, `maxHp`, `shield`, `integrityPct`, `derezzed`, `eliminated`, `respawnTimerSec`,
+ *   `pendingRespawn`) is canonically owned by `AiPilotSystem` — mutate only via `applyPilotDamage`,
+ *   `markPilotEliminated`, and `respawnPilotAt`.
+ */
 export interface AiPilotState {
   readonly pilotId: number;
   readonly rosterIndex: number;
@@ -272,10 +320,15 @@ export interface AiPilotState {
   boosting: boolean;
   firingBeam: boolean;
   abyssSlingshotActive: boolean;
+  hp: number;
+  maxHp: number;
   integrityPct: number;
   shield: number;
   maxShield: number;
   shieldRegenDelaySec: number;
+  derezzed: boolean;
+  respawnTimerSec: number;
+  pendingRespawn: boolean;
   hasCrown: boolean;
   carryingFlag: boolean;
   eliminated: boolean;
@@ -569,39 +622,171 @@ export class AiPilotSystem {
       const formId = pilot.preferredFormId;
       const altOffset = formId === 'delta_wing' ? 11.5 : formId === 'hover_prism' ? 3.2 : 1.05;
 
-      pilot.activeFormId = formId;
-      pilot.x = px;
-      pilot.y = gy + altOffset;
-      pilot.z = pz;
-      pilot.vx = 0;
-      pilot.vy = 0;
-      pilot.vz = 0;
-      pilot.yaw = yaw;
-      pilot.aimYaw = yaw;
-      pilot.pitchAngle = 0;
-      pilot.bankAngle = 0;
-      pilot.grounded = formId === 'cycle' || formId === 'siege_monolith';
-      pilot.boosting = false;
-      pilot.firingBeam = false;
-      pilot.abyssSlingshotActive = false;
-      pilot.inTunnel = false;
-      pilot.activeTunnelId = null;
-      pilot.tunnelExitDir = 0;
-      pilot.bumperSlingshotSec = 0;
-      pilot.morphCooldownSec = 0;
+      this.respawnPilotAt(pilot.pilotId, px, gy + altOffset, pz, yaw);
       pilot.wingmanOwnerId = null;
       pilot.wingmanRemainingSec = 0;
-      pilot.watchdogAnchorX = px;
-      pilot.watchdogAnchorZ = pz;
-      pilot.watchdogElapsedSec = 0;
-      pilot.watchdogBreakoutSec = 0;
-      pilot.watchdogTargetX = px;
-      pilot.watchdogTargetZ = pz;
-      pilot.obstacleAvoidSec = 0;
-      pilot.obstacleAvoidDir = 0;
-      pilot.trackedTargetId = null;
-      pilot.targetTrackSec = 0;
     }
+  }
+
+  /** Returns the canonical vitality snapshot for an AI pilot (or `null` if unknown). */
+  getPilotHealth(pilotId: number): AiPilotHealthSnapshot | null {
+    const pilot = this.pilots.get(pilotId);
+    if (!pilot) return null;
+    return {
+      hp: pilot.hp,
+      maxHp: pilot.maxHp,
+      shield: pilot.shield,
+      maxShield: pilot.maxShield,
+      derezzed: pilot.derezzed,
+      eliminated: pilot.eliminated,
+    };
+  }
+
+  /**
+   * Canonical AI pilot damage entrypoint:
+   * - Ignores hits while already `derezzed` or `eliminated`.
+   * - Absorbs damage into faction Harmonic Shield first (resetting shield regen delay via `notifyUnderFire`),
+   *   then applies remaining damage to hull `hp` and updates `integrityPct` (unlocking `< 55` defensive morphs).
+   * - On lethal damage (`hp <= 0`), marks `derezzed = true` and schedules respawn (or permanent elimination).
+   */
+  applyPilotDamage(
+    pilotId: number,
+    rawDamage: number,
+    opts?: AiPilotDamageOptions,
+  ): AiPilotDamageResult | null {
+    const pilot = this.pilots.get(pilotId);
+    if (!pilot || pilot.derezzed || pilot.eliminated) return null;
+
+    const dmg = Math.max(0, Number.isFinite(rawDamage) ? rawDamage : 0);
+    this.notifyUnderFire(pilotId, opts?.attackerId ?? null, 4.0);
+
+    const shieldAbsorbed = Math.min(pilot.shield, dmg);
+    pilot.shield = Math.max(0, pilot.shield - shieldAbsorbed);
+    const hullIncoming = Math.max(0, dmg - shieldAbsorbed);
+    const prevHp = pilot.hp;
+    pilot.hp = Math.max(0, pilot.hp - hullIncoming);
+    const hullDamage = prevHp - pilot.hp;
+    pilot.integrityPct =
+      pilot.hp <= 0
+        ? 0
+        : Math.max(1, Math.min(100, Math.round((pilot.hp / Math.max(1, pilot.maxHp)) * 100)));
+
+    const deathPos = new THREE.Vector3(pilot.x, pilot.y, pilot.z);
+    const killed = pilot.hp <= 0;
+    if (killed) {
+      this.zeroDeadPilotState(pilot);
+      if (opts?.eliminated) {
+        pilot.eliminated = true;
+        pilot.respawnTimerSec = 0;
+        pilot.pendingRespawn = false;
+      } else {
+        const delay = opts?.respawnDelaySec ?? AI_PILOT_DEFAULT_RESPAWN_DELAY_SEC;
+        pilot.respawnTimerSec = Math.max(
+          0.05,
+          Number.isFinite(delay) ? delay : AI_PILOT_DEFAULT_RESPAWN_DELAY_SEC,
+        );
+        pilot.pendingRespawn = true;
+      }
+    }
+
+    return {
+      appliedDamage: dmg,
+      shieldAbsorbed,
+      hullDamage,
+      hp: pilot.hp,
+      maxHp: pilot.maxHp,
+      killed,
+      position: deathPos,
+      factionId: pilot.factionId,
+      callsign: pilot.name,
+    };
+  }
+
+  /** Permanently eliminates an AI pilot (e.g. `0` lives in Stock Tournament) so it stays hidden and never respawns. */
+  markPilotEliminated(pilotId: number): boolean {
+    const pilot = this.pilots.get(pilotId);
+    if (!pilot) return false;
+    this.zeroDeadPilotState(pilot);
+    pilot.eliminated = true;
+    pilot.respawnTimerSec = 0;
+    pilot.pendingRespawn = false;
+    return true;
+  }
+
+  private zeroDeadPilotState(pilot: AiPilotState): void {
+    pilot.hp = 0;
+    pilot.shield = 0;
+    pilot.integrityPct = 0;
+    pilot.derezzed = true;
+    pilot.vx = 0;
+    pilot.vy = 0;
+    pilot.vz = 0;
+    pilot.boosting = false;
+    pilot.firingBeam = false;
+    pilot.abyssSlingshotActive = false;
+    pilot.carryingFlag = false;
+    pilot.underFireTimer = 0;
+    pilot.lastAttackerId = null;
+    pilot.trackedTargetId = null;
+    pilot.targetTrackSec = 0;
+  }
+
+  /** Respawns an AI pilot cleanly at `(x, y, z, yaw)` with full hull HP, full Harmonic Shield, and cleared timers. */
+  respawnPilotAt(
+    pilotId: number,
+    x: number,
+    y: number,
+    z: number,
+    yaw?: number,
+  ): boolean {
+    const pilot = this.pilots.get(pilotId);
+    if (!pilot) return false;
+    const formId = pilot.preferredFormId;
+    const fv = getFactionVehicle(pilot.factionId, formId);
+    pilot.activeFormId = formId;
+    pilot.x = x;
+    pilot.y = y;
+    pilot.z = z;
+    pilot.vx = 0;
+    pilot.vy = 0;
+    pilot.vz = 0;
+    if (yaw !== undefined && Number.isFinite(yaw)) {
+      pilot.yaw = yaw;
+      pilot.aimYaw = yaw;
+    }
+    pilot.pitchAngle = 0;
+    pilot.bankAngle = 0;
+    pilot.grounded = formId === 'cycle' || formId === 'siege_monolith';
+    pilot.boosting = false;
+    pilot.firingBeam = false;
+    pilot.abyssSlingshotActive = false;
+    pilot.hp = pilot.maxHp;
+    pilot.shield = fv.maxShield;
+    pilot.maxShield = fv.maxShield;
+    pilot.shieldRegenDelaySec = 0;
+    pilot.integrityPct = 100;
+    pilot.derezzed = false;
+    pilot.eliminated = false;
+    pilot.respawnTimerSec = 0;
+    pilot.pendingRespawn = false;
+    pilot.inTunnel = false;
+    pilot.activeTunnelId = null;
+    pilot.tunnelExitDir = 0;
+    pilot.bumperSlingshotSec = 0;
+    pilot.morphCooldownSec = 0;
+    pilot.underFireTimer = 0;
+    pilot.lastAttackerId = null;
+    pilot.watchdogAnchorX = x;
+    pilot.watchdogAnchorZ = z;
+    pilot.watchdogElapsedSec = 0;
+    pilot.watchdogBreakoutSec = 0;
+    pilot.watchdogTargetX = x;
+    pilot.watchdogTargetZ = z;
+    pilot.obstacleAvoidSec = 0;
+    pilot.obstacleAvoidDir = 0;
+    pilot.trackedTargetId = null;
+    pilot.targetTrackSec = 0;
+    return true;
   }
 
   /** Assigns an AI pilot to escort `ownerId` in rear-flank echelon formation for `durationSec` (default 45s). */
@@ -611,7 +796,7 @@ export class AiPilotSystem {
     durationSec = AI_WINGMAN_DEFAULT_DURATION_SEC,
   ): boolean {
     const pilot = this.pilots.get(pilotId);
-    if (!pilot || ownerId === pilotId) return false;
+    if (!pilot || ownerId === pilotId || pilot.derezzed || pilot.eliminated) return false;
     pilot.wingmanOwnerId = ownerId;
     pilot.wingmanRemainingSec = Math.max(1, durationSec);
     return true;
@@ -629,7 +814,7 @@ export class AiPilotSystem {
   /** Alerts an AI pilot that it is under fire (triggers `siege_monolith` defense when holding/guarding Prism Crown). */
   notifyUnderFire(pilotId: number, attackerId: number | null, durationSec = 4.0): void {
     const pilot = this.pilots.get(pilotId);
-    if (!pilot) return;
+    if (!pilot || pilot.derezzed || pilot.eliminated) return;
     if (attackerId !== null && attackerId === pilot.wingmanOwnerId) return;
     pilot.underFireTimer = Math.max(pilot.underFireTimer, durationSec);
     pilot.lastAttackerId = attackerId;
@@ -647,7 +832,7 @@ export class AiPilotSystem {
       grounded: pilot.grounded,
       firingBeam: pilot.firingBeam,
       abyssSlingshotActive: pilot.abyssSlingshotActive,
-      isGameOver: pilot.eliminated,
+      isGameOver: pilot.derezzed || pilot.eliminated,
       hasCrown: pilot.hasCrown,
       isWingman: pilot.wingmanOwnerId !== null && pilot.wingmanRemainingSec > 0,
       carryingFlag: pilot.carryingFlag,
@@ -685,7 +870,7 @@ export class AiPilotSystem {
       speed: Math.hypot(p.vx, p.vy, p.vz),
       formId: p.activeFormId,
       factionId: p.factionId,
-      alive: !p.eliminated,
+      alive: !p.derezzed && !p.eliminated,
     }));
   }
 
@@ -796,10 +981,15 @@ export class AiPilotSystem {
       boosting: init.boosting,
       firingBeam: false,
       abyssSlingshotActive: false,
+      hp: AI_PILOT_DEFAULT_MAX_HP,
+      maxHp: AI_PILOT_DEFAULT_MAX_HP,
       integrityPct: 100,
       shield: fv.maxShield,
       maxShield: fv.maxShield,
       shieldRegenDelaySec: 0,
+      derezzed: false,
+      respawnTimerSec: 0,
+      pendingRespawn: false,
       hasCrown: init.hasCrown,
       carryingFlag: Boolean(init.carryingFlag),
       eliminated: false,
@@ -863,8 +1053,10 @@ export class AiPilotSystem {
 
     const activePilots = this.getActivePilots();
     for (const p of activePilots) {
-      p.carryingFlag = carrierIds.has(p.pilotId);
-      p.eliminated = eliminatedIds.has(p.pilotId);
+      p.carryingFlag = !p.derezzed && !p.eliminated && carrierIds.has(p.pilotId);
+      if (eliminatedIds.has(p.pilotId)) {
+        this.markPilotEliminated(p.pilotId);
+      }
     }
 
     const allPilots: AiWorldPilotTarget[] = [
@@ -886,7 +1078,7 @@ export class AiPilotSystem {
         formId: p.activeFormId,
         factionId: p.factionId,
         hasCrown: false,
-        alive: !p.eliminated,
+        alive: !p.derezzed && !p.eliminated,
         carryingFlag: p.carryingFlag,
       })),
     ];
@@ -894,12 +1086,41 @@ export class AiPilotSystem {
     for (const pilot of activePilots) {
       pilot.hasCrown = false;
       if (pilot.eliminated) {
+        pilot.derezzed = true;
+        pilot.pendingRespawn = false;
+        pilot.respawnTimerSec = 0;
         pilot.vx = 0;
         pilot.vy = 0;
         pilot.vz = 0;
         pilot.boosting = false;
         pilot.firingBeam = false;
         pilot.carryingFlag = false;
+        continue;
+      }
+
+      if (pilot.derezzed) {
+        pilot.vx = 0;
+        pilot.vy = 0;
+        pilot.vz = 0;
+        pilot.boosting = false;
+        pilot.firingBeam = false;
+        pilot.carryingFlag = false;
+        pilot.respawnTimerSec = Math.max(0, pilot.respawnTimerSec - safeDt);
+        if (pilot.respawnTimerSec <= 0) {
+          const resolved = ctx.resolveAiRespawnPose?.(pilot);
+          if (resolved) {
+            this.respawnPilotAt(pilot.pilotId, resolved.x, resolved.y, resolved.z, resolved.yaw);
+          } else {
+            const gy = groundYAt(pilot.x, pilot.z, ctx.seed, ctx.sampleGroundY);
+            const altOffset =
+              pilot.preferredFormId === 'delta_wing'
+                ? 11.5
+                : pilot.preferredFormId === 'hover_prism'
+                  ? 3.2
+                  : 1.05;
+            this.respawnPilotAt(pilot.pilotId, pilot.x, gy + altOffset, pilot.z, pilot.yaw);
+          }
+        }
         continue;
       }
 

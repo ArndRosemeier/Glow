@@ -1,11 +1,14 @@
 import * as THREE from 'three';
 import {
+  AI_PILOT_DEFAULT_RESPAWN_DELAY_SEC,
   ActorSystem,
   AiPilotSystem,
   QUANTA_TIER_SPECS,
   QuantaSystem,
   formatActorRoleLabel,
   isHostileActorRole,
+  type AiPilotRespawnPose,
+  type AiPilotState,
   type AiStructureTarget,
   type AiWorldPilotTarget,
   type WardenBountyTarget,
@@ -2191,41 +2194,18 @@ function bootstrap(): void {
     },
     onPeacekeeperHitPilot: (targetPilotId, damage, point) => {
       if (!isMatchAuthority()) return;
-      const nextHp = (factionWarPilotHp.get(targetPilotId) ?? 100) - damage;
-      if (nextHp <= 0) {
-        factionWarPilotHp.set(targetPilotId, 100);
-        const aiPilot = aiPilotSystem.getPilot(targetPilotId);
-        const deathPos = aiPilot
-          ? { x: aiPilot.x, y: aiPilot.y, z: aiPilot.z }
-          : { x: point.x, y: point.y, z: point.z };
-        const deathRes = matchModeController.recordPilotDeath(targetPilotId, {
-          position: deathPos,
-          name: aiPilot?.name ?? pilotNameById.get(targetPilotId) ?? `PILOT-${targetPilotId}`,
-          isAi: isAiPilotId(targetPilotId),
-          factionId: resolvePilotFactionId(targetPilotId),
-        });
-        syncRingFx.trigger(point, 'overcharge', 0xdceeff);
-        if (aiPilot && !deathRes.elimination && isCompetitiveArenaMode(matchModeController.getRules().campaignStyle)) {
-          const spawn = resolveCompetitiveArenaRespawn(
-            targetPilotId,
-            aiPilot.factionId,
-            targetPilotId + Math.floor(elapsedSec * 10),
-          );
-          aiPilot.x = spawn.position.x;
-          aiPilot.y = spawn.position.y;
-          aiPilot.z = spawn.position.z;
-          aiPilot.vx = 0;
-          aiPilot.vy = 0;
-          aiPilot.vz = 0;
-          aiPilot.yaw = spawn.yaw;
-        }
-        if (playing) {
-          hud.notifyWorldEvent('NEUTRAL WARDEN NEUTRALIZED RAMPAGING PILOT!', '#dceeff');
-        }
-      } else {
-        factionWarPilotHp.set(targetPilotId, nextHp);
-        syncRingFx.trigger(point, 'handshake', 0xdceeff);
-      }
+      tmpPeacekeeperHitDir.set(0, 1, 0);
+      applyNonLocalPilotDamage({
+        targetPilotId,
+        attackerPilotId: null,
+        attackerFaction: null,
+        damage,
+        hitPoint: point,
+        hitDir: tmpPeacekeeperHitDir,
+        bankShot: false,
+        isBeam: false,
+        isPeacekeeper: true,
+      });
     },
     onStructureBuilt: (event) => {
       if (playing && event.assistedByPlayer) {
@@ -2500,7 +2480,9 @@ function bootstrap(): void {
       for (const pilot of remotePlayerManager.getRemoteMapPilots()) {
         if (!isPilotHostileToLocal(pilot)) continue;
         const aiState = aiPilotSystem.getPilot(pilot.playerId);
-        const hp = factionWarPilotHp.get(pilot.playerId) ?? 100;
+        if (aiState && (aiState.derezzed || aiState.eliminated)) continue;
+        const health = getPilotHealthValues(pilot.playerId);
+        if (!health.alive) continue;
         extras.push({
           id: `${PILOT_HIT_PREFIX}${pilot.playerId}`,
           label: pilot.hasCrown
@@ -2512,14 +2494,62 @@ function bootstrap(): void {
           accentColor: pilot.hasCrown ? '#ffbe2e' : pilot.accentCss,
           position: new THREE.Vector3(pilot.x, pilot.y + 1.4, pilot.z),
           velocity: aiState ? new THREE.Vector3(aiState.vx, aiState.vy, aiState.vz) : new THREE.Vector3(),
-          hp,
-          maxHp: 100,
+          hp: health.hp,
+          maxHp: health.maxHp,
           hostile: true,
           hitRadius: 3.4,
         });
       }
     }
     return extras.length > 0 ? [...base, ...extras] : base;
+  };
+
+  const AI_COMPETITIVE_RESPAWN_DELAY_SEC = 3.5;
+  const tmpPeacekeeperHitDir = new THREE.Vector3(0, 1, 0);
+
+  const getPilotHealthValues = (pilotId: number): { hp: number; maxHp: number; alive: boolean } => {
+    if (isAiPilotId(pilotId)) {
+      const health = aiPilotSystem.getPilotHealth(pilotId);
+      if (!health) return { hp: 0, maxHp: 100, alive: false };
+      return {
+        hp: health.hp + health.shield,
+        maxHp: health.maxHp + health.maxShield,
+        alive: !health.derezzed && !health.eliminated && health.hp > 0,
+      };
+    }
+    const hp = factionWarPilotHp.get(pilotId) ?? 100;
+    return { hp, maxHp: 100, alive: hp > 0 };
+  };
+
+  const resolveAiPilotRespawnPose = (pilot: AiPilotState): AiPilotRespawnPose => {
+    const style = matchModeController.getRules().campaignStyle;
+    if (isCompetitiveArenaMode(style)) {
+      const spawn = resolveCompetitiveArenaRespawn(
+        pilot.pilotId,
+        pilot.factionId,
+        pilot.pilotId + Math.floor(elapsedSec * 10),
+      );
+      return {
+        x: spawn.position.x,
+        y: spawn.position.y,
+        z: spawn.position.z,
+        yaw: spawn.yaw,
+      };
+    }
+    const resolved = resolveFactionHomeSpawn(pilot.factionId, activeWorldSeed, spawnPos);
+    const gy = sectorManager.sampleSurface(resolved.x, resolved.z).height;
+    const altOffset =
+      pilot.preferredFormId === 'delta_wing'
+        ? 11.5
+        : pilot.preferredFormId === 'hover_prism'
+          ? 3.2
+          : 1.05;
+    return {
+      x: resolved.x,
+      y: gy + altOffset,
+      z: resolved.z,
+      yaw: resolved.yaw,
+    };
   };
 
   const intersectRaySphere = (
@@ -2617,6 +2647,7 @@ function bootstrap(): void {
     let bestHit: WorldHit | null = null;
     for (const pilot of pilots) {
       if (!isPilotHostileToLocal(pilot)) continue;
+      if (pilot.isAi && aiPilotSystem.getPilotHealth(pilot.playerId)?.derezzed) continue;
       const t = intersectRaySphere(origin, direction, pilot.x, pilot.y + 1.4, pilot.z, 3.2, bestDist);
       if (t !== null) {
         bestDist = t;
@@ -2669,6 +2700,149 @@ function bootstrap(): void {
     );
   };
 
+  const applyNonLocalPilotDamage = (opts: {
+    targetPilotId: number;
+    attackerPilotId: number | null;
+    attackerFaction: FactionId | null;
+    damage: number;
+    hitPoint: THREE.Vector3;
+    hitDir: THREE.Vector3;
+    bankShot: boolean;
+    isBeam: boolean;
+    isPeacekeeper?: boolean;
+  }): void => {
+    const {
+      targetPilotId,
+      attackerPilotId,
+      attackerFaction,
+      damage,
+      hitPoint,
+      hitDir,
+      bankShot,
+      isBeam,
+      isPeacekeeper,
+    } = opts;
+    const localId = getLocalPilotId();
+    const attackerIsLocalPlayer = attackerPilotId !== null && attackerPilotId === localId;
+    const targetIsAi = isAiPilotId(targetPilotId);
+    const targetFaction = resolvePilotFactionId(targetPilotId);
+    const isComp = isCompetitiveArenaMode(matchModeController.getRules().campaignStyle);
+
+    let killed = false;
+    const deathPos = hitPoint.clone();
+    let callsign = pilotNameById.get(targetPilotId) ?? `PILOT-${targetPilotId}`;
+
+    if (targetIsAi) {
+      const aiRes = aiPilotSystem.applyPilotDamage(targetPilotId, damage, {
+        respawnDelaySec: isComp
+          ? AI_COMPETITIVE_RESPAWN_DELAY_SEC
+          : AI_PILOT_DEFAULT_RESPAWN_DELAY_SEC,
+        attackerId: attackerPilotId,
+      });
+      if (!aiRes) {
+        return;
+      }
+      killed = aiRes.killed;
+      deathPos.copy(aiRes.position);
+      callsign = aiRes.callsign;
+    } else {
+      const nextHp = (factionWarPilotHp.get(targetPilotId) ?? 100) - damage;
+      if (nextHp <= 0) {
+        killed = true;
+        factionWarPilotHp.set(targetPilotId, 100);
+      } else {
+        factionWarPilotHp.set(targetPilotId, nextHp);
+      }
+    }
+
+    if (!killed) {
+      if (attackerIsLocalPlayer) {
+        triggerHitConfirm(bankShot ? 'crit' : 'normal', isBeam);
+      }
+      syncRingFx.trigger(hitPoint, 'handshake', isPeacekeeper ? 0xdceeff : 0xff3a5c);
+      return;
+    }
+
+    const hadBounty =
+      attackerPilotId !== null && matchModeController.hasActiveWardenBounty(attackerPilotId);
+    if (attackerPilotId !== null && attackerFaction !== null) {
+      matchModeController.recordCombatKill(attackerFaction, attackerPilotId);
+    }
+    const deathRes = matchModeController.recordPilotDeath(targetPilotId, {
+      position: { x: deathPos.x, y: deathPos.y, z: deathPos.z },
+      name: callsign,
+      isAi: targetIsAi,
+      factionId: targetFaction,
+      sampleGroundY: (x, z) => sectorManager.sampleSurface(x, z).height,
+    });
+
+    if (targetIsAi) {
+      if (deathRes.elimination) {
+        aiPilotSystem.markPilotEliminated(targetPilotId);
+      }
+      const aiPilot = aiPilotSystem.getPilot(targetPilotId);
+      if (aiPilot) {
+        remotePlayerManager.setDirectLocalPose(targetPilotId, aiPilotSystem.toPosePacket(aiPilot), {
+          name: aiPilot.name,
+          isAi: true,
+          factionId: aiPilot.factionId,
+          isWingman: false,
+          hasCrown: false,
+          carryingFlag: false,
+        });
+      }
+    }
+
+    if (targetingSystem.activeTargetId === `${PILOT_HIT_PREFIX}${targetPilotId}`) {
+      targetingSystem.clearLock();
+    }
+
+    const targetDef = FACTION_DEFINITIONS[targetFaction];
+    destruction.spawnActorShatterBurst(deathPos, hitDir, targetDef.baseColor, targetDef.glowColor);
+    playSpatialSfx('shard_shatter', deathPos, 0.92, 160, 0.2, 0.9);
+    syncRingFx.trigger(
+      deathPos,
+      'overcharge',
+      isPeacekeeper
+        ? 0xdceeff
+        : attackerFaction
+          ? FACTION_DEFINITIONS[attackerFaction].glowHex
+          : targetDef.glowHex,
+    );
+
+    if (isComp) {
+      if (deathRes.droppedFlag) {
+        hud.notifyWorldEvent('ENEMY CARRIER DOWN · FLAG DROPPED ON FIELD!', '#ffbe2e');
+      }
+      if (
+        attackerPilotId !== null &&
+        !hadBounty &&
+        matchModeController.hasActiveWardenBounty(attackerPilotId)
+      ) {
+        hud.notifyWorldEvent(
+          '⚠ WARDEN BOUNTY LOCK — NEUTRAL WARDENS HUNTING RAMPAGE!',
+          '#dceeff',
+        );
+      }
+    }
+
+    if (attackerIsLocalPlayer) {
+      triggerHitConfirm('kill', false);
+      if (!isComp) {
+        quantaSystem.spawnShards(deathPos, 4, 3.6, sectorManager, 1);
+        quantaSystem.spawnShards(deathPos, 1, 2.2, sectorManager, 2);
+        hud.notifyWorldEvent(`${callsign.toUpperCase()} DEREZZED · +QUANTA`, targetDef.cssColor);
+      } else if (attackerFaction) {
+        hud.notifyWorldEvent(
+          `${callsign.toUpperCase()} DEREZZED · +25 ${FACTION_DEFINITIONS[attackerFaction].shortCode}`,
+          FACTION_DEFINITIONS[attackerFaction].cssColor,
+        );
+      }
+    } else if (isPeacekeeper && playing) {
+      hud.notifyWorldEvent(`NEUTRAL WARDEN DEREZZED ${callsign.toUpperCase()}!`, '#dceeff');
+    }
+  };
+
   const resolvePilotHitAuthority = (
     targetPilotId: number,
     attackerPilotId: number,
@@ -2687,6 +2861,10 @@ function bootstrap(): void {
     const attackerIsAi = isAiPilotId(attackerPilotId);
     const targetIsAi = isAiPilotId(targetPilotId);
     const isBeam = weapon === 'beam';
+
+    if (targetIsAi && aiPilotSystem.getPilotHealth(targetPilotId)?.derezzed) {
+      return;
+    }
 
     if (!isMatchAuthority()) {
       const combatRule = matchModeController.getRules().combatRule;
@@ -2737,7 +2915,6 @@ function bootstrap(): void {
       return;
     }
 
-    aiPilotSystem.notifyUnderFire(targetPilotId, attackerPilotId, 4.0);
     const appliedDamage = res.damageApplied > 0 ? res.damageApplied : damage;
 
     if (targetPilotId === localId) {
@@ -2797,64 +2974,16 @@ function bootstrap(): void {
       );
     }
 
-    const nextHp = (factionWarPilotHp.get(targetPilotId) ?? 100) - appliedDamage;
-    if (nextHp <= 0) {
-      factionWarPilotHp.set(targetPilotId, 100);
-      const isComp = isCompetitiveArenaMode(matchModeController.getRules().campaignStyle);
-      const hadBounty = matchModeController.hasActiveWardenBounty(attackerPilotId);
-      matchModeController.recordCombatKill(attackerFaction, attackerPilotId);
-      if (isComp) {
-        const aiPilot = aiPilotSystem.getPilot(targetPilotId);
-        const deathPos = aiPilot
-          ? { x: aiPilot.x, y: aiPilot.y, z: aiPilot.z }
-          : { x: hitPoint.x, y: hitPoint.y, z: hitPoint.z };
-        const deathRes = matchModeController.recordPilotDeath(targetPilotId, {
-          position: deathPos,
-          name: aiPilot?.name ?? pilotNameById.get(targetPilotId) ?? `PILOT-${targetPilotId}`,
-          isAi: targetIsAi,
-          factionId: targetFaction,
-        });
-        if (deathRes.droppedFlag) {
-          hud.notifyWorldEvent('ENEMY CARRIER DOWN · FLAG DROPPED ON FIELD!', '#ffbe2e');
-        }
-        if (!hadBounty && matchModeController.hasActiveWardenBounty(attackerPilotId)) {
-          hud.notifyWorldEvent(
-            '⚠ WARDEN BOUNTY LOCK — NEUTRAL WARDENS HUNTING RAMPAGE!',
-            '#dceeff',
-          );
-        }
-        if (aiPilot && !deathRes.elimination) {
-          const spawn = resolveCompetitiveArenaRespawn(
-            targetPilotId,
-            aiPilot.factionId,
-            targetPilotId + Math.floor(elapsedSec * 10),
-          );
-          aiPilot.x = spawn.position.x;
-          aiPilot.y = spawn.position.y;
-          aiPilot.z = spawn.position.z;
-          aiPilot.vx = 0;
-          aiPilot.vy = 0;
-          aiPilot.vz = 0;
-          aiPilot.yaw = spawn.yaw;
-        }
-      }
-      if (attackerPilotId === localId) {
-        triggerHitConfirm('kill', false);
-      }
-      syncRingFx.trigger(hitPoint, 'overcharge', FACTION_DEFINITIONS[attackerFaction].glowHex);
-      if (attackerPilotId === localId) {
-        hud.notifyWorldEvent(
-          `HOSTILE PILOT DEREZZED · +25 ${FACTION_DEFINITIONS[attackerFaction].shortCode}`,
-          FACTION_DEFINITIONS[attackerFaction].cssColor,
-        );
-      }
-    } else {
-      factionWarPilotHp.set(targetPilotId, nextHp);
-      if (attackerPilotId === localId) {
-        triggerHitConfirm(bankShot ? 'crit' : 'normal', isBeam);
-      }
-      syncRingFx.trigger(hitPoint, 'handshake', 0xff3a5c);
-    }
+    applyNonLocalPilotDamage({
+      targetPilotId,
+      attackerPilotId,
+      attackerFaction,
+      damage: appliedDamage,
+      hitPoint,
+      hitDir: direction,
+      bankShot,
+      isBeam,
+    });
   };
 
   const combatWorldQuery: WorldQuery = {
@@ -3705,11 +3834,12 @@ function bootstrap(): void {
         factionId: p.factionId,
         isWingman: p.wingmanOwnerId !== null && p.wingmanRemainingSec > 0,
         hasCrown: p.hasCrown,
+        carryingFlag: p.carryingFlag,
       });
     }
-    for (const existing of remotePlayerManager.getRemoteMapPilots()) {
-      if (existing.isAi && !activeIds.has(existing.playerId)) {
-        remotePlayerManager.onPlayerLeft(existing.playerId);
+    for (const existingId of remotePlayerManager.getActiveAiPlayerIds()) {
+      if (!activeIds.has(existingId)) {
+        remotePlayerManager.onPlayerLeft(existingId);
       }
     }
   };
@@ -3725,15 +3855,16 @@ function bootstrap(): void {
         factionId: meta.factionId,
         isWingman: meta.wingmanOwnerId !== null && meta.wingmanRemainingSec > 0,
         hasCrown: Boolean(meta.hasCrown),
+        carryingFlag: Boolean(meta.carryingFlag),
       };
       if (!remotePlayerManager.setSlotMeta(meta.pilotId, patch)) {
         remotePlayerManager.onPlayerJoined(meta.pilotId, meta.name, false, patch);
       }
     }
     if (!isMatchAuthority()) {
-      for (const existing of remotePlayerManager.getRemoteMapPilots()) {
-        if (existing.isAi && !activeIds.has(existing.playerId)) {
-          remotePlayerManager.onPlayerLeft(existing.playerId);
+      for (const existingId of remotePlayerManager.getActiveAiPlayerIds()) {
+        if (!activeIds.has(existingId)) {
+          remotePlayerManager.onPlayerLeft(existingId);
         }
       }
     }
@@ -3925,16 +4056,19 @@ function bootstrap(): void {
   const getAiWingmanCandidates = (): AiWingmanCandidate[] => {
     const combatRule = matchModeController.getRules().combatRule;
     if (isMatchAuthority()) {
-      return aiPilotSystem.getActivePilots().map((p) => ({
-        pilotId: p.pilotId,
-        name: p.name,
-        factionId: p.factionId,
-        x: p.x,
-        y: p.y,
-        z: p.z,
-        isWingman: p.wingmanOwnerId !== null && p.wingmanRemainingSec > 0,
-        hostile: areFactionsHostileUnderRule(pledgedFactionId, p.factionId, combatRule),
-      }));
+      return aiPilotSystem
+        .getActivePilots()
+        .filter((p) => !p.derezzed && !p.eliminated)
+        .map((p) => ({
+          pilotId: p.pilotId,
+          name: p.name,
+          factionId: p.factionId,
+          x: p.x,
+          y: p.y,
+          z: p.z,
+          isWingman: p.wingmanOwnerId !== null && p.wingmanRemainingSec > 0,
+          hostile: areFactionsHostileUnderRule(pledgedFactionId, p.factionId, combatRule),
+        }));
     }
     return remotePlayerManager
       .getRemoteMapPilots()
@@ -6413,6 +6547,7 @@ function bootstrap(): void {
       isMatchAuthority,
       getRespawnProtectionSec: () => respawnProtectionRemainingSec,
       triggerSafeRespawn,
+      resolvePilotHitAuthority,
     };
     void import('./app/debugHarness.ts').then(({ installGlowDebugHarness }) => {
       installGlowDebugHarness(debugCtx);
@@ -6956,6 +7091,7 @@ function bootstrap(): void {
         hasLineOfSight: (from, to, ignoreSourceId) =>
           sectorManager.hasLineOfSight(from, to, 0.65, ignoreSourceId),
         moveEntity: (pos, delta, opts, out) => sectorManager.moveEntity(pos, delta, opts, out),
+        resolveAiRespawnPose: (pilot) => resolveAiPilotRespawnPose(pilot),
       });
 
       for (const m of aiEvents.morphs) {
@@ -7319,7 +7455,7 @@ function bootstrap(): void {
           }
         } else {
           const aiP = aiPilotSystem.getPilot(b.pilotId);
-          if (aiP && !aiP.eliminated) {
+          if (aiP && !aiP.derezzed && !aiP.eliminated) {
             wardenBountyTargets.push({
               pilotId: aiP.pilotId,
               x: aiP.x,
@@ -7327,9 +7463,9 @@ function bootstrap(): void {
               z: aiP.z,
               isLocal: false,
             });
-          } else {
+          } else if (!aiP) {
             const rem = remotePlayerManager.getRemotePlayerState(b.pilotId);
-            if (rem) {
+            if (rem && !rem.isGameOver) {
               wardenBountyTargets.push({
                 pilotId: rem.playerId,
                 x: rem.position.x,
@@ -7455,11 +7591,12 @@ function bootstrap(): void {
         : controller.activeFormId === 'siege_monolith'
           ? seismicCannonSystem.speed
           : boltSystem.speed;
+    const postHitTargets = getAllTargetableEntities();
     latestTargetingHud = targetingSystem.update(
       camera,
       state.position,
       activeWeaponProjectileSpeed,
-      frameTargets,
+      postHitTargets,
       {
         multiLockCount: controller.activeFormId === 'delta_wing' ? liveMods.deltaMaxLocks : 1,
         multiLockConeDeg: 34 * liveMods.deltaLockConeMultiplier,
