@@ -491,4 +491,28 @@ Healthy StarCraft-style asymmetric rock-paper-scissors triangle without any auto
   - `python3 scripts/verify-visual.py`: exit `0` — `54/54` screenshots captured (`1280×720` + `1024×768`), `0` console/page errors, `v0.048`, `4` canonical shaders, `0` runtime compiles, `0` budget violations.
   - `python3 scripts/playtest-session.py`: exit `0` — `8/8` scenarios verified, `11/11` screenshots captured, `0` console/page errors, `4` canonical shaders, `0` runtime compiles, `v0.048`.
 
+---
+
+## 23. Glow v0.049 — Faction-Distinct Tier 3 Salvo Audio, Full `[Q]` Ability Sound Design & Clean Modal Transitions
+
+- [x] **Faction-Distinct Tier 3 (`delta_wing`) Salvo Audio (`src/audio/audioEngine.ts`, `src/main.ts`)**:
+  - Diagnosed root cause of barely-audible Tier 3 salvos: `playSalvoBurst()` previously routed `0.075s` `triangle` chirps at `peakGain: 0.15` through a `bandpass` (`q: 2.2`) centered at `hz * 1.5` (where triangle waves carry near-zero harmonic energy).
+  - Replaced with data-driven `SALVO_AUDIO_PROFILES` and `playSalvoBurst(lockCount, factionId?)` (wired with `activeVehicleFaction` in `src/main.ts`, backwards-compatible when `factionId` is omitted):
+    - **Reclaimers (`Slag Gunship`)**: deep sub-bass ignition thump (`155 -> 46 Hz`, `peakGain: 0.44`) + triple-staggered (`0.055s`) lowpass `sawtooth` rocket roars (`220/248/276 -> 95/102/110 Hz`) + 3 staggered bandpass noise rocket-whooshes (`900 -> 420 Hz`, `0.24s`).
+    - **Weavers (`Zephyr Kite` / default)**: mid-low triangle punch (`260 -> 110 Hz`, `peakGain: 0.34`) + 3 rapid lowpass crystalline `sawtooth`/`triangle` dart zips (`520/660/820 -> 980/1240/1520 Hz`) + airy wind-shear noise hiss (`2400 -> 1100 Hz`).
+    - **Architects (`Orthogon Hawk`)**: capacitor snap (`190 -> 72 Hz`, `peakGain: 0.38`) + 3 lowpass `square`/`sawtooth` rail-pod discharges (`380/485/600 -> 760/950/1180 Hz`) + metallic crack transient (`2600 -> 780 Hz`).
+    - **Archivists (`Solaris Seraph`)**: warm bass bell-thump (`175 -> 65 Hz`, `peakGain: 0.38`) + fifth-interval plasma sweeps (`330/495/660 -> 520/780/1040 Hz`) + airy shimmer tail (`2200 -> 1250 Hz`).
+- [x] **All 16 `[Q]` Signature Ability Cues & Weapon/Combat Mix Audit (`src/audio/audioEngine.ts`, `src/main.ts`)**:
+  - Added `ABILITY_AUDIO_PROFILES` and `AudioEngine.playVehicleAbility(kind)` covering all 16 `[Q]` abilities (`flak_airburst_barrage`, `lancet_fan_barrage`, `multi_lock_matrix`, `overpressure_nova`, `molten_vent`, `phase_slip_dash`, `harmonic_surge`, etc.), wired into `vehicleAbilitySystem.onAbilityTriggered` instead of reusing generic `boost_surge`.
+  - Audited and fixed every remaining attenuated combat/world cue: switched `playSeismicBoom` crack, `playHitConfirm('armor')`, and `playRelayWarning` from bandpass-above-fundamental to lowpass; raised `updateBeamCutterAudio` core (`0.36`), harmonic (`0.22`), bus (`0.34..0.48`), and target sizzle (`0.24..0.38`) levels; tuned `playHitConfirm`, `playSyncPulse`, `bolt_fire` (`0.86/0.94`), and `bolt_impact` (`0.78`) while preserving strict `gameplaySfxBusGain === 0` Title Screen hygiene and `<= 3400 Hz` ceiling.
+- [x] **Modal Stacking Overlap Fix (`src/ui/designTokens.ts`, `scripts/verify-visual.py`, `tests/phase2ModalUx.test.ts`)**:
+  - Added `display: none; visibility: hidden; opacity: 0; pointer-events: none; z-index: 39; transition: none;` to `.gvec-backdrop.hidden` so closed modals are removed instantaneously from paint & stacking flow, eliminating the `What's New` ghost overlap spotted in `10_settings_modal.png` and verified visually via `view_file` plus DOM `display === 'none'` assertions in Shot 10.
+- [x] **Unit Tests & 4-Gate Release Verification (`v0.049`)**:
+  - Extended `tests/audioEngine.test.ts` (4-faction `playSalvoBurst` multi-voice/peak-gain/lowpass/NaN-guard coverage + all 16 `[Q]` abilities + Title Screen silence) and `tests/phase2ModalUx.test.ts` (`What's New` -> `Settings` modal exclusivity & CSS guard).
+  - `npm run check`: exit `0` (`tsc --noEmit`, Vitest `62/62` files / `463/463` tests, `test:tools` `50/50` tests, `dup:candidates`, `repeated:code`, `vite build`).
+  - `npm run balance:sim`: exit `0` (all 4 balance gates passing across `3,640` deterministic battles: `2,880` 1v1 + `600` 4v4 + `160` 2v2).
+  - `python3 scripts/verify-visual.py`: exit `0` — `54/54` screenshots captured (`1280×720` + `1024×768`), `0` console/page errors, `v0.049`, `4` canonical shaders, `0` runtime compiles, `0` budget violations (`reports/visual/10_settings_modal.png` & `09_whats_new_modal.png` inspected visually: zero overlap).
+  - `python3 scripts/playtest-session.py`: exit `0` — `8/8` scenarios verified, `11/11` screenshots captured, `0` console/page errors, `4` canonical shaders, `0` runtime compiles, `v0.049`.
+
+
 

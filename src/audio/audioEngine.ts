@@ -1,4 +1,6 @@
 import { clampScalar, type PlayerFormId } from '../player/types.ts';
+import type { FactionId } from '../factions/factionSystem.ts';
+import type { VehicleAbilityKind } from '../factions/factionVehicles.ts';
 
 export type SfxId =
   | 'bolt_fire'
@@ -553,6 +555,398 @@ interface ToneVoiceSpec {
     q?: number;
   };
 }
+
+interface SalvoAudioProfile {
+  readonly pitchStep: number;
+  readonly punchWave: OscillatorType;
+  readonly punchStartHz: number;
+  readonly punchEndHz: number;
+  readonly punchDuration: number;
+  readonly punchGain: number;
+  readonly punchLowpassStartHz?: number;
+  readonly punchLowpassEndHz?: number;
+  readonly staggerSec: number;
+  readonly podWaves: readonly [OscillatorType, OscillatorType, OscillatorType];
+  readonly podStartHz: readonly [number, number, number];
+  readonly podEndHz: readonly [number, number, number];
+  readonly podDuration: number;
+  readonly podGain: number;
+  readonly podLowpassStartHz: number;
+  readonly podLowpassEndHz: number;
+  readonly podLowpassQ: number;
+  readonly noisePerPod: boolean;
+  readonly noiseDelaySec: number;
+  readonly noiseDuration: number;
+  readonly noiseGain: number;
+  readonly noiseStartHz: number;
+  readonly noiseEndHz: number;
+  readonly noiseQ: number;
+}
+
+const SALVO_AUDIO_PROFILES: Readonly<Record<FactionId, SalvoAudioProfile>> = {
+  // Reclaimers Slag Gunship: heavy triple-staggered rocket-pod launch (sub thump + saw roar + 3x noise whoosh)
+  reclaimers: {
+    pitchStep: 0.04,
+    punchWave: 'sine',
+    punchStartHz: 155,
+    punchEndHz: 46,
+    punchDuration: 0.28,
+    punchGain: 0.44,
+    staggerSec: 0.055,
+    podWaves: ['sawtooth', 'sawtooth', 'sawtooth'],
+    podStartHz: [220, 248, 276],
+    podEndHz: [95, 102, 110],
+    podDuration: 0.22,
+    podGain: 0.28,
+    podLowpassStartHz: 1450,
+    podLowpassEndHz: 380,
+    podLowpassQ: 1.8,
+    noisePerPod: true,
+    noiseDelaySec: 0,
+    noiseDuration: 0.24,
+    noiseGain: 0.28,
+    noiseStartHz: 900,
+    noiseEndHz: 420,
+    noiseQ: 1.5,
+  },
+  // Weavers Zephyr Kite: crisp rapid multi-dart prism rip + airy wind-shear hiss
+  weavers: {
+    pitchStep: 0.055,
+    punchWave: 'triangle',
+    punchStartHz: 260,
+    punchEndHz: 110,
+    punchDuration: 0.14,
+    punchGain: 0.34,
+    punchLowpassStartHz: 1200,
+    punchLowpassEndHz: 320,
+    staggerSec: 0.032,
+    podWaves: ['sawtooth', 'triangle', 'sawtooth'],
+    podStartHz: [520, 660, 820],
+    podEndHz: [980, 1240, 1520],
+    podDuration: 0.11,
+    podGain: 0.26,
+    podLowpassStartHz: 2800,
+    podLowpassEndHz: 1500,
+    podLowpassQ: 1.4,
+    noisePerPod: false,
+    noiseDelaySec: 0,
+    noiseDuration: 0.18,
+    noiseGain: 0.24,
+    noiseStartHz: 2400,
+    noiseEndHz: 1100,
+    noiseQ: 1.7,
+  },
+  // Architects Orthogon Hawk: electromagnetic rail-pod salvo (capacitor snap + square/saw rail discharges + metallic crack)
+  architects: {
+    pitchStep: 0.05,
+    punchWave: 'sine',
+    punchStartHz: 190,
+    punchEndHz: 72,
+    punchDuration: 0.19,
+    punchGain: 0.38,
+    staggerSec: 0.038,
+    podWaves: ['square', 'sawtooth', 'square'],
+    podStartHz: [380, 485, 600],
+    podEndHz: [760, 950, 1180],
+    podDuration: 0.12,
+    podGain: 0.26,
+    podLowpassStartHz: 2400,
+    podLowpassEndHz: 920,
+    podLowpassQ: 1.9,
+    noisePerPod: false,
+    noiseDelaySec: 0,
+    noiseDuration: 0.11,
+    noiseGain: 0.28,
+    noiseStartHz: 2600,
+    noiseEndHz: 780,
+    noiseQ: 2.0,
+  },
+  // Archivists Solaris Seraph: resonant golden harmonic salvo (warm bell-thump + fifth-interval plasma sweeps + airy shimmer)
+  archivists: {
+    pitchStep: 0.05,
+    punchWave: 'sine',
+    punchStartHz: 175,
+    punchEndHz: 65,
+    punchDuration: 0.24,
+    punchGain: 0.38,
+    staggerSec: 0.044,
+    podWaves: ['triangle', 'triangle', 'sine'],
+    podStartHz: [330, 495, 660],
+    podEndHz: [520, 780, 1040],
+    podDuration: 0.17,
+    podGain: 0.28,
+    podLowpassStartHz: 2800,
+    podLowpassEndHz: 1650,
+    podLowpassQ: 1.3,
+    noisePerPod: false,
+    noiseDelaySec: 0.02,
+    noiseDuration: 0.24,
+    noiseGain: 0.22,
+    noiseStartHz: 2200,
+    noiseEndHz: 1250,
+    noiseQ: 2.1,
+  },
+};
+
+interface AbilityAudioProfile {
+  readonly subStartHz: number;
+  readonly subEndHz: number;
+  readonly subDur: number;
+  readonly subGain: number;
+  readonly toneWave: OscillatorType;
+  readonly tones: readonly (readonly [number, number, number, number])[];
+  readonly toneGain: number;
+  readonly lpStartHz: number;
+  readonly lpEndHz: number;
+  readonly noise?: readonly [number, number, number, number, number, number];
+}
+
+const ABILITY_AUDIO_PROFILES: Readonly<Record<VehicleAbilityKind, AbilityAudioProfile>> = {
+  phase_slip_dash: {
+    subStartHz: 210,
+    subEndHz: 88,
+    subDur: 0.16,
+    subGain: 0.32,
+    toneWave: 'triangle',
+    tones: [
+      [0, 440, 1280, 0.18],
+      [0.03, 660, 1760, 0.16],
+    ],
+    toneGain: 0.26,
+    lpStartHz: 2800,
+    lpEndHz: 1800,
+    noise: [0, 0.2, 0.26, 1200, 2800, 1.6],
+  },
+  refraction_decoy: {
+    subStartHz: 240,
+    subEndHz: 120,
+    subDur: 0.16,
+    subGain: 0.26,
+    toneWave: 'sine',
+    tones: [
+      [0, 660, 990, 0.22],
+      [0.03, 880, 1320, 0.2],
+    ],
+    toneGain: 0.25,
+    lpStartHz: 3000,
+    lpEndHz: 1800,
+    noise: [0, 0.2, 0.2, 2600, 1600, 2.2],
+  },
+  vector_snap_boost: {
+    subStartHz: 180,
+    subEndHz: 72,
+    subDur: 0.18,
+    subGain: 0.36,
+    toneWave: 'sawtooth',
+    tones: [
+      [0, 360, 1080, 0.2],
+      [0.035, 540, 1420, 0.18],
+    ],
+    toneGain: 0.26,
+    lpStartHz: 2400,
+    lpEndHz: 1400,
+    noise: [0, 0.24, 0.28, 900, 2600, 1.5],
+  },
+  lancet_fan_barrage: {
+    subStartHz: 220,
+    subEndHz: 96,
+    subDur: 0.16,
+    subGain: 0.34,
+    toneWave: 'sawtooth',
+    tones: [
+      [0, 560, 1120, 0.09],
+      [0.025, 700, 1380, 0.09],
+      [0.05, 840, 1620, 0.09],
+      [0.075, 980, 1880, 0.1],
+    ],
+    toneGain: 0.26,
+    lpStartHz: 2800,
+    lpEndHz: 1600,
+    noise: [0, 0.18, 0.24, 2400, 1100, 1.8],
+  },
+  tactical_lock_pulse: {
+    subStartHz: 200,
+    subEndHz: 90,
+    subDur: 0.15,
+    subGain: 0.3,
+    toneWave: 'triangle',
+    tones: [
+      [0, 740, 1180, 0.14],
+      [0.07, 980, 1480, 0.16],
+    ],
+    toneGain: 0.27,
+    lpStartHz: 2900,
+    lpEndHz: 1900,
+  },
+  focal_overcharge: {
+    subStartHz: 160,
+    subEndHz: 240,
+    subDur: 0.26,
+    subGain: 0.32,
+    toneWave: 'sawtooth',
+    tones: [
+      [0, 480, 1360, 0.28],
+      [0.04, 720, 2040, 0.24],
+    ],
+    toneGain: 0.26,
+    lpStartHz: 2800,
+    lpEndHz: 2200,
+  },
+  multi_lock_matrix: {
+    subStartHz: 185,
+    subEndHz: 68,
+    subDur: 0.22,
+    subGain: 0.38,
+    toneWave: 'square',
+    tones: [
+      [0, 420, 680, 0.09],
+      [0.045, 580, 960, 0.1],
+      [0.09, 760, 1280, 0.13],
+    ],
+    toneGain: 0.26,
+    lpStartHz: 2400,
+    lpEndHz: 1100,
+    noise: [0.05, 0.14, 0.26, 2500, 820, 2.0],
+  },
+  hardlight_aegis_wall: {
+    subStartHz: 145,
+    subEndHz: 52,
+    subDur: 0.28,
+    subGain: 0.4,
+    toneWave: 'triangle',
+    tones: [
+      [0, 390, 520, 0.24],
+      [0.04, 585, 780, 0.22],
+    ],
+    toneGain: 0.26,
+    lpStartHz: 2200,
+    lpEndHz: 1200,
+    noise: [0, 0.14, 0.22, 1800, 720, 1.8],
+  },
+  slag_thruster_ram: {
+    subStartHz: 140,
+    subEndHz: 44,
+    subDur: 0.34,
+    subGain: 0.44,
+    toneWave: 'sawtooth',
+    tones: [
+      [0, 190, 340, 0.28],
+      [0.04, 285, 130, 0.26],
+    ],
+    toneGain: 0.29,
+    lpStartHz: 1450,
+    lpEndHz: 460,
+    noise: [0, 0.34, 0.32, 1100, 480, 1.4],
+  },
+  molten_vent: {
+    subStartHz: 120,
+    subEndHz: 46,
+    subDur: 0.38,
+    subGain: 0.38,
+    toneWave: 'sawtooth',
+    tones: [
+      [0, 320, 140, 0.28],
+      [0.04, 480, 210, 0.24],
+    ],
+    toneGain: 0.26,
+    lpStartHz: 1800,
+    lpEndHz: 520,
+    noise: [0, 0.38, 0.32, 2200, 680, 1.5],
+  },
+  flak_airburst_barrage: {
+    subStartHz: 145,
+    subEndHz: 42,
+    subDur: 0.3,
+    subGain: 0.44,
+    toneWave: 'sawtooth',
+    tones: [
+      [0, 260, 92, 0.16],
+      [0.06, 310, 108, 0.16],
+      [0.12, 360, 120, 0.18],
+    ],
+    toneGain: 0.28,
+    lpStartHz: 1600,
+    lpEndHz: 420,
+    noise: [0, 0.28, 0.32, 1600, 380, 1.4],
+  },
+  overpressure_nova: {
+    subStartHz: 135,
+    subEndHz: 34,
+    subDur: 0.52,
+    subGain: 0.46,
+    toneWave: 'sawtooth',
+    tones: [
+      [0, 280, 58, 0.34],
+      [0.05, 420, 84, 0.26],
+    ],
+    toneGain: 0.3,
+    lpStartHz: 1500,
+    lpEndHz: 240,
+    noise: [0, 0.48, 0.34, 980, 140, 1.3],
+  },
+  harmonic_surge: {
+    subStartHz: 165,
+    subEndHz: 110,
+    subDur: 0.36,
+    subGain: 0.34,
+    toneWave: 'triangle',
+    tones: [
+      [0, 330, 440, 0.34],
+      [0.04, 495, 660, 0.32],
+      [0.08, 660, 880, 0.3],
+    ],
+    toneGain: 0.27,
+    lpStartHz: 2800,
+    lpEndHz: 1900,
+    noise: [0.02, 0.3, 0.2, 1800, 2600, 2.0],
+  },
+  sanctuary_ward_dome: {
+    subStartHz: 155,
+    subEndHz: 68,
+    subDur: 0.34,
+    subGain: 0.36,
+    toneWave: 'sine',
+    tones: [
+      [0, 440, 660, 0.32],
+      [0.05, 660, 990, 0.3],
+      [0.1, 880, 1320, 0.28],
+    ],
+    toneGain: 0.26,
+    lpStartHz: 2900,
+    lpEndHz: 1800,
+  },
+  solar_disruptor_wave: {
+    subStartHz: 150,
+    subEndHz: 48,
+    subDur: 0.36,
+    subGain: 0.42,
+    toneWave: 'triangle',
+    tones: [
+      [0, 495, 220, 0.3],
+      [0.03, 740, 1180, 0.26],
+    ],
+    toneGain: 0.28,
+    lpStartHz: 2600,
+    lpEndHz: 960,
+    noise: [0, 0.3, 0.26, 2000, 640, 1.6],
+  },
+  astrolabe_convergence: {
+    subStartHz: 125,
+    subEndHz: 42,
+    subDur: 0.46,
+    subGain: 0.42,
+    toneWave: 'triangle',
+    tones: [
+      [0, 330, 495, 0.42],
+      [0.04, 495, 740, 0.38],
+      [0.08, 660, 990, 0.36],
+    ],
+    toneGain: 0.28,
+    lpStartHz: 2800,
+    lpEndHz: 1500,
+    noise: [0.02, 0.36, 0.22, 1900, 960, 1.8],
+  },
+};
 
 interface MusicDeck {
   readonly id: MusicTrackId;
@@ -1216,13 +1610,16 @@ export class AudioEngine {
         osc.frequency.exponentialRampToValueAtTime(endHz, t0 + dur);
 
         const filter = this.ctx.createBiquadFilter();
-        filter.type = 'bandpass';
-        filter.frequency.setValueAtTime(startHz * 1.6, t0);
-        filter.frequency.exponentialRampToValueAtTime(endHz * 1.6, t0 + dur);
-        filter.Q.value = 3.8;
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(Math.min(MAX_CEILING_FREQ_HZ, startHz * 2.4), t0);
+        filter.frequency.exponentialRampToValueAtTime(
+          Math.min(MAX_CEILING_FREQ_HZ, endHz * 2.4),
+          t0 + dur,
+        );
+        filter.Q.value = 2.2;
 
         const gain = this.ctx.createGain();
-        const peak = Math.max(0.001, 0.22 * prox);
+        const peak = Math.max(0.001, 0.28 * prox);
         gain.gain.setValueAtTime(0.0001, t0);
         gain.gain.linearRampToValueAtTime(peak, t0 + 0.025);
         gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
@@ -1292,10 +1689,10 @@ export class AudioEngine {
       'overcharge' | 'handshake' | 'gate_sync' | 'signal_complete',
       { wave: OscillatorType; notes: readonly number[]; step: number; decay: number; gain: number }
     > = {
-      overcharge: { wave: 'triangle', notes: [440, 659.25, 880, 1318.5], step: 0.055, decay: 0.34, gain: 0.16 },
-      handshake: { wave: 'sine', notes: [740, 1108.73], step: 0.07, decay: 0.28, gain: 0.14 },
-      gate_sync: { wave: 'triangle', notes: [293.66, 440, 587.33, 880], step: 0.06, decay: 0.42, gain: 0.15 },
-      signal_complete: { wave: 'triangle', notes: [523.25, 659.25, 783.99, 1046.5], step: 0.065, decay: 0.46, gain: 0.17 },
+      overcharge: { wave: 'triangle', notes: [440, 659.25, 880, 1318.5], step: 0.055, decay: 0.34, gain: 0.24 },
+      handshake: { wave: 'sine', notes: [740, 1108.73], step: 0.07, decay: 0.28, gain: 0.22 },
+      gate_sync: { wave: 'triangle', notes: [293.66, 440, 587.33, 880], step: 0.06, decay: 0.42, gain: 0.23 },
+      signal_complete: { wave: 'triangle', notes: [523.25, 659.25, 783.99, 1046.5], step: 0.065, decay: 0.46, gain: 0.26 },
     };
 
     const cfg = presets[kind];
@@ -1731,7 +2128,7 @@ export class AudioEngine {
         coreOsc.type = 'sine';
         coreOsc.frequency.value = 520;
         const coreGain = this.ctx.createGain();
-        coreGain.gain.value = 0.16;
+        coreGain.gain.value = 0.36;
         coreOsc.connect(coreGain);
         coreGain.connect(beamFilter);
 
@@ -1740,7 +2137,7 @@ export class AudioEngine {
         harmonicOsc.frequency.value = 780;
         harmonicOsc.detune.value = 7;
         const harmonicGain = this.ctx.createGain();
-        harmonicGain.gain.value = 0.095;
+        harmonicGain.gain.value = 0.22;
         harmonicOsc.connect(harmonicGain);
         harmonicGain.connect(beamFilter);
 
@@ -1802,13 +2199,13 @@ export class AudioEngine {
     );
     const sizzleFreq = clampFinite(1800 + bounces * 260, 1500, 3200, 1800);
     const sizzleLevel = hittingTarget
-      ? clampFinite(0.14 + bounces * 0.025, 0.1, 0.28, 0.14)
+      ? clampFinite(0.24 + bounces * 0.03, 0.16, 0.38, 0.24)
       : 0.0;
     const busLevel = clampFinite(
-      0.18 + bounces * 0.015 + (hittingTarget ? 0.03 : 0),
-      0.12,
-      0.3,
-      0.18,
+      0.34 + bounces * 0.02 + (hittingTarget ? 0.05 : 0),
+      0.24,
+      0.48,
+      0.34,
     );
 
     setParamSmooth(voice.coreOsc.frequency, coreHz, now, 0.03);
@@ -1821,7 +2218,7 @@ export class AudioEngine {
 
   /**
    * Dedicated Siege Monolith seismic cannon discharge: deep sub-bass drop (130 -> 34 Hz),
-   * resonant plasma shockwave crack, and filtered sub-rumble over 0.65s.
+   * lowpass sawtooth plasma shockwave crack, and filtered sub-rumble over 0.65s.
    */
   playSeismicBoom(overclocked = false): void {
     const ready = this.getReadySfxBus();
@@ -1836,18 +2233,18 @@ export class AudioEngine {
         endFreq: 34,
         attack: 0.01,
         duration: 0.65,
-        peakGain: overclocked ? 0.42 : 0.36,
+        peakGain: overclocked ? 0.44 : 0.38,
       });
 
       this.scheduleToneVoice(ctx, outBus, {
-        wave: 'triangle',
+        wave: 'sawtooth',
         startTime: now,
-        startFreq: 380,
-        endFreq: 72,
+        startFreq: 340,
+        endFreq: 68,
         attack: 0.006,
-        duration: 0.28,
-        peakGain: overclocked ? 0.24 : 0.19,
-        filter: { type: 'bandpass', startFreq: 1120, endFreq: 240, q: 2.6 },
+        duration: 0.3,
+        peakGain: overclocked ? 0.3 : 0.25,
+        filter: { type: 'lowpass', startFreq: 1600, endFreq: 220, q: 2.2 },
       });
 
       this.scheduleNoiseBurst(
@@ -1855,11 +2252,11 @@ export class AudioEngine {
         outBus,
         now,
         0.65,
-        overclocked ? 0.28 : 0.22,
+        overclocked ? 0.3 : 0.24,
         'lowpass',
-        290,
+        320,
         65,
-        2.0,
+        1.8,
       );
 
       if (overclocked) {
@@ -1870,7 +2267,7 @@ export class AudioEngine {
           endFreq: 28,
           attack: 0.014,
           duration: 0.5,
-          peakGain: 0.22,
+          peakGain: 0.26,
         });
       }
     } catch {
@@ -1879,43 +2276,142 @@ export class AudioEngine {
   }
 
   /**
-   * Dedicated Delta Wing micro-missile salvo release: razor-sharp triple-harmonic dart burst
-   * (680 -> 1320 Hz arpeggiated pulse) scaling pitch subtly with active target `lockCount`.
+   * Dedicated faction-distinct Tier 3 (`delta_wing`) salvo launch:
+   * - `reclaimers` (Slag Gunship): heavy triple-staggered rocket-pod salvo (deep sub thump + lowpass saw roar + 3x noise whooshes)
+   * - `weavers` (Zephyr Kite / default): crisp multi-dart prism rip + airy high-speed wind-shear hiss
+   * - `architects` (Orthogon Hawk): electromagnetic rail-pod salvo (capacitor snap + square/saw rail discharges + metallic crack)
+   * - `archivists` (Solaris Seraph): resonant golden harmonic salvo (warm bell-thump + fifth-interval sweeps + shimmering tail)
+   * Scales pitch cleanly with active target `lockCount` while keeping every fundamental unfiltered by high bandpass cutoffs.
    */
-  playSalvoBurst(lockCount = 1): void {
+  playSalvoBurst(lockCount = 1, factionId?: FactionId): void {
     const ready = this.getReadySfxBus();
     if (!ready) return;
     const { ctx, outBus, now } = ready;
 
     const locks = clampFinite(lockCount, 1, 6, 1);
-    const pitchScale = 1 + (locks - 1) * 0.055;
-    const dartFreqs = [680, 960, 1320] as const;
+    const profile = SALVO_AUDIO_PROFILES[factionId ?? 'weavers'] ?? SALVO_AUDIO_PROFILES.weavers;
+    const pitchScale = 1 + (locks - 1) * profile.pitchStep;
 
     try {
-      for (let i = 0; i < dartFreqs.length; i++) {
-        const hz = dartFreqs[i]! * pitchScale;
+      // Layer 1: Low-end ignition thump / capacitor snap (full fundamental energy)
+      this.scheduleToneVoice(ctx, outBus, {
+        wave: profile.punchWave,
+        startTime: now,
+        startFreq: profile.punchStartHz * pitchScale,
+        endFreq: profile.punchEndHz * (1 + (locks - 1) * 0.015),
+        attack: 0.004,
+        duration: profile.punchDuration,
+        peakGain: profile.punchGain,
+        filter:
+          profile.punchLowpassStartHz !== undefined
+            ? {
+                type: 'lowpass',
+                startFreq: profile.punchLowpassStartHz,
+                endFreq: profile.punchLowpassEndHz ?? profile.punchLowpassStartHz,
+                q: 1.2,
+              }
+            : undefined,
+      });
+
+      // Layer 2: Triple-staggered pod / dart / rail / harmonic voices through lowpass (never starving fundamental)
+      for (let i = 0; i < 3; i++) {
+        const startAt = now + i * profile.staggerSec;
+        const startHz = Math.min(MAX_CEILING_FREQ_HZ, profile.podStartHz[i]! * pitchScale);
+        const endHz = Math.min(MAX_CEILING_FREQ_HZ, profile.podEndHz[i]! * pitchScale);
         this.scheduleToneVoice(ctx, outBus, {
-          wave: 'triangle',
-          startTime: now + i * 0.028,
-          startFreq: hz,
-          endFreq: hz * 1.18,
-          attack: 0.004,
-          duration: 0.075,
-          peakGain: 0.15,
-          filter: { type: 'bandpass', startFreq: hz * 1.5, q: 2.2 },
+          wave: profile.podWaves[i]!,
+          startTime: startAt,
+          startFreq: startHz,
+          endFreq: endHz,
+          attack: 0.005,
+          duration: profile.podDuration,
+          peakGain: profile.podGain,
+          filter: {
+            type: 'lowpass',
+            startFreq: profile.podLowpassStartHz,
+            endFreq: profile.podLowpassEndHz,
+            q: profile.podLowpassQ,
+          },
+        });
+
+        if (profile.noisePerPod) {
+          this.scheduleNoiseBurst(
+            ctx,
+            outBus,
+            startAt + profile.noiseDelaySec,
+            profile.noiseDuration,
+            profile.noiseGain,
+            'bandpass',
+            Math.min(MAX_CEILING_FREQ_HZ, profile.noiseStartHz + i * 110),
+            profile.noiseEndHz,
+            profile.noiseQ,
+          );
+        }
+      }
+
+      // Layer 3: Filtered noise shear / crack / shimmer tail for non-per-pod profiles
+      if (!profile.noisePerPod) {
+        this.scheduleNoiseBurst(
+          ctx,
+          outBus,
+          now + profile.noiseDelaySec,
+          profile.noiseDuration,
+          profile.noiseGain,
+          'bandpass',
+          profile.noiseStartHz,
+          profile.noiseEndHz,
+          profile.noiseQ,
+        );
+      }
+    } catch {
+      // Never throw on Web Audio synthesis errors.
+    }
+  }
+
+  /**
+   * Dedicated punchy Web Audio synthesis for all 16 `[Q]` signature faction vehicle abilities
+   * (routed strictly through `gameplaySfxGateGain`, zero bandpass-above-fundamental starvation).
+   */
+  playVehicleAbility(kind: VehicleAbilityKind): void {
+    const ready = this.getReadySfxBus();
+    if (!ready) return;
+    const { ctx, outBus, now } = ready;
+    const profile = ABILITY_AUDIO_PROFILES[kind];
+    if (!profile) return;
+
+    try {
+      this.scheduleToneVoice(ctx, outBus, {
+        wave: 'sine',
+        startTime: now,
+        startFreq: profile.subStartHz,
+        endFreq: profile.subEndHz,
+        attack: 0.005,
+        duration: profile.subDur,
+        peakGain: profile.subGain,
+      });
+
+      for (const [delay, startHz, endHz, dur] of profile.tones) {
+        this.scheduleToneVoice(ctx, outBus, {
+          wave: profile.toneWave,
+          startTime: now + delay,
+          startFreq: startHz,
+          endFreq: endHz,
+          attack: 0.005,
+          duration: dur,
+          peakGain: profile.toneGain,
+          filter: {
+            type: 'lowpass',
+            startFreq: profile.lpStartHz,
+            endFreq: profile.lpEndHz,
+            q: 1.5,
+          },
         });
       }
 
-      const shimmerHz = Math.min(MAX_CEILING_FREQ_HZ, 1320 * 1.5 * pitchScale);
-      this.scheduleToneVoice(ctx, outBus, {
-        wave: 'sine',
-        startTime: now + 0.052,
-        startFreq: shimmerHz,
-        endFreq: Math.min(MAX_CEILING_FREQ_HZ, shimmerHz * 1.06),
-        attack: 0.005,
-        duration: 0.09,
-        peakGain: 0.08,
-      });
+      if (profile.noise) {
+        const [delay, dur, gain, startHz, endHz, q] = profile.noise;
+        this.scheduleNoiseBurst(ctx, outBus, now + delay, dur, gain, 'bandpass', startHz, endHz, q);
+      }
     } catch {
       // Never throw on Web Audio synthesis errors.
     }
@@ -1942,7 +2438,7 @@ export class AudioEngine {
           endFreq: 1360,
           attack: 0.004,
           duration: 0.085,
-          peakGain: 0.17,
+          peakGain: 0.26,
         });
         this.scheduleToneVoice(ctx, outBus, {
           wave: 'sine',
@@ -1951,7 +2447,7 @@ export class AudioEngine {
           endFreq: 2040,
           attack: 0.004,
           duration: 0.085,
-          peakGain: 0.12,
+          peakGain: 0.19,
         });
         return;
       }
@@ -1963,8 +2459,8 @@ export class AudioEngine {
           startFreq: 260,
           endFreq: 110,
           attack: 0.005,
-          duration: 0.085,
-          peakGain: 0.15,
+          duration: 0.09,
+          peakGain: 0.25,
         });
         const chord = [880, 1320, 1760] as const;
         for (let i = 0; i < chord.length; i++) {
@@ -1974,7 +2470,7 @@ export class AudioEngine {
             startFreq: chord[i]!,
             attack: 0.005,
             duration: 0.16 - i * 0.025,
-            peakGain: i === 2 ? 0.16 : 0.13,
+            peakGain: i === 2 ? 0.25 : 0.2,
           });
         }
         return;
@@ -1987,9 +2483,9 @@ export class AudioEngine {
           startFreq: 420,
           endFreq: 280,
           attack: 0.004,
-          duration: 0.075,
-          peakGain: 0.15,
-          filter: { type: 'bandpass', startFreq: 620, endFreq: 340, q: 4.2 },
+          duration: 0.08,
+          peakGain: 0.25,
+          filter: { type: 'lowpass', startFreq: 960, endFreq: 380, q: 1.8 },
         });
         this.scheduleToneVoice(ctx, outBus, {
           wave: 'sine',
@@ -1997,8 +2493,8 @@ export class AudioEngine {
           startFreq: 615,
           endFreq: 490,
           attack: 0.003,
-          duration: 0.055,
-          peakGain: 0.07,
+          duration: 0.06,
+          peakGain: 0.14,
         });
         return;
       }
@@ -2009,8 +2505,8 @@ export class AudioEngine {
         startFreq: 1180,
         endFreq: 1480,
         attack: 0.004,
-        duration: 0.045,
-        peakGain: 0.16,
+        duration: 0.048,
+        peakGain: 0.24,
       });
     } catch {
       // Never throw on Web Audio synthesis errors.

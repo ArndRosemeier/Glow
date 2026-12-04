@@ -69,14 +69,19 @@ export const GLOW_DESIGN_SYSTEM_CSS = /* css */ `
   justify-content: center;
   background: radial-gradient(circle at center, rgba(4, 10, 22, 0.72), rgba(2, 4, 10, 0.88));
   pointer-events: auto;
+  visibility: visible;
+  opacity: 1;
   z-index: 40;
-  transition: opacity 0.22s ease;
+  transition: opacity 0.16s ease;
 }
 
 .gvec-backdrop.hidden {
+  display: none;
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
   z-index: 39;
+  transition: none;
 }
 
 .gvec-btn {

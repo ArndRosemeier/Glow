@@ -9,6 +9,8 @@ import {
   type MusicTrackId,
 } from '../src/audio/audioEngine.ts';
 import type { PlayerFormId } from '../src/player/types.ts';
+import type { FactionId } from '../src/factions/factionSystem.ts';
+import { FACTION_VEHICLES, type VehicleAbilityKind } from '../src/factions/factionVehicles.ts';
 
 interface RampCall {
   value: number;
@@ -18,6 +20,8 @@ interface RampCall {
 
 class MockAudioParam {
   value = 0;
+  initialSetValue: number | null = null;
+  maxLinearRamp = 0;
   readonly ramps: RampCall[] = [];
 
   setTargetAtTime(value: number, startTime: number, timeConstant: number): void {
@@ -30,11 +34,17 @@ class MockAudioParam {
 
   setValueAtTime(value: number, _startTime: number): void {
     if (!Number.isFinite(value)) throw new TypeError('Non-finite AudioParam value');
+    if (this.initialSetValue === null) {
+      this.initialSetValue = value;
+    }
     this.value = value;
   }
 
   linearRampToValueAtTime(value: number, _endTime: number): void {
     if (!Number.isFinite(value)) throw new TypeError('Non-finite AudioParam value');
+    if (value > this.maxLinearRamp) {
+      this.maxLinearRamp = value;
+    }
     this.value = value;
   }
 
@@ -892,6 +902,8 @@ describe('Title Screen Audio Hygiene & Independent Music/FX Volume Sliders', () 
     audio.updateBeamCutterAudio(true, true, 3, 1 / 60);
     audio.playSeismicBoom(true);
     audio.playSalvoBurst(4);
+    audio.playSalvoBurst(3, 'reclaimers');
+    audio.playVehicleAbility('flak_airburst_barrage');
     audio.playHitConfirm('normal');
     audio.playHitConfirm('crit');
     audio.playHitConfirm('kill');
@@ -1331,6 +1343,153 @@ describe('Hover-Prism Beam Cutter & Dedicated Combat Synths', () => {
     expect(allNodes.filter((n) => n.connections.includes(masterGain))).toEqual([sfxMasterGain]);
     const routedToGate = ctx.gains.filter((g) => g.connections.includes(gameplaySfxGateGain));
     expect(routedToGate.length).toBeGreaterThanOrEqual(20);
+
+    audio.dispose();
+  });
+
+  it('synthesizes punchy, faction-distinct Tier 3 salvos across all 4 factions (including Reclaimers Slag Gunship triple rocket whoosh + deep sub thump) with zero bandpass tonal starvation', () => {
+    let createdCtx: MockAudioContext | null = null;
+    class CapturingMockAudioContext extends MockAudioContext {
+      constructor() {
+        super();
+        createdCtx = this;
+      }
+    }
+    (globalThis as unknown as { window: Record<string, unknown> }).window = {
+      AudioContext: CapturingMockAudioContext,
+    };
+
+    const audio = new AudioEngine({ masterVolume: 1.0, sfxVolume: 1.0 });
+    audio.unlock();
+    const ctx = createdCtx!;
+    const gameplaySfxGateGain = ctx.gains[2]!;
+
+    const factions: readonly FactionId[] = ['weavers', 'architects', 'reclaimers', 'archivists'];
+    const firstOscWaves: Record<string, OscillatorType> = {};
+    const firstOscStarts: Record<string, number> = {};
+
+    for (const factionId of factions) {
+      const oscStart = ctx.oscillators.length;
+      const bufStart = ctx.bufferSources.length;
+      const gainStart = ctx.gains.length;
+      const filterStart = ctx.filters.length;
+
+      audio.playSalvoBurst(3, factionId);
+
+      const addedOscs = ctx.oscillators.slice(oscStart);
+      const addedBufs = ctx.bufferSources.slice(bufStart);
+      const addedGains = ctx.gains.slice(gainStart);
+      const addedFilters = ctx.filters.slice(filterStart);
+
+      // Every faction fires 4 tonal voices (low-end punch + 3 staggered pods)
+      expect(addedOscs.length, `${factionId} oscillator count`).toBe(4);
+      expect(addedOscs.every((o) => o.started && o.stopped)).toBe(true);
+      // Every tonal frequency strictly finite and <= 3400 Hz
+      for (const osc of addedOscs) {
+        expect(Number.isFinite(osc.frequency.value)).toBe(true);
+        expect(osc.frequency.value).toBeLessThanOrEqual(3400);
+        expect(osc.frequency.initialSetValue ?? 0).toBeLessThanOrEqual(3400);
+      }
+
+      // Peak gains well above the old barely-audible 0.15 attenuated blip
+      const maxPeak = Math.max(...addedGains.map((g) => g.gain.maxLinearRamp));
+      expect(maxPeak, `${factionId} max peakGain`).toBeGreaterThanOrEqual(0.32);
+
+      // Every voice routes strictly through gameplaySfxGateGain
+      expect(addedGains.every((g) => g.connections.includes(gameplaySfxGateGain))).toBe(true);
+
+      // No tonal oscillator may be routed through a bandpass filter above its fundamental
+      for (const osc of addedOscs) {
+        for (const conn of osc.connections) {
+          if (conn instanceof MockBiquadFilterNode) {
+            expect(conn.type, `${factionId} tonal filter must be lowpass`).toBe('lowpass');
+          }
+        }
+      }
+
+      if (factionId === 'reclaimers') {
+        // Slag Gunship: deep sub-bass ignition thump + 3 sawtooth rocket roars + 3 staggered noise whooshes
+        expect(addedOscs[0]!.type).toBe('sine');
+        expect(addedOscs[0]!.frequency.initialSetValue).toBeLessThan(180);
+        expect(addedOscs[0]!.frequency.value).toBeLessThan(60);
+        expect(addedOscs.slice(1).every((o) => o.type === 'sawtooth')).toBe(true);
+        expect(addedBufs.length).toBe(3);
+        expect(maxPeak).toBeGreaterThanOrEqual(0.42);
+      } else {
+        // Weavers / Architects / Archivists: punch + 3 pod voices + filtered noise shear/crack/shimmer
+        expect(addedBufs.length).toBe(1);
+      }
+
+      // Noise filters must be strictly finite and <= 3400 Hz
+      for (const flt of addedFilters) {
+        expect(Number.isFinite(flt.frequency.value)).toBe(true);
+        expect(flt.frequency.value).toBeLessThanOrEqual(3400);
+      }
+
+      firstOscWaves[factionId] = addedOscs[1]!.type;
+      firstOscStarts[factionId] = addedOscs[0]!.frequency.initialSetValue ?? 0;
+    }
+
+    // Distinct acoustic signatures across factions (e.g. Architects square rail vs Reclaimers saw rocket vs Archivists triangle harmonic)
+    expect(firstOscWaves['architects']).toBe('square');
+    expect(firstOscWaves['reclaimers']).toBe('sawtooth');
+    expect(firstOscWaves['archivists']).toBe('triangle');
+    expect(new Set(Object.values(firstOscStarts)).size).toBe(4);
+
+    // Non-finite & negative lockCount inputs never throw or schedule NaN
+    expect(() => audio.playSalvoBurst(Number.NaN, 'reclaimers')).not.toThrow();
+    expect(() => audio.playSalvoBurst(Number.POSITIVE_INFINITY, 'architects')).not.toThrow();
+    expect(() => audio.playSalvoBurst(-4, 'archivists')).not.toThrow();
+
+    audio.dispose();
+  });
+
+  it('synthesizes crisp, audible, zero-throw [Q] cues for all 16 faction vehicle abilities routed through gameplaySfxGateGain', () => {
+    let createdCtx: MockAudioContext | null = null;
+    class CapturingMockAudioContext extends MockAudioContext {
+      constructor() {
+        super();
+        createdCtx = this;
+      }
+    }
+    (globalThis as unknown as { window: Record<string, unknown> }).window = {
+      AudioContext: CapturingMockAudioContext,
+    };
+
+    const audio = new AudioEngine({ masterVolume: 1.0, sfxVolume: 1.0 });
+    audio.unlock();
+    const ctx = createdCtx!;
+    const gameplaySfxGateGain = ctx.gains[2]!;
+
+    const allKinds: readonly VehicleAbilityKind[] = Object.values(FACTION_VEHICLES).flatMap(
+      (byForm) => Object.values(byForm).map((v) => v.secondaryAbility.kind),
+    );
+    expect(new Set(allKinds).size).toBe(16);
+
+    for (const kind of allKinds) {
+      const oscStart = ctx.oscillators.length;
+      const gainStart = ctx.gains.length;
+
+      expect(() => audio.playVehicleAbility(kind)).not.toThrow();
+
+      const addedOscs = ctx.oscillators.slice(oscStart);
+      const addedGains = ctx.gains.slice(gainStart);
+      expect(addedOscs.length, `${kind} oscillator count`).toBeGreaterThanOrEqual(3);
+      expect(addedGains.every((g) => g.connections.includes(gameplaySfxGateGain))).toBe(true);
+
+      const maxPeak = Math.max(...addedGains.map((g) => g.gain.maxLinearRamp));
+      expect(maxPeak, `${kind} max peakGain`).toBeGreaterThanOrEqual(0.25);
+
+      for (const osc of addedOscs) {
+        expect(Number.isFinite(osc.frequency.value)).toBe(true);
+        expect(osc.frequency.value).toBeLessThanOrEqual(3400);
+        for (const conn of osc.connections) {
+          if (conn instanceof MockBiquadFilterNode) {
+            expect(conn.type, `${kind} tonal filter must be lowpass`).toBe('lowpass');
+          }
+        }
+      }
+    }
 
     audio.dispose();
   });

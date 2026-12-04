@@ -2,7 +2,7 @@
  * Canonical Glow application version (`X.YYY`, incrementing by `0.001` on every release push).
  * Kept strictly in sync with `package.json` `"version"`.
  */
-export const APP_VERSION = '0.048';
+export const APP_VERSION = '0.049';
 
 export interface ChangelogEntry {
   readonly version: string;
@@ -15,6 +15,16 @@ export interface ChangelogEntry {
  * Full user-facing changelog ordered newest-first back to `0.001`.
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
+  {
+    version: '0.049',
+    title: 'Faction-Distinct Tier 3 Salvo Audio, Full [Q] Ability Sound Design & Clean Modal Transitions',
+    date: '2026-12-04',
+    highlights: [
+      'Punchy, Faction-Distinct Tier 3 Salvo Audio: rebuilt Delta Wing weapon firing audio so every faction hits with unmistakable presence above engines and soundtrack — Reclaimers `Slag Gunship` launches triple-staggered heavy blast rockets with deep sub-bass thump and whoosh tails, Weavers `Zephyr Kite` rips rapid crystalline prism darts with wind-shear hiss, Architects `Orthogon Hawk` snaps electromagnetic rail-pod discharges, and Archivists `Solaris Seraph` fires resonant golden fifth-interval plasma salvos.',
+      'Dedicated Audio for All 16 `[Q]` Signature Abilities & Combat Mix Polish: gave every vehicle\'s `[Q]` signature ability its own crisp, punchy sound cue (including `Flak Airburst Barrage`, `Lancet Fan Barrage`, `Multi-Lock Matrix`, `Overpressure Nova`, `Molten Vent`, `Phase Slip-Dash`, and `Harmonic Surge`), boosted `Hover-Prism` Beam Cutter hum and target sizzle, opened up `Siege Monolith` seismic shockwave cracks, and tuned hit confirmations, `Energy Bolt` punches, and Relay Gate warnings so every weapon tier reads cleanly in combat.',
+      'Instant Clean Modal Transitions: fixed closed modal backdrops lingering briefly during transitions so opening `SYSTEM SETTINGS` immediately clears `WHAT\'S NEW` with zero stacking or ghost overlap.',
+    ],
+  },
   {
     version: '0.048',
     title: 'Approachable Start Screen & Progressive-Disclosure Modals (Tabbed Settings, War Room Drawer, 3-Tab Hangar & Map Filters)',

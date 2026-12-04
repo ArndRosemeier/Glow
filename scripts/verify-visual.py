@@ -635,6 +635,10 @@ def main() -> int:
                     modal.querySelector('[data-settings-tab="gameplay"]')?.click();
                     const footerBtn = modal.querySelector('[data-action="reset"]');
                     const fRect = footerBtn ? footerBtn.getBoundingClientRect() : null;
+                    const changelogBackdrop = document.querySelector('[data-ref="changelogModal"]');
+                    const settingsBackdrop = document.querySelector('[data-ref="settingsModal"]');
+                    const changelogStyle = changelogBackdrop ? getComputedStyle(changelogBackdrop) : null;
+                    const settingsStyle = settingsBackdrop ? getComputedStyle(settingsBackdrop) : null;
                     return {
                         width: rect.width,
                         height: rect.height,
@@ -657,6 +661,18 @@ def main() -> int:
                         hasMusicSlider,
                         hasSfxSlider,
                         footerBottom: fRect ? fRect.bottom : 0,
+                        changelogHiddenInDom: Boolean(
+                            changelogBackdrop &&
+                            changelogBackdrop.classList.contains('hidden') &&
+                            changelogStyle &&
+                            changelogStyle.display === 'none'
+                        ),
+                        settingsVisibleInDom: Boolean(
+                            settingsBackdrop &&
+                            !settingsBackdrop.classList.contains('hidden') &&
+                            settingsStyle &&
+                            settingsStyle.display !== 'none'
+                        ),
                     };
                 }"""
             )
@@ -2223,8 +2239,8 @@ def main() -> int:
         # Hard verification assertions
         assert len(page_errors) == 0, f"Page errors detected: {page_errors}"
         assert len(console_errors) == 0, f"Console errors detected: {console_errors}"
-        assert final_stats.get("version") == "0.048", (
-            f"Expected version === '0.048', got {final_stats.get('version')}"
+        assert final_stats.get("version") == "0.049", (
+            f"Expected version === '0.049', got {final_stats.get('version')}"
         )
         assert (
             s1_stats.get("activeMusicTrack") == "ares_pulse"
@@ -2358,6 +2374,8 @@ def main() -> int:
             and s10_layout.get("poiPresets") == 3
             and s10_layout.get("hasMusicSlider") is True
             and s10_layout.get("hasSfxSlider") is True
+            and s10_layout.get("changelogHiddenInDom") is True
+            and s10_layout.get("settingsVisibleInDom") is True
             and s10_layout.get("top", -1) >= 0
             and s10_layout.get("bottom", 9999) <= s10_layout.get("vh", 0)
             and s10_layout.get("footerBottom", 9999) <= s10_layout.get("bottom", 0)
@@ -2813,8 +2831,8 @@ def main() -> int:
         assert len(shot_reports) == 54, f"Expected 54 screenshots, got {len(shot_reports)}"
 
         print(
-            "\nVISUAL VERIFICATION PASSED: 54/54 screenshots captured, 0 errors, v0.048, 4 shaders, "
-            "0 runtime compiles, Approachable Start Screen, 4-Tab Settings, Collapsible War Room Rules Drawer, "
+            "\nVISUAL VERIFICATION PASSED: 54/54 screenshots captured, 0 errors, v0.049, 4 shaders, "
+            "0 runtime compiles, Approachable Start Screen, 4-Tab Settings (zero modal overlap), Collapsible War Room Rules Drawer, "
             "3-Tab 3D Vehicle Hangar, Filtered Tactical World Map, Calm HUD Density Presets (Minimal/Standard/Tactical), "
             "Competitive CTF Arena + Overhead Ceiling & World Perimeter Barrier verified."
         )

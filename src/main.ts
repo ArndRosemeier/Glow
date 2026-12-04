@@ -3305,10 +3305,10 @@ function bootstrap(): void {
       controller.recordBoltFired(count ?? 1);
       hud.notifyBoltFired();
       if (controller.activeFormId === 'delta_wing') {
-        audio.playSalvoBurst(count ?? 1);
+        audio.playSalvoBurst(count ?? 1, activeVehicleFaction);
       } else {
         audio.playSfx('bolt_fire', {
-          volume: count && count > 1 ? 0.84 : 0.72,
+          volume: count && count > 1 ? 0.94 : 0.86,
           playbackRate: count && count > 1 ? 1.16 : undefined,
         });
       }
@@ -3331,7 +3331,7 @@ function bootstrap(): void {
       }
     },
     onBoltImpact: (hit, direction, damage, bounces) => {
-      audio.playSfx('bolt_impact', { volume: 0.65 });
+      audio.playSfx('bolt_impact', { volume: 0.78 });
       const dist = controller.getState().position.distanceTo(hit.point);
       if (dist < 48) {
         cameraRig.addTrauma((1 - dist / 48) * 0.22);
@@ -3444,7 +3444,7 @@ function bootstrap(): void {
   const vehicleAbilitySystem = new VehicleAbilitySystem({
     onMaterialCreated: (mat) => pipeline.trackMaterial(mat),
     onAbilityTriggered: (spec, accentHex, summary) => {
-      audio.playSfx('boost_surge', { volume: 0.74, playbackRate: 1.12 });
+      audio.playVehicleAbility(spec.kind);
       cameraRig.addTrauma(0.22);
       hud.notifyWorldEvent(`[Q] ${spec.name.toUpperCase()} · ${summary}`, accentHex);
     },

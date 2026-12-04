@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getFactionVehicle } from '../src/factions/factionVehicles.ts';
 import { defaultCoalitionRoomRules } from '../src/net/protocol.ts';
 import { ChangelogModal, formatChangelogHighlight } from '../src/ui/changelogModal.ts';
+import { GLOW_DESIGN_SYSTEM_CSS } from '../src/ui/designTokens.ts';
 import { GlowHud } from '../src/ui/hud.ts';
 import { MultiplayerModal } from '../src/ui/multiplayerModal.ts';
 import { SettingsModal } from '../src/ui/settingsModal.ts';
@@ -419,9 +420,9 @@ describe('Phase 2 Modal & Start Screen UX (v0.048)', () => {
     mapModal.dispose();
   });
 
-  it('formats Release Notes cleanly without raw .ts file path dumps and syncs APP_VERSION 0.048', () => {
-    expect(APP_VERSION).toBe('0.048');
-    expect(CHANGELOG[0]?.version).toBe('0.048');
+  it('formats Release Notes cleanly without raw .ts file path dumps and syncs APP_VERSION 0.049', () => {
+    expect(APP_VERSION).toBe('0.049');
+    expect(CHANGELOG[0]?.version).toBe('0.049');
     for (const item of CHANGELOG[0]!.highlights) {
       expect(item).not.toMatch(/src\/|tests\/|scripts\/|\.ts\b/);
     }
@@ -437,8 +438,47 @@ describe('Phase 2 Modal & Start Screen UX (v0.048)', () => {
     const { container } = installLightDom();
     const modal = new ChangelogModal(container as unknown as HTMLElement);
     const root = container.children[0]!;
-    expect(root.innerHTML).toContain('v0.048');
+    expect(root.innerHTML).toContain('v0.049');
     expect(root.innerHTML).not.toContain('src/factions/diplomacy.ts');
     modal.dispose();
+  });
+
+  it('closes What\'s New cleanly when opening Settings and enforces instant display:none hide on .gvec-backdrop.hidden', () => {
+    const { container } = installLightDom();
+    const store = new SettingsStore();
+    const changelogModal = new ChangelogModal(container as unknown as HTMLElement);
+    const settingsModal = new SettingsModal(container as unknown as HTMLElement, store, {
+      onOpenChangelog: () => {
+        settingsModal.close();
+        changelogModal.open();
+      },
+    });
+
+    // Open What's New first, then transition to Settings (exact Shot 9 -> Shot 10 flow)
+    changelogModal.open();
+    expect(changelogModal.isOpen).toBe(true);
+    expect(settingsModal.isOpen).toBe(false);
+
+    changelogModal.close();
+    settingsModal.open();
+    expect(changelogModal.isOpen).toBe(false);
+    expect(settingsModal.isOpen).toBe(true);
+
+    const changelogBackdrop = container.children.find(
+      (child) => child.dataset['ref'] === 'changelogModal',
+    );
+    const settingsBackdrop = container.children.find(
+      (child) => child.dataset['ref'] === 'settingsModal',
+    );
+    expect(changelogBackdrop?.classList.contains('hidden')).toBe(true);
+    expect(settingsBackdrop?.classList.contains('hidden')).toBe(false);
+
+    // Design tokens must immediately remove hidden modal backdrops from paint & stacking flow
+    expect(GLOW_DESIGN_SYSTEM_CSS).toMatch(
+      /\.gvec-backdrop\.hidden\s*\{[^}]*display:\s*none;[^}]*visibility:\s*hidden;[^}]*transition:\s*none;/s,
+    );
+
+    settingsModal.dispose();
+    changelogModal.dispose();
   });
 });
